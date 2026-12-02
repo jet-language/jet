@@ -167,9 +167,26 @@ body_remap_builtin_op: fn(op: ^TBuiltinOp, remap: InternerRemap) {
 body_remap_handle_op: fn(op: ^BodyHandleOp, remap: InternerRemap) {
     if op.in_place() == .DynDecode(ty, _) {
         ty = type_id_remap(ty, remap)
-    } else if op.in_place() == .CursorTakePattern(_, canonical) {
+    } else if op.in_place() == .CursorTakePattern(parts, canonical) {
+        if remap.names.len() > 0 {
+            base: remap.marks.names
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == {
+                    .Lit(text) -> { text = ast_remap_name(text, base, remap.names) }
+                    .Hole(name, _, _) -> { name = ast_remap_name(name, base, remap.names) }
+                }
+            }
+        }
         loop i in 0..<canonical.len() { canonical[i].ty = type_id_remap(canonical[i].ty, remap) }
-    } else if op.in_place() == .ReaderTakePattern(_, canonical) {
+    } else if op.in_place() == .ReaderTakePattern(parts, canonical) {
+        if remap.names.len() > 0 {
+            base: remap.marks.names
+            loop i in 0..<parts.len() {
+                if parts[i].in_place() == .Hole(name, _, _) {
+                    name = ast_remap_name(name, base, remap.names)
+                }
+            }
+        }
         loop i in 0..<canonical.len() { canonical[i].ty = type_id_remap(canonical[i].ty, remap) }
     }
 }
@@ -351,29 +368,31 @@ body_tree_remap_nodes_and_stmts: fn(tree: ^BodyTree, remap: InternerRemap) {
 }
 
 fn_body_remap_types: fn(body: ^FnBody, remap: InternerRemap) {
-    if remap.types.len() == 0 {
+    if remap.types.len() == 0 && remap.names.len() == 0 {
         return
     }
-    body_remap_failure_carrier(^body.failure_carrier, remap)
-    body.ret = type_id_remap(body.ret, remap)
-    loop i in 0..<body.params.len() {
-        body.params[i].ty = type_id_remap(body.params[i].ty, remap)
-        body_remap_local(^body.params[i].local, remap)
-    }
-    loop i in 0..<body.web_param_reconstructions.len() {
-        body_remap_local(^body.web_param_reconstructions[i].local, remap)
-        body.web_param_reconstructions[i].ty = type_id_remap(body.web_param_reconstructions[i].ty, remap)
-        loop j in 0..<body.web_param_reconstructions[i].fields.len() {
-            body.web_param_reconstructions[i].fields[j].ty = type_id_remap(body.web_param_reconstructions[i].fields[j].ty, remap)
+    if remap.types.len() > 0 {
+        body_remap_failure_carrier(^body.failure_carrier, remap)
+        body.ret = type_id_remap(body.ret, remap)
+        loop i in 0..<body.params.len() {
+            body.params[i].ty = type_id_remap(body.params[i].ty, remap)
+            body_remap_local(^body.params[i].local, remap)
         }
-    }
-    loop i in 0..<body.origin_facts.len() {
-        comptime_value_remap_types(^body.origin_facts[i].value, remap)
-    }
-    if body.kind.in_place() == {
-        .Method(_, owner_type) -> { owner_type = type_id_remap(owner_type, remap) }
-        .TraitMethod(_, _, owner_type, _, _) -> { owner_type = type_id_remap(owner_type, remap) }
-        .TopLevel -> {}
+        loop i in 0..<body.web_param_reconstructions.len() {
+            body_remap_local(^body.web_param_reconstructions[i].local, remap)
+            body.web_param_reconstructions[i].ty = type_id_remap(body.web_param_reconstructions[i].ty, remap)
+            loop j in 0..<body.web_param_reconstructions[i].fields.len() {
+                body.web_param_reconstructions[i].fields[j].ty = type_id_remap(body.web_param_reconstructions[i].fields[j].ty, remap)
+            }
+        }
+        loop i in 0..<body.origin_facts.len() {
+            comptime_value_remap_types(^body.origin_facts[i].value, remap)
+        }
+        if body.kind.in_place() == {
+            .Method(_, owner_type) -> { owner_type = type_id_remap(owner_type, remap) }
+            .TraitMethod(_, _, owner_type, _, _) -> { owner_type = type_id_remap(owner_type, remap) }
+            .TopLevel -> {}
+        }
     }
     body_tree_remap_types(^body.tree, remap)
 }

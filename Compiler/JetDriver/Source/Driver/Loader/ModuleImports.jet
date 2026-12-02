@@ -2,6 +2,9 @@
 // cycles they form, and binding dependency imports to their aliases.
 use {
     jet_foundation.[
+        NameTable,
+        ast_name_text,
+
         builtin_carrier_declaration,
         CORE_BUILTINS_MODULE,
         Diagnostic,
@@ -79,7 +82,7 @@ jet_driver_find_source_path: fn(source_units: [JetDriverSourceUnit], root_index:
     target
 }
 
-jet_driver_find_module_import_target: fn(
+jet_driver_find_module_import_target: fn(ast_names: NameTable, 
     source_unit: JetDriverSourceUnit,
     module_name: String,
     inline_version: InlineVersion?,
@@ -110,7 +113,8 @@ jet_driver_find_module_import_target: fn(
         target_package_index: jet_driver_find_package_by_root(packages, selected_dependency.target_root_index) ?? return None
         target_package: packages[target_package_index]
         if inline_version == .Val(selected_version) {
-            matches_version: if selected_dependency.script_version == .Val(version) { pkg_inline_deps_version_matches(selected_version.text, version) } else { jet_driver_version_selector_matches(selected_version.text, target_package.version ?? "") }
+            version_text: ast_name_text(ast_names, selected_version.text)
+            matches_version: if selected_dependency.script_version == .Val(version) { pkg_inline_deps_version_matches(version_text, version) } else { jet_driver_version_selector_matches(version_text, target_package.version ?? "") }
             if !matches_version {
                 diagnostics.push(jet_driver_diagnostic("E0603", selected_version.span, "the imported package version does not match its declared package root", "inline import versions must agree with the checked direct dependency version", "select a source root with the requested package version"))
                 return None
@@ -181,14 +185,17 @@ jet_driver_import_is_module_edge: fn(kind: ImportKind) -> Bool {
     }
 }
 
-jet_driver_is_foreign_provider_import: fn(declaration: ImportDecl) -> Bool {
+jet_driver_is_foreign_provider_import: fn(ast_names: NameTable, declaration: ImportDecl) -> Bool {
     if declaration.kind == {
-        .File(path, _) -> return path.ends_with(".h") || path.ends_with(".hpp") || path.ends_with(".hxx")
+        .File(path, _) -> {
+            path_text: ast_name_text(ast_names, path)
+            return path_text.ends_with(".h") || path_text.ends_with(".hpp") || path_text.ends_with(".hxx")
+        }
         .Module(name, _) -> {
-            parts: name.split(".").to_list()
+            parts: ast_name_text(ast_names, name).split(".").to_list()
             return parts.len() >= 2 && jet_driver_active_foreign_language(parts[0])
         }
-        .Unqualified(module_alias, _, _, _, _) -> return jet_driver_active_foreign_language(module_alias)
+        .Unqualified(module_alias, _, _, _, _) -> return jet_driver_active_foreign_language(ast_name_text(ast_names, module_alias))
     }
 }
 
@@ -386,9 +393,9 @@ jet_driver_validate_alias: fn(alias: String, span: Span, diagnostics: ^[Diagnost
 }
 
 // Whether a module or file import of `imports` binds `alias`.
-jet_driver_imports_bind_alias: fn(imports: [ImportDecl], alias: String) -> Bool {
+jet_driver_imports_bind_alias: fn(ast_names: NameTable, imports: [ImportDecl], alias: String) -> Bool {
     loop declaration in imports {
-        if jet_driver_import_is_module_edge(declaration.kind) && declaration.alias == alias {
+        if jet_driver_import_is_module_edge(declaration.kind) && ast_name_text(ast_names, declaration.alias) == alias {
             return true
         }
     }
@@ -400,19 +407,20 @@ jet_driver_imports_bind_alias: fn(imports: [ImportDecl], alias: String) -> Bool 
 // compiler-owned module import with a zero-width span at the package name.
 // A foreign provider import (`use c.[lib]` with a `c@system` dependency)
 // binds its generated cache instead, never the dependency.
-jet_driver_bind_dependency_imports: fn(program: ^Program, unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo]) {
+jet_driver_bind_dependency_imports: fn(ast_names: NameTable, program: ^Program, unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo]) {
     package_index: jet_driver_find_package_by_root(packages, unit.root_index) ?? return
     ^bindings: [ImportDecl]{}
     loop declaration in program.imports {
         if declaration.kind == {
             .Unqualified(module_alias, module_alias_span, _, _, _) -> {
-                if jet_driver_is_foreign_provider_import(declaration) { skip }
-                if jet_driver_imports_bind_alias(program.imports, module_alias) || jet_driver_imports_bind_alias(bindings, module_alias) {
+                if jet_driver_is_foreign_provider_import(ast_names, declaration) { skip }
+                alias_text: ast_name_text(ast_names, module_alias)
+                if jet_driver_imports_bind_alias(ast_names, program.imports, alias_text) || jet_driver_imports_bind_alias(ast_names, bindings, alias_text) {
                     skip
                 }
-                if jet_driver_find_dependency(packages[package_index], module_alias) == None { skip }
+                if jet_driver_find_dependency(packages[package_index], alias_text) == None { skip }
                 span: Span{start: module_alias_span.start, end: module_alias_span.start}
-                bindings.push(ImportDecl{kind: ImportKind.Module{name: module_alias.copy(), span: span}, alias: module_alias, alias_span: span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
+                bindings.push(ImportDecl{kind: ImportKind.Module{name: module_alias, span: span}, alias: module_alias, alias_span: span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None})
             }
             .File(_, _) | .Module(_, _) -> {}
         }

@@ -2,6 +2,14 @@
 // separate from the body checker so callers can normalize/check headers before
 // registering or type-checking ordinary function bodies.
 use jet_foundation.[
+    ast_over_name_text,
+    ast_name_text,
+    NameTable,
+    NAME_CORE_MEM,
+    NAME_RUN,
+    NAME_SELF,
+    Name,
+    name_empty,
     AccessConvention,
     ArithmeticMode,
     ArithmeticPolicyFact,
@@ -110,16 +118,16 @@ sema_function_header_normalize_external_method: fn(function: Func) -> Item {
             span: method.span,
             type_name: external.name,
             type_span: external.span,
-            trait_name: None,
+            trait_name: name_empty(),
             trait_span: None,
             operator_rhs: None,
             operator_marker: None,
             methods: [Func]{method},
-            delegation_field: None,
+            delegation_field: name_empty(),
             assoc_type_impls: [NamedType]{},
             constants: [ImplConstValue]{},
             is_generated_serde: false,
-            os_target: None,
+            os_target: name_empty(),
         },
     }
 }
@@ -132,7 +140,7 @@ sema_function_header_normalize_external_method: fn(function: Func) -> Item {
 // function: its body is checked first, so the body's own name errors report
 // before the target, and a clean body reports the target, E0301
 // (sema_function_header_external_target).
-sema_function_header_normalize_external_methods: fn(program: ^Program, in_package: Bool, diagnostics: ^[Diagnostic]) {
+sema_function_header_normalize_external_methods: fn(ast_names: NameTable, program: ^Program, in_package: Bool, diagnostics: ^[Diagnostic]) {
     ^external: false
     loop item in program.items {
         if item == .Func(function) && function.external_type != None { external = true }
@@ -148,22 +156,22 @@ sema_function_header_normalize_external_methods: fn(program: ^Program, in_packag
     ^declared_rows: name_column()
     loop item in program.items {
         if item == .Func(_) { skip }
-        name: sema_registration_root_name(item)
+        name: sema_registration_root_name(ast_names, item)
         if name != "" { name_column_set(^declared_names, ^declared_rows, name, 0) }
     }
     ^seen: SemaKeyRows{}
     ^drop_indices: [Int]{}
     loop index in 0..<program.items.len() {
         if program.items[index] == .Func(function) && function.external_type == .Val(target) {
-            target_id: sema_key_text(^seen, target.name)
-            function_id: sema_key_text(^seen, function.name)
+            target_id: sema_key_text(^seen, ast_name_text(ast_names, target.name))
+            function_id: sema_key_text(^seen, ast_name_text(ast_names, function.name))
             key: sema_key_pair(^seen, target_id, function_id)
             if !sema_key_first(^seen, key) {
-                diagnostics.push(sema_defined_twice(function.name, "module declarations share one namespace", function.name_span))
+                diagnostics.push(sema_defined_twice(ast_name_text(ast_names, function.name), "module declarations share one namespace", function.name_span))
                 drop_indices.push(index)
                 skip
             }
-            if in_package || imported || target.name.contains(".") || name_column_get(declared_names, declared_rows, target.name) != None {
+            if in_package || imported || ast_name_text(ast_names, target.name).contains(".") || name_column_get(declared_names, declared_rows, ast_name_text(ast_names, target.name)) != None {
                 program.items[index] = sema_function_header_normalize_external_method(function)
             }
         }
@@ -177,12 +185,12 @@ sema_function_header_normalize_external_methods: fn(program: ^Program, in_packag
 
 // E0301 for an external method header left a function (its type named by
 // nothing the module declares or imports) whose body reported no error.
-sema_function_header_external_target: fn(function: Func, diagnostics: ^[Diagnostic], start: Int) {
+sema_function_header_external_target: fn(ast_names: NameTable, function: Func, diagnostics: ^[Diagnostic], start: Int) {
     target: function.external_type ?? return
     if sema_has_error_since(diagnostics, start) {
         return
     }
-    diagnostics.push(sema_error("E0301", target.span, "the impl target `{target.name}` is not a registered type", "an implementation needs one nominal declaration in the resolved module graph", "declare or import the target type before its impl"))
+    diagnostics.push(sema_error("E0301", target.span, "the impl target `{ast_name_text(ast_names, target.name)}` is not a registered type", "an implementation needs one nominal declaration in the resolved module graph", "declare or import the target type before its impl"))
 }
 
 sema_function_header_check_root_params: fn(function: Func, is_method: Bool, diagnostics: ^[Diagnostic]) -> Bool {
@@ -212,11 +220,10 @@ sema_function_header_check_root_params: fn(function: Func, is_method: Bool, diag
 // L0510: a user function whose name is one the readable prelude opens
 // silently replaces that alias in its file, a tidy error so the winner is
 // renamed rather than left for the reader to discover.
-sema_function_header_lint_prelude_shadow: fn(function: Func, diagnostics: ^[Diagnostic]) {
-    if function.compiler_generated || !SEMA_CALL_PRELUDE_NAMES.contains(function.name) {
+sema_function_header_lint_prelude_shadow: fn(function: Func, name: String, diagnostics: ^[Diagnostic]) {
+    if function.compiler_generated || !SEMA_CALL_PRELUDE_NAMES.contains(name) {
         return
     }
-    name: function.name
     what: "Declaration `{name}` replaces the Core prelude alias `{name}`."
     why: "The readable Core prelude opens `{name}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
     diagnostics.push(sema_lint("L0510", function.name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open."))
@@ -231,10 +238,10 @@ sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, 
         return
     }
     noun: if is_method { "method" } else { "function" }
-    name: sema_inline_member_source_name(function.name)
+    name: sema_inline_member_source_name(sema_program_name_text(program, function.name))
     ^judged: false
     loop parameter in function.params {
-        if parameter.ty != Type.Bool || parameter.name == "self" || parameter.default != None {
+        if parameter.ty != Type.Bool || parameter.name == NAME_SELF || parameter.default != None {
             skip
         }
         // Decided only once a parameter would be reported.
@@ -242,7 +249,7 @@ sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, 
             if sema_public_api_lint_exempt(environment, program) { return }
             judged = true
         }
-        diagnostics.push(sema_lint("L2401", parameter.name_span, "Public {noun} `{name}` has a positional `Bool` parameter `{parameter.name}`", "Positional booleans are easy to transpose at the call site", "Callers can write `{parameter.name}: true` to make the intent clear (S61 labels)"))
+        diagnostics.push(sema_lint("L2401", parameter.name_span, "Public {noun} `{name}` has a positional `Bool` parameter `{ast_name_text(program.registration_graph.interner.names, parameter.name)}`", "Positional booleans are easy to transpose at the call site", "Callers can write `{ast_name_text(program.registration_graph.interner.names, parameter.name)}: true` to make the intent clear (S61 labels)"))
     }
 }
 
@@ -256,7 +263,7 @@ sema_public_api_lint_exempt: fn(environment: SemaScopeEnvironment, program: Sema
     module_index: sema_scope_caller_index(environment, graph) ?? return false
     ^has_tests: false
     loop item in graph.modules[module_index].program.items {
-        if item == .Func(function) && function.name == "run" && function.external_type == None { return true }
+        if item == .Func(function) && function.name == NAME_RUN && function.external_type == None { return true }
         if item == .Test(_) { has_tests = true }
     }
     has_tests && sema_source_names_test_file(graph.modules[module_index].source_file)
@@ -283,15 +290,15 @@ SemaMemoConfig: struct {
     unbounded: Bool,
 }
 
-sema_function_header_memo_config: fn(tables: ASTTables, own: ASTTables, function: Func) -> SemaMemoConfig {
+sema_function_header_memo_config: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, function: Func) -> SemaMemoConfig {
     loop marker in function.markers {
-        if marker.name != MARKER_MEMO { skip }
+        if ast_over_name_text(ast_names, own, marker.name) != MARKER_MEMO { skip }
         ^unbounded: false
         if marker.args.len() == 1 && marker.arg_labels.len() > 0 {
             if marker.arg_labels[0] == .Val(label) {
                 if marker.args[0] == .Expr(value) {
                     if ast_over_expr_kind(tables, own, value) == .Ident {
-                        unbounded = label.name == "bound" && ast_over_expr_ident(tables, own, value).name == "none"
+                        unbounded = label.name == Name{id: U32{197}} && ast_over_expr_ident(tables, own, value).name == Name{id: U32{222}}
                     }
                 }
             }
@@ -310,7 +317,7 @@ sema_function_header_memo_target: fn(tables: ASTTables, program: SemaProgramTabl
     if program.registration_graph.mode == .Snapshot {
         item: sema_scope_resolve_declaration(environment, program, target) ?? return None
         if item == .Func(function) && function.type_params.len() == 0 {
-            return Val(sema_function_header_memo_config(tables, check.tables_own, function))
+            return Val(sema_function_header_memo_config(program.registration_graph.interner.names, tables, check.tables_own, function))
         }
         return None
     }
@@ -320,7 +327,7 @@ sema_function_header_memo_target: fn(tables: ASTTables, program: SemaProgramTabl
         if graph.modules[module_index].functions[index].declaration.type_params.len() > 0 {
             return None
         }
-        return Val(sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration))
+        return Val(sema_function_header_memo_config(program.registration_graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration))
     }
     None
 }
@@ -332,7 +339,7 @@ sema_function_header_memo_stats: fn(type_delta: ^[InternerDelta], tables: ASTTab
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
     if method != "cache" || args.len() > 0 { return unhandled }
     ^name: ""
-    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { name = ast_over_expr_ident(tables, check.tables_own, receiver).name }
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { name = sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, receiver).name) }
     if name == "" { return unhandled }
     nearest: sema_scope_resolve_index(check.scopes, name) ?? return unhandled
     symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
@@ -352,14 +359,14 @@ sema_function_header_memo_stats: fn(type_delta: ^[InternerDelta], tables: ASTTab
 // their defaults aren't checked again (the later name is not in scope there).
 // A script variable's default names the caller's variable of its own name,
 // not the parameter.
-sema_function_header_check_default_forward_refs: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func, diagnostics: ^[Diagnostic]) -> [Int] {
-    names: [loop parameter_index in 0..<function.params.len() if function.params[parameter_index].name != "self" { function.params[parameter_index].name }]
+sema_function_header_check_default_forward_refs: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, diagnostics: ^[Diagnostic]) -> [Int] {
+    names: [loop parameter_index in 0..<function.params.len() if function.params[parameter_index].name != NAME_SELF { function.params[parameter_index].name }]
     ^invalid: [Int]{}
     ^index: 0
     loop parameter_index in 0..<function.params.len() {
-        if function.params[parameter_index].name == "self" { skip }
+        if function.params[parameter_index].name == NAME_SELF { skip }
         if !function.params[parameter_index].script_variable && function.params[parameter_index].default == .Val(default) {
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, default, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, default, function, [loop _n in names { ast_name_text(ast_names, _n) }], parameter_index, index, ^diagnostics, ^invalid)
         }
         index += 1
     }
@@ -368,20 +375,20 @@ sema_function_header_check_default_forward_refs: fn(type_table: Interner, type_d
 
 // Walks the identifier nodes a default expression reads, in source order,
 // reporting E0126 for any parameter written at or after `index`.
-priv sema_function_header_check_default_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, function: Func, names: [String], parameter_index: Int, index: Int, diagnostics: ^[Diagnostic], invalid: ^[Int]) {
+priv sema_function_header_check_default_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, value: ExprNode, function: Func, names: [String], parameter_index: Int, index: Int, diagnostics: ^[Diagnostic], invalid: ^[Int]) {
     if ast_expr_kind(tables, value) == {
         .Ident -> {
             ident: ast_expr_ident(tables, value)
             name: ident.name
             ^later: false
             loop (position, candidate) in names {
-                if candidate == name {
+                if candidate == ast_name_text(ast_names, name) {
                     later = position >= index
                     break
                 }
             }
             if later {
-                diagnostics.push(sema_error("E0126", ident.span, "default for `{function.params[parameter_index].name}` in `{function.name}` references `{name}`, which comes after it", "defaults fill left to right; a parameter isn't in scope until it appears in the list", "reorder the parameters so `{name}` comes before `{function.params[parameter_index].name}`, or use a constant default"))
+                diagnostics.push(sema_error("E0126", ident.span, "default for `{ast_name_text(ast_names, function.params[parameter_index].name)}` in `{ast_name_text(ast_names, function.name)}` references `{ast_name_text(ast_names, name)}`, which comes after it", "defaults fill left to right; a parameter isn't in scope until it appears in the list", "reorder the parameters so `{ast_name_text(ast_names, name)}` comes before `{ast_name_text(ast_names, function.params[parameter_index].name)}`, or use a constant default"))
                 if invalid.len() == 0 || invalid[invalid.len() - 1] != parameter_index {
                     invalid.push(parameter_index)
                 }
@@ -389,53 +396,53 @@ priv sema_function_header_check_default_idents: fn(type_table: Interner, type_de
         }
         .Binary -> {
             binary: ast_expr_binary(tables, value)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, binary.left, function, names, parameter_index, index, ^diagnostics, ^invalid)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, binary.right, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, binary.left, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, binary.right, function, names, parameter_index, index, ^diagnostics, ^invalid)
         }
-        .Unary -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_unary(tables, value).operand, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Paren -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_paren(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Copy -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_copy(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Place -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_place(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Field -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_field(tables, value).base, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Spread -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_spread(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Ok -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_ok(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Err -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_err(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Present -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_present(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
-        .Tainted -> { sema_function_header_check_default_idents(type_table, ^type_delta, tables, ast_expr_tainted(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Unary -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, value).operand, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Paren -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Copy -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Place -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_place(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Field -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_field(tables, value).base, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Spread -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_spread(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Ok -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Err -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Present -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+        .Tainted -> { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, value).value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
         .Index -> {
             index_view: ast_expr_index(tables, value)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, index_view.base, function, names, parameter_index, index, ^diagnostics, ^invalid)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, index_view.index, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, index_view.base, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, index_view.index, function, names, parameter_index, index, ^diagnostics, ^invalid)
         }
         .Call -> {
-            loop argument in ast_expr_call(tables, value).call.args { sema_function_header_check_default_idents(type_table, ^type_delta, tables, argument.expr, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+            loop argument in ast_expr_call(tables, value).call.args { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, argument.expr, function, names, parameter_index, index, ^diagnostics, ^invalid) }
         }
         .CallValue -> {
             call_value: ast_expr_call_value(tables, value)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, call_value.callee, function, names, parameter_index, index, ^diagnostics, ^invalid)
-            loop argument in call_value.args { sema_function_header_check_default_idents(type_table, ^type_delta, tables, argument.expr, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, call_value.callee, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            loop argument in call_value.args { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, argument.expr, function, names, parameter_index, index, ^diagnostics, ^invalid) }
         }
         .MethodCall -> {
             method_call: ast_expr_method_call(tables, value)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, method_call.receiver, function, names, parameter_index, index, ^diagnostics, ^invalid)
-            loop argument in method_call.args { sema_function_header_check_default_idents(type_table, ^type_delta, tables, argument.expr, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, method_call.receiver, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            loop argument in method_call.args { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, argument.expr, function, names, parameter_index, index, ^diagnostics, ^invalid) }
         }
         .ListLit -> {
-            loop item in ast_expr_list_lit(tables, value).elements { sema_function_header_check_default_idents(type_table, ^type_delta, tables, item, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+            loop item in ast_expr_list_lit(tables, value).elements { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, item, function, names, parameter_index, index, ^diagnostics, ^invalid) }
         }
         .TupleLit -> {
-            loop field in ast_expr_tuple_lit(tables, value).fields { sema_function_header_check_default_idents(type_table, ^type_delta, tables, field.value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+            loop field in ast_expr_tuple_lit(tables, value).fields { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, field.value, function, names, parameter_index, index, ^diagnostics, ^invalid) }
         }
         .Str -> {
             loop part in ast_expr_str(tables, value).parts {
-                if part == .Interp(inner, _) { sema_function_header_check_default_idents(type_table, ^type_delta, tables, inner, function, names, parameter_index, index, ^diagnostics, ^invalid) }
+                if part == .Interp(inner, _) { sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, inner, function, names, parameter_index, index, ^diagnostics, ^invalid) }
             }
         }
         .If -> {
             if_view: ast_expr_if(tables, value)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, if_view.cond, function, names, parameter_index, index, ^diagnostics, ^invalid)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, if_view.then_value, function, names, parameter_index, index, ^diagnostics, ^invalid)
-            sema_function_header_check_default_idents(type_table, ^type_delta, tables, if_view.else_value, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, if_view.cond, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, if_view.then_value, function, names, parameter_index, index, ^diagnostics, ^invalid)
+            sema_function_header_check_default_idents(type_table, ^type_delta, ast_names, tables, if_view.else_value, function, names, parameter_index, index, ^diagnostics, ^invalid)
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .MapLit | .Slice | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .Lambda | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
@@ -461,9 +468,9 @@ sema_function_header_marker_projected: fn(name: String) -> Bool {
 // The first `#Overflow(mode)` of a function or method opens its lexical
 // fixed-width arithmetic mode for the whole body. A mode the menu does not
 // name is the marker-argument check's E0930 and opens none.
-sema_function_arithmetic_policy: fn(markers: [Marker]) -> ArithmeticPolicyFact? {
+sema_function_arithmetic_policy: fn(ast_names: NameTable, markers: [Marker]) -> ArithmeticPolicyFact? {
     loop marker in markers {
-        if marker.name != MARKER_OVERFLOW { skip }
+        if ast_name_text(ast_names, marker.name) != MARKER_OVERFLOW { skip }
         mode: overflow_marker_mode(marker) ?? return None
         return Val(ArithmeticPolicyFact{mode: mode, scope_span: marker.span, operation_span: marker.span, operation: None})
     }
@@ -484,9 +491,9 @@ sema_policy_arithmetic_mode: fn(declarations: [PolicyDeclaration]) -> Arithmetic
 // `PolicyValue.NoEager` or `PolicyValue.Only` for its whole body. A mode
 // the menu does not name is the marker-argument check's report and opens
 // none.
-sema_function_runtime_policy: fn(markers: [Marker]) -> PolicyValue? {
+sema_function_runtime_policy: fn(ast_names: NameTable, markers: [Marker]) -> PolicyValue? {
     loop marker in markers {
-        if marker.name == MARKER_RUNTIME { return runtime_marker_mode(marker) }
+        if ast_name_text(ast_names, marker.name) == MARKER_RUNTIME { return runtime_marker_mode(marker) }
     }
     None
 }
@@ -517,10 +524,10 @@ sema_policy_sentries: fn(declarations: [PolicyDeclaration]) -> Bool? {
 
 // The header forms the body checker does not handle yet. Each one records
 // why on `context`, so an incomplete function never fails without a cause.
-sema_function_header_supported: fn(tables: ASTTables, function: Func, context: ^SemaCheckContext) -> Bool {
+sema_function_header_supported: fn(ast_names: NameTable, tables: ASTTables, function: Func, context: ^SemaCheckContext) -> Bool {
     ^supported: true
     if function.head_pattern != None {
-        sema_check_unsupported(^context, "the multi-head pattern function `{function.name}` reached body checking without being desugared")
+        sema_check_unsupported(^context, "the multi-head pattern function `{sema_check_name_text(ast_names, context, function.name)}` reached body checking without being desugared")
         supported = false
     }
     // An `#FFI(<lang>)` body is foreign source, never Jet statements. The
@@ -528,7 +535,7 @@ sema_function_header_supported: fn(tables: ASTTables, function: Func, context: ^
     // and calls bind to its checked foreign row, so the module loops never send
     // it here; any other route has no Jet body to produce.
     if function.inline_foreign != None {
-        sema_check_unsupported(^context, "the inline foreign (`#FFI`) function `{function.name}` has no Jet body; calls bind to its checked foreign row, so it cannot be checked or run as a Jet function")
+        sema_check_unsupported(^context, "the inline foreign (`#FFI`) function `{sema_check_name_text(ast_names, context, function.name)}` has no Jet body; calls bind to its checked foreign row, so it cannot be checked or run as a Jet function")
         supported = false
     }
     if function.is_reactive {
@@ -556,18 +563,18 @@ sema_function_header_supported: fn(tables: ASTTables, function: Func, context: ^
         // tool calls while compiling; MarkerRules checks its signature.
         // `#EveryField(of: T)` is checked by EveryField.jet after body checking
         // (E0972/E0974) and adds nothing to runtime lowering.
-        if sema_function_header_marker_projected(marker.name) || (marker.name == MARKER_REACTIVE && function.is_reactive) || (marker.name == MARKER_KERNEL && function.kernel != None) || marker.name == MARKER_MEMO || marker.name == MARKER_EVERY_FIELD || marker.name == MARKER_REPEATABLE || marker.name == MARKER_ALLOW || marker.name == MARKER_DEV_PANEL || marker.name == MARKER_DEADLINE || marker.name == MARKER_ON || (marker.name == MARKER_TARGET && function.web_marker != None) || (sema_marker_is_wasm_export(tables, marker) && function.web_marker != None) || sema_marker_is_guest_export(tables, marker) {
+        if sema_function_header_marker_projected(sema_check_name_text(ast_names, context, marker.name)) || (sema_check_name_text(ast_names, context, marker.name) == MARKER_REACTIVE && function.is_reactive) || (sema_check_name_text(ast_names, context, marker.name) == MARKER_KERNEL && function.kernel != None) || sema_check_name_text(ast_names, context, marker.name) == MARKER_MEMO || sema_check_name_text(ast_names, context, marker.name) == MARKER_EVERY_FIELD || sema_check_name_text(ast_names, context, marker.name) == MARKER_REPEATABLE || sema_check_name_text(ast_names, context, marker.name) == MARKER_ALLOW || sema_check_name_text(ast_names, context, marker.name) == MARKER_DEV_PANEL || sema_check_name_text(ast_names, context, marker.name) == MARKER_DEADLINE || sema_check_name_text(ast_names, context, marker.name) == MARKER_ON || (sema_check_name_text(ast_names, context, marker.name) == MARKER_TARGET && function.web_marker != None) || (sema_marker_is_wasm_export(ast_names, tables, marker) && function.web_marker != None) || sema_marker_is_guest_export(ast_names, tables, marker) {
             skip
         }
         // A user-declared marker is metadata its declaration describes; it
         // has no compiler meaning for the body check or lowering to read.
         if marker.declaration_module != None { skip }
-        sema_check_unsupported(^context, "the function marker `#{marker.name}` is not supported by the self-hosted checker yet")
+        sema_check_unsupported(^context, "the function marker `#{sema_check_name_text(ast_names, context, marker.name)}` is not supported by the self-hosted checker yet")
         supported = false
     }
     loop parameter_index in 0..<function.params.len() {
         if function.params[parameter_index].variadic_bound_list != None {
-            sema_check_unsupported(^context, "the variadic bound list on parameter `{function.params[parameter_index].name}` is not supported by the self-hosted checker yet")
+            sema_check_unsupported(^context, "the variadic bound list on parameter `{sema_check_name_text(ast_names, context, function.params[parameter_index].name)}` is not supported by the self-hosted checker yet")
             supported = false
         }
     }
@@ -577,12 +584,12 @@ sema_function_header_supported: fn(tables: ASTTables, function: Func, context: ^
 // `use core.mem` parses as the unqualified member `mem` of `core`, so the
 // imported module path is the alias joined with the member;
 // `use core.mem.[...]` names it directly.
-sema_function_header_inline_has_core_mem: fn(module_row: SemaRegistrationModule) -> Bool {
+sema_function_header_inline_has_core_mem: fn(ast_names: NameTable, module_row: SemaRegistrationModule) -> Bool {
     loop declaration in module_row.program.imports {
         has_core_mem: if declaration.kind == {
-            .Module(name, _) -> name == "core.mem"
-            .Unqualified(module_alias, _, items, _, _) -> module_alias == "core.mem" || (loop item in items {
-                if "{module_alias}.{item.original}" == "core.mem" {
+            .Module(name, _) -> name == NAME_CORE_MEM
+            .Unqualified(module_alias, _, items, _, _) -> module_alias == NAME_CORE_MEM || (loop item in items {
+                if "{ast_name_text(ast_names, module_alias)}.{ast_name_text(ast_names, item.original)}" == "core.mem" {
                     break true
                 }
             } ?? false)
@@ -614,42 +621,42 @@ sema_function_header_check_variadic_bound_shape: fn(type_delta: ^[InternerDelta]
     ^loops: 0
     ^uses: [Span]{}
     loop statement in function.body {
-        sema_function_header_variadic_statement(program.registration_graph.interner, ^type_delta, tables, statement, last.name, true, ^loops, ^uses)
+        sema_function_header_variadic_statement(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, statement, sema_program_name_text(program, last.name), true, ^loops, ^uses)
     }
     if loops > 1 { uses.push(last.name_span) }
     loop span in uses {
-        diagnostics.push(sema_error("E1314", span, "`{last.name}` can only be used in a direct `loop x in {last.name} {{ … }}` loop here", "`{last.name}` is a trait-bounded variadic (`...Trait` / `...[A, B]`) — its elements can have different concrete types, so there's no single type to give `{last.name}` outside a loop that visits each argument once", "iterate it with `loop x in {last.name} {{ … }}` — that's the only supported use"))
+        diagnostics.push(sema_error("E1314", span, "`{ast_name_text(program.registration_graph.interner.names, last.name)}` can only be used in a direct `loop x in {ast_name_text(program.registration_graph.interner.names, last.name)} {{ … }}` loop here", "`{ast_name_text(program.registration_graph.interner.names, last.name)}` is a trait-bounded variadic (`...Trait` / `...[A, B]`) — its elements can have different concrete types, so there's no single type to give `{ast_name_text(program.registration_graph.interner.names, last.name)}` outside a loop that visits each argument once", "iterate it with `loop x in {ast_name_text(program.registration_graph.interner.names, last.name)} {{ … }}` — that's the only supported use"))
     }
     uses.len() == 0
 }
 
-sema_function_header_variadic_body: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], name: String, loops: ^Int, uses: ^[Span]) {
+sema_function_header_variadic_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], name: String, loops: ^Int, uses: ^[Span]) {
     loop statement in body {
-        sema_function_header_variadic_statement(type_table, ^type_delta, tables, statement, name, false, ^loops, ^uses)
+        sema_function_header_variadic_statement(type_table, ^type_delta, ast_names, tables, statement, name, false, ^loops, ^uses)
     }
 }
 
-sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, statement: StmtNode, name: String, top_level: Bool, loops: ^Int, uses: ^[Span]) {
+sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, name: String, top_level: Bool, loops: ^Int, uses: ^[Span]) {
     if ast_stmt_kind(tables, statement) == {
         .Expr -> {
             expr_view: ast_stmt_expr(tables, statement)
             value: expr_view.expr
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
         }
         .DeferClose -> {
             defer_close_view: ast_stmt_defer_close(tables, statement)
             value: defer_close_view.close
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
         }
         .Return -> {
             return_view: ast_stmt_return(tables, statement)
             value: return_view.value
-            if value == .Val(returned) { sema_function_header_variadic_expr(type_table, ^type_delta, tables, returned, name, ^uses) }
+            if value == .Val(returned) { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, returned, name, ^uses) }
         }
         .Val -> {
             val_view: ast_stmt_val(tables, statement)
             binding: val_view.binding
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, binding.init, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, binding.init, name, ^uses)
         }
         .Assign -> {
             assign_view: ast_stmt_assign(tables, statement)
@@ -657,22 +664,22 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
             value: assign_view.value
             if target == {
                 .Index(base, index, _, _) -> {
-                    sema_function_header_variadic_expr(type_table, ^type_delta, tables, base, name, ^uses)
-                    sema_function_header_variadic_expr(type_table, ^type_delta, tables, index, name, ^uses)
+                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, base, name, ^uses)
+                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, index, name, ^uses)
                 }
-                .Field(base, _, _) -> { sema_function_header_variadic_expr(type_table, ^type_delta, tables, base, name, ^uses) }
+                .Field(base, _, _) -> { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, base, name, ^uses) }
                 .Local(local, local_span) -> {
-                    if local == name { uses.push(local_span.copy()) }
+                    if ast_name_text(ast_names, local) == name { uses.push(local_span.copy()) }
                 }
             }
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
         }
         .While -> {
             while_view: ast_stmt_while(tables, statement)
             cond: while_view.cond
             body: while_view.body
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, cond, name, ^uses)
-            sema_function_header_variadic_body(type_table, ^type_delta, tables, body, name, ^loops, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, cond, name, ^uses)
+            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body, name, ^loops, ^uses)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
@@ -682,48 +689,48 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
             span: for_view.span
             label: for_view.label
             ^direct: false
-            if top_level && second == None && label == None && kind == .In(direct_collection, direct_step, _) && direct_step == None && ast_expr_kind(tables, direct_collection) == .Ident && ast_expr_ident(tables, direct_collection).name == name {
+            if top_level && second == None && label == None && kind == .In(direct_collection, direct_step, _) && direct_step == None && ast_expr_kind(tables, direct_collection) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, direct_collection).name) == name {
                 direct = true
             }
             if direct { loops += 1 } else {
                 if kind == {
                     .Range(start, end, step, _) -> {
-                        sema_function_header_variadic_expr(type_table, ^type_delta, tables, start, name, ^uses)
-                        sema_function_header_variadic_expr(type_table, ^type_delta, tables, end, name, ^uses)
+                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, start, name, ^uses)
+                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, end, name, ^uses)
                         if step == .Val(step_value) {
-                            sema_function_header_variadic_expr(type_table, ^type_delta, tables, step_value, name, ^uses)
+                            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, step_value, name, ^uses)
                         }
                     }
                     .In(collection, step, _) | .InMut(collection, step, _) -> {
-                        if ast_expr_kind(tables, collection) == .Ident && ast_expr_ident(tables, collection).name == name {
+                        if ast_expr_kind(tables, collection) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, collection).name) == name {
                             uses.push(span.copy())
-                        } else { sema_function_header_variadic_expr(type_table, ^type_delta, tables, collection, name, ^uses) }
+                        } else { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, collection, name, ^uses) }
                         if step == .Val(step_value) {
-                            sema_function_header_variadic_expr(type_table, ^type_delta, tables, step_value, name, ^uses)
+                            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, step_value, name, ^uses)
                         }
                     }
                 }
             }
-            sema_function_header_variadic_body(type_table, ^type_delta, tables, body, name, ^loops, ^uses)
+            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body, name, ^loops, ^uses)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, subject, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, subject, name, ^uses)
             loop arm in arms {
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, arm.cond, name, ^uses)
-                sema_function_header_variadic_body(type_table, ^type_delta, tables, arm.body, name, ^loops, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, arm.cond, name, ^uses)
+                sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, arm.body, name, ^loops, ^uses)
             }
             if else_body == .Val(body) {
-                sema_function_header_variadic_body(type_table, ^type_delta, tables, body, name, ^loops, ^uses)
+                sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body, name, ^loops, ^uses)
             }
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             body: loop_view.body
-            sema_function_header_variadic_body(type_table, ^type_delta, tables, body, name, ^loops, ^uses)
+            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body, name, ^loops, ^uses)
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
@@ -731,12 +738,12 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
             cond: counted_loop_view.cond
             step: counted_loop_view.step
             body: counted_loop_view.body
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, init.init, name, ^uses)
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, cond, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, init.init, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, cond, name, ^uses)
             if step == .Val(inner) {
-                sema_function_header_variadic_statement(type_table, ^type_delta, tables, inner, name, false, ^loops, ^uses)
+                sema_function_header_variadic_statement(type_table, ^type_delta, ast_names, tables, inner, name, false, ^loops, ^uses)
             }
-            sema_function_header_variadic_body(type_table, ^type_delta, tables, body, name, ^loops, ^uses)
+            sema_function_header_variadic_body(type_table, ^type_delta, ast_names, tables, body, name, ^loops, ^uses)
         }
         // Scope wrappers (`#Unsafe { }`, regions, groups, …) stay out of the v1
         // scan.
@@ -744,114 +751,114 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
     }
 }
 
-sema_function_header_variadic_args: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], name: String, uses: ^[Span]) {
-    loop arg in args { sema_function_header_variadic_expr(type_table, ^type_delta, tables, arg.expr, name, ^uses) }
+sema_function_header_variadic_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], name: String, uses: ^[Span]) {
+    loop arg in args { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, arg.expr, name, ^uses) }
 }
 
-sema_function_header_variadic_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, name: String, uses: ^[Span]) {
+sema_function_header_variadic_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, name: String, uses: ^[Span]) {
     if ast_expr_kind(tables, expr) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
             found: ident_view.name
             span: ident_view.span
-            if found == name { uses.push(span.copy()) }
+            if ast_name_text(ast_names, found) == name { uses.push(span.copy()) }
         }
         .Call -> {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
-            sema_function_header_variadic_args(type_table, ^type_delta, tables, call.args, name, ^uses)
+            sema_function_header_variadic_args(type_table, ^type_delta, ast_names, tables, call.args, name, ^uses)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             args: method_call_view.args
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, receiver, name, ^uses)
-            sema_function_header_variadic_args(type_table, ^type_delta, tables, args, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, receiver, name, ^uses)
+            sema_function_header_variadic_args(type_table, ^type_delta, ast_names, tables, args, name, ^uses)
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, expr)
             receiver: call_value_view.callee
             args: call_value_view.args
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, receiver, name, ^uses)
-            sema_function_header_variadic_args(type_table, ^type_delta, tables, args, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, receiver, name, ^uses)
+            sema_function_header_variadic_args(type_table, ^type_delta, ast_names, tables, args, name, ^uses)
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, left, name, ^uses)
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, right, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, left, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, right, name, ^uses)
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             inner: field_view.base
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Deref -> {
             deref_view: ast_expr_deref(tables, expr)
             inner: deref_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .RawOf -> {
             raw_of_view: ast_expr_raw_of(tables, expr)
             inner: raw_of_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expr)
             inner: copy_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Place -> {
             place_view: ast_expr_place(tables, expr)
             inner: place_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, expr)
             inner: tainted_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             inner: present_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expr)
             inner: ok_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expr)
             inner: err_view.value
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expr)
             inner: opt_field_view.base
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
         }
         .Try -> {
             try_view: ast_expr_try(tables, expr)
             inner: try_view.value
             note: try_view.context
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, inner, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, inner, name, ^uses)
             if note == .Val(note_value) {
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, note_value, name, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, note_value, name, ^uses)
             }
         }
         .Index -> {
             index_view: ast_expr_index(tables, expr)
             base: index_view.base
             index: index_view.index
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, base, name, ^uses)
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, index, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, base, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, index, name, ^uses)
         }
         .Slice -> {
             slice_view: ast_expr_slice(tables, expr)
@@ -859,31 +866,31 @@ sema_function_header_variadic_expr: fn(type_table: Interner, type_delta: ^[Inter
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            sema_function_header_variadic_expr(type_table, ^type_delta, tables, base, name, ^uses)
+            sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, base, name, ^uses)
             if range == .Val(range_value) {
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, range_value, name, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, range_value, name, ^uses)
             } else {
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, start, name, ^uses)
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, end, name, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, start, name, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, end, name, ^uses)
             }
         }
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expr)
             elements: list_lit_view.elements
-            loop element in elements { sema_function_header_variadic_expr(type_table, ^type_delta, tables, element, name, ^uses) }
+            loop element in elements { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, element, name, ^uses) }
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, entry.key, name, ^uses)
-                sema_function_header_variadic_expr(type_table, ^type_delta, tables, entry.value, name, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, entry.key, name, ^uses)
+                sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, entry.value, name, ^uses)
             }
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
-            loop field in fields { sema_function_header_variadic_expr(type_table, ^type_delta, tables, field.value, name, ^uses) }
+            loop field in fields { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, field.value, name, ^uses) }
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expr)
@@ -891,36 +898,36 @@ sema_function_header_variadic_expr: fn(type_table: Interner, type_delta: ^[Inter
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        sema_function_header_variadic_expr(type_table, ^type_delta, tables, field.value, name, ^uses)
+                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, field.value, name, ^uses)
                     }
                 }
                 .Elements(elements) -> {
                     loop element in elements {
-                        sema_function_header_variadic_expr(type_table, ^type_delta, tables, element, name, ^uses)
+                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, element, name, ^uses)
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_function_header_variadic_expr(type_table, ^type_delta, tables, entry.key, name, ^uses)
-                        sema_function_header_variadic_expr(type_table, ^type_delta, tables, entry.value, name, ^uses)
+                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, entry.key, name, ^uses)
+                        sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, entry.value, name, ^uses)
                     }
                 }
-                .Value(value) -> sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses)
+                .Value(value) -> sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
                 .ByteText(_) | .Empty -> {}
             }
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
-            loop field in fields { sema_function_header_variadic_expr(type_table, ^type_delta, tables, field.value, name, ^uses) }
+            loop field in fields { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, field.value, name, ^uses) }
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expr)
             args: enum_lit_view.args
             loop arg in args {
                 if arg == {
-                    .Positional(value) -> { sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses) }
-                    .Named(_, value) -> sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses)
+                    .Positional(value) -> { sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses) }
+                    .Named(_, value) -> sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
                 }
             }
         }
@@ -929,7 +936,7 @@ sema_function_header_variadic_expr: fn(type_table: Interner, type_delta: ^[Inter
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(value, _) {
-                    sema_function_header_variadic_expr(type_table, ^type_delta, tables, value, name, ^uses)
+                    sema_function_header_variadic_expr(type_table, ^type_delta, ast_names, tables, value, name, ^uses)
                 }
             }
         }

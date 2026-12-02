@@ -1,6 +1,6 @@
 // The impl contract check for the compiler-owned traits (OWNED_TRAITS in
 // jet_foundation, each row the trait's declaration).
-use jet_foundation.[AccessConvention, Diagnostic, Func, NamedType, OwnedMethod, OwnedTrait, Param, Span, Type, access_sigil, owned_trait, type_identity_equal, type_name, TYPE_ID_INT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, Interner, InternerDelta, type_is_none, TypeView, types_make, type_none, types_intern_syntax, types_syntax, types_view]
+use jet_foundation.[AccessConvention, Diagnostic, Func, NamedType, OwnedMethod, OwnedTrait, Param, Span, Type, access_sigil, owned_trait, type_identity_equal, type_name, TYPE_ID_INT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, Interner, InternerDelta, type_is_none, TypeView, types_make, type_none, types_intern_syntax, types_syntax, types_view, NAME_BUILD, NAME_ERROR_MARKER, NAME_SELF, NameTable, ast_name_is, ast_name_text, NAME_T]
 
 // E0906, E0907 and E0913 for an impl of an owned trait on `owner_type`:
 // `rhs` is an operator's right-hand type or a conversion's source,
@@ -9,20 +9,20 @@ use jet_foundation.[AccessConvention, Diagnostic, Func, NamedType, OwnedMethod, 
 // base of a `distinct` owner. `defaults_unknown`: the trait's defaults did not
 // parse in this module (sema_trait_defaults_unknown), so a method it would
 // default is never missing. Answers whether the impl meets the contract.
-sema_owned_check_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], owned: OwnedTrait, owner_type: TypeID, rhs: TypeID, methods: [Func], associated: [NamedType], sibling: [NamedType], distinct_base: TypeID, span: Span, diagnostics: ^[Diagnostic], defaults_unknown: Bool{false}) -> Bool {
+sema_owned_check_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, owned: OwnedTrait, owner_type: TypeID, rhs: TypeID, methods: [Func], associated: [NamedType], sibling: [NamedType], distinct_base: TypeID, span: Span, diagnostics: ^[Diagnostic], defaults_unknown: Bool{false}) -> Bool {
     if owned.contract == {
-        .Methods(declared, names, _) -> sema_owned_check_methods(type_table, ^type_delta, owned.name, declared, names, owner_type, methods, associated, sibling, span, ^diagnostics, defaults_unknown: defaults_unknown)
+        .Methods(declared, names, _) -> sema_owned_check_methods(type_table, ^type_delta, ast_names, owned.name, declared, names, owner_type, methods, associated, sibling, span, ^diagnostics, defaults_unknown: defaults_unknown)
         .Operator(hook, result) -> {
             res_id: if result == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
-            sema_owned_check_operator(type_table, ^type_delta, owned.name, hook, res_id, rhs, methods, span, ^diagnostics)
+            sema_owned_check_operator(type_table, ^type_delta, ast_names, owned.name, hook, res_id, rhs, methods, span, ^diagnostics)
         }
-        .Codec(verb) -> sema_owned_check_codec(type_table, ^type_delta, owned.name, verb, owner_type, methods, span, ^diagnostics)
+        .Codec(verb) -> sema_owned_check_codec(type_table, ^type_delta, ast_names, owned.name, verb, owner_type, methods, span, ^diagnostics)
         .Literal(source) -> {
             src_id: types_intern_syntax(type_table, ^type_delta, source)
-            sema_owned_check_literal(type_table, type_delta, owned.name, src_id, owner_type, methods, span, ^diagnostics)
+            sema_owned_check_literal(type_table, type_delta, ast_names, owned.name, src_id, owner_type, methods, span, ^diagnostics)
         }
-        .Conversion(hook) -> sema_owned_check_conversion(type_table, type_delta, owned.name, hook, owner_type, rhs, methods, span, ^diagnostics)
-        .DSL -> sema_owned_check_dsl(type_table, ^type_delta, methods, associated, distinct_base, owner_type, span, ^diagnostics)
+        .Conversion(hook) -> sema_owned_check_conversion(type_table, type_delta, ast_names, owned.name, hook, owner_type, rhs, methods, span, ^diagnostics)
+        .DSL -> sema_owned_check_dsl(type_table, ^type_delta, ast_names, methods, associated, distinct_base, owner_type, span, ^diagnostics)
         .Derived -> true
     }
 }
@@ -52,7 +52,7 @@ sema_owned_owner_name: fn(type_table: Interner, type_delta: [InternerDelta], own
 }
 
 sema_owned_has_self: fn(method: Func) -> Bool {
-    method.params.len() > 0 && method.params[0].name == "self"
+    method.params.len() > 0 && method.params[0].name == NAME_SELF
 }
 
 sema_owned_render: fn(type_table: Interner, type_delta: ^[InternerDelta], method: OwnedMethod, names: [String], types: [TypeID]) -> String {
@@ -113,11 +113,11 @@ sema_owned_failure_infers: fn(type_table: Interner, type_delta: [InternerDelta],
 // leaves unset and the trait infers from `method`'s failure to the failure
 // `method` declares (its written `T E!`, else `Never`), in the parallel
 // substitution lists `names` and `types`.
-sema_owned_bind_failure: fn(type_table: Interner, type_delta: ^[InternerDelta], trait_name: String, method: Func, names: ^[String], types: ^[TypeID]) {
+sema_owned_bind_failure: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, trait_name: String, method: Func, names: ^[String], types: ^[TypeID]) {
     owned: owned_trait(trait_name) ?? return
     if owned.contract == .Methods(_, associated_names, _) {
         loop name in associated_names {
-            if names.contains(name) || !sema_owned_failure_binds(type_table, type_delta, trait_name, name, method.name) {
+            if names.contains(name) || !sema_owned_failure_binds(type_table, type_delta, trait_name, name, ast_name_text(ast_names, method.name)) {
                 skip
             }
             names.push(name)
@@ -197,12 +197,12 @@ sema_owned_method_matches: fn(type_table: Interner, type_delta: ^[InternerDelta]
 // method with a default the impl did not gain because the defaults did not
 // parse (`defaults_unknown`) is not reported: the driver's internal compiler
 // error is the one report of that.
-sema_owned_check_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], trait_name: String, declared: [OwnedMethod], associated_names: [String], owner_type: TypeID, methods: [Func], associated: [NamedType], sibling: [NamedType], span: Span, diagnostics: ^[Diagnostic], defaults_unknown: Bool{false}) -> Bool {
+sema_owned_check_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, trait_name: String, declared: [OwnedMethod], associated_names: [String], owner_type: TypeID, methods: [Func], associated: [NamedType], sibling: [NamedType], span: Span, diagnostics: ^[Diagnostic], defaults_unknown: Bool{false}) -> Bool {
     ^missing: [String]{}
     loop wanted in declared {
         if defaults_unknown && wanted.default_source != None { skip }
         present: loop method in methods {
-            if method.name == wanted.name {
+            if ast_name_text(ast_names, method.name) == wanted.name {
                 break true
             }
         } ?? false
@@ -214,7 +214,7 @@ sema_owned_check_methods: fn(type_table: Interner, type_delta: ^[InternerDelta],
     ^unbound: [String]{}
     loop name in associated_names {
         bound: loop binding in associated {
-            if binding.name == name {
+            if ast_name_text(ast_names, binding.name) == name {
                 break Val(binding.ty.copy())
             }
         } ?? None
@@ -229,17 +229,17 @@ sema_owned_check_methods: fn(type_table: Interner, type_delta: ^[InternerDelta],
     }
     // An associated type left unset that the trait infers from a method's
     // failure (`Iterator.Error`) is the failure that method declares.
-    loop method in methods { sema_owned_bind_failure(type_table, ^type_delta, trait_name, method, ^names, ^types) }
+    loop method in methods { sema_owned_bind_failure(type_table, ^type_delta, ast_names, trait_name, method, ^names, ^types) }
     loop binding in sibling {
-        if !names.contains(binding.name) {
-            names.push(binding.name)
+        if !names.contains(ast_name_text(ast_names, binding.name)) {
+            names.push(ast_name_text(ast_names, binding.name))
             types.push(types_intern_syntax(type_table, ^type_delta, binding.ty.copy()))
         }
     }
     ^valid: missing.len() == 0
     loop method in methods {
         wanted: loop candidate in declared {
-            if candidate.name == method.name {
+            if candidate.name == ast_name_text(ast_names, method.name) {
                 break Val(candidate)
             }
         } ?? None
@@ -248,7 +248,7 @@ sema_owned_check_methods: fn(type_table: Interner, type_delta: ^[InternerDelta],
         if !sema_owned_method_matches(type_table, ^type_delta, contract, method, names, types_id) {
             valid = false
             types_id2: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, each_type)) }]
-            diagnostics.push(sema_owned_mismatch(trait_name, method.name, sema_owned_render(type_table, ^type_delta, contract, names, types_id2), method.name_span))
+            diagnostics.push(sema_owned_mismatch(trait_name, ast_name_text(ast_names, method.name), sema_owned_render(type_table, ^type_delta, contract, names, types_id2), method.name_span))
         }
     }
     valid
@@ -257,14 +257,14 @@ sema_owned_check_methods: fn(type_table: Interner, type_delta: ^[InternerDelta],
 // The hook has the shape operator identity needs: one method, a read
 // `self`, a read right-hand side of the declared type, the trait's result
 // and no type parameters.
-sema_owned_operator_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], hook: String, result: TypeID, rhs: TypeID, methods: [Func]) -> Bool {
+sema_owned_operator_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, hook: String, result: TypeID, rhs: TypeID, methods: [Func]) -> Bool {
     if methods.len() != 1 { return false }
     method: methods[0]
-    if method.name != hook || method.type_params.len() != 0 || method.params.len() < 2 {
+    if ast_name_text(ast_names, method.name) != hook || method.type_params.len() != 0 || method.params.len() < 2 {
         return false
     }
     receiver: method.params[0]
-    if receiver.name != "self" || receiver.convention != AccessConvention.Read || receiver.variadic || receiver.default != None {
+    if receiver.name != NAME_SELF || receiver.convention != AccessConvention.Read || receiver.variadic || receiver.default != None {
         return false
     }
     other: method.params[1]
@@ -281,11 +281,11 @@ sema_owned_operator_valid: fn(type_table: Interner, type_delta: ^[InternerDelta]
 
 // E0906 when the hook method is missing (with E0907 at every other method),
 // E0907 at a hook of the wrong shape and at every extra method.
-sema_owned_check_operator: fn(type_table: Interner, type_delta: ^[InternerDelta], trait_name: String, hook: String, result: TypeID, rhs: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_owned_check_operator: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, trait_name: String, hook: String, result: TypeID, rhs: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     result_text: if !type_is_none(result) { type_name(types_syntax(type_table, type_delta, result)) } else { "a declared result type" }
     expected: "`{hook}: fn(self, rhs: {type_name(types_syntax(type_table, type_delta, rhs))}) -> {result_text}`"
     hook_index: loop index in 0..<methods.len() {
-        if methods[index].name == hook {
+        if ast_name_text(ast_names, methods[index].name) == hook {
             break Val(index)
         }
     } ?? None
@@ -296,7 +296,7 @@ sema_owned_check_operator: fn(type_table: Interner, type_delta: ^[InternerDelta]
         }
         return false
     }
-    valid: sema_owned_operator_valid(type_table, ^type_delta, hook, result, rhs, methods)
+    valid: sema_owned_operator_valid(type_table, ^type_delta, ast_names, hook, result, rhs, methods)
     if !valid {
         diagnostics.push(sema_owned_mismatch(trait_name, hook, expected, methods[found].name_span))
     }
@@ -319,16 +319,16 @@ sema_owned_codec_data: fn(type_table: Interner, type_delta: [InternerDelta], ty:
 
 // A hand codec is its one method: `encode: fn(self) -> Dyn`, or the static
 // `decode: fn(tree: Dyn) -> T [FieldError]!`.
-sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], trait_name: String, verb: String, owner_type: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, trait_name: String, verb: String, owner_type: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     owner: sema_owned_owner_name(type_table, type_delta, owner_type)
     encode: verb == "encode"
     expected: if encode { "`encode: fn(self) -> Dyn`" } else { "`decode: fn(tree: Dyn) -> {owner} [FieldError]!`" }
     ^valid: true
     ^saw_verb: false
     loop method in methods {
-        if method.name != verb {
+        if ast_name_text(ast_names, method.name) != verb {
             valid = false
-            diagnostics.push(sema_owned_mismatch(trait_name, method.name, "only `{verb}`", method.name_span))
+            diagnostics.push(sema_owned_mismatch(trait_name, ast_name_text(ast_names, method.name), "only `{verb}`", method.name_span))
             skip
         }
         saw_verb = true
@@ -336,7 +336,7 @@ sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], t
         ^value_count: 0
         ^first_is_codec: false
         loop param in method.params {
-            if param.name == "self" { skip }
+            if param.name == NAME_SELF { skip }
             if value_count == 0 { first_is_codec = sema_owned_codec_data(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty)) }
             value_count += 1
         }
@@ -364,7 +364,7 @@ sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], t
         shaped: if encode { has_self && value_count == 0 && returns_data } else { !has_self && value_count == 1 && first_is_codec && returns_owner }
         if !shaped {
             valid = false
-            diagnostics.push(sema_owned_mismatch(trait_name, method.name, expected, method.name_span))
+            diagnostics.push(sema_owned_mismatch(trait_name, ast_name_text(ast_names, method.name), expected, method.name_span))
         }
     }
     if !saw_verb {
@@ -376,8 +376,8 @@ sema_owned_check_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], t
 
 // `#run from_literal: fn(value: Source) -> T`, once: the hook runs while
 // building, on the literal's Int or on a Float's written digits.
-sema_owned_check_literal: fn(type_table: Interner, type_delta: [InternerDelta], trait_name: String, source: TypeID, owner_type: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
-    constructors: [loop index in 0..<methods.len() if methods[index].name == "from_literal" { index }]
+sema_owned_check_literal: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, trait_name: String, source: TypeID, owner_type: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+    constructors: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "from_literal") { index }]
     if constructors.len() == 0 {
         diagnostics.push(sema_owned_missing(trait_name, [String]{"from_literal"}, span))
         return false
@@ -387,7 +387,7 @@ sema_owned_check_literal: fn(type_table: Interner, type_delta: [InternerDelta], 
     ^valid: constructors.len() == 1 && hook.is_comptime && hook.type_params.len() == 0 && hook.params.len() == 1
     if valid {
         value: hook.params[0]
-        valid = value.name != "self" && value.convention == AccessConvention.Read && type_identity_equal(value.ty, types_syntax(type_table, type_delta, source)) && value.default == None && !value.variadic
+        valid = value.name != NAME_SELF && value.convention == AccessConvention.Read && type_identity_equal(value.ty, types_syntax(type_table, type_delta, source)) && value.default == None && !value.variadic
     }
     if valid {
         returned: hook.return_type ?? Type.Tuple{fields: [TypeTupleField]{}}
@@ -410,10 +410,10 @@ sema_owned_check_literal: fn(type_table: Interner, type_delta: [InternerDelta], 
 // without a failure (E0906 when it is missing, E0907 at a hook of the wrong
 // shape and at every other method). Types compare by name, since a built-in
 // owner the impl names (`impl Float.From(Celsius)`) is a written name.
-sema_owned_check_conversion: fn(type_table: Interner, type_delta: [InternerDelta], trait_name: String, hook: String, owner_type: TypeID, source: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_owned_check_conversion: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, trait_name: String, hook: String, owner_type: TypeID, source: TypeID, methods: [Func], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     owner: sema_owned_owner_name(type_table, type_delta, owner_type)
     expected: "`{hook}: fn(value: {type_name(types_syntax(type_table, type_delta, source))}) -> {owner}`"
-    hooks: [loop index in 0..<methods.len() if methods[index].name == hook { index }]
+    hooks: [loop index in 0..<methods.len() if ast_name_text(ast_names, methods[index].name) == hook { index }]
     if hooks.len() == 0 {
         diagnostics.push(sema_owned_missing(trait_name, [String]{hook}, span))
         return false
@@ -422,7 +422,7 @@ sema_owned_check_conversion: fn(type_table: Interner, type_delta: [InternerDelta
     ^valid: hooks.len() == 1 && found.type_params.len() == 0 && found.params.len() >= 1 && !found.is_comptime
     if valid {
         value: found.params[0]
-        valid = value.name != "self" && value.convention != AccessConvention.Write && type_name(value.ty) == type_name(types_syntax(type_table, type_delta, source)) && value.default == None && !value.variadic
+        valid = value.name != NAME_SELF && value.convention != AccessConvention.Write && type_name(value.ty) == type_name(types_syntax(type_table, type_delta, source)) && value.default == None && !value.variadic
         loop index in 1..<found.params.len() {
             if found.params[index].default == None { valid = false }
         }
@@ -434,9 +434,9 @@ sema_owned_check_conversion: fn(type_table: Interner, type_delta: [InternerDelta
     }
     if !valid { diagnostics.push(sema_owned_mismatch(trait_name, hook, expected, found.name_span)) }
     loop method in methods {
-        if method.name != hook {
+        if ast_name_text(ast_names, method.name) != hook {
             valid = false
-            diagnostics.push(sema_owned_mismatch(trait_name, method.name, "only `{hook}`", method.name_span))
+            diagnostics.push(sema_owned_mismatch(trait_name, ast_name_text(ast_names, method.name), "only `{hook}`", method.name_span))
         }
     }
     valid
@@ -446,7 +446,7 @@ sema_owned_check_conversion: fn(type_table: Interner, type_delta: [InternerDelta
 sema_owned_plain_param: fn(type_table: Interner, type_delta: [InternerDelta], method: Func, ty: TypeID) -> Bool {
     if method.params.len() != 1 { return false }
     param: method.params[0]
-    param.name != "self" && param.convention == AccessConvention.Read && !param.variadic && param.default == None && param.public_label == None && type_identity_equal(param.ty, types_syntax(type_table, type_delta, ty))
+    param.name != NAME_SELF && param.convention == AccessConvention.Read && !param.variadic && param.default == None && param.public_label == None && type_identity_equal(param.ty, types_syntax(type_table, type_delta, ty))
 }
 
 // A pure method: the empty effect row `-[]>`, or no row at all, which takes
@@ -471,21 +471,21 @@ sema_owned_pure: fn(method: Func) -> Bool {
 //   - `accepts: fn(slot: Slot, hole: TypeId) -[]> String?` (optional)
 //   - `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole` (optional when no holes are emitted)
 //   - `build: fn(shape: Shape, holes: [Hole]) -[]> Self` (required unless `owner` is `distinct String`)
-sema_owned_check_dsl: fn(type_table: Interner, type_delta: ^[InternerDelta], methods: [Func], associated: [NamedType], distinct_base: TypeID, owner_type: TypeID, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
+sema_owned_check_dsl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, methods: [Func], associated: [NamedType], distinct_base: TypeID, owner_type: TypeID, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     trait_name: "DSL"
     owner_name: sema_owned_owner_name(type_table, type_delta, owner_type)
-    errors: [loop index in 0..<associated.len() if associated[index].name == "Error" { index }]
-    hole_bindings: [loop index in 0..<associated.len() if associated[index].name == "Hole" { index }]
-    slot_bindings: [loop index in 0..<associated.len() if associated[index].name == "Slot" { index }]
-    shape_bindings: [loop index in 0..<associated.len() if associated[index].name == "Shape" { index }]
-    builds: [loop index in 0..<methods.len() if methods[index].name == "build" { index }]
-    grammars: [loop index in 0..<methods.len() if methods[index].name == "grammar" { index }]
-    scan_ends: [loop index in 0..<methods.len() if methods[index].name == "scan_end" { index }]
-    parses: [loop index in 0..<methods.len() if methods[index].name == "parse" { index }]
-    highlights: [loop index in 0..<methods.len() if methods[index].name == "highlight" { index }]
-    formats: [loop index in 0..<methods.len() if methods[index].name == "format" { index }]
-    accepts: [loop index in 0..<methods.len() if methods[index].name == "accepts" { index }]
-    holes: [loop index in 0..<methods.len() if methods[index].name == "encode_hole" { index }]
+    errors: [loop index in 0..<associated.len() if associated[index].name == NAME_ERROR_MARKER { index }]
+    hole_bindings: [loop index in 0..<associated.len() if ast_name_is(ast_names, associated[index].name, "Hole") { index }]
+    slot_bindings: [loop index in 0..<associated.len() if ast_name_is(ast_names, associated[index].name, "Slot") { index }]
+    shape_bindings: [loop index in 0..<associated.len() if ast_name_is(ast_names, associated[index].name, "Shape") { index }]
+    builds: [loop index in 0..<methods.len() if methods[index].name == NAME_BUILD { index }]
+    grammars: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "grammar") { index }]
+    scan_ends: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "scan_end") { index }]
+    parses: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "parse") { index }]
+    highlights: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "highlight") { index }]
+    formats: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "format") { index }]
+    accepts: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "accepts") { index }]
+    holes: [loop index in 0..<methods.len() if ast_name_is(ast_names, methods[index].name, "encode_hole") { index }]
     hole_default: TYPE_ID_STRING
     slot_default: types_make(type_table, ^type_delta, TypeView.Named{name: "DSLSlot"})
     shape_default: types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING})
@@ -530,8 +530,8 @@ sema_owned_check_dsl: fn(type_table: Interner, type_delta: ^[InternerDelta], met
         }
     }
     loop binding in associated {
-        if binding.name != "Error" && binding.name != "Hole" && binding.name != "Slot" && binding.name != "Shape" {
-            diagnostics.push(sema_owned_mismatch(trait_name, "type {binding.name}", "only `type Shape`, `type Slot`, `type Hole` and optional `type Error` bindings", binding.span))
+        if binding.name != NAME_ERROR_MARKER && !ast_name_is(ast_names, binding.name, "Hole") && ast_name_text(ast_names, binding.name) != "Slot" && ast_name_text(ast_names, binding.name) != "Shape" {
+            diagnostics.push(sema_owned_mismatch(trait_name, "type {ast_name_text(ast_names, binding.name)}", "only `type Shape`, `type Slot`, `type Hole` and optional `type Error` bindings", binding.span))
         }
     }
     if parses.len() == 0 && grammars.len() == 0 {
@@ -630,7 +630,7 @@ sema_owned_check_dsl: fn(type_table: Interner, type_delta: ^[InternerDelta], met
         ^hole_ok: sema_owned_pure(hole) && hole.type_params.len() == 1 && hole.params.len() == 2
         if hole_ok {
             slot_ty: if slot_bindings.len() > 0 { types_intern_syntax(type_table, ^type_delta, associated[slot_bindings[0]].ty) } else { slot_default }
-            hole_ok = hole.type_params[0].name == "T" && hole.type_params[0].bounds == ([String]{"Printable"}) && sema_owned_read_param(type_table, type_delta, hole.params[0], types_make(type_table, ^type_delta, TypeView.Named{name: "T"})) && sema_owned_read_param(type_table, type_delta, hole.params[1], slot_ty)
+            hole_ok = hole.type_params[0].name == NAME_T && hole.type_params[0].bounds == ([String]{"Printable"}) && sema_owned_read_param(type_table, type_delta, hole.params[0], types_make(type_table, ^type_delta, TypeView.Named{name: "T"})) && sema_owned_read_param(type_table, type_delta, hole.params[1], slot_ty)
         }
         if hole_ok {
             hole_ok = if hole.return_type == .Val(returned) { sema_owned_binding_is(type_table, type_delta, associated, hole_bindings, hole_default, types_intern_syntax(type_table, ^type_delta, returned)) } else { false }
@@ -655,8 +655,8 @@ sema_owned_check_dsl: fn(type_table: Interner, type_delta: ^[InternerDelta], met
         }
     }
     loop method in methods {
-        if method.name != "grammar" && method.name != "scan_end" && method.name != "parse" && method.name != "highlight" && method.name != "format" && method.name != "accepts" && method.name != "encode_hole" && method.name != "build" {
-            diagnostics.push(sema_owned_mismatch(trait_name, method.name, "only `grammar`, `scan_end`, `parse`, `highlight`, `format`, `accepts`, `encode_hole` and `build`", method.name_span))
+        if !ast_name_is(ast_names, method.name, "grammar") && ast_name_text(ast_names, method.name) != "scan_end" && ast_name_text(ast_names, method.name) != "parse" && ast_name_text(ast_names, method.name) != "highlight" && ast_name_text(ast_names, method.name) != "format" && ast_name_text(ast_names, method.name) != "accepts" && ast_name_text(ast_names, method.name) != "encode_hole" && !ast_name_is(ast_names, method.name, "build") {
+            diagnostics.push(sema_owned_mismatch(trait_name, ast_name_text(ast_names, method.name), "only `grammar`, `scan_end`, `parse`, `highlight`, `format`, `accepts`, `encode_hole` and `build`", method.name_span))
         }
     }
     diagnostics.len() == count
@@ -664,7 +664,7 @@ sema_owned_check_dsl: fn(type_table: Interner, type_delta: ^[InternerDelta], met
 
 // A read parameter `name: ty` with no label, default or spread.
 sema_owned_read_param: fn(type_table: Interner, type_delta: [InternerDelta], param: Param, ty: TypeID) -> Bool {
-    param.name != "self" && param.convention == AccessConvention.Read && !param.variadic && param.default == None && param.public_label == None && type_identity_equal(param.ty, types_syntax(type_table, type_delta, ty))
+    param.name != NAME_SELF && param.convention == AccessConvention.Read && !param.variadic && param.default == None && param.public_label == None && type_identity_equal(param.ty, types_syntax(type_table, type_delta, ty))
 }
 
 // Whether `actual` is the type of the first binding among `associated`'s
@@ -676,5 +676,5 @@ sema_owned_binding_is: fn(type_table: Interner, type_delta: [InternerDelta], ass
 
 // A read parameter `name: [element]` with no label, default or spread.
 sema_owned_list_param: fn(type_table: Interner, type_delta: ^[InternerDelta], param: Param, element: TypeID) -> Bool {
-    param.name != "self" && param.convention == AccessConvention.Read && !param.variadic && param.default == None && param.public_label == None && type_identity_equal(param.ty, types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.List{element: element})))
+    param.name != NAME_SELF && param.convention == AccessConvention.Read && !param.variadic && param.default == None && param.public_label == None && type_identity_equal(param.ty, types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.List{element: element})))
 }

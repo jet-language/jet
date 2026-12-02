@@ -5,6 +5,12 @@
 // fact never reaches code generation as a runtime member read and cannot
 // select runtime behavior.
 use jet_foundation.[
+    ast_over_name_is,
+    ast_over_name_text,
+    ast_name_text,
+    NameTable,
+    NAME_HASH_BUILD,
+    NAME_REFLECT,
     AST_NODE_GENERATED,
     COMPTIME_SITE_TRAIT,
     Diagnostic,
@@ -862,40 +868,40 @@ sema_fact_reflection_field: fn(type_delta: [InternerDelta], type_table: Interner
     Val(sema_tree_node(type_table, type_delta, field_ty, TExprKind.Field{receiver: base, field: reference}, span))
 }
 
-sema_fact_path_text: fn(tables: ASTTables, own: ASTTables, base: ExprNode, member: String) -> String? {
+sema_fact_path_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, base: ExprNode, member: String) -> String? {
     if ast_over_expr_kind(tables, own, base) == {
-        .Ident -> return Val("{ast_over_expr_ident(tables, own, base).name}.{member}")
+        .Ident -> return Val("{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, base).name)}.{member}")
         .Field -> {
             field_view: ast_over_expr_field(tables, own, base)
-            prefix: sema_fact_path_text(tables, own, field_view.base, field_view.member) ?? return None
+            prefix: sema_fact_path_text(ast_names, tables, own, field_view.base, ast_over_name_text(ast_names, own, field_view.member)) ?? return None
             return Val("{prefix}.{member}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_fact_expr_path: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_fact_expr_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            Val(name)
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
             member: field_view.member
-            sema_fact_path_text(tables, own, base, member)
+            sema_fact_path_text(ast_names, tables, own, base, ast_over_name_text(ast_names, own, member))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
 // `#build` and `#package` are compiler values, which no binding shadows.
-sema_fact_build_rooted: fn(tables: ASTTables, own: ASTTables, base: ExprNode) -> Bool {
+sema_fact_build_rooted: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, base: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, base) == {
-        .Ident -> return ast_over_expr_ident(tables, own, base).name == "#build" || ast_over_expr_ident(tables, own, base).name == "#package"
-        .Field -> return sema_fact_build_rooted(tables, own, ast_over_expr_field(tables, own, base).base)
+        .Ident -> return ast_over_expr_ident(tables, own, base).name == NAME_HASH_BUILD || ast_over_name_is(ast_names, own, ast_over_expr_ident(tables, own, base).name, "#package")
+        .Field -> return sema_fact_build_rooted(ast_names, tables, own, ast_over_expr_field(tables, own, base).base)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
     }
 }
@@ -1088,8 +1094,8 @@ sema_fact_build_per_program: fn(path: String) -> Bool {
 // facts, so Core means the same in every program built for that target and one
 // precompiled Core serves them all.
 sema_fact_build_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, base: ExprNode, member: String, span: Span, expected: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> SemaFactReadCheck {
-    if !sema_fact_build_rooted(tables, own, base) { return sema_fact_read_unhandled() }
-    path: sema_fact_path_text(tables, own, base, member) ?? return sema_fact_read_unhandled()
+    if !sema_fact_build_rooted(program.registration_graph.interner.names, tables, own, base) { return sema_fact_read_unhandled() }
+    path: sema_fact_path_text(program.registration_graph.interner.names, tables, own, base, member) ?? return sema_fact_read_unhandled()
     if module_is_core(environment.module_identity) && sema_fact_build_per_program(path) {
         diagnostics.push(sema_error("E0302", span, "Core reads `{path}`, a fact of the program being built", "Core means the same in every program built for a target, so it reads only the target's facts (`#build.target.*`)", "take the value as a parameter from the program that reads it"))
         return sema_fact_read_failed()
@@ -1186,7 +1192,7 @@ sema_fact_optional_string: fn(value: String?) -> TComptimeValue {
     if value == .Val(text) { sema_comptime_reflection_some(TComptimeValue.String{value: text}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
 }
 
-sema_fact_unit_scale_provenance: fn(value: UnitScaleProvenance) -> TComptimeValue {
+sema_fact_unit_scale_provenance: fn(ast_names: NameTable, value: UnitScaleProvenance) -> TComptimeValue {
     ^kind: "Rational"
     ^detail: String?{None}
     ^source: String?{None}
@@ -1199,14 +1205,14 @@ sema_fact_unit_scale_provenance: fn(value: UnitScaleProvenance) -> TComptimeValu
         }
         .Conventional(text, origin) -> {
             kind = "Conventional"
-            detail = Val(text)
-            source = Val(origin)
+            detail = Val(ast_name_text(ast_names, text))
+            source = Val(ast_name_text(ast_names, origin))
         }
         .Measured(central_value, standard_uncertainty, origin) -> {
             kind = "Measured"
-            detail = Val(central_value)
-            source = Val(origin)
-            uncertainty = Val(standard_uncertainty)
+            detail = Val(ast_name_text(ast_names, central_value))
+            source = Val(ast_name_text(ast_names, origin))
+            uncertainty = Val(ast_name_text(ast_names, standard_uncertainty))
         }
     }
     sema_fact_struct(
@@ -1486,13 +1492,13 @@ sema_fact_function_info: fn(symbol: Symbol, graph: SemaRegistrationGraph, types:
         if args == .Val(written) {
             declared: registered.declaration.type_params.len()
             if written.len() != declared {
-                diagnostics.push(sema_call_generic_count_diagnostic(registered.declaration.name, declared, written.len(), span))
+                diagnostics.push(sema_call_generic_count_diagnostic(sema_graph_name_text(graph, registered.declaration.name), declared, written.len(), span))
                 return None
             }
-            bindings = sema_comptime_reflection_specialization(registered.declaration.type_params, written)
+            bindings = sema_comptime_reflection_specialization(graph.interner.names, registered.declaration.type_params, written)
         }
         markers: sema_comptime_reflection_written_markers(graph, ^types, registered_module.module_identity, registered_module.program, catalog, registered.declaration.markers, ^registry) ?? return None
-        identity: "{registered_module.module_name}.{registered.declaration.name}"
+        identity: "{registered_module.module_name}.{sema_graph_name_text(graph, registered.declaration.name)}"
         if bindings.len() == 0 {
             return Val(sema_comptime_reflection_function_info(graph, ^types, index, registered.declaration, registered_module.module_name, identity, registered_module.package_identity, registered_module, markers, bindings))
         }
@@ -1548,14 +1554,14 @@ sema_fact_state_infos: fn(definition: StructDef, symbol: Symbol, program: SemaPr
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity)
     if module_index == .Val(index) {
-        loop fact in sema_state_graph_facts(graph.modules[index].program.items) {
-            if fact.type_name == definition.name {
+        loop fact in sema_state_graph_facts(program.registration_graph.interner.names, graph.modules[index].program.items) {
+            if fact.type_name == sema_name_text(program, check.context, definition.name) {
                 graph_fact = Val(fact)
                 break
             }
         }
     }
-    Val(sema_comptime_reflection_state_view(definition, graph_fact).states)
+    Val(sema_comptime_reflection_state_view(program.registration_graph.interner.names, definition, graph_fact).states)
 }
 
 sema_fact_unit: fn(type_delta: ^[InternerDelta], name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaRegistrationUnitFact? {
@@ -1727,7 +1733,7 @@ sema_fact_subject_value: fn(type_delta: ^[InternerDelta], read: FactRead, name: 
     }
     if read == FactRead.UnitScaleProvenance {
         fact: unit ?? return None
-        return Val(SemaFactReadValue{ty: sema_fact_named(program.registration_graph.interner, ^type_delta, "UnitScaleProvenanceInfo"), value: sema_fact_unit_scale_provenance(fact.scale_provenance)})
+        return Val(SemaFactReadValue{ty: sema_fact_named(program.registration_graph.interner, ^type_delta, "UnitScaleProvenanceInfo"), value: sema_fact_unit_scale_provenance(program.registration_graph.interner.names, fact.scale_provenance)})
     }
     if read == FactRead.Maturity {
         if item == .Val(.Func(function)) {
@@ -1768,7 +1774,7 @@ sema_fact_uses_check: fn(type_delta: ^[InternerDelta], name: String, symbol: Sym
         check.diagnostics.push(sema_error("E1136", span, "`{name}.reflect().uses` is read outside the package that declares `{name}`", "a marker's uses span every package that writes it, so only the marker's own package reads them", "read `{name}.reflect().uses` inside the package that declares `{name}`, and export what it builds from them"))
         return sema_fact_read_failed()
     }
-    target: SemaFactUsesTarget{module_identity: resolved.declaring_module_identity, marker: marker, field: sema_casing_snake_words(marker.name)}
+    target: SemaFactUsesTarget{module_identity: resolved.declaring_module_identity, marker: marker, field: sema_casing_snake_words(sema_name_text(program, check.context, marker.name))}
     ^uses: [TComptimeValue]{}
     loop module_index in 0..<graph.modules.len() {
         if !sema_fact_uses_in_items(^type_delta, graph, module_index, graph.modules[module_index].program.items, "", target, ^uses, span, ^check.diagnostics) {
@@ -1796,7 +1802,7 @@ sema_fact_uses_marker: fn(graph: SemaRegistrationGraph, module_identity: ModuleI
     if symbol == .Val(found) && found.kind == SymbolKind.Type {
         found_module: found.module_identity
         index: sema_registration_module_index(graph, found_module) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: found_module, declaration: None}
-        return sema_marker_module_resolve_items(graph.modules[index].program.items, SemaMarkerModuleTarget{status: "found", module_identity: found_module, name: found.name, require_export: false})
+        return sema_marker_module_resolve_items(graph.interner.names, graph.modules[index].program.items, SemaMarkerModuleTarget{status: "found", module_identity: found_module, name: found.name, require_export: false})
     }
     parts: name.split(".").to_list()
     if parts.len() < 2 { return sema_marker_module_resolve(graph, module_identity, name) }
@@ -1814,12 +1820,12 @@ sema_fact_uses_in_items: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                owner: sema_fact_uses_path(base, definition.name)
-                if !sema_fact_uses_at(^type_delta, graph, module_index, definition.type_markers, definition.name, owner, "struct", target, ^uses, span, ^diagnostics) {
+                owner: sema_fact_uses_path(base, sema_graph_name_text(graph, definition.name))
+                if !sema_fact_uses_at(^type_delta, graph, module_index, definition.type_markers, sema_graph_name_text(graph, definition.name), owner, "struct", target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 loop field in definition.fields {
-                    if !sema_fact_uses_at(^type_delta, graph, module_index, field.serde_markers, field.name, sema_fact_uses_path(owner, field.name), "field", target, ^uses, span, ^diagnostics) {
+                    if !sema_fact_uses_at(^type_delta, graph, module_index, field.serde_markers, sema_graph_name_text(graph, field.name), sema_fact_uses_path(owner, sema_graph_name_text(graph, field.name)), "field", target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
@@ -1833,12 +1839,12 @@ sema_fact_uses_in_items: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
                 }
             }
             .Enum(definition) -> {
-                owner: sema_fact_uses_path(base, definition.name)
-                if !sema_fact_uses_at(^type_delta, graph, module_index, definition.type_markers, definition.name, owner, "enum", target, ^uses, span, ^diagnostics) {
+                owner: sema_fact_uses_path(base, sema_graph_name_text(graph, definition.name))
+                if !sema_fact_uses_at(^type_delta, graph, module_index, definition.type_markers, sema_graph_name_text(graph, definition.name), owner, "enum", target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 loop variant in definition.variants {
-                    if !sema_fact_uses_at(^type_delta, graph, module_index, variant.serde_markers, variant.name, sema_fact_uses_path(owner, variant.name), "variant", target, ^uses, span, ^diagnostics) {
+                    if !sema_fact_uses_at(^type_delta, graph, module_index, variant.serde_markers, sema_graph_name_text(graph, variant.name), sema_fact_uses_path(owner, sema_graph_name_text(graph, variant.name)), "variant", target, ^uses, span, ^diagnostics) {
                         return false
                     }
                 }
@@ -1852,23 +1858,23 @@ sema_fact_uses_in_items: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
                 }
             }
             .Distinct(definition) -> {
-                if !sema_fact_uses_at(^type_delta, graph, module_index, definition.type_markers, definition.name, sema_fact_uses_path(base, definition.name), "distinct", target, ^uses, span, ^diagnostics) {
+                if !sema_fact_uses_at(^type_delta, graph, module_index, definition.type_markers, sema_graph_name_text(graph, definition.name), sema_fact_uses_path(base, sema_graph_name_text(graph, definition.name)), "distinct", target, ^uses, span, ^diagnostics) {
                     return false
                 }
             }
             .Func(function) -> {
-                if !sema_fact_uses_at(^type_delta, graph, module_index, function.markers, function.name, sema_fact_uses_path(base, function.name), "function", target, ^uses, span, ^diagnostics) {
+                if !sema_fact_uses_at(^type_delta, graph, module_index, function.markers, sema_graph_name_text(graph, function.name), sema_fact_uses_path(base, sema_graph_name_text(graph, function.name)), "function", target, ^uses, span, ^diagnostics) {
                     return false
                 }
             }
             .Impl(implementation) -> {
-                if !sema_fact_uses_in_methods(^type_delta, graph, module_index, implementation.methods, sema_fact_uses_path(base, implementation.type_name), target, ^uses, span, ^diagnostics) {
+                if !sema_fact_uses_in_methods(^type_delta, graph, module_index, implementation.methods, sema_fact_uses_path(base, sema_graph_name_text(graph, implementation.type_name)), target, ^uses, span, ^diagnostics) {
                     return false
                 }
             }
             .CodeModule(code_module) -> {
-                inner: if scope == "" { code_module.name.copy() } else { "{scope}.{code_module.name}" }
-                if !sema_fact_uses_at(^type_delta, graph, module_index, code_module.markers, code_module.name, sema_fact_uses_path(base, code_module.name), "module", target, ^uses, span, ^diagnostics) {
+                inner: if scope == "" { sema_graph_name_text(graph, code_module.name) } else { "{scope}.{sema_graph_name_text(graph, code_module.name)}" }
+                if !sema_fact_uses_at(^type_delta, graph, module_index, code_module.markers, sema_graph_name_text(graph, code_module.name), sema_fact_uses_path(base, sema_graph_name_text(graph, code_module.name)), "module", target, ^uses, span, ^diagnostics) {
                     return false
                 }
                 if code_module.body == .Val(body) {
@@ -1885,7 +1891,7 @@ sema_fact_uses_in_items: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
 
 sema_fact_uses_in_methods: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, methods: [Func], owner: String, target: SemaFactUsesTarget, uses: ^[TComptimeValue], span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     loop method in methods {
-        if !sema_fact_uses_at(^type_delta, graph, module_index, method.markers, method.name, sema_fact_uses_path(owner, method.name), "method", target, ^uses, span, ^diagnostics) {
+        if !sema_fact_uses_at(^type_delta, graph, module_index, method.markers, sema_graph_name_text(graph, method.name), sema_fact_uses_path(owner, sema_graph_name_text(graph, method.name)), "method", target, ^uses, span, ^diagnostics) {
             return false
         }
     }
@@ -1909,16 +1915,16 @@ sema_fact_uses_at: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph
             skip
         }
         declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
-        receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.modules[module_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
+        receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
         bound: if receiver == .Struct(_, bound_fields) { bound_fields.len() } else { 0 }
         ^expected_count: 0
         loop param in declaration.params {
-            if !param.name.starts_with("$") { expected_count += 1 }
+            if !sema_graph_name_text(graph, param.name).starts_with("$") { expected_count += 1 }
         }
         ^record: TComptimeValue?{None}
         if bound == expected_count { record = sema_checked_comptime(graph.interner, ^type_delta, receiver) }
         value: record ?? {
-            diagnostics.push(sema_error("E0302", span, "`{target.marker.name}.reflect().uses` has no compile-time value for the use at `{path}`", "each Use record holds the marker's value at its site, so every argument written there is known at compile time", "write a literal argument to `#{marker.name}` at `{path}`"))
+            diagnostics.push(sema_error("E0302", span, "`{sema_graph_name_text(graph, target.marker.name)}.reflect().uses` has no compile-time value for the use at `{path}`", "each Use record holds the marker's value at its site, so every argument written there is known at compile time", "write a literal argument to `#{sema_graph_name_text(graph, marker.name)}` at `{path}`"))
             return false
         }
         site: sema_fact_struct(
@@ -1954,14 +1960,14 @@ sema_fact_read_no_value: fn(member: String, span: Span, diagnostics: ^[Diagnosti
 sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: ExprNode, member: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaFactReadCheck {
     read: sema_fact_read_kind(member) ?? return sema_fact_read_unhandled()
     if !sema_scope_build_time(check.scopes, environment, program) {
-        fix: if sema_fact_path_text(tables, check.tables_own, base, member) == .Val(path) { "Write `FACT: #run {path.replace(".$", ".reflect().")}`, then use `FACT` in this expression" } else { "Move the read into a prepared value `NAME: #run {{ … }}` or a `#run {{ … }}` block" }
+        fix: if sema_fact_path_text(program.registration_graph.interner.names, tables, check.tables_own, base, member) == .Val(path) { "Write `FACT: #run {path.replace(".$", ".reflect().")}`, then use `FACT` in this expression" } else { "Move the read into a prepared value `NAME: #run {{ … }}` or a `#run {{ … }}` block" }
         check.diagnostics.push(sema_error("E0302", span, "fact read `{sema_fact_member_display(member)}` is compile-time only", "a fact is a value known before code generation; it never selects runtime behavior", fix))
         return sema_fact_read_failed()
     }
     if ast_over_expr_kind(tables, check.tables_own, base) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, base)
         name: ident_view.name
-        index: sema_scope_resolve_index(check.scopes, name)
+        index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name))
         ^symbol: Symbol?{None}
         if index == .Val(binding_index) {
             symbol = Val(sema_scope_binding_symbol(environment, check.scopes, binding_index))
@@ -1981,14 +1987,14 @@ sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: 
             if read == FactRead.Sendability {
                 local_ty: bound.ty ?? return sema_fact_read_no_value(member, span, ^check.diagnostics)
                 local_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, local_ty)
-                problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, name, local_ty_id, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.state, check.context)
+                problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, sema_name_text(program, check.context, name), local_ty_id, SemaSendCrossing.TaskCapture, true, environment, program, check.scopes, check.state, ^check.context)
                 value: sema_fact_known("SendabilityInfo", problem == None)
                 _df_1970_4: sema_fact_named(program.registration_graph.interner, ^type_delta, "SendabilityInfo")
                 return SemaFactReadCheck{handled: true, value: sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, _df_1970_4, TExprKind.CtLit{value: value}, span), expected, environment, program, ^check.diagnostics)}
             }
             if read == FactRead.Movedness {
                 ^moved: false
-                place: sema_ownership_place_from_expr_inner(tables, check.tables_own, base, check.scopes)
+                place: sema_ownership_place_from_expr_inner(program.registration_graph.interner.names, tables, check.tables_own, base, check.scopes)
                 if place == .Val(found) {
                     moved = sema_ownership_place_moved(check.state, found) != None
                 }
@@ -1999,7 +2005,7 @@ sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: 
             if read == FactRead.Origin {
                 binding_index: index ?? return sema_fact_read_failed()
                 ^origin: check.scopes.bindings[binding_index].origin
-                place: sema_ownership_place_from_expr_inner(tables, check.tables_own, base, check.scopes)
+                place: sema_ownership_place_from_expr_inner(program.registration_graph.interner.names, tables, check.tables_own, base, check.scopes)
                 if place == .Val(found) && sema_ownership_place_moved(check.state, found) != None {
                     origin = None
                 }
@@ -2013,15 +2019,15 @@ sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: 
             return sema_fact_read_no_value(member, span, ^check.diagnostics)
         }
         if !is_constant && read == FactRead.Uses {
-            return sema_fact_uses_check(^type_delta, name, symbol, span, expected, program, environment, ^check)
+            return sema_fact_uses_check(^type_delta, sema_name_text(program, check.context, name), symbol, span, expected, program, environment, ^check)
         }
         if symbol == None {
-            if sema_fact_type_param_read(^type_delta, read, name, span, expected, program, environment, ^check) == .Val(answered) {
+            if sema_fact_type_param_read(^type_delta, read, sema_name_text(program, check.context, name), span, expected, program, environment, ^check) == .Val(answered) {
                 return answered
             }
         }
         if !is_constant {
-            resolved: sema_fact_subject_value(^type_delta, read, name, symbol, program, environment, ^check) ?? {
+            resolved: sema_fact_subject_value(^type_delta, read, sema_name_text(program, check.context, name), symbol, program, environment, ^check) ?? {
                 if read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields {
                     return sema_fact_read_unhandled()
                 }
@@ -2033,14 +2039,14 @@ sema_fact_read_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, base: 
     }
     // `module.Marker.reflect().uses` names a marker struct of another module.
     if ast_over_expr_kind(tables, check.tables_own, base) == .Field && read == FactRead.Uses {
-        if sema_fact_expr_path(tables, check.tables_own, base) == .Val(path) {
+        if sema_fact_expr_path(program.registration_graph.interner.names, tables, check.tables_own, base) == .Val(path) {
             return sema_fact_uses_check(^type_delta, path, None, span, expected, program, environment, ^check)
         }
     }
     // `module.Type.reflect().name`: a qualified type path is no value to check; it reads
     // the reflected type it names.
     if ast_over_expr_kind(tables, check.tables_own, base) == .Field && (read == FactRead.Layout || read == FactRead.Name || read == FactRead.Fields) {
-        if sema_fact_expr_path(tables, check.tables_own, base) == .Val(path) {
+        if sema_fact_expr_path(program.registration_graph.interner.names, tables, check.tables_own, base) == .Val(path) {
             if sema_fact_subject_value(^type_delta, read, path, None, program, environment, ^check) == .Val(resolved) {
                 folded: sema_fact_read_node(program.registration_graph.interner, ^type_delta, resolved, span)
                 return SemaFactReadCheck{handled: true, value: sema_expr_expected(^type_delta, folded, expected, environment, program, ^check.diagnostics)}
@@ -2080,10 +2086,10 @@ sema_fact_enum_values: fn(type_delta: ^[InternerDelta], tables: ASTTables, base:
         owner_type_args: method_call_view.owner_type_args
         type_args: method_call_view.type_args
         args: method_call_view.args
-        if method != "reflect" || owner_type_args.len() > 0 || type_args.len() > 0 || args.len() > 0 {
+        if method != NAME_REFLECT || owner_type_args.len() > 0 || type_args.len() > 0 || args.len() > 0 {
             return sema_fact_read_unhandled()
         }
-        written: sema_fact_expr_path(tables, check.tables_own, receiver) ?? return sema_fact_read_unhandled()
+        written: sema_fact_expr_path(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? return sema_fact_read_unhandled()
         at: Span{start: span.end - "values".len(), end: span.end}
         // A builtin type (`Int`, `String`) is never an enum.
         if !(foundation_named_type(written) == .Named(_)) {
@@ -2101,10 +2107,10 @@ sema_fact_enum_values: fn(type_delta: ^[InternerDelta], tables: ASTTables, base:
         }
         elements: [loop variant in shape.variants {
             if !(variant.payload == .Unit) {
-                check.diagnostics.push(sema_error("E0949", at, "`{written}.{variant.name}` carries a payload, so `{written}` has no list of case values", "`.values` lists every case once as a value, and a case with a payload is no value until its data is given", "remove the payload from `{variant.name}`, or list the values you need yourself"))
+                check.diagnostics.push(sema_error("E0949", at, "`{written}.{sema_name_text(program, check.context, variant.name)}` carries a payload, so `{written}` has no list of case values", "`.values` lists every case once as a value, and a case with a payload is no value until its data is given", "remove the payload from `{sema_name_text(program, check.context, variant.name)}`, or list the values you need yourself"))
                 return sema_fact_read_failed()
             }
-            sema_fact_enum_value_path(written, variant.name, span, ^check) ?? return sema_fact_read_unhandled()
+            sema_fact_enum_value_path(program.registration_graph.interner.names, written, sema_name_text(program, check.context, variant.name), span, ^check) ?? return sema_fact_read_unhandled()
         }]
         named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: written})
         head: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: named_id})
@@ -2121,12 +2127,12 @@ sema_fact_enum_values_not_enum: fn(written: String, at: Span) -> Diagnostic {
 // `Owner.Group.Leaf` as source: `owner` is the type as the program wrote it
 // (`Kind` or `types.Kind`), `path` the case's declared path. None only for a
 // path with no segment.
-sema_fact_enum_value_path: fn(owner: String, path: String, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
+sema_fact_enum_value_path: fn(ast_names: NameTable, owner: String, path: String, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
     ^value: ExprNode?{None}
     loop segment in "{owner}.{path}".split(".") {
         value = if value == {
-            .Val(base) -> Val(ast_add_expr_field(^check.tables_own, base, segment, span, AST_NODE_GENERATED))
-            .None -> Val(ast_add_expr_ident(^check.tables_own, segment, span, AST_NODE_GENERATED))
+            .Val(base) -> Val(ast_add_expr_field(^check.tables_own, base, sema_check_intern_name(ast_names, ^check.context, segment), span, AST_NODE_GENERATED))
+            .None -> Val(ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, segment), span, AST_NODE_GENERATED))
         }
     }
     value

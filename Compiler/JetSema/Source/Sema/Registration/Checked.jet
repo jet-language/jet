@@ -6,6 +6,12 @@
 // without looking back through raw AST declarations or guessing defaults.
 use {
     jet_foundation.[
+        ast_over_name_text,
+        ast_name_text,
+        NAME_CAP_SELF,
+        NAME_SELF,
+        Name,
+        name_empty,
         AccessConvention,
         CEnumTag,
         CORE_LANGUAGE_ROOTS,
@@ -191,23 +197,24 @@ sema_checked_nominal_key: fn(graph: SemaRegistrationGraph, module_row: SemaRegis
 // The member types of a standard core.units family every module sees. They
 // register no nominal (one canonical owner across modules), so each module
 // carries them as checked Float distincts for lowering.
-sema_checked_standard_unit_defs: fn(module_row: SemaRegistrationModule, module_name: String, family: UnitFamilyDef, rows: ^[TTypeDef]) {
+sema_checked_standard_unit_defs: fn(ast_names: NameTable, module_row: SemaRegistrationModule, module_name: String, family: UnitFamilyDef, rows: ^[TTypeDef]) {
     if family.resolved_owner != Val("core.units") {
         return
     }
-    loop definition in unit_family_distinct_defs(family) {
+    ^tmp_uf_names: ast_names.copy()
+    loop definition in unit_family_distinct_defs(^tmp_uf_names, family) {
         derives: [loop named in definition.derives { named.name }]
         rows.push(
             TTypeDef{
                 module_identity: module_row.module_identity,
-                key: sema_checked_module_key(module_name, definition.name),
-                name: definition.name,
+                key: sema_checked_module_key(module_name, ast_name_text(tmp_uf_names, definition.name)),
+                name: ast_name_text(tmp_uf_names, definition.name),
                 span: definition.name_span,
                 public: definition.is_pub,
                 package_public: definition.is_package_pub,
                 generic_params: [TGenericParam]{},
                 boxed_edges: [String]{},
-                derives: derives,
+                derives: [loop _n in derives { ast_name_text(tmp_uf_names, _n) }],
                 auto_derive_default: false,
                 auto_printable: false,
                 published_schema: false,
@@ -231,14 +238,14 @@ sema_checked_ownership: fn(single_use: Bool) -> TDeclarationOwnership {
     if single_use { TDeclarationOwnership.Move } else { TDeclarationOwnership.Owned }
 }
 
-sema_checked_marker: fn(markers: [Marker], name: String) -> Marker? {
+sema_checked_marker: fn(ast_names: NameTable, markers: [Marker], name: String) -> Marker? {
     loop marker in markers {
-        if marker.name == name && !marker.negated { return Val(marker) }
+        if ast_name_text(ast_names, marker.name) == name && !marker.negated { return Val(marker) }
     }
     None
 }
 
-sema_checked_marker_text: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
+sema_checked_marker_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
     if marker.ct == .Val(value) {
         if value == .Str(text) { return Val(text) }
     }
@@ -248,14 +255,14 @@ sema_checked_marker_text: fn(tables: ASTTables, own: ASTTables, marker: Marker) 
             .Ident -> {
                 ident_view: ast_over_expr_ident(tables, own, expression)
                 name: ident_view.name.move()
-                Val(name)
+                Val(ast_over_name_text(ast_names, own, name))
             }
             .Str -> {
                 str_view: ast_over_expr_str(tables, own, expression)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 parts: str_view.parts.copy()
                 if parts.len() == 1 {
-                    if parts[0] == .Lit(text) { return Val(text) }
+                    if parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
                 }
                 None
             }
@@ -269,37 +276,37 @@ sema_checked_marker_text: fn(tables: ASTTables, own: ASTTables, marker: Marker) 
 // fields or variants. The style is the casing menu's word (`camel`); a
 // NamingCase the menu doesn't know comes back as written so E2409 can name
 // it. None when the type has no casing `#Rename`.
-sema_checked_rename_case: fn(tables: ASTTables, own: ASTTables, markers: [Marker]) -> String? {
+sema_checked_rename_case: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, markers: [Marker]) -> String? {
     loop marker in markers {
-        if marker.name != MARKER_RENAME || marker.negated { skip }
-        return sema_checked_rename_case_word(tables, own, marker)
+        if ast_over_name_text(ast_names, own, marker.name) != MARKER_RENAME || marker.negated { skip }
+        return sema_checked_rename_case_word(ast_names, tables, own, marker)
     }
     None
 }
 
-sema_checked_rename_case_word: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
+sema_checked_rename_case_word: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> String? {
     if marker.args.len() == 0 { return None }
     if marker.args[0] == .Expr(expression) {
         if ast_over_expr_kind(tables, own, expression) == .EnumLit {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, expression)
             name: enum_lit_view.variant.move()
-            return if name == {
+            return if ast_over_name_text(ast_names, own, name) == {
                 "Camel" -> Val("camel")
                 "Snake" -> Val("snake")
                 "Pascal" -> Val("pascal")
                 "Kebab" -> Val("kebab")
                 "Screaming" -> Val("screaming")
-                else -> Val(name.copy())
+                else -> Val(ast_over_name_text(ast_names, own, name))
             }
         }
     }
     None
 }
 
-sema_checked_marker_text_label: fn(tables: ASTTables, own: ASTTables, marker: Marker, label: String) -> String? {
+sema_checked_marker_text_label: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, label: String) -> String? {
     loop index in 0..<marker.arg_labels.len() {
         if marker.arg_labels[index] == .Val(value) {
-            if value.name == label && index < marker.args.len() {
+            if ast_over_name_text(ast_names, own, value.name) == label && index < marker.args.len() {
                 if marker.args[index] == {
                     .Expr(expression) -> {
                         if ast_over_expr_kind(tables, own, expression) == {
@@ -308,14 +315,14 @@ sema_checked_marker_text_label: fn(tables: ASTTables, own: ASTTables, marker: Ma
                                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                                 parts: str_view.parts.copy()
                                 if parts.len() == 1 {
-                                    if parts[0] == .Lit(text) { return Val(text) }
+                                    if parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
                                 }
                                 return None
                             }
                             .Ident -> {
                                 ident_view: ast_over_expr_ident(tables, own, expression)
                                 name: ident_view.name.move()
-                                return Val(name)
+                                return Val(ast_over_name_text(ast_names, own, name))
                             }
                             .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
                         }
@@ -330,8 +337,8 @@ sema_checked_marker_text_label: fn(tables: ASTTables, own: ASTTables, marker: Ma
 
 // Derive lowering drops the `#CLI` marker; it is a CLI entry fact, not a
 // derived trait.
-sema_checked_derive_names: fn(derives: [NamedSpan]) -> [String] {
-    names: [loop derived in derives if derived.name != "CLI" { derived.name }]
+sema_checked_derive_names: fn(ast_names: NameTable, derives: [NamedSpan]) -> [String] {
+    names: [loop derived in derives if derived.name != Name{id: U32{246}} { ast_name_text(ast_names, derived.name) }]
     names
 }
 
@@ -339,11 +346,11 @@ sema_checked_derive_names: fn(derives: [NamedSpan]) -> [String] {
 // providers (compiler-generated blocks on the type) reach the lowered program
 // as derives, which lower to `JetDebug`, native `PartialEq`, and the native
 // `Eq`/`PartialOrd`/`Ord` an ordered map key needs.
-sema_checked_type_derive_names: fn(derives: [NamedSpan], definition: Item, auto_debug: Bool) -> [String] {
-    ^names: sema_checked_derive_names(derives)
+sema_checked_type_derive_names: fn(ast_names: NameTable, derives: [NamedSpan], definition: Item, auto_debug: Bool) -> [String] {
+    ^names: sema_checked_derive_names(ast_names, derives)
     if auto_debug && !sema_checked_has_name(names, "Debug") { names.push("Debug") }
     loop structural in owned_trait_structural_names() {
-        if sema_checked_has_generated_block(definition, structural) && !sema_checked_has_name(names, structural) {
+        if sema_checked_has_generated_block(ast_names, definition, structural) && !sema_checked_has_name(names, structural) {
             names.push(structural)
         }
     }
@@ -351,16 +358,16 @@ sema_checked_type_derive_names: fn(derives: [NamedSpan], definition: Item, auto_
 }
 
 // Any builtin structural provider sema attached to a struct or enum.
-sema_checked_has_generated_block: fn(definition: Item, trait_name: String) -> Bool {
+sema_checked_has_generated_block: fn(ast_names: NameTable, definition: Item, trait_name: String) -> Bool {
     if definition == {
         .Struct(value) -> {
             loop block in value.trait_impls {
-                if block.compiler_generated && block.trait_name == trait_name { return true }
+                if block.compiler_generated && ast_name_text(ast_names, block.trait_name) == trait_name { return true }
             }
         }
         .Enum(value) -> {
             loop block in value.trait_impls {
-                if block.compiler_generated && block.trait_name == trait_name { return true }
+                if block.compiler_generated && ast_name_text(ast_names, block.trait_name) == trait_name { return true }
             }
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -398,50 +405,50 @@ sema_checked_shape_names: fn(name: String) -> TShapeFieldNames {
 // The codec format keys of a `#Rename`: each label beyond its own
 // parameters names a format (sema_marker_rules_marker_signature_bindings
 // checks the name), with its written text.
-sema_checked_rename_formats: fn(tables: ASTTables, own: ASTTables, marker: Marker) -> [TShapeFormatName] {
+sema_checked_rename_formats: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker) -> [TShapeFormatName] {
     formats: [loop label in marker.arg_labels {
         written: label ?? skip
-        if RENAME_PARAMETERS.contains(written.name) { skip }
-        key: sema_checked_marker_text_label(tables, own, marker, written.name) ?? skip
-        TShapeFormatName{format: written.name, name: key}
+        if RENAME_PARAMETERS.contains(ast_over_name_text(ast_names, own, written.name)) { skip }
+        key: sema_checked_marker_text_label(ast_names, tables, own, marker, ast_over_name_text(ast_names, own, written.name)) ?? skip
+        TShapeFormatName{format: ast_over_name_text(ast_names, own, written.name), name: key}
     }]
     formats
 }
 
-sema_checked_field_shape_names: fn(tables: ASTTables, own: ASTTables, definition: StructDef, field: Field) -> TShapeFieldNames {
-    style: sema_checked_rename_case(tables, own, definition.serde_markers)
-    rename: sema_checked_marker(field.serde_markers, "Rename")
-    ^shared: sema_checked_wire_case(style, field.name)
-    if rename == .Val(marker) { shared = sema_checked_marker_text(tables, own, marker) ?? shared }
+sema_checked_field_shape_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, field: Field) -> TShapeFieldNames {
+    style: sema_checked_rename_case(ast_names, tables, own, definition.serde_markers)
+    rename: sema_checked_marker(ast_names, field.serde_markers, "Rename")
+    ^shared: sema_checked_wire_case(style, ast_over_name_text(ast_names, own, field.name))
+    if rename == .Val(marker) { shared = sema_checked_marker_text(ast_names, tables, own, marker) ?? shared }
     ^names: sema_checked_shape_names(shared)
     if rename == .Val(rename_marker) {
         names = TShapeFieldNames{
             text: names.text,
-            formats: sema_checked_rename_formats(tables, own, rename_marker),
-            args: sema_checked_marker_text_label(tables, own, rename_marker, "args") ?? names.args,
-            env: sema_checked_marker_text_label(tables, own, rename_marker, "env") ?? names.env,
-            db: sema_checked_marker_text_label(tables, own, rename_marker, "db"),
-            layout: sema_checked_marker_text_label(tables, own, rename_marker, "layout"),
+            formats: sema_checked_rename_formats(ast_names, tables, own, rename_marker),
+            args: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "args") ?? names.args,
+            env: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "env") ?? names.env,
+            db: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "db"),
+            layout: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "layout"),
         }
     }
     // `#Arg(env:)` names the field's environment fallback.
-    if sema_registration_cli_arg_text(tables, own, field.serde_markers, "env") == .Val(env) { names.env = env }
+    if sema_registration_cli_arg_text(ast_names, tables, own, field.serde_markers, "env") == .Val(env) { names.env = env }
     names
 }
 
 // The serde attributes of a type: its `#Rename`, then the type options of its
 // `#Codable`.
-sema_checked_serde_attributes: fn(tables: ASTTables, own: ASTTables, markers: [Marker], type_markers: [Marker]) -> [TSerdeAttribute] {
+sema_checked_serde_attributes: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, markers: [Marker], type_markers: [Marker]) -> [TSerdeAttribute] {
     ^attributes: [TSerdeAttribute]{}
     loop marker in markers {
-        if marker.negated || marker.name != MARKER_RENAME { skip }
-        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(tables, own, marker), span: marker.span})
+        if marker.negated || ast_over_name_text(ast_names, own, marker.name) != MARKER_RENAME { skip }
+        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(ast_names, tables, own, marker), span: marker.span})
     }
     codable: codable_marker(type_markers) ?? return attributes
     if codable_denies_unknown(type_markers) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.DenyUnknownFields, value: None, span: codable.span})
     }
-    if codable_tag_field(type_markers) == .Val(key) {
+    if codable_tag_field(ast_names, type_markers) == .Val(key) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Tag, value: Val(key), span: codable.span})
     }
     if codable_untagged(type_markers) {
@@ -897,9 +904,9 @@ sema_checked_foreign_abi_name: fn(abi: SemaRegistrationCallableABI) -> String {
     abi.c_abi_name ?? "C"
 }
 
-sema_checked_foreign_named_key: fn(module_identity: String, value: NamedSpan?) -> String? {
+sema_checked_foreign_named_key: fn(ast_names: NameTable, module_identity: String, value: NamedSpan?) -> String? {
     named: value ?? return None
-    Val(sema_checked_foreign_key(module_identity, named.name))
+    Val(sema_checked_foreign_key(module_identity, ast_name_text(ast_names, named.name)))
 }
 
 sema_checked_foreign_seen: fn(seen: [SymbolID], key: SymbolID) -> Bool {
@@ -1106,7 +1113,7 @@ sema_checked_foreign_c_marshal_gap: fn(type_delta: ^[InternerDelta], graph: Sema
         loop parameter in registered.declaration.params {
             ty_id: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
             if !sema_checked_foreign_c_marshals(^type_delta, graph, ty_id, module_identity, parameter.convention == AccessConvention.Write) {
-                return Val("pass the `{type_name(parameter.ty)}` parameter `{parameter.name}` to C")
+                return Val("pass the `{type_name(parameter.ty)}` parameter `{sema_graph_name_text(graph, parameter.name)}` to C")
             }
         }
         returned: registered.declaration.return_type ?? return None
@@ -1283,9 +1290,9 @@ sema_checked_foreign_array_length_name: fn(name: String) -> Bool {
     }
 }
 
-sema_checked_foreign_has_array_length: fn(type_table: Interner, type_delta: ^[InternerDelta], params: [Param]) -> Bool {
+sema_checked_foreign_has_array_length: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, params: [Param]) -> Bool {
     loop parameter in params {
-        if parameter.convention == AccessConvention.Write && sema_checked_foreign_integer_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, parameter.ty)) && sema_checked_foreign_array_length_name(parameter.name) {
+        if parameter.convention == AccessConvention.Write && sema_checked_foreign_integer_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, parameter.ty)) && sema_checked_foreign_array_length_name(ast_name_text(ast_names, parameter.name)) {
             return true
         }
     }
@@ -1453,7 +1460,7 @@ sema_checked_foreign_bridge_eligible: fn(type_delta: ^[InternerDelta], graph: Se
     if registered.owner != SemaRegistrationForeignOwner.CModule { return false }
     generated: registered.declaration.generated
     transport: registered.declaration.callback_transport
-    managed: generated && ((transport ?? "") == "managed" || (transport ?? "") == "managed-close" || (transport ?? "") == "emit-task" || registered.declaration.name.starts_with("__jet_native_"))
+    managed: generated && ((transport ?? "") == "managed" || (transport ?? "") == "managed-close" || (transport ?? "") == "emit-task" || sema_graph_name_text(graph, registered.declaration.name).starts_with("__jet_native_"))
     managed || sema_checked_foreign_bridge_generated_shape(^type_delta, graph, module_identity, generated, params, return_type, handles) || sema_checked_foreign_bridge_resident_shape(^type_delta, graph, module_identity, params, return_type, handles) || sema_checked_foreign_bridge_legacy_shape(^type_delta, graph, module_identity, params, return_type, handles)
 }
 
@@ -1564,7 +1571,7 @@ sema_checked_foreign_signature: fn(type_delta: ^[InternerDelta], graph: SemaRegi
             .List(_) -> generated_list_return = true
             .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
         }
-        if c_abi && registered.declaration.generated && generated_list_return && !sema_checked_foreign_has_array_length(graph.interner, ^type_delta, registered.declaration.params) {
+        if c_abi && registered.declaration.generated && generated_list_return && !sema_checked_foreign_has_array_length(graph.interner, ^type_delta, graph.interner.names, registered.declaration.params) {
             diagnostics.push(sema_checked_foreign_type_error(graph.interner, type_delta, types_intern_syntax(graph.interner, ^type_delta, return_type), return_span, c_abi))
             valid = false
         }
@@ -1581,19 +1588,19 @@ sema_checked_foreign_abi: fn(graph: SemaRegistrationGraph, registered: SemaRegis
         return true
     }
     abi: registered.declaration.abi ?? return true
-    known: if abi.name == {
+    known: if sema_graph_name_text(graph, abi.name) == {
         "system" | "cdecl" | "stdcall" | "fastcall" | "win64" | "sysv64" -> true
         else -> false
     }
     if !known {
-        diagnostics.push(sema_error("E3212", abi.span, "`{abi.name}` is not a known C calling convention", "`#ABI` accepts only the ratified native ABI names", "use `system`, `cdecl`, `stdcall`, `fastcall`, `win64`, or `sysv64`"))
+        diagnostics.push(sema_error("E3212", abi.span, "`{sema_graph_name_text(graph, abi.name)}` is not a known C calling convention", "`#ABI` accepts only the ratified native ABI names", "use `system`, `cdecl`, `stdcall`, `fastcall`, `win64`, or `sysv64`"))
         return false
     }
     // Admissibility follows the selected target, not the compiler host.
     windows: graph.target_machine.triple.contains("windows")
     x86: graph.target_machine.triple.starts_with("i686-")
     x64: graph.target_machine.triple.starts_with("x86_64-")
-    available: if abi.name == {
+    available: if sema_graph_name_text(graph, abi.name) == {
         "system" -> true
         "cdecl" | "stdcall" | "fastcall" -> windows && x86
         "win64" -> windows && x64
@@ -1602,15 +1609,15 @@ sema_checked_foreign_abi: fn(graph: SemaRegistrationGraph, registered: SemaRegis
     }
     ^valid: true
     if !available {
-        diagnostics.push(sema_error("E3213", abi.span, "`{abi.name}` is not available on this target", "native calling conventions are restricted by operating system and architecture", "use the default C ABI or `system` for portable declarations"))
+        diagnostics.push(sema_error("E3213", abi.span, "`{sema_graph_name_text(graph, abi.name)}` is not available on this target", "native calling conventions are restricted by operating system and architecture", "use the default C ABI or `system` for portable declarations"))
         valid = false
     }
     ^variadic: false
     loop param in registered.declaration.params {
         if param.variadic { variadic = true }
     }
-    if variadic && !(abi.name == "cdecl" && windows && x86) {
-        diagnostics.push(sema_error("E3214", abi.span, "variadic C function `{registered.declaration.name}` cannot use `{abi.name}`", "variadics allow only the default C ABI, or cdecl on Windows x86", "remove `#ABI`, or use `#ABI(cdecl)` on Windows x86"))
+    if variadic && !(sema_graph_name_is(graph, abi.name, "cdecl") && windows && x86) {
+        diagnostics.push(sema_error("E3214", abi.span, "variadic C function `{sema_graph_name_text(graph, registered.declaration.name)}` cannot use `{sema_graph_name_text(graph, abi.name)}`", "variadics allow only the default C ABI, or cdecl on Windows x86", "remove `#ABI`, or use `#ABI(cdecl)` on Windows x86"))
         valid = false
     }
     valid
@@ -1627,7 +1634,7 @@ sema_checked_foreign_access_keyword: fn(convention: AccessConvention) -> String 
 sema_checked_foreign_close: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationForeignFunction, providers: [SemaCheckedForeignProvider], diagnostics: ^[Diagnostic]) -> Bool {
     close: registered.declaration.close ?? return true
     return_type: registered.declaration.return_type ?? {
-        diagnostics.push(sema_error("E0702", close.span, "`#Close({close.name})` is attached to `{registered.declaration.name}`", "a close function belongs to a returned foreign handle", "remove `#Close`, or give the foreign function a handle return type"))
+        diagnostics.push(sema_error("E0702", close.span, "`#Close({sema_graph_name_text(graph, close.name)})` is attached to `{sema_graph_name_text(graph, registered.declaration.name)}`", "a close function belongs to a returned foreign handle", "remove `#Close`, or give the foreign function a handle return type"))
         return false
     }
     ^function_candidate: SemaRegistrationFunction?{None}
@@ -1646,7 +1653,7 @@ sema_checked_foreign_close: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
         qual_param: if candidate_value.parameters.len() == 1 { sema_checked_qualify_type(^type_delta, graph, candidate_value.parameters[0].ty, module_row.module_identity) } else { type_none() }
         valid: candidate_value.parameters.len() == 1 && !candidate_value.parameters[0].variadic && candidate_value.parameters[0].convention == AccessConvention.Move && type_identity_equal(types_syntax(graph.interner, type_delta, qual_param), types_syntax(graph.interner, type_delta, handle)) && candidate_value.declaration.return_type == None
         if valid { return true }
-        diagnostics.push(sema_error("E0702", candidate_value.declaration.name_span, "foreign close function `{close.name}` has the wrong signature", "`#Close` runs the named function exactly once by consuming the returned handle", "declare one `^^` parameter with the returned handle type and no return value"))
+        diagnostics.push(sema_error("E0702", candidate_value.declaration.name_span, "foreign close function `{sema_graph_name_text(graph, close.name)}` has the wrong signature", "`#Close` runs the named function exactly once by consuming the returned handle", "declare one `^^` parameter with the returned handle type and no return value"))
         return false
     }
     ^candidate: SemaRegistrationForeignFunction?{None}
@@ -1660,9 +1667,9 @@ sema_checked_foreign_close: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
         loop provider in providers {
             if provider.module_identity != module_row.module_identity { skip }
             loop adapter in provider.close_adapters {
-                if adapter.adapter_function != close.name { skip }
+                if adapter.adapter_function != sema_graph_name_text(graph, close.name) { skip }
                 loop function_index in 0..<module_row.foreign_functions.len() {
-                    if module_row.foreign_functions[function_index].declaration.name == adapter.raw_function && module_row.foreign_functions[function_index].declaration.return_type != None && module_row.foreign_functions[function_index].parameters.len() == 1 {
+                    if sema_graph_name_text(graph, module_row.foreign_functions[function_index].declaration.name) == adapter.raw_function && module_row.foreign_functions[function_index].declaration.return_type != None && module_row.foreign_functions[function_index].parameters.len() == 1 {
                         parameter: module_row.foreign_functions[function_index].parameters[0]
                         handle_match: return_type == Type.Named{name: adapter.handle_type}
                         if !parameter.variadic && parameter.convention == AccessConvention.Move && types_syntax(graph.interner, type_delta, parameter.ty) == return_type && handle_match {
@@ -1674,12 +1681,12 @@ sema_checked_foreign_close: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
         }
     }
     candidate_value: candidate ?? {
-        diagnostics.push(sema_error("E0702", close.span, "foreign close function `{close.name}` is not declared", "the close protocol must name a function in the same foreign binding", "declare the close function with one consuming handle parameter, or remove `#Close`"))
+        diagnostics.push(sema_error("E0702", close.span, "foreign close function `{sema_graph_name_text(graph, close.name)}` is not declared", "the close protocol must name a function in the same foreign binding", "declare the close function with one consuming handle parameter, or remove `#Close`"))
         return false
     }
     valid: candidate_value.parameters.len() == 1 && !candidate_value.parameters[0].variadic && candidate_value.parameters[0].convention == AccessConvention.Move && types_syntax(graph.interner, type_delta, candidate_value.parameters[0].ty) == return_type && candidate_value.declaration.return_type == None
     if valid { return true }
-    diagnostics.push(sema_error("E0702", candidate_value.declaration.name_span, "foreign close function `{close.name}` has the wrong signature", "`#Close` runs the named function exactly once by consuming the returned handle", "declare one `^^` parameter with the returned handle type and no return value"))
+    diagnostics.push(sema_error("E0702", candidate_value.declaration.name_span, "foreign close function `{sema_graph_name_text(graph, close.name)}` has the wrong signature", "`#Close` runs the named function exactly once by consuming the returned handle", "declare one `^^` parameter with the returned handle type and no return value"))
     false
 }
 
@@ -1710,7 +1717,7 @@ sema_checked_foreign_undo: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     }
     if owners.len() > 1 {
         names: [loop position in owners { graph.modules[position].module_name }]
-        diagnostics.push(sema_error("E0105", inverse.span, "undo function `{inverse.name}` is ambiguous for foreign binding `{registered.declaration.name}`", "the shared C binding is imported by more than one module that defines `{inverse.name}`: {names.join(", ")}", "give the foreign binding one uniquely named inverse in one defining module"))
+        diagnostics.push(sema_error("E0105", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` is ambiguous for foreign binding `{sema_graph_name_text(graph, registered.declaration.name)}`", "the shared C binding is imported by more than one module that defines `{sema_graph_name_text(graph, inverse.name)}`: {names.join(", ")}", "give the foreign binding one uniquely named inverse in one defining module"))
         return false
     }
     if owners.len() == 1 {
@@ -1743,11 +1750,11 @@ sema_checked_foreign_undo: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         }
     }
     if !found {
-        diagnostics.push(sema_error("E0102", inverse.span, "undo function `{inverse.name}` is not defined", "rollback must call a function that is registered in the same program", "define the undo function or correct the `#Undo` name"))
+        diagnostics.push(sema_error("E0102", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` is not defined", "rollback must call a function that is registered in the same program", "define the undo function or correct the `#Undo` name"))
         return false
     }
     if inverse_params.len() != registered.parameters.len() {
-        diagnostics.push(sema_error("E0104", inverse.span, "undo function `{inverse.name}` expects {inverse_params.len()} arguments, but `{registered.declaration.name}` has {registered.parameters.len()}", "the compensating call receives the same captured arguments as the foreign call", "give the undo function the same parameter count as the foreign call"))
+        diagnostics.push(sema_error("E0104", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` expects {inverse_params.len()} arguments, but `{sema_graph_name_text(graph, registered.declaration.name)}` has {registered.parameters.len()}", "the compensating call receives the same captured arguments as the foreign call", "give the undo function the same parameter count as the foreign call"))
         return false
     }
     ^valid: true
@@ -1757,13 +1764,13 @@ sema_checked_foreign_undo: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         inverse_type: sema_checked_qualify_type(^type_delta, graph, inverse_parameter.ty, module_row.module_identity)
         if forward.convention != inverse_parameter.convention || !type_identity_equal(types_syntax(graph.interner, type_delta, forward_type), types_syntax(graph.interner, type_delta, inverse_type)) {
             reason: if forward.convention != inverse_parameter.convention { "access convention `{sema_checked_foreign_access_keyword(inverse_parameter.convention)}` does not match `{sema_checked_foreign_access_keyword(forward.convention)}`" } else { "type `{type_name(types_syntax(graph.interner, type_delta, inverse_type))}` does not match `{type_name(types_syntax(graph.interner, type_delta, forward_type))}`" }
-            diagnostics.push(sema_error("E0112", inverse.span, "undo function `{inverse.name}` parameter {index + 1} is incompatible with `{registered.declaration.name}`: {reason}", "rollback passes the foreign call's captured arguments to the inverse with the same Jet signature", "make parameter {index + 1} of `{inverse.name}` use the same type and access convention as `{registered.declaration.name}`"))
+            diagnostics.push(sema_error("E0112", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` parameter {index + 1} is incompatible with `{sema_graph_name_text(graph, registered.declaration.name)}`: {reason}", "rollback passes the foreign call's captured arguments to the inverse with the same Jet signature", "make parameter {index + 1} of `{sema_graph_name_text(graph, inverse.name)}` use the same type and access convention as `{sema_graph_name_text(graph, registered.declaration.name)}`"))
             valid = false
         }
     }
     if inverse_return == .Val(return_type) {
         if return_type != (Type.Named{name: "Unit"}) {
-            diagnostics.push(sema_error("E0113", inverse.span, "undo function `{inverse.name}` returns `{type_name(return_type)}`, but rollback functions must return Unit", "rollback invokes the inverse for its side effect and cannot use a returned value", "remove `{type_name(return_type)}` from `{inverse.name}` so it returns Unit"))
+            diagnostics.push(sema_error("E0113", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` returns `{type_name(return_type)}`, but rollback functions must return Unit", "rollback invokes the inverse for its side effect and cannot use a returned value", "remove `{type_name(return_type)}` from `{sema_graph_name_text(graph, inverse.name)}` so it returns Unit"))
             valid = false
         }
     }
@@ -1813,18 +1820,18 @@ sema_checked_inline_asm_integer_or_void: fn(type_table: Interner, type_delta: [I
     sema_checked_inline_asm_integer(type_table, type_delta, ty)
 }
 
-sema_checked_inline_validation: fn(type_table: Interner, type_delta: ^[InternerDelta], module_row: SemaRegistrationModule, registered: SemaRegistrationFunction, diagnostics: ^[Diagnostic]) -> Bool {
+sema_checked_inline_validation: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_row: SemaRegistrationModule, registered: SemaRegistrationFunction, diagnostics: ^[Diagnostic]) -> Bool {
     inline: registered.declaration.inline_foreign ?? return true
-    language: sema_checked_ascii_lower(inline.lang)
+    language: sema_checked_ascii_lower(ast_name_text(ast_names, inline.lang))
     if language == {
         "c" | "cpp" | "asm" -> {}
         else -> {
-            diagnostics.push(sema_error("E3220", inline.lang_span, "no inline foreign binder for `{inline.lang}` yet", "the inline foreign tier ships `c`, `cpp`, and `asm`; no other language has an inline binder yet", "use `#FFI(c)`, `#FFI(cpp)`, or `#FFI(asm)`"))
+            diagnostics.push(sema_error("E3220", inline.lang_span, "no inline foreign binder for `{ast_name_text(ast_names, inline.lang)}` yet", "the inline foreign tier ships `c`, `cpp`, and `asm`; no other language has an inline binder yet", "use `#FFI(c)`, `#FFI(cpp)`, or `#FFI(asm)`"))
             return false
         }
     }
     if !registered.declaration.is_unsafe {
-        diagnostics.push(sema_error("E3215", inline.marker_span, "`#FFI({inline.lang})` needs an `#Unsafe(\"reason\")` gate", "`{inline.lang}` is an unsafe foreign language — an inline `{inline.lang}` body can break memory safety, so Jet requires you to state why it is sound to call", "add the gate: `#[Unsafe(\"…\"), FFI({inline.lang})] name: fn …`"))
+        diagnostics.push(sema_error("E3215", inline.marker_span, "`#FFI({ast_name_text(ast_names, inline.lang)})` needs an `#Unsafe(\"reason\")` gate", "`{ast_name_text(ast_names, inline.lang)}` is an unsafe foreign language — an inline `{ast_name_text(ast_names, inline.lang)}` body can break memory safety, so Jet requires you to state why it is sound to call", "add the gate: `#[Unsafe(\"…\"), FFI({ast_name_text(ast_names, inline.lang)})] name: fn …`"))
         return false
     }
     ^scalar_valid: registered.declaration.type_params.len() == 0
@@ -1835,7 +1842,7 @@ sema_checked_inline_validation: fn(type_table: Interner, type_delta: ^[InternerD
         if !sema_checked_inline_ffi_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, return_type)) { scalar_valid = false }
     }
     if !scalar_valid {
-        diagnostics.push(sema_error("E3222", registered.declaration.name_span, "`#FFI({inline.lang})` has a signature its binder can't represent", "inline foreign contracts are ABI boundaries; this systems tier accepts concrete integer, float, and Bool values only", "replace generic, collection, String, callback, or user-defined values with an explicit scalar ABI contract"))
+        diagnostics.push(sema_error("E3222", registered.declaration.name_span, "`#FFI({ast_name_text(ast_names, inline.lang)})` has a signature its binder can't represent", "inline foreign contracts are ABI boundaries; this systems tier accepts concrete integer, float, and Bool values only", "replace generic, collection, String, callback, or user-defined values with an explicit scalar ABI contract"))
         return false
     }
     if language != "asm" { return true }
@@ -1851,7 +1858,7 @@ sema_checked_inline_validation: fn(type_table: Interner, type_delta: ^[InternerD
         diagnostics.push(sema_error("E3222", registered.declaration.name_span, "`#FFI(asm)` has a signature its register binder can't represent", "the audited assembly bridge uses general-purpose integer registers; floats and Bool need explicit conversion in Jet before the boundary", "use Int or I8/I16/I32/I64/U8/U16/U32/U64 parameters and return values"))
         return false
     }
-    if !sema_function_header_inline_has_core_mem(module_row) {
+    if !sema_function_header_inline_has_core_mem(ast_names, module_row) {
         diagnostics.push(sema_error("E3102", inline.marker_span, "inline assembly is part of the low-level memory tier", "assembly can read registers and memory outside Jet's safe value model, so discovery requires the explicit `core.mem` opt-in", "add `use core.mem` at the top of this file"))
         return false
     }
@@ -1882,11 +1889,11 @@ sema_checked_inline_undo: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         }
     }
     if !found {
-        diagnostics.push(sema_error("E0102", inverse.span, "undo function `{inverse.name}` is not defined", "rollback must call a function that is registered in the same program", "define the undo function or correct the `#Undo` name"))
+        diagnostics.push(sema_error("E0102", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` is not defined", "rollback must call a function that is registered in the same program", "define the undo function or correct the `#Undo` name"))
         return false
     }
     if inverse_params.len() != registered.parameters.len() {
-        diagnostics.push(sema_error("E0104", inverse.span, "undo function `{inverse.name}` expects {inverse_params.len()} arguments, but `{registered.declaration.name}` has {registered.parameters.len()}", "the compensating call receives the same captured arguments as the foreign call", "give the undo function the same parameter count as the foreign call"))
+        diagnostics.push(sema_error("E0104", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` expects {inverse_params.len()} arguments, but `{sema_graph_name_text(graph, registered.declaration.name)}` has {registered.parameters.len()}", "the compensating call receives the same captured arguments as the foreign call", "give the undo function the same parameter count as the foreign call"))
         return false
     }
     ^valid: true
@@ -1895,13 +1902,13 @@ sema_checked_inline_undo: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         forward_type: sema_checked_qualify_type(^type_delta, graph, forward.ty, module_row.module_identity)
         inverse_type: sema_checked_qualify_type(^type_delta, graph, inverse_parameter.ty, module_row.module_identity)
         if forward.convention != inverse_parameter.convention || !type_identity_equal(types_syntax(graph.interner, type_delta, forward_type), types_syntax(graph.interner, type_delta, inverse_type)) {
-            diagnostics.push(sema_error("E0112", inverse.span, "undo function `{inverse.name}` parameter {index + 1} is incompatible with `{registered.declaration.name}`", "rollback passes the foreign call's captured arguments to the inverse with the same Jet signature", "make parameter {index + 1} of `{inverse.name}` use the same type and access convention as `{registered.declaration.name}`"))
+            diagnostics.push(sema_error("E0112", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` parameter {index + 1} is incompatible with `{sema_graph_name_text(graph, registered.declaration.name)}`", "rollback passes the foreign call's captured arguments to the inverse with the same Jet signature", "make parameter {index + 1} of `{sema_graph_name_text(graph, inverse.name)}` use the same type and access convention as `{sema_graph_name_text(graph, registered.declaration.name)}`"))
             valid = false
         }
     }
     if inverse_return == .Val(return_type) {
         if return_type != (Type.Named{name: "Unit"}) {
-            diagnostics.push(sema_error("E0113", inverse.span, "undo function `{inverse.name}` returns `{type_name(return_type)}`, but rollback functions must return Unit", "rollback invokes the inverse for its side effect and cannot use a returned value", "remove `{type_name(return_type)}` from `{inverse.name}` so it returns Unit"))
+            diagnostics.push(sema_error("E0113", inverse.span, "undo function `{sema_graph_name_text(graph, inverse.name)}` returns `{type_name(return_type)}`, but rollback functions must return Unit", "rollback invokes the inverse for its side effect and cannot use a returned value", "remove `{type_name(return_type)}` from `{sema_graph_name_text(graph, inverse.name)}` so it returns Unit"))
             valid = false
         }
     }
@@ -1942,9 +1949,9 @@ sema_checked_foreign_close_foreign_key: fn(graph: SemaRegistrationGraph, module_
     loop provider in providers {
         if provider.module_identity != module_row.module_identity { skip }
         loop adapter in provider.close_adapters {
-            if adapter.adapter_function != close.name { skip }
+            if adapter.adapter_function != sema_graph_name_text(graph, close.name) { skip }
             loop function_index in 0..<module_row.foreign_functions.len() {
-                if module_row.foreign_functions[function_index].declaration.name == adapter.raw_function {
+                if sema_graph_name_text(graph, module_row.foreign_functions[function_index].declaration.name) == adapter.raw_function {
                     return Val(symbol_table_key(graph.symbols, module_row.foreign_functions[function_index].symbol.id))
                 }
             }
@@ -2016,13 +2023,13 @@ sema_checked_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
     if !valid { return None }
     module_identity: module_row.module_identity
     module_name: module_text(graph.module_table, module_identity)
-    key: if rust_owner { sema_checked_foreign_key(module_name, registered.declaration.rust_path) } else { sema_checked_foreign_key(module_name, registered.declaration.name) }
-    symbol: if rust_owner { key } else { registered.declaration.rust_path }
+    key: if rust_owner { sema_checked_foreign_key(module_name, sema_graph_name_text(graph, registered.declaration.rust_path)) } else { sema_checked_foreign_key(module_name, sema_graph_name_text(graph, registered.declaration.name)) }
+    symbol: if rust_owner { key } else { sema_graph_name_text(graph, registered.declaration.rust_path) }
     // An `extern rust` crate is resolved by the foreign-crate build, not by an
     // IR link unit; only C providers own link rows.
     link_key: if rust_owner { None } else { Val("c.{registered.foreign_library}") }
     close_key: sema_checked_foreign_registered_close_key(graph, module_row, registered.declaration.close)
-    undo_key: sema_checked_foreign_named_key(module_name, registered.declaration.undo)
+    undo_key: sema_checked_foreign_named_key(graph.interner.names, module_name, registered.declaration.undo)
     params: sema_checked_foreign_params(^type_delta, graph, module_identity, registered.parameters)
     return_type_id: if registered.declaration.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     return_type: sema_checked_foreign_return_type(^type_delta, graph, module_identity, return_type_id)
@@ -2035,11 +2042,11 @@ sema_checked_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         module_name: module_row.module_name,
         module_path: module_row.module_path,
         source_file: module_row.source_file,
-        name: registered.declaration.name,
+        name: sema_graph_name_text(graph, registered.declaration.name),
         span: registered.declaration.span,
         owner: sema_checked_foreign_owner(registered.owner),
         symbol: symbol,
-        path: registered.declaration.rust_path,
+        path: sema_graph_name_text(graph, registered.declaration.rust_path),
         params: params,
         raw_scalar_abi: false,
         bridge_eligible: bridge_eligible,
@@ -2066,16 +2073,16 @@ sema_checked_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
 sema_checked_inline_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationFunction, source: ^[U8], diagnostics: ^[Diagnostic]) -> SemaCheckedForeignFunction? {
     if !registered.abi.is_extern { return None }
     inline: registered.declaration.inline_foreign ?? return None
-    if !sema_checked_inline_validation(graph.interner, ^type_delta, module_row, registered, ^diagnostics) { return None }
+    if !sema_checked_inline_validation(graph.interner, ^type_delta, graph.interner.names, module_row, registered, ^diagnostics) { return None }
     if !sema_checked_inline_undo(^type_delta, graph, module_row, registered, ^diagnostics) { return None }
     // An assembly body's operand contract (E3223) for the selected target, kept
     // on the checked row for the wrapper generator, and on x86-64 the mnemonics
     // its template assembler encodes (E3221).
-    language: sema_checked_ascii_lower(inline.lang)
+    language: sema_checked_ascii_lower(sema_graph_name_text(graph, inline.lang))
     if language == "asm" && source.len() == 0 { source = module_row.source.bytes() }
-    asm_contract: if language == "asm" { sema_inline_assembly_contract(registered.declaration, graph.target_machine.triple, source, ^diagnostics) } else { None }
+    asm_contract: if language == "asm" { sema_inline_assembly_contract(graph.interner.names, registered.declaration, graph.target_machine.triple, source, ^diagnostics) } else { None }
     if language == "asm" && asm_contract == None { return None }
-    wrapper: "jet_ffi_{registered.declaration.name}"
+    wrapper: "jet_ffi_{sema_graph_name_text(graph, registered.declaration.name)}"
     module_identity: module_row.module_identity
     ret_id_2090: if registered.declaration.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     SemaCheckedForeignFunction{
@@ -2088,7 +2095,7 @@ sema_checked_inline_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaReg
         // function's FnBody does, so the native backend reads the inline body
         // from the declaration span.
         source_file: sema_source_file_at(module_row.source_segments, module_row.source_file, module_row.source_origin, registered.declaration.span),
-        name: registered.declaration.name,
+        name: sema_graph_name_text(graph, registered.declaration.name),
         span: registered.declaration.span,
         owner: SemaCheckedForeignOwner.Inline,
         symbol: "jet_inline_{wrapper}",
@@ -2110,7 +2117,7 @@ sema_checked_inline_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaReg
         close_foreign_key: None,
         undo_function_key: None,
         asm_contract: asm_contract,
-        unsafe_gate: sema_checked_inline_foreign_gate(module_row, registered.declaration),
+        unsafe_gate: sema_checked_inline_foreign_gate(graph.interner.names, module_row, registered.declaration),
     }
 }
 
@@ -2122,8 +2129,8 @@ sema_checked_inline_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaReg
 // is the same row with the service ABI, whose calls the host answers by the
 // symbol (IR ir_foreign_call).
 sema_checked_guest_import_foreign_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationFunction) -> SemaCheckedForeignFunction? {
-    service: parser_service_import(module_row.program.tables, registered.declaration)
-    symbol: if service == .Val(named) { named.symbol } else { parser_guest_import_symbol(module_row.program.tables, registered.declaration) ?? return None }
+    service: parser_service_import(graph.interner.names, module_row.program.tables, registered.declaration)
+    symbol: if service == .Val(named) { named.symbol } else { parser_guest_import_symbol(graph.interner.names, module_row.program.tables, registered.declaration) ?? return None }
     module_identity: module_row.module_identity
     params: sema_checked_foreign_params(^type_delta, graph, module_identity, registered.parameters)
     // An import that writes no failure contract, or `T Never!`, can't fail (a
@@ -2132,9 +2139,9 @@ sema_checked_guest_import_foreign_row: fn(type_delta: ^[InternerDelta], graph: S
     if written == .Val(.Result(ok, err)) && err == (Type.Never) { written = Val(ok) }
     written_id: if written == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     return_type: sema_checked_foreign_return_type(^type_delta, graph, module_identity, written_id)
-    bridge_eligible: service == None && sema_guest_import_bridge_compatible(graph.interner, ^type_delta, module_row.program.tables, registered.declaration)
+    bridge_eligible: service == None && sema_guest_import_bridge_compatible(graph.interner, ^type_delta, graph.interner.names, module_row.program.tables, registered.declaration)
     // A runtime binding crosses the runtime's route carriers (#6615).
-    runtime_binding: sema_guest_runtime_binding(module_row.program.tables, module_row.package_identity, registered.declaration)
+    runtime_binding: sema_guest_runtime_binding(graph.interner.names, module_row.program.tables, module_row.package_identity, registered.declaration)
     // A plain written return is the no-failure carrier at every call site;
     // the C value is that carrier's success.
     wraps_default_failure: if registered.declaration.return_type == {
@@ -2145,7 +2152,7 @@ sema_checked_guest_import_foreign_row: fn(type_delta: ^[InternerDelta], graph: S
         }
     }
     owner: if module_row.module_name == "" { "root" } else { module_row.module_name }
-    wrapper: ast_comptime_generated_path("jet_ffi_guest.{owner}.{registered.declaration.name}")
+    wrapper: ast_comptime_generated_path("jet_ffi_guest.{owner}.{sema_graph_name_text(graph, registered.declaration.name)}")
     SemaCheckedForeignFunction{
         symbol_id: registered.symbol.id,
         key: sema_checked_foreign_key(module_text(graph.module_table, module_identity), wrapper),
@@ -2153,7 +2160,7 @@ sema_checked_guest_import_foreign_row: fn(type_delta: ^[InternerDelta], graph: S
         module_name: module_row.module_name,
         module_path: module_row.module_path,
         source_file: sema_source_file_at(module_row.source_segments, module_row.source_file, module_row.source_origin, registered.declaration.span),
-        name: registered.declaration.name,
+        name: sema_graph_name_text(graph, registered.declaration.name),
         span: registered.declaration.span,
         owner: SemaCheckedForeignOwner.GuestImport,
         symbol: symbol,
@@ -2179,18 +2186,18 @@ sema_checked_guest_import_foreign_row: fn(type_delta: ^[InternerDelta], graph: S
         close_foreign_key: None,
         undo_function_key: None,
         asm_contract: None,
-        unsafe_gate: sema_checked_inline_foreign_gate(module_row, registered.declaration),
+        unsafe_gate: sema_checked_inline_foreign_gate(graph.interner.names, module_row, registered.declaration),
     }
 }
 
 // The same gate check_function builds for a gated Jet function (FunctionCheck):
 // the declaration's source file, the `#Unsafe` marker line, and its reason.
-sema_checked_inline_foreign_gate: fn(module_row: SemaRegistrationModule, func: Func) -> TUnsafeGate? {
-    if !func.is_unsafe || func.unsafe_reason == None { return None }
+sema_checked_inline_foreign_gate: fn(ast_names: NameTable, module_row: SemaRegistrationModule, func: Func) -> TUnsafeGate? {
+    if !func.is_unsafe || func.unsafe_reason == name_empty() { return None }
     unsafe_span: func.unsafe_span ?? func.span
     line: sema_source_line_at(module_row.source_segments, unsafe_span) ?? return None
     file: sema_source_file_at(module_row.source_segments, module_row.source_file, module_row.source_origin, unsafe_span)
-    Val(TUnsafeGate{file: file, line: line, reason: func.unsafe_reason ?? "", enabled: true, fenced: false})
+    Val(TUnsafeGate{file: file, line: line, reason: ast_name_text(ast_names, func.unsafe_reason), enabled: true, fenced: false})
 }
 
 // Normalize foreign declarations once after Registration has established
@@ -2234,11 +2241,11 @@ sema_checked_declaration_params: fn(type_delta: ^[InternerDelta], graph: SemaReg
     result
 }
 
-sema_checked_trait_method_key: fn(module_name: String, trait_name: String, method: TraitMethodSig) -> String {
+sema_checked_trait_method_key: fn(ast_names: NameTable, module_name: String, trait_name: String, method: TraitMethodSig) -> String {
     // Trait defaults are registered under their source callable key, matching
     // the canonical checked-tree producer.  Implementations use the owner-qualified
     // key below and never infer this from a parameter name.
-    "{module_name}.{method.name}"
+    "{module_name}.{ast_name_text(ast_names, method.name)}"
 }
 
 sema_checked_trait_method: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, method: SemaRegistrationTraitMethod, module_row: SemaRegistrationModule, trait_name: String) -> TTraitMethod {
@@ -2246,7 +2253,7 @@ sema_checked_trait_method: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     module_name: module_text(graph.module_table, module_row.module_identity)
     ^self_access: AccessConvention?{None}
     ^parameter_start: 0
-    if declaration.params.len() > 0 && declaration.params[0].name == "self" {
+    if declaration.params.len() > 0 && declaration.params[0].name == NAME_SELF {
         self_access = Val(declaration.params[0].convention)
         parameter_start = 1
     }
@@ -2255,8 +2262,8 @@ sema_checked_trait_method: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     qualified_return: sema_checked_qualify_optional_type(^type_delta, graph, return_type_id, module_row.module_identity)
     eff_ret_2254: sema_effective_return_type(graph.interner, ^type_delta, return_type_id)
     TTraitMethod{
-        key: sema_checked_trait_method_key(module_name, trait_name, declaration),
-        name: declaration.name,
+        key: sema_checked_trait_method_key(graph.interner.names, module_name, trait_name, declaration),
+        name: sema_graph_name_text(graph, declaration.name),
         span: declaration.span,
         self_access: self_access,
         params: sema_checked_declaration_params(^type_delta, graph, module_row.module_identity, parameters),
@@ -2267,24 +2274,24 @@ sema_checked_trait_method: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         declared_effects: sema_checked_effects(declaration.declared_effects),
         return_view_provenance: declaration.return_view_provenance,
         declared_return_view_provenance: declaration.declared_return_view_provenance,
-        default_function_key: if declaration.default_body != None { Val(sema_checked_trait_method_key(module_name, trait_name, declaration)) } else { None },
+        default_function_key: if declaration.default_body != None { Val(sema_checked_trait_method_key(graph.interner.names, module_name, trait_name, declaration)) } else { None },
     }
 }
 
-sema_checked_trait_associated_types: fn(definition: TraitDef) -> [TAssociatedTypeDecl] {
-    associated_types: [loop associated in definition.assoc_types { TAssociatedTypeDecl{name: associated.name, span: associated.span} }]
+sema_checked_trait_associated_types: fn(ast_names: NameTable, definition: TraitDef) -> [TAssociatedTypeDecl] {
+    associated_types: [loop associated in definition.assoc_types { TAssociatedTypeDecl{name: ast_name_text(ast_names, associated.name), span: associated.span} }]
     associated_types
 }
 
 sema_checked_trait_row_value: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, nominal: SemaRegistrationNominal, definition: TraitDef) -> TTraitDef {
-    methods: [loop method in nominal.trait_methods { sema_checked_trait_method(^type_delta, graph, method, module_row, definition.name) }]
+    methods: [loop method in nominal.trait_methods { sema_checked_trait_method(^type_delta, graph, method, module_row, sema_graph_name_text(graph, definition.name)) }]
     TTraitDef{
         module_identity: module_row.module_identity,
-        key: definition.name,
-        name: definition.name,
+        key: sema_graph_name_text(graph, definition.name),
+        name: sema_graph_name_text(graph, definition.name),
         span: definition.span,
         visibility: sema_name_visibility(nominal.symbol.visibility),
-        associated_types: sema_checked_trait_associated_types(definition),
+        associated_types: sema_checked_trait_associated_types(graph.interner.names, definition),
         methods: methods,
     }
 }
@@ -2298,11 +2305,11 @@ sema_checked_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
     }
 }
 
-sema_checked_field: fn(field: Field, ty: TypeID, shape_names: TShapeFieldNames) -> TField {
+sema_checked_field: fn(ast_names: NameTable, field: Field, ty: TypeID, shape_names: TShapeFieldNames) -> TField {
     TField{
-        name: field.name,
+        name: ast_name_text(ast_names, field.name),
         shape_names: shape_names,
-        skip: sema_serde_items_skips(field) || sema_checked_marker(field.serde_markers, "skip") != None,
+        skip: sema_serde_items_skips(ast_names, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
         ty: ty,
         span: field.name_span,
         public: field.is_pub,
@@ -2313,10 +2320,10 @@ sema_checked_field: fn(field: Field, ty: TypeID, shape_names: TShapeFieldNames) 
     }
 }
 
-sema_checked_variant_field: fn(field: VariantField, ty: TypeID) -> TField {
+sema_checked_variant_field: fn(ast_names: NameTable, field: VariantField, ty: TypeID) -> TField {
     TField{
-        name: field.name,
-        shape_names: sema_checked_shape_names(field.name),
+        name: ast_name_text(ast_names, field.name),
+        shape_names: sema_checked_shape_names(ast_name_text(ast_names, field.name)),
         skip: false,
         ty: ty,
         span: field.name_span,
@@ -2452,18 +2459,18 @@ sema_checked_wire_case: fn(style: String?, name: String) -> String {
     }
 }
 
-sema_checked_variant_wire_name: fn(tables: ASTTables, own: ASTTables, variant: Variant, style: String?) -> String {
-    rename: sema_checked_marker(variant.serde_markers, "Rename")
+sema_checked_variant_wire_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, variant: Variant, style: String?) -> String {
+    rename: sema_checked_marker(ast_names, variant.serde_markers, "Rename")
     if rename == {
         .Val(marker) -> {
-            if sema_checked_marker_text_label(tables, own, marker, "json") == .Val(label) { return label }
-            sema_checked_marker_text(tables, own, marker) ?? variant.name
+            if sema_checked_marker_text_label(ast_names, tables, own, marker, "json") == .Val(label) { return label }
+            sema_checked_marker_text(ast_names, tables, own, marker) ?? ast_over_name_text(ast_names, own, variant.name)
         }
-        .None -> sema_checked_wire_case(style, variant.name)
+        .None -> sema_checked_wire_case(style, ast_over_name_text(ast_names, own, variant.name))
     }
 }
 
-sema_checked_cli_bindings: fn(tables: ASTTables, own: ASTTables, module_name: String, definition: StructDef) -> [TCLIBinding] {
+sema_checked_cli_bindings: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, module_name: String, definition: StructDef) -> [TCLIBinding] {
     result: [loop binding in definition.cli_bindings {
         target_name: if ast_over_expr_kind(tables, own, binding.target) == {
             .Ident -> {
@@ -2474,7 +2481,7 @@ sema_checked_cli_bindings: fn(tables: ASTTables, own: ASTTables, module_name: St
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> binding.name
         }
         markers: [loop marker in binding.markers if !marker.negated { marker.name }]
-        TCLIBinding{name: binding.name, span: binding.name_span, function_key: sema_checked_module_key(module_name, target_name), markers: markers}
+        TCLIBinding{name: ast_over_name_text(ast_names, own, binding.name), span: binding.name_span, function_key: sema_checked_module_key(module_name, ast_over_name_text(ast_names, own, target_name)), markers: [loop _n in markers { ast_over_name_text(ast_names, own, _n) }]}
     }]
     result
 }
@@ -2540,8 +2547,8 @@ sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(definition.fields[source_index].ty_span))
         }
-        sema_checked_validate_struct_field(graph.interner, ^type_delta, tables, own, definition, definition.fields[source_index], ^diagnostics)
-        sema_checked_field(definition.fields[source_index], ty, sema_checked_field_shape_names(tables, own, definition, definition.fields[source_index]))
+        sema_checked_validate_struct_field(graph.interner, ^type_delta, graph.interner.names, tables, own, definition, definition.fields[source_index], ^diagnostics)
+        sema_checked_field(graph.interner.names, definition.fields[source_index], ty, sema_checked_field_shape_names(graph.interner.names, tables, own, definition, definition.fields[source_index]))
     }]
     fields
 }
@@ -2549,22 +2556,22 @@ sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
     if definition.fields.len() == 0 { return [TField]{} }
     if definition.effect_impl != None {
-        diagnostics.push(sema_error("E0303", definition.fields[0].name_span, "effect enum `{definition.name}` cannot declare shared fields", "an effect enum's cases describe effect operations rather than a shared-field data header", "remove the shared fields from `{definition.name}`"))
+        diagnostics.push(sema_error("E0303", definition.fields[0].name_span, "effect enum `{sema_graph_name_text(graph, definition.name)}` cannot declare shared fields", "an effect enum's cases describe effect operations rather than a shared-field data header", "remove the shared fields from `{sema_graph_name_text(graph, definition.name)}`"))
     }
     ^seen: [String]{}
     ^fields: [TField]{}
     loop field in definition.fields {
         ^duplicate: false
         loop prior in seen {
-            if prior == field.name {
+            if prior == sema_graph_name_text(graph, field.name) {
                 duplicate = true
                 break
             }
         }
         if duplicate {
-            diagnostics.push(sema_error("E0105", field.name_span, "shared field `{field.name}` is declared more than once on enum `{definition.name}`", "each shared field name on an enum must be unique", "rename or remove the duplicate shared field"))
+            diagnostics.push(sema_error("E0105", field.name_span, "shared field `{sema_graph_name_text(graph, field.name)}` is declared more than once on enum `{sema_graph_name_text(graph, definition.name)}`", "each shared field name on an enum must be unique", "rename or remove the duplicate shared field"))
         } else {
-            seen.push(field.name)
+            seen.push(sema_graph_name_text(graph, field.name))
         }
         ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
         sema_checked_member_type_names(^type_delta, graph, module_row, ty_id, field.ty_span, generic_params, ^diagnostics)
@@ -2574,19 +2581,19 @@ sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(field.ty_span))
         }
-        fields.push(sema_checked_field(field, ty, sema_checked_shape_names(field.name)))
+        fields.push(sema_checked_field(graph.interner.names, field, ty, sema_checked_shape_names(sema_graph_name_text(graph, field.name))))
     }
     loop variant in definition.variants {
         if variant.payload == {
             .Unit -> {}
             .Single(ty, span) -> {
-                diagnostics.push(sema_error("E0303", span, "case `{variant.name}` uses a positional payload in enum `{definition.name}`, which declares shared fields", "when an enum declares shared fields, every case carrying data uses named fields so construction and pattern matching stay unambiguous", "name the case payload field, for example `{variant.name}{{value: {type_name(ty)}}}`"))
+                diagnostics.push(sema_error("E0303", span, "case `{sema_graph_name_text(graph, variant.name)}` uses a positional payload in enum `{sema_graph_name_text(graph, definition.name)}`, which declares shared fields", "when an enum declares shared fields, every case carrying data uses named fields so construction and pattern matching stay unambiguous", "name the case payload field, for example `{sema_graph_name_text(graph, variant.name)}{{value: {type_name(ty)}}}`"))
             }
             .Named(case_fields) -> {
                 loop case_field in case_fields {
                     loop shared_name in seen {
-                        if case_field.name == shared_name {
-                            diagnostics.push(sema_error("E0105", case_field.name_span, "case `{variant.name}` declares field `{case_field.name}`, which collides with shared field `{shared_name}` of `{definition.name}`", "shared fields belong to every case of `{definition.name}` and share one namespace with each case's own fields", "rename `{case_field.name}` on `{variant.name}` or remove the duplicate field"))
+                        if sema_graph_name_text(graph, case_field.name) == shared_name {
+                            diagnostics.push(sema_error("E0105", case_field.name_span, "case `{sema_graph_name_text(graph, variant.name)}` declares field `{sema_graph_name_text(graph, case_field.name)}`, which collides with shared field `{shared_name}` of `{sema_graph_name_text(graph, definition.name)}`", "shared fields belong to every case of `{sema_graph_name_text(graph, definition.name)}` and share one namespace with each case's own fields", "rename `{sema_graph_name_text(graph, case_field.name)}` on `{sema_graph_name_text(graph, variant.name)}` or remove the duplicate field"))
                             break
                         }
                     }
@@ -2654,18 +2661,18 @@ sema_checked_cell_guard_storage: fn(place: String, span: Span) -> Diagnostic {
     sema_error("E0217", span, "a Cell guard cannot be stored in {place}", "a Cell guard is a temporary loan handle; storing it inside another value could keep the loan after its local scope ends", "keep the guard in a local name or a tuple, and use `.map(...)` or `.split(...)` for projections")
 }
 
-sema_checked_validate_struct_field: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, definition: StructDef, field: Field, diagnostics: ^[Diagnostic]) {
+sema_checked_validate_struct_field: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, field: Field, diagnostics: ^[Diagnostic]) {
     if field.computed == None && sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), [String]{"CellReadGuard", "CellEditGuard"}) {
-        diagnostics.push(sema_checked_cell_guard_storage("struct field `{field.name}`", field.name_span))
+        diagnostics.push(sema_checked_cell_guard_storage("struct field `{ast_over_name_text(ast_names, own, field.name)}`", field.name_span))
     }
     if field.ty == (Type.Named{name: "Group"}) {
         diagnostics.push(sema_error("E1110", field.name_span, "`Group` cannot be stored in a struct field", "a task group is a scoped spawn authority, not a value that can escape its call stack", "pass `group: Group` directly to a helper function or method instead"))
     }
     if sema_checked_layout_is_c(definition.layout) && sema_checked_type_is_growable(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) {
-        diagnostics.push(sema_error("E1104", definition.layout_span ?? field.name_span, "`#Layout(c)` struct `{definition.name}` has a growable field `{field.name}` ({type_name(field.ty)})", "growable types (`[T]`, `Map`, `String`) don't have a stable C layout", "use a fixed-size array `[T#N]` instead, or remove `#Layout(c)`"))
+        diagnostics.push(sema_error("E1104", definition.layout_span ?? field.name_span, "`#Layout(c)` struct `{ast_over_name_text(ast_names, own, definition.name)}` has a growable field `{ast_over_name_text(ast_names, own, field.name)}` ({type_name(field.ty)})", "growable types (`[T]`, `Map`, `String`) don't have a stable C layout", "use a fixed-size array `[T#N]` instead, or remove `#Layout(c)`"))
     }
-    if sema_checked_type_is_float(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) && sema_checked_money_like_name(field.name) && !sema_checked_allows_float_money(tables, own, field.serde_markers) && !sema_checked_allows_float_money(tables, own, definition.serde_markers) {
-        diagnostics.push(sema_lint("L0504", field.name_span, "field `{field.name}` looks like money but has type `Float`", "floating-point money loses cents on common values like `0.1 + 0.2`", "use `Decimal` for exact money, or suppress with `#Allow(Jet.FloatMoney, \"why\")` on the field"))
+    if sema_checked_type_is_float(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) && sema_checked_money_like_name(ast_over_name_text(ast_names, own, field.name)) && !sema_checked_allows_float_money(ast_names, tables, own, field.serde_markers) && !sema_checked_allows_float_money(ast_names, tables, own, definition.serde_markers) {
+        diagnostics.push(sema_lint("L0504", field.name_span, "field `{ast_over_name_text(ast_names, own, field.name)}` looks like money but has type `Float`", "floating-point money loses cents on common values like `0.1 + 0.2`", "use `Decimal` for exact money, or suppress with `#Allow(Jet.FloatMoney, \"why\")` on the field"))
     }
 }
 
@@ -2690,9 +2697,9 @@ sema_checked_money_like_name: fn(name: String) -> Bool {
     false
 }
 
-sema_checked_allows_float_money: fn(tables: ASTTables, own: ASTTables, markers: [Marker]) -> Bool {
+sema_checked_allows_float_money: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, markers: [Marker]) -> Bool {
     loop marker in markers {
-        if (sema_lint_allowance_name(tables, own, marker) ?? skip) == "Jet.FloatMoney" { return true }
+        if (sema_lint_allowance_name(ast_names, tables, own, marker) ?? skip) == "Jet.FloatMoney" { return true }
     }
     false
 }
@@ -2739,7 +2746,7 @@ sema_checked_validate_static_only: fn(type_delta: ^[InternerDelta], graph: SemaR
             return
         }
     }
-    owner: [String]{definition.name, leaf}
+    owner: [String]{sema_graph_name_text(graph, definition.name), leaf}
     loop method in definition.methods {
         if method.compiler_generated || sema_owned_has_self(method) {
             return
@@ -2775,12 +2782,12 @@ sema_checked_usable_alignment: fn(alignment: Int, target_mode: Bool) -> Int {
 
 // `process_computed_fields`: E0382 for a field `#Memo` without a bare formula,
 // then E0338 for a computed-field cycle.
-sema_checked_validate_field_policy: fn(tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
+sema_checked_validate_field_policy: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) {
     loop field_index in 0..<definition.fields.len() {
         loop marker in definition.fields[field_index].serde_markers {
-            if marker.name != MARKER_MEMO { skip }
+            if ast_over_name_text(ast_names, own, marker.name) != MARKER_MEMO { skip }
             if definition.fields[field_index].computed == None || marker.args.len() != 0 {
-                diagnostics.push(sema_error("E0382", marker.span, "`#Memo` cannot mark `{definition.fields[field_index].name}`.", "A stored computed result needs a formula and its dependency set; field `#Memo` does not take cache arguments.", "Write `#Memo` before `{definition.fields[field_index].name}: T -> expr` without arguments."))
+                diagnostics.push(sema_error("E0382", marker.span, "`#Memo` cannot mark `{ast_over_name_text(ast_names, own, definition.fields[field_index].name)}`.", "A stored computed result needs a formula and its dependency set; field `#Memo` does not take cache arguments.", "Write `#Memo` before `{ast_over_name_text(ast_names, own, definition.fields[field_index].name)}: T -> expr` without arguments."))
             }
             break
         }
@@ -2790,7 +2797,7 @@ sema_checked_validate_field_policy: fn(tables: ASTTables, own: ASTTables, defini
     ^formulas: [Expr]{}
     loop field_index in 0..<definition.fields.len() {
         if definition.fields[field_index].computed == .Val(formula) {
-            names.push(definition.fields[field_index].name)
+            names.push(ast_over_name_text(ast_names, own, definition.fields[field_index].name))
             spans.push(definition.fields[field_index].name_span)
             formulas.push(formula.copy())
         }
@@ -2801,8 +2808,8 @@ sema_checked_validate_field_policy: fn(tables: ASTTables, own: ASTTables, defini
     // `expr_refs_name`: an identifier read or a call name.
     deps: [loop formula in formulas {
         ^referenced: [String]{}
-        loop site in comptime_walk_identifiers(tables, own, formula) { referenced.push(site.name) }
-        loop site in comptime_walk_calls(tables, own, formula) { referenced.push(site.name) }
+        loop site in comptime_walk_identifiers(tables, own, formula) { referenced.push(ast_over_name_text(ast_names, own, site.name)) }
+        loop site in comptime_walk_calls(tables, own, formula) { referenced.push(ast_over_name_text(ast_names, own, site.name)) }
         edges: [loop index in 0..<names.len() if referenced.contains(names[index]) { index }]
         edges
     }]
@@ -2814,7 +2821,7 @@ sema_checked_validate_field_policy: fn(tables: ASTTables, own: ASTTables, defini
     }
     loop index in 0..<names.len() {
         if colors[index] == 0 {
-            sema_checked_computed_field_visit(definition.name, index, names, spans, deps, ^colors, ^reported, ^diagnostics)
+            sema_checked_computed_field_visit(ast_over_name_text(ast_names, own, definition.name), index, names, spans, deps, ^colors, ^reported, ^diagnostics)
         }
     }
 }
@@ -2840,21 +2847,21 @@ sema_checked_computed_field_visit: fn(struct_name: String, node: Int, names: [St
     colors[node] = 2
 }
 
-sema_checked_validate_patchable: fn(definition: StructDef, diagnostics: ^[Diagnostic]) {
+sema_checked_validate_patchable: fn(ast_names: NameTable, definition: StructDef, diagnostics: ^[Diagnostic]) {
     ^patchable: false
     loop derived in definition.derives {
-        if derived.name == "Patchable" { patchable = true }
+        if derived.name == Name{id: U32{248}} { patchable = true }
     }
     if !patchable {
         return
     }
     if definition.type_params.len() != 0 {
-        diagnostics.push(sema_error("E0336", definition.name_span, "`#[Patchable]` on generic struct `{definition.name}` isn't supported yet", "`T.Patch` codegen needs a concrete field list — generic patches are a follow-on", "remove the type parameters, or drop `#[Patchable]` for now"))
+        diagnostics.push(sema_error("E0336", definition.name_span, "`#[Patchable]` on generic struct `{ast_name_text(ast_names, definition.name)}` isn't supported yet", "`T.Patch` codegen needs a concrete field list — generic patches are a follow-on", "remove the type parameters, or drop `#[Patchable]` for now"))
         return
     }
     loop field_index in 0..<definition.fields.len() {
         if definition.fields[field_index].ty == .Fn(_, _, _, _, _, _) {
-            diagnostics.push(sema_error("E0337", definition.fields[field_index].name_span, "`#[Patchable]` struct `{definition.name}` field `{definition.fields[field_index].name}` has function type", "patches are data values — function-typed fields can't be patched", "store a callable handle type instead, or drop `#[Patchable]`"))
+            diagnostics.push(sema_error("E0337", definition.fields[field_index].name_span, "`#[Patchable]` struct `{ast_name_text(ast_names, definition.name)}` field `{ast_name_text(ast_names, definition.fields[field_index].name)}` has function type", "patches are data values — function-typed fields can't be patched", "store a callable handle type instead, or drop `#[Patchable]`"))
             return
         }
     }
@@ -2878,26 +2885,26 @@ sema_checked_variant_payload: fn(type_delta: ^[InternerDelta], graph: SemaRegist
         .Named(fields) -> {
             rows: [loop field in fields {
             field_tid: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-            sema_checked_variant_field(field, sema_checked_qualify_type_with_generics(^type_delta, graph, field_tid, module_identity, generic_params))
+            sema_checked_variant_field(graph.interner.names, field, sema_checked_qualify_type_with_generics(^type_delta, graph, field_tid, module_identity, generic_params))
         }]
             TVariantPayload.Named{fields: rows}
         }
     }
 }
 
-sema_checked_variant_cell_guards: fn(type_table: Interner, type_delta: ^[InternerDelta], variant: Variant, diagnostics: ^[Diagnostic]) {
+sema_checked_variant_cell_guards: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, variant: Variant, diagnostics: ^[Diagnostic]) {
     guards: [String]{"CellReadGuard", "CellEditGuard"}
     if variant.payload == {
         .Unit -> {}
         .Single(ty, span) -> {
             if sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), guards) {
-                diagnostics.push(sema_checked_cell_guard_storage("enum variant `{variant.name}`", span))
+                diagnostics.push(sema_checked_cell_guard_storage("enum variant `{ast_name_text(ast_names, variant.name)}`", span))
             }
         }
         .Named(fields) -> {
             loop field in fields {
                 if sema_checked_type_contains_name(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), guards) {
-                    diagnostics.push(sema_checked_cell_guard_storage("enum field `{field.name}`", field.name_span))
+                    diagnostics.push(sema_checked_cell_guard_storage("enum field `{ast_name_text(ast_names, field.name)}`", field.name_span))
                 }
             }
         }
@@ -2906,7 +2913,7 @@ sema_checked_variant_cell_guards: fn(type_table: Interner, type_delta: ^[Interne
 
 sema_checked_variants: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: EnumDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TVariant] {
     ^variants: [TVariant]{}
-    style: sema_checked_rename_case(tables, own, definition.serde_markers)
+    style: sema_checked_rename_case(graph.interner.names, tables, own, definition.serde_markers)
     loop (index, variant) in definition.variants {
         duplicate: loop previous in 0..<index {
             if definition.variants[previous].name == variant.name {
@@ -2914,16 +2921,16 @@ sema_checked_variants: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             }
         } ?? false
         if duplicate {
-            diagnostics.push(sema_defined_twice(variant.name, "enum variants share one namespace", variant.name_span))
+            diagnostics.push(sema_defined_twice(sema_graph_name_text(graph, variant.name), "enum variants share one namespace", variant.name_span))
         }
-        wire_name: sema_checked_variant_wire_name(tables, own, variant, style)
+        wire_name: sema_checked_variant_wire_name(graph.interner.names, tables, own, variant, style)
         loop existing in variants {
             if existing.wire_name == wire_name {
                 diagnostics.push(sema_defined_twice(wire_name, "enum variants must have distinct checked wire names", variant.name_span))
                 break
             }
         }
-        sema_checked_variant_cell_guards(graph.interner, ^type_delta, variant, ^diagnostics)
+        sema_checked_variant_cell_guards(graph.interner, ^type_delta, graph.interner.names, variant, ^diagnostics)
         if variant.payload == {
             .Single(ty, span) -> {
                 ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
@@ -2937,7 +2944,7 @@ sema_checked_variants: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             }
             .Unit -> {}
         }
-        variants.push(TVariant{name: variant.name, wire_name: wire_name, span: variant.name_span, payload: sema_checked_variant_payload(^type_delta, graph, variant.payload, module_row.module_identity, generic_params), discriminant: variant.discriminant})
+        variants.push(TVariant{name: sema_graph_name_text(graph, variant.name), wire_name: wire_name, span: variant.name_span, payload: sema_checked_variant_payload(^type_delta, graph, variant.payload, module_row.module_identity, generic_params), discriminant: variant.discriminant})
     }
     variants
 }
@@ -2987,7 +2994,7 @@ sema_checked_box_node_edges: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
         if item == {
             .Struct(definition) -> {
                 loop field in definition.fields {
-                    box_graph.names.push(field.name)
+                    box_graph.names.push(sema_graph_name_text(graph, field.name))
                     box_graph.target_starts.push(box_graph.targets.len())
                     ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
                     sema_checked_box_targets(^type_delta, graph, ty_id, caller, nodes, ^box_graph.targets)
@@ -2997,14 +3004,14 @@ sema_checked_box_node_edges: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                 loop variant in definition.variants {
                     if variant.payload == {
                         .Single(ty, _) -> {
-                            box_graph.names.push(variant.name)
+                            box_graph.names.push(sema_graph_name_text(graph, variant.name))
                             box_graph.target_starts.push(box_graph.targets.len())
                             ty_id2: types_intern_syntax(graph.interner, ^type_delta, ty)
                             sema_checked_box_targets(^type_delta, graph, ty_id2, caller, nodes, ^box_graph.targets)
                         }
                         .Named(fields) -> {
                             loop field in fields {
-                                box_graph.names.push("{variant.name}.{field.name}")
+                                box_graph.names.push("{sema_graph_name_text(graph, variant.name)}.{sema_graph_name_text(graph, field.name)}")
                                 box_graph.target_starts.push(box_graph.targets.len())
                                 ty_id3: types_intern_syntax(graph.interner, ^type_delta, field.ty)
                                 sema_checked_box_targets(^type_delta, graph, ty_id3, caller, nodes, ^box_graph.targets)
@@ -3155,7 +3162,7 @@ sema_checked_program_boxed_edges: fn(type_delta: ^[InternerDelta], graph: SemaRe
 // The checked recursive-layout keys of `definition`, read from the graph's
 // one edge set (`sema_checked_program_boxed_edges`).
 sema_checked_boxed_edges: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, boxed_edges: [U32:[String]], module_identity: ModuleID, definition: Item) -> [String] {
-    owner: sema_registration_root_name(definition)
+    owner: sema_registration_root_name(graph.interner.names, definition)
     if owner == "" { return [String]{} }
     named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: owner})
     row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return [String]{}
@@ -3404,7 +3411,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
     // supplies the auto-Printable fact and the automatic Debug derive, which a
     // field that is not printable or debuggable blocks
     // (sema_comparability_rendering_blocked).
-    auto_derives: sema_type_metadata_auto_derives(graph.interner, ^type_delta, definition, module_row.declared_trait_impls)
+    auto_derives: sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, definition, module_row.declared_trait_impls)
     auto_debug: auto_derives.debug && !sema_comparability_rendering_blocked(^type_delta, graph, module_row.module_identity, definition, "Debug")
     ^auto_printable: false
     ^auto_derive_default: false
@@ -3413,24 +3420,24 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
     ^must_use: false
     ^ownership: TDeclarationOwnership.Owned
     // A type lifted from an inline module prints by its source leaf name.
-    leaf: sema_name_type_leaf(module_row.program.items, name)
+    leaf: sema_name_type_leaf(graph.interner.names, module_row.program.items, name)
     ^kind: TTypeDefKind?{None}
     if definition == {
         .Struct(value) -> {
-            derives = sema_checked_type_derive_names(value.derives, definition, auto_debug)
+            derives = sema_checked_type_derive_names(graph.interner.names, value.derives, definition, auto_debug)
             auto_printable = auto_derives.printable && !sema_comparability_rendering_blocked(^type_delta, graph, module_row.module_identity, definition, "Printable")
             auto_derive_default = value.auto_derive_default
             published_schema = value.is_published_schema
             single_use = value.is_single_use
             must_use = value.is_must_use
             layout = value.layout
-            serde = sema_checked_serde_attributes(tables, own, value.serde_markers, value.type_markers)
-            cli_bindings = sema_checked_cli_bindings(tables, own, module_text(graph.module_table, module_row.module_identity), value)
+            serde = sema_checked_serde_attributes(graph.interner.names, tables, own, value.serde_markers, value.type_markers)
+            cli_bindings = sema_checked_cli_bindings(graph.interner.names, tables, own, module_text(graph.module_table, module_row.module_identity), value)
             ownership = sema_checked_ownership(single_use)
-            sema_checked_validate_field_policy(tables, own, value, ^diagnostics)
-            sema_checked_validate_patchable(value, ^diagnostics)
+            sema_checked_validate_field_policy(graph.interner.names, tables, own, value, ^diagnostics)
+            sema_checked_validate_patchable(graph.interner.names, value, ^diagnostics)
             sema_checked_validate_layout(value, ^diagnostics)
-            sema_receipt_validate_declaration(tables, own, value, ^diagnostics)
+            sema_receipt_validate_declaration(graph.interner.names, tables, own, value, ^diagnostics)
             if !nominal.compiler_owned {
                 sema_checked_validate_static_only(^type_delta, graph, nominal, value, leaf, ^diagnostics)
             }
@@ -3438,17 +3445,17 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             kind = Val(TTypeDefKind.Struct{fields: fields, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }
         .Enum(value) -> {
-            derives = sema_checked_type_derive_names(value.derives, definition, auto_debug)
+            derives = sema_checked_type_derive_names(graph.interner.names, value.derives, definition, auto_debug)
             auto_printable = auto_derives.printable && !sema_comparability_rendering_blocked(^type_delta, graph, module_row.module_identity, definition, "Printable")
             auto_derive_default = value.auto_derive_default
             single_use = value.is_single_use
             must_use = value.is_must_use
-            serde = sema_checked_serde_attributes(tables, own, value.serde_markers, value.type_markers)
+            serde = sema_checked_serde_attributes(graph.interner.names, tables, own, value.serde_markers, value.type_markers)
             ownership = sema_checked_ownership(single_use)
             c_layout_tag = jet_target_layout_enum_c_tag(value)
             if c_layout_tag != None {
                 if value.fields.len() > 0 {
-                    diagnostics.push(sema_error("E1120", value.fields[0].name_span, "`#Layout(c)` enums cannot declare shared fields", "a `#Layout(c)` enum uses a C-compatible tagged union layout without a shared-field header", "remove the shared fields from `{value.name}`, or remove `#Layout(c)`"))
+                    diagnostics.push(sema_error("E1120", value.fields[0].name_span, "`#Layout(c)` enums cannot declare shared fields", "a `#Layout(c)` enum uses a C-compatible tagged union layout without a shared-field header", "remove the shared fields from `{sema_graph_name_text(graph, value.name)}`, or remove `#Layout(c)`"))
                 }
                 layout = Val(StructLayout.C)
                 engine: layout_engine ?? return None
@@ -3459,7 +3466,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             kind = Val(TTypeDefKind.Enum{variants: variants, methods: sema_checked_nominal_methods(graph, definition, nominal.methods)})
         }
         .Distinct(value) -> {
-            derives = sema_checked_derive_names(value.derives)
+            derives = sema_checked_derive_names(graph.interner.names, value.derives)
             base_id: types_intern_syntax(graph.interner, ^type_delta, value.base)
             sema_checked_private_written_types(graph, module_row, base_id, value.base_span, ^diagnostics)
             base_id2: types_intern_syntax(graph.interner, ^type_delta, value.base)
@@ -3482,8 +3489,8 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
         .UnitFamily(value) -> {
             members: [loop member in value.members { member.name }]
             ^base: String?{None}
-            if value.base == .Val(named) { base = Val(named.name) }
-            kind = Val(TTypeDefKind.UnitFamily{members: members, base: base})
+            if value.base == .Val(named) { base = Val(sema_graph_name_text(graph, named.name)) }
+            kind = Val(TTypeDefKind.UnitFamily{members: [loop _n in members { sema_graph_name_text(graph, _n) }], base: base})
         }
         .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return None
     }
@@ -3510,10 +3517,10 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
         cli_bindings: cli_bindings,
         ownership: ownership,
         compiler_builtin: sema_registration_compiler_builtin_marker(nominal),
-        specified: if definition == .Enum(value) { sema_enum_numbers_marker(value.type_markers, "Specified") != None } else { false },
+        specified: if definition == .Enum(value) { sema_enum_numbers_marker(graph.interner.names, value.type_markers, "Specified") != None } else { false },
         boxed_edges: boxed_edges,
         shown: if leaf == name { "" } else { leaf },
-        path: if sema_comptime_reflection_bare_module(module_row) { "" } else { sema_comptime_reflection_declared_identity(module_row, name) },
+        path: if sema_comptime_reflection_bare_module(module_row) { "" } else { sema_comptime_reflection_declared_identity(graph.interner.names, module_row, name) },
         enum_fields: enum_fields,
         kind: type_kind,
     }
@@ -3527,7 +3534,7 @@ sema_checked_private_written_types: fn(graph: SemaRegistrationGraph, module_row:
     sema_public_failure_collect_named(graph.interner, [InternerDelta]{}, ty, ^names)
     loop name in names {
         if sema_registration_private_module_path(graph, module_row.module_identity, name) == .Val(path) {
-            diagnostics.push(sema_registration_private_module_error(path, span))
+            diagnostics.push(sema_registration_private_module_error(graph.interner.names, path, span))
         } else if name.split_once(".") == .Val(qualified) {
             if !qualified.after.contains(".") && sema_registration_private_member(graph, module_row.module_identity, qualified.before, qualified.after) {
                 diagnostics.push(sema_registration_private_member_error(qualified.after, qualified.before, span))
@@ -3553,24 +3560,24 @@ sema_checked_computed_alias: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     ^numbers: SemaInlineTypes{}
     loop param in definition.type_params {
-        if param.prep != None { sema_inline_type_put(^numbers, param.name, types_syntax(graph.interner, type_delta, TYPE_ID_INT)) }
+        if param.prep != None { sema_inline_type_put(^numbers, sema_graph_name_text(graph, param.name), types_syntax(graph.interner, type_delta, TYPE_ID_INT)) }
     }
     module_index: sema_registration_module_index(graph, module_row.module_identity) ?? -1
-    loop name in sema_type_alias_constant_names(tables, own, definition) {
+    loop name in sema_type_alias_constant_names(graph.interner.names, tables, own, definition) {
         if sema_type_measure_constant(graph, module_index, name, 0) != None {
             sema_inline_type_put(^numbers, name, Type.Int)
         }
     }
     loop choice in definition.choices {
         if choice.cond == .Val(cond) {
-            decided: sema_genmod_value_type(tables, own, cond, numbers, SemaGenericModuleEnums{})
+            decided: sema_genmod_value_type(graph.interner.names, tables, own, cond, numbers, SemaGenericModuleEnums{})
             if decided != .Val(types_syntax(graph.interner, type_delta, TYPE_ID_BOOL)) {
                 diagnostics.push(sema_error("E0391", ast_over_expr_span(tables, own, cond), "this condition isn't a `Bool` decided while building", "a computed alias chooses its type while building, from its number parameters and the module's constants", "compare the `Int` parameters with literals or constants, such as `N <= 16`"))
             }
         }
         target_id: types_intern_syntax(graph.interner, ^type_delta, choice.target)
         if !sema_genmod_implements(graph, module_row.module_identity, types_syntax(graph.interner, type_delta, target_id), bound) {
-            diagnostics.push(sema_error("E0905", choice.target_span, "`{type_name(choice.target)}` isn't `{bound}`", "`{definition.name}` can choose `{type_name(choice.target)}`, and every type it chooses must implement its bound `{bound}`", "implement `{bound}` for `{type_name(choice.target)}`, or choose a type that has it"))
+            diagnostics.push(sema_error("E0905", choice.target_span, "`{type_name(choice.target)}` isn't `{bound}`", "`{sema_graph_name_text(graph, definition.name)}` can choose `{type_name(choice.target)}`, and every type it chooses must implement its bound `{bound}`", "implement `{bound}` for `{type_name(choice.target)}`, or choose a type that has it"))
         }
     }
 }
@@ -3579,17 +3586,18 @@ sema_checked_impl_key: fn(module_name: String, type_name_value: String, trait_na
     if trait_name == .Val(trait_name_value) { "{module_name}.{type_name_value}.{trait_name_value}" } else { "{module_name}.{type_name_value}" }
 }
 
-sema_checked_impl_method_key: fn(type_table: Interner, type_delta: ^[InternerDelta], module_name: String, definition: ImplDef, method: Func) -> String {
-    trait_name_value: definition.trait_name ?? return "{module_name}.{definition.type_name}.{method.name}"
+sema_checked_impl_method_key: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_name: String, definition: ImplDef, method: Func) -> String {
+    if definition.trait_name == name_empty() { return "{module_name}.{ast_name_text(ast_names, definition.type_name)}.{ast_name_text(ast_names, method.name)}" }
+    trait_name_value: ast_name_text(ast_names, definition.trait_name)
     if owned_trait_keyed_by_argument(trait_name_value) {
-        rhs: if definition.operator_rhs == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { types_make(type_table, ^type_delta, TypeView.Named{name: definition.type_name}) }
-        return "{module_name}.{definition.type_name}.{trait_name_value}.{method.name}<{type_name(types_syntax(type_table, type_delta, rhs))}>"
+        rhs: if definition.operator_rhs == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, definition.type_name)}) }
+        return "{module_name}.{ast_name_text(ast_names, definition.type_name)}.{trait_name_value}.{ast_name_text(ast_names, method.name)}<{type_name(types_syntax(type_table, type_delta, rhs))}>"
     }
-    "{module_name}.{definition.type_name}.{trait_name_value}.{method.name}"
+    "{module_name}.{ast_name_text(ast_names, definition.type_name)}.{trait_name_value}.{ast_name_text(ast_names, method.name)}"
 }
 
-sema_checked_nested_impl_key: fn(module_name: String, type_name_value: String, block: TraitImplBlock) -> String {
-    "{module_name}.{type_name_value}.{block.trait_name}"
+sema_checked_nested_impl_key: fn(ast_names: NameTable, module_name: String, type_name_value: String, block: TraitImplBlock) -> String {
+    "{module_name}.{type_name_value}.{ast_name_text(ast_names, block.trait_name)}"
 }
 
 sema_checked_target_os: fn(target: String?) -> TTargetOS? { target_os_parse(target ?? return None) }
@@ -3613,25 +3621,25 @@ sema_checked_operator_marker: fn(marker: OperatorMarker?) -> TOperatorMarker? {
 sema_checked_impl_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, registered: SemaRegistrationImpl, constants: [TTraitConstantValue]) -> TImplDef {
     definition: registered.declaration
     module_name: module_text(graph.module_table, module_row.module_identity)
-    methods: [loop method in definition.methods { sema_checked_impl_method_key(graph.interner, ^type_delta, module_name, definition, method) }]
+    methods: [loop method in definition.methods { sema_checked_impl_method_key(graph.interner, ^type_delta, graph.interner.names, module_name, definition, method) }]
     associated: [loop value in registered.associated_types { TAssociatedTypeValue{name: value.symbol.name, ty: sema_checked_qualify_type(^type_delta, graph, value.ty, module_row.module_identity), span: value.symbol.span} }]
     op_rhs_3628: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     TImplDef{
         module_identity: module_row.module_identity,
-        key: sema_checked_impl_key(module_name, definition.type_name, definition.trait_name),
+        key: sema_checked_impl_key(module_name, sema_graph_name_text(graph, definition.type_name), (if definition.trait_name != name_empty() { Val(sema_graph_name_text(graph, definition.trait_name)) } else { None })),
         span: definition.span,
         self_type: sema_checked_qualify_type(^type_delta, graph, registered.target_type, module_row.module_identity),
-        trait_name: definition.trait_name,
-        trait_ref: definition.trait_name,
+        trait_name: if definition.trait_name != name_empty() { Val(sema_graph_name_text(graph, definition.trait_name)) } else { None },
+        trait_ref: if definition.trait_name != name_empty() { Val(sema_graph_name_text(graph, definition.trait_name)) } else { None },
         associated_types: associated,
         constants: constants,
         methods: methods,
-        delegation_field: definition.delegation_field,
+        delegation_field: if definition.delegation_field != name_empty() { Val(sema_graph_name_text(graph, definition.delegation_field)) } else { None },
         compiler_generated: definition.is_generated_serde,
-        serde: sema_checked_serde_codec(definition.trait_name),
+        serde: sema_checked_serde_codec((if definition.trait_name != name_empty() { Val(sema_graph_name_text(graph, definition.trait_name)) } else { None })),
         operator_rhs: sema_checked_qualify_optional_type(^type_delta, graph, op_rhs_3628, module_row.module_identity),
         operator_marker: sema_checked_operator_marker(definition.operator_marker),
-        target_os: sema_checked_target_os(definition.os_target),
+        target_os: sema_checked_target_os((if definition.os_target != name_empty() { Val(sema_graph_name_text(graph, definition.os_target)) } else { None })),
     }
 }
 
@@ -3654,7 +3662,7 @@ sema_checked_validate_impl: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
         }
         .None -> {}
     }
-    forwards: implementation.declaration.delegation_field != None || implementation.declaration.is_generated_serde
+    forwards: implementation.declaration.delegation_field != name_empty() || implementation.declaration.is_generated_serde
     rows: [loop row in 0..<implementation.methods.len() { row }]
     sema_checked_validate_trait_contract(^type_delta, graph, module_row, implementation.target_type, trait_name, implementation.methods, rows, implementation.associated_type_impls, forwards, implementation.declaration.type_span, ^diagnostics)
 }
@@ -3673,7 +3681,7 @@ sema_checked_validate_nested_impl: fn(type_delta: ^[InternerDelta], graph: SemaR
             }
         }
     }
-    sema_checked_validate_trait_contract(^type_delta, graph, module_row, nominal.ty, block.trait_name, nominal.methods, rows, block.assoc_type_impls, block.delegation_field != None || block.compiler_generated, block.trait_span, ^diagnostics)
+    sema_checked_validate_trait_contract(^type_delta, graph, module_row, nominal.ty, sema_graph_name_text(graph, block.trait_name), nominal.methods, rows, block.assoc_type_impls, block.delegation_field != name_empty() || block.compiler_generated, block.trait_span, ^diagnostics)
 }
 
 // The impl's methods are the rows `rows` of `methods`.
@@ -3696,7 +3704,7 @@ sema_checked_validate_trait_contract: fn(type_delta: ^[InternerDelta], graph: Se
                     break
                 }
             }
-            if !provided { missing.push("`{required_name}`") }
+            if !provided { missing.push("`{sema_graph_name_text(graph, required_name)}`") }
         }
         if missing.len() > 0 {
             listed: missing.join(", ")
@@ -3718,8 +3726,8 @@ sema_checked_validate_trait_contract: fn(type_delta: ^[InternerDelta], graph: Se
                     }
                     // An owned trait infers it from a method's failure
                     // (`Iterator.Error`, sema_owned_bind_failure below).
-                    if !bound && !sema_owned_failure_infers(graph.interner, type_delta, trait_name, declared.name) {
-                        unset.push(declared.name)
+                    if !bound && !sema_owned_failure_infers(graph.interner, type_delta, trait_name, sema_graph_name_text(graph, declared.name)) {
+                        unset.push(sema_graph_name_text(graph, declared.name))
                     }
                 }
             }
@@ -3734,10 +3742,11 @@ sema_checked_validate_trait_contract: fn(type_delta: ^[InternerDelta], graph: Se
     // (`type Elem = Int`, `-> Int`) and its own type.
     ^associated_names: [loop associated in associated_type_impls { associated.name }]
     ^associated_types: [loop associated in associated_type_impls { types_intern_syntax(graph.interner, ^type_delta, associated.ty) }]
-    associated_names.push("Self")
+    associated_names.push(NAME_CAP_SELF)
     associated_types.push(target_type)
     loop row in rows {
-        sema_owned_bind_failure(graph.interner, ^type_delta, trait_name, methods[row].declaration, ^associated_names, ^associated_types)
+        ^assoc_names_str: [loop _n in associated_names { sema_graph_name_text(graph, _n) }]
+        sema_owned_bind_failure(graph.interner, ^type_delta, graph.interner.names, trait_name, methods[row].declaration, ^assoc_names_str, ^associated_types)
     }
     loop expected_index in 0..<graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods.len() {
         ^found: -1
@@ -3750,7 +3759,7 @@ sema_checked_validate_trait_contract: fn(type_delta: ^[InternerDelta], graph: Se
         if found < 0 { skip }
         actual: methods[found]
         declared_signature: graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[expected_index].signature
-        expected_signature: sema_inference_substitute_type(graph.interner, ^type_delta, declared_signature, associated_names, associated_types)
+        expected_signature: sema_inference_substitute_type(graph.interner, ^type_delta, declared_signature, [loop _n in associated_names { sema_graph_name_text(graph, _n) }], associated_types)
         compatible: sema_checked_impl_signature_assignable(^type_delta, graph, expected_signature, actual.signature, module_row.module_identity)
         signature_differs: if compatible == {
             .Val(value) -> !value
@@ -3767,14 +3776,14 @@ sema_checked_validate_trait_contract: fn(type_delta: ^[InternerDelta], graph: Se
         }
         if signature_differs || receiver_differs {
             expected_declaration: graph.modules[trait_ref.module_index].nominals[trait_ref.row].trait_methods[expected_index].declaration
-            written: sema_checked_trait_method_expected(graph.interner, ^type_delta, expected_declaration, associated_names, associated_types)
-            diagnostics.push(sema_error("E0907", actual.declaration.name_span, "`{actual.declaration.name}` doesn't match the `{trait_name}` contract", "a trait implementation must use the trait method's receiver, parameters, return type, and effects", "write `{written}`, matching the `{trait_name}` declaration exactly, including `self`, types, labels, return type, and effects"))
+            written: sema_checked_trait_method_expected(graph.interner, ^type_delta, graph.interner.names, expected_declaration, [loop _n in associated_names { sema_graph_name_text(graph, _n) }], associated_types)
+            diagnostics.push(sema_error("E0907", actual.declaration.name_span, "`{sema_graph_name_text(graph, actual.declaration.name)}` doesn't match the `{trait_name}` contract", "a trait implementation must use the trait method's receiver, parameters, return type, and effects", "write `{written}`, matching the `{trait_name}` declaration exactly, including `self`, types, labels, return type, and effects"))
         }
     }
     loop associated in associated_type_impls {
-        resolved: sema_type_associated(^type_delta, graph, target_type, trait_name, associated.name, module_row.module_identity)
+        resolved: sema_type_associated(^type_delta, graph, target_type, trait_name, sema_graph_name_text(graph, associated.name), module_row.module_identity)
         if type_is_none(resolved) && graph.complete {
-            diagnostics.push(sema_error("E0913", associated.span, "associated type `{associated.name}` is not resolved for this impl", "associated types are checked against one trait implementation", "declare the associated type in the trait and provide one concrete value"))
+            diagnostics.push(sema_error("E0913", associated.span, "associated type `{sema_graph_name_text(graph, associated.name)}` is not resolved for this impl", "associated types are checked against one trait implementation", "declare the associated type in the trait and provide one concrete value"))
         }
     }
 }
@@ -3808,7 +3817,7 @@ sema_checked_contract_header_poisoned: fn(type_delta: ^[InternerDelta], graph: S
 // type that names nothing (sema_type_names_nothing).
 sema_checked_trait_method_names_nothing: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, method: TraitMethodSig, generic_names: ^^[String]) -> Bool {
     ^names: generic_names
-    loop param in method.type_params { names.push(param.name) }
+    loop param in method.type_params { names.push(sema_graph_name_text(graph, param.name)) }
     loop param in method.params {
         ty_id: types_intern_syntax(graph.interner, ^type_delta, param.ty)
         if sema_type_names_nothing(^type_delta, graph, module_index, ty_id, names) { return true }
@@ -3829,11 +3838,11 @@ sema_checked_trait_method_type_names: fn(type_delta: ^[InternerDelta], graph: Se
         loop param in method.type_params { names.push(param.name) }
         loop param in method.params {
             ty_id: types_intern_syntax(graph.interner, ^type_delta, param.ty)
-            sema_type_unknown_written_names(^type_delta, graph, module_index, ty_id, param.ty_span, names, ^diagnostics)
+            sema_type_unknown_written_names(^type_delta, graph, module_index, ty_id, param.ty_span, [loop _n in names { sema_graph_name_text(graph, _n) }], ^diagnostics)
         }
         if method.return_type == .Val(ty) {
             ty_id2: types_intern_syntax(graph.interner, ^type_delta, ty)
-            sema_type_unknown_written_names(^type_delta, graph, module_index, ty_id2, method.span, names, ^diagnostics)
+            sema_type_unknown_written_names(^type_delta, graph, module_index, ty_id2, method.span, [loop _n in names { sema_graph_name_text(graph, _n) }], ^diagnostics)
         }
     }
 }
@@ -3842,16 +3851,16 @@ sema_checked_trait_method_type_names: fn(type_delta: ^[InternerDelta], graph: Se
 // associated types are the impl's concrete types. An effect row rides the arrow
 // (`-[IO]> T`, pure `-[]> T`); otherwise a success value is spelled `-> T`, and
 // a Unit or unit-fallible result keeps the arrowless form.
-sema_checked_trait_method_expected: fn(type_table: Interner, type_delta: ^[InternerDelta], declaration: TraitMethodSig, names: [String], types: [TypeID]) -> String {
+sema_checked_trait_method_expected: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, declaration: TraitMethodSig, names: [String], types: [TypeID]) -> String {
     ^params: [String]{}
     loop param in declaration.params {
         sigil: access_sigil(param.convention)
-        if param.name == "self" { params.push("{sigil}self") } else {
+        if param.name == NAME_SELF { params.push("{sigil}self") } else {
             ty_id: types_intern_syntax(type_table, ^type_delta, param.ty)
-            params.push("{param.name}: {sigil}{type_name(types_syntax(type_table, type_delta, sema_inference_substitute_type(type_table, ^type_delta, ty_id, names, types)))}")
+            params.push("{ast_name_text(ast_names, param.name)}: {sigil}{type_name(types_syntax(type_table, type_delta, sema_inference_substitute_type(type_table, ^type_delta, ty_id, names, types)))}")
         }
     }
-    ^rendered: "{declaration.name}: fn({params.join(", ")})"
+    ^rendered: "{ast_name_text(ast_names, declaration.name)}: fn({params.join(", ")})"
     ^success_value: false
     if declaration.return_type == .Val(returned) {
         success_value = true
@@ -3887,8 +3896,8 @@ sema_checked_impl_signature_assignable: fn(type_delta: ^[InternerDelta], graph: 
 // Whether the impl method takes `self` as the trait method declares it: both
 // without a receiver, or both with the same `self`, `^self` or `^^self`.
 sema_checked_receiver_matches: fn(declared: [Param], written: [Param]) -> Bool {
-    declared_self: declared.len() > 0 && declared[0].name == "self"
-    written_self: written.len() > 0 && written[0].name == "self"
+    declared_self: declared.len() > 0 && declared[0].name == NAME_SELF
+    written_self: written.len() > 0 && written[0].name == NAME_SELF
     if declared_self != written_self { return false }
     !declared_self || declared[0].convention == written[0].convention
 }
@@ -3938,39 +3947,39 @@ sema_checked_associated_put: fn(state: ^SemaCheckedCoherence, owner_name: String
 }
 
 // One pass over the module's items and nominals.
-sema_checked_coherence_state: fn(type_table: Interner, type_delta: ^[InternerDelta], module_row: SemaRegistrationModule) -> SemaCheckedCoherence {
+sema_checked_coherence_state: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_row: SemaRegistrationModule) -> SemaCheckedCoherence {
     ^state: SemaCheckedCoherence{operator_rhs: [[TypeID]]{}, owner_types: SemaInlineTypes{}, distinct_bases: SemaInlineTypes{}}
     loop item_index in 0..<module_row.program.items.len() {
         if module_row.program.items[item_index] == {
             .Struct(value) -> {
-                ^_: name_intern(^state.local_types, value.name)
-                if name_find(state.owner_types.names, value.name) == None {
-                    applied: sema_checked_coherence_applied(type_table, ^type_delta, value.name, value.type_params)
-                    sema_inline_type_put(^state.owner_types, value.name, types_syntax(type_table, type_delta, applied))
+                ^_: name_intern(^state.local_types, ast_name_text(ast_names, value.name))
+                if name_find(state.owner_types.names, ast_name_text(ast_names, value.name)) == None {
+                    applied: sema_checked_coherence_applied(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params)
+                    sema_inline_type_put(^state.owner_types, ast_name_text(ast_names, value.name), types_syntax(type_table, type_delta, applied))
                 }
-                sema_checked_coherence_note_associated(^state, value.name, value.trait_impls)
+                sema_checked_coherence_note_associated(ast_names, ^state, ast_name_text(ast_names, value.name), value.trait_impls)
             }
             .Enum(value) -> {
-                ^_: name_intern(^state.local_types, value.name)
-                if name_find(state.owner_types.names, value.name) == None {
-                    applied: sema_checked_coherence_applied(type_table, ^type_delta, value.name, value.type_params)
-                    sema_inline_type_put(^state.owner_types, value.name, types_syntax(type_table, type_delta, applied))
+                ^_: name_intern(^state.local_types, ast_name_text(ast_names, value.name))
+                if name_find(state.owner_types.names, ast_name_text(ast_names, value.name)) == None {
+                    applied: sema_checked_coherence_applied(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params)
+                    sema_inline_type_put(^state.owner_types, ast_name_text(ast_names, value.name), types_syntax(type_table, type_delta, applied))
                 }
-                sema_checked_coherence_note_associated(^state, value.name, value.trait_impls)
+                sema_checked_coherence_note_associated(ast_names, ^state, ast_name_text(ast_names, value.name), value.trait_impls)
             }
             .TypeAlias(value) -> {
-                ^_: name_intern(^state.local_types, value.name)
-                if name_find(state.owner_types.names, value.name) == None {
-                    applied: sema_checked_coherence_applied(type_table, ^type_delta, value.name, value.type_params)
-                    sema_inline_type_put(^state.owner_types, value.name, types_syntax(type_table, type_delta, applied))
+                ^_: name_intern(^state.local_types, ast_name_text(ast_names, value.name))
+                if name_find(state.owner_types.names, ast_name_text(ast_names, value.name)) == None {
+                    applied: sema_checked_coherence_applied(type_table, ^type_delta, ast_names, ast_name_text(ast_names, value.name), value.type_params)
+                    sema_inline_type_put(^state.owner_types, ast_name_text(ast_names, value.name), types_syntax(type_table, type_delta, applied))
                 }
             }
             .Distinct(value) -> {
-                ^_: name_intern(^state.local_types, value.name)
-                sema_inline_type_put(^state.distinct_bases, value.name, value.base)
+                ^_: name_intern(^state.local_types, ast_name_text(ast_names, value.name))
+                sema_inline_type_put(^state.distinct_bases, ast_name_text(ast_names, value.name), value.base)
             }
             .UnitFamily(value) -> {
-                loop member in value.members { ^_: name_intern(^state.local_types, member.name) }
+                loop member in value.members { ^_: name_intern(^state.local_types, ast_name_text(ast_names, member.name)) }
             }
             .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -3984,18 +3993,18 @@ sema_checked_coherence_state: fn(type_table: Interner, type_delta: ^[InternerDel
         }
     }
     loop implementation in module_row.impls {
-        trait_name: implementation.declaration.trait_name ?? skip
+        trait_name: (if implementation.declaration.trait_name != name_empty() { ast_name_text(ast_names, implementation.declaration.trait_name) } else { skip })
         if implementation.declaration.assoc_type_impls.len() > 0 {
-            sema_checked_associated_put(^state, implementation.declaration.type_name, trait_name, implementation.declaration.assoc_type_impls)
+            sema_checked_associated_put(^state, ast_name_text(ast_names, implementation.declaration.type_name), trait_name, implementation.declaration.assoc_type_impls)
         }
     }
     state
 }
 
-sema_checked_coherence_note_associated: fn(state: ^SemaCheckedCoherence, owner_name: String, blocks: [TraitImplBlock]) {
+sema_checked_coherence_note_associated: fn(ast_names: NameTable, state: ^SemaCheckedCoherence, owner_name: String, blocks: [TraitImplBlock]) {
     loop block in blocks {
         if block.assoc_type_impls.len() > 0 {
-            sema_checked_associated_put(^state, owner_name, block.trait_name, block.assoc_type_impls)
+            sema_checked_associated_put(^state, owner_name, ast_name_text(ast_names, block.trait_name), block.assoc_type_impls)
         }
     }
 }
@@ -4005,9 +4014,9 @@ sema_checked_coherence_local_type: fn(state: SemaCheckedCoherence, type_name_val
     name_find(state.local_types, type_name_value) != None
 }
 
-sema_checked_coherence_applied: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, params: [TypeParam]) -> TypeID {
+sema_checked_coherence_applied: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, name: String, params: [TypeParam]) -> TypeID {
     if params.len() == 0 { return types_make(type_table, ^type_delta, TypeView.Named{name: name}) }
-    args: [loop param in params { types_make(type_table, ^type_delta, TypeView.Named{name: param.name}) }]
+    args: [loop param in params { types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, param.name)}) }]
     types_make(type_table, ^type_delta, TypeView.Apply{name: name, args: args})
 }
 
@@ -4107,7 +4116,7 @@ sema_checked_coherence_register: fn(type_delta: ^[InternerDelta], tables: ASTTab
         return
     }
     type_of: if sema_inline_type_of(state.distinct_bases, owner_name) == .Val(written) { types_intern_syntax(graph.interner, ^type_delta, written) } else { type_none() }
-    valid: sema_owned_check_impl(graph.interner, ^type_delta, owned, owner_type, rhs, methods, associated, sibling, type_of, span, ^diagnostics, defaults_unknown: sema_trait_defaults_unknown(module_row.trait_defaults_unread, trait_name))
+    valid: sema_owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, sibling, type_of, span, ^diagnostics, defaults_unknown: sema_trait_defaults_unknown(module_row.trait_defaults_unread, trait_name))
     if keyed && valid { sema_checked_coherence_add_operator(graph.interner, type_delta, ^state, owner_name, trait_name, rhs) }
     if key_by && valid { sema_key_by_alone(^type_delta, tables, graph, module_row, owner_name, span, ^diagnostics) }
 }
@@ -4126,14 +4135,15 @@ sema_checked_coherence_orphan: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 // A top-level impl the orphan rule refuses (E0902) is not this program's
 // to check: its body produces no follow-on diagnostics.
 sema_checked_impl_refused: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, state: SemaCheckedCoherence, implementation: SemaRegistrationImpl) -> Bool {
-    trait_name: implementation.declaration.trait_name ?? return false
-    if implementation.declaration.delegation_field != None && !owned_trait_literal(trait_name) {
+    if implementation.declaration.trait_name == name_empty() { return false }
+    trait_name: sema_graph_name_text(graph, implementation.declaration.trait_name)
+    if implementation.declaration.delegation_field != name_empty() && !owned_trait_literal(trait_name) {
         return false
     }
-    local_type: sema_checked_coherence_local_type(state, implementation.declaration.type_name) || !module_is_none(implementation.target_module_identity)
+    local_type: sema_checked_coherence_local_type(state, sema_graph_name_text(graph, implementation.declaration.type_name)) || !module_is_none(implementation.target_module_identity)
     if local_type { return false }
     operator_rhs_id: if implementation.declaration.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-    sema_checked_coherence_orphan(^type_delta, graph, module_row, state, implementation.declaration.type_name, trait_name, operator_rhs_id, local_type)
+    sema_checked_coherence_orphan(^type_delta, graph, module_row, state, sema_graph_name_text(graph, implementation.declaration.type_name), trait_name, operator_rhs_id, local_type)
 }
 
 // E0923: the trait an `impl Type.Trait` block names is compiler-owned, declared
@@ -4184,46 +4194,46 @@ sema_checked_coherence_add_operator: fn(type_table: Interner, type_delta: [Inter
 sema_checked_coherence_impl: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, implementation: SemaRegistrationImpl, state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
     definition: implementation.declaration
     operator_rhs_id: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-    if !sema_checked_coherence_operator_marker(definition.operator_marker, definition.trait_name, operator_rhs_id, definition.type_span, ^diagnostics) {
+    if !sema_checked_coherence_operator_marker(definition.operator_marker, (if definition.trait_name != name_empty() { Val(sema_graph_name_text(graph, definition.trait_name)) } else { None }), operator_rhs_id, definition.type_span, ^diagnostics) {
         return
     }
-    trait_name: definition.trait_name ?? return
+    trait_name: (if definition.trait_name != name_empty() { sema_graph_name_text(graph, definition.trait_name) } else { return })
     literal_capability: owned_trait_literal(trait_name)
-    if definition.delegation_field != None && !literal_capability {
-        state.trait_keys[name_pair_slot(^state.pairs, definition.type_name, trait_name)] = true
+    if definition.delegation_field != name_empty() && !literal_capability {
+        state.trait_keys[name_pair_slot(^state.pairs, sema_graph_name_text(graph, definition.type_name), trait_name)] = true
         if owned_trait_arithmetic(trait_name) {
-            rhs: if definition.operator_rhs == .Val(written_ty) { types_intern_syntax(graph.interner, ^type_delta, written_ty) } else { sema_checked_coherence_owner_type(graph.interner, ^type_delta, state, definition.type_name) }
+            rhs: if definition.operator_rhs == .Val(written_ty) { types_intern_syntax(graph.interner, ^type_delta, written_ty) } else { sema_checked_coherence_owner_type(graph.interner, ^type_delta, state, sema_graph_name_text(graph, definition.type_name)) }
             rhs_id: types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, rhs))
-            sema_checked_coherence_add_operator(graph.interner, type_delta, ^state, definition.type_name, trait_name, rhs_id)
+            sema_checked_coherence_add_operator(graph.interner, type_delta, ^state, sema_graph_name_text(graph, definition.type_name), trait_name, rhs_id)
         }
         return
     }
-    local_type: sema_checked_coherence_local_type(state, definition.type_name) || !module_is_none(implementation.target_module_identity)
+    local_type: sema_checked_coherence_local_type(state, sema_graph_name_text(graph, definition.type_name)) || !module_is_none(implementation.target_module_identity)
     operator_rhs_id2: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-    sema_checked_coherence_register(^type_delta, tables, graph, module_row, definition.type_name, trait_name, operator_rhs_id2, None, definition.methods, definition.assoc_type_impls, definition.is_generated_serde, local_type, definition.type_span, ^state, ^diagnostics)
+    sema_checked_coherence_register(^type_delta, tables, graph, module_row, sema_graph_name_text(graph, definition.type_name), trait_name, operator_rhs_id2, None, definition.methods, definition.assoc_type_impls, definition.is_generated_serde, local_type, definition.type_span, ^state, ^diagnostics)
 }
 
-sema_checked_coherence_derives: fn(state: SemaCheckedCoherence, derives: [NamedSpan], diagnostics: ^[Diagnostic]) {
+sema_checked_coherence_derives: fn(ast_names: NameTable, state: SemaCheckedCoherence, derives: [NamedSpan], diagnostics: ^[Diagnostic]) {
     loop request in derives {
-        if name_find(state.tags, request.name) != None {
-            diagnostics.push(sema_error("E0731", request.span, "`{request.name}` is a tag, but `derive` needs a trait", "a value tag is a marker that erases at runtime and carries no methods; dispatch and method attachment need a `trait`", "declare `{request.name}` as a `trait` with the method(s) it should provide"))
+        if name_find(state.tags, ast_name_text(ast_names, request.name)) != None {
+            diagnostics.push(sema_error("E0731", request.span, "`{ast_name_text(ast_names, request.name)}` is a tag, but `derive` needs a trait", "a value tag is a marker that erases at runtime and carries no methods; dispatch and method attachment need a `trait`", "declare `{ast_name_text(ast_names, request.name)}` as a `trait` with the method(s) it should provide"))
         }
     }
 }
 
 sema_checked_coherence_blocks: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, blocks: [TraitImplBlock], state: ^SemaCheckedCoherence, diagnostics: ^[Diagnostic]) {
     loop block in blocks {
-        if block.delegation_field != None {
-            state.trait_keys[name_pair_slot(^state.pairs, owner_name, block.trait_name)] = true
-            if owned_trait_arithmetic(block.trait_name) {
+        if block.delegation_field != name_empty() {
+            state.trait_keys[name_pair_slot(^state.pairs, owner_name, sema_graph_name_text(graph, block.trait_name))] = true
+            if owned_trait_arithmetic(sema_graph_name_text(graph, block.trait_name)) {
                 rhs: if block.operator_rhs == .Val(written_ty) { types_intern_syntax(graph.interner, ^type_delta, written_ty) } else { sema_checked_coherence_owner_type(graph.interner, ^type_delta, state, owner_name) }
                 rhs_id: types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, rhs))
-                sema_checked_coherence_add_operator(graph.interner, type_delta, ^state, owner_name, block.trait_name, rhs_id)
+                sema_checked_coherence_add_operator(graph.interner, type_delta, ^state, owner_name, sema_graph_name_text(graph, block.trait_name), rhs_id)
             }
             skip
         }
         operator_rhs_id: if block.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-        sema_checked_coherence_register(^type_delta, tables, graph, module_row, owner_name, block.trait_name, operator_rhs_id, block.operator_marker, block.methods, block.assoc_type_impls, block.compiler_generated, true, block.trait_span, ^state, ^diagnostics)
+        sema_checked_coherence_register(^type_delta, tables, graph, module_row, owner_name, sema_graph_name_text(graph, block.trait_name), operator_rhs_id, block.operator_marker, block.methods, block.assoc_type_impls, block.compiler_generated, true, block.trait_span, ^state, ^diagnostics)
     }
 }
 
@@ -4231,22 +4241,22 @@ sema_checked_coherence_blocks: fn(type_delta: ^[InternerDelta], tables: ASTTable
 // type implements the delegated trait.
 sema_checked_validate_delegation: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, implementation: SemaRegistrationImpl, diagnostics: ^[Diagnostic]) {
     definition: implementation.declaration
-    trait_name: definition.trait_name ?? return
-    field_name: definition.delegation_field ?? return
+    trait_name: (if definition.trait_name != name_empty() { sema_graph_name_text(graph, definition.trait_name) } else { return })
+    field_name: (if definition.delegation_field != name_empty() { sema_graph_name_text(graph, definition.delegation_field) } else { return })
     owner_module: implementation.target_module_identity
     if module_is_none(owner_module) {
         return
     }
     owner_index: sema_registration_module_index(graph, owner_module) ?? return
-    sema_checked_validate_delegation_field(^type_delta, graph, module_row, owner_index, definition.type_name, trait_name, field_name, definition.type_span, ^diagnostics)
+    sema_checked_validate_delegation_field(^type_delta, graph, module_row, owner_index, sema_graph_name_text(graph, definition.type_name), trait_name, field_name, definition.type_span, ^diagnostics)
 }
 
 // The same E2401 check for an `impl Trait using field` block in a struct body.
 sema_checked_validate_block_delegations: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_name: String, blocks: [TraitImplBlock], diagnostics: ^[Diagnostic]) {
     owner_index: sema_registration_module_index(graph, module_row.module_identity) ?? return
     loop block in blocks {
-        field_name: block.delegation_field ?? skip
-        sema_checked_validate_delegation_field(^type_delta, graph, module_row, owner_index, owner_name, block.trait_name, field_name, block.trait_span, ^diagnostics)
+        field_name: (if block.delegation_field != name_empty() { sema_graph_name_text(graph, block.delegation_field) } else { skip })
+        sema_checked_validate_delegation_field(^type_delta, graph, module_row, owner_index, owner_name, sema_graph_name_text(graph, block.trait_name), field_name, block.trait_span, ^diagnostics)
     }
 }
 
@@ -4327,7 +4337,7 @@ sema_checked_generated_helper: fn(method: SemaRegistrationFunction) -> Bool {
 
 sema_checked_impl_coherence: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, diagnostics: ^[Diagnostic]) {
     sema_checked_member_names(^type_delta, graph, module_row, ^diagnostics)
-    ^state: sema_checked_coherence_state(graph.interner, ^type_delta, module_row)
+    ^state: sema_checked_coherence_state(graph.interner, ^type_delta, graph.interner.names, module_row)
     // Written impls claim their traits first: the top-level ones, then the
     // inline trait blocks; a generated codec repeating one reports the repeat.
     loop implementation_index in 0..<module_row.impls.len() {
@@ -4341,9 +4351,9 @@ sema_checked_impl_coherence: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         if module_row.nominals[nominal_index].source == .SourceAST(item) {
             if item == {
                 .Struct(value) -> {
-                    sema_checked_coherence_derives(state, value.derives, ^diagnostics)
+                    sema_checked_coherence_derives(graph.interner.names, state, value.derives, ^diagnostics)
                 }
-                .Enum(value) -> sema_checked_coherence_derives(state, value.derives, ^diagnostics)
+                .Enum(value) -> sema_checked_coherence_derives(graph.interner.names, state, value.derives, ^diagnostics)
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
         }
@@ -4352,10 +4362,10 @@ sema_checked_impl_coherence: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         if module_row.nominals[nominal_index].source == .SourceAST(item) {
             if item == {
                 .Struct(value) -> {
-                    sema_checked_coherence_blocks(^type_delta, tables, graph, module_row, value.name, value.trait_impls, ^state, ^diagnostics)
+                    sema_checked_coherence_blocks(^type_delta, tables, graph, module_row, sema_graph_name_text(graph, value.name), value.trait_impls, ^state, ^diagnostics)
                 }
                 .Enum(value) -> {
-                    sema_checked_coherence_blocks(^type_delta, tables, graph, module_row, value.name, value.trait_impls, ^state, ^diagnostics)
+                    sema_checked_coherence_blocks(^type_delta, tables, graph, module_row, sema_graph_name_text(graph, value.name), value.trait_impls, ^state, ^diagnostics)
                 }
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
@@ -4372,7 +4382,7 @@ sema_checked_impl_coherence: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     loop nominal_index in 0..<module_row.nominals.len() {
         if module_row.nominals[nominal_index].source == .SourceAST(item) {
             if item == .Struct(value) {
-                sema_checked_validate_block_delegations(^type_delta, graph, module_row, value.name, value.trait_impls, ^diagnostics)
+                sema_checked_validate_block_delegations(^type_delta, graph, module_row, sema_graph_name_text(graph, value.name), value.trait_impls, ^diagnostics)
             }
         }
     }
@@ -4383,34 +4393,34 @@ sema_checked_nested_impl_row: fn(type_delta: ^[InternerDelta], graph: SemaRegist
     ^methods: [String]{}
     loop method in block.methods {
         if {
-            owned_trait_keyed_by_argument(block.trait_name) -> {
+            owned_trait_keyed_by_argument(sema_graph_name_text(graph, block.trait_name)) -> {
                 rhs: if block.operator_rhs == .Val(written_ty) { types_intern_syntax(graph.interner, ^type_delta, written_ty) } else { types_make(graph.interner, ^type_delta, TypeView.Named{name: owner_name}) }
-                methods.push("{module_name}.{owner_name}.{block.trait_name}.{method.name}<{type_name(types_syntax(graph.interner, type_delta, rhs))}>")
+                methods.push("{module_name}.{owner_name}.{sema_graph_name_text(graph, block.trait_name)}.{sema_graph_name_text(graph, method.name)}<{type_name(types_syntax(graph.interner, type_delta, rhs))}>")
             }
-            else -> { methods.push("{module_name}.{owner_name}.{block.trait_name}.{method.name}") }
+            else -> { methods.push("{module_name}.{owner_name}.{sema_graph_name_text(graph, block.trait_name)}.{sema_graph_name_text(graph, method.name)}") }
         }
     }
     associated: [loop value in block.assoc_type_impls { 
         _tid_4364: types_intern_syntax(graph.interner, ^type_delta, value.ty)
-        TAssociatedTypeValue{name: value.name, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4364, module_row.module_identity), span: value.span}
+        TAssociatedTypeValue{name: sema_graph_name_text(graph, value.name), ty: sema_checked_qualify_type(^type_delta, graph, _tid_4364, module_row.module_identity), span: value.span}
     }]
     op_rhs_4408: if block.operator_rhs == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
     TImplDef{
         module_identity: module_row.module_identity,
-        key: sema_checked_nested_impl_key(module_name, owner_name, block),
+        key: sema_checked_nested_impl_key(graph.interner.names, module_name, owner_name, block),
         span: block.trait_span,
         self_type: types_make(graph.interner, ^type_delta, TypeView.Named{name: sema_checked_module_key(module_name, owner_name)}),
-        trait_name: Val(block.trait_name),
-        trait_ref: Val(block.trait_name),
+        trait_name: Val(sema_graph_name_text(graph, block.trait_name)),
+        trait_ref: Val(sema_graph_name_text(graph, block.trait_name)),
         associated_types: associated,
         constants: constants,
         methods: methods,
-        delegation_field: block.delegation_field,
+        delegation_field: if block.delegation_field != name_empty() { Val(sema_graph_name_text(graph, block.delegation_field)) } else { None },
         compiler_generated: block.compiler_generated,
-        serde: sema_checked_serde_codec(Val(block.trait_name)),
+        serde: sema_checked_serde_codec(Val(sema_graph_name_text(graph, block.trait_name))),
         operator_rhs: sema_checked_qualify_optional_type(^type_delta, graph, op_rhs_4408, module_row.module_identity),
         operator_marker: sema_checked_operator_marker(block.operator_marker),
-        target_os: sema_checked_target_os(block.os_target),
+        target_os: sema_checked_target_os((if block.os_target != name_empty() { Val(sema_graph_name_text(graph, block.os_target)) } else { None })),
     }
 }
 
@@ -4594,7 +4604,7 @@ sema_checked_constant: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         return None
     }
     module_name: module_text(graph.module_table, module_row.module_identity)
-    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, definition.name), name: definition.name, symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", definition.name), span: definition.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, ty, module_row.module_identity), is_comptime: definition.is_comptime, is_storage: !definition.is_comptime && (definition.is_persist || definition.mutable), value: checked_value}
+    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, definition.name)), name: sema_graph_name_text(graph, definition.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, definition.name)), span: definition.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, ty, module_row.module_identity), is_comptime: definition.is_comptime, is_storage: !definition.is_comptime && (definition.is_persist || definition.mutable), value: checked_value}
 }
 
 // A module binding starts from any folded value: an immutable constant
@@ -4645,13 +4655,13 @@ sema_checked_constant_from_value: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // one is a holder every read shares.
     is_storage: !constant.declaration.is_comptime && (constant.declaration.is_persist || constant.declaration.mutable)
     _tid_4613: types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, ty))
-    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, constant.declaration.name), name: constant.declaration.name, symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", constant.declaration.name), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value, shared_holder: value.shared_holder && !is_storage}
+    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, constant.declaration.name)), name: sema_graph_name_text(graph, constant.declaration.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, constant.declaration.name)), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value, shared_holder: value.shared_holder && !is_storage}
 }
 
 // `staged` is the constant's staged value, if it has one.
 sema_checked_constant_with_values: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, constant: SemaRegistrationConstant, staged: SemaComptimeItemValue?, diagnostics: ^[Diagnostic]) -> TConstantDef? {
     if sema_output_metadata_binding(constant.declaration) { return None }
-    if !sema_checked_module_value_evaluates(graph.interner, ^type_delta, tables, constant.declaration) && !sema_checked_module_value_computed(graph.interner, ^type_delta, tables, constant.declaration) {
+    if !sema_checked_module_value_evaluates(graph.interner, ^type_delta, graph.interner.names, tables, constant.declaration) && !sema_checked_module_value_computed(graph.interner, ^type_delta, graph.interner.names, tables, constant.declaration) {
         diagnostics.push(sema_checked_module_value_error(tables, constant.declaration))
         return None
     }
@@ -4664,21 +4674,21 @@ sema_checked_constant_with_values: fn(type_delta: ^[InternerDelta], tables: ASTT
 // A comptime `@name` binding evaluates any pure expression,
 // and a typed Output carries its own closed shape. Every other module binding
 // holds literal data, which the compile-time evaluator folds once.
-sema_checked_module_value_evaluates: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, definition: ConstDef) -> Bool {
+sema_checked_module_value_evaluates: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: ConstDef) -> Bool {
     if definition.is_comptime { return true }
     ty: if definition.ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { types_make(type_table, ^type_delta, TypeView.Named{name: ""}) }
     if types_view(type_table, type_delta, ty) == TypeView.Named{name: "Output"} || types_view(type_table, type_delta, ty) == TypeView.Named{name: "__OutputDefaults"} {
         return true
     }
-    sema_checked_module_literal(type_table, ^type_delta, tables, tables, definition.value)
+    sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, tables, definition.value)
 }
 
 // A module binding other than `#Persist` whose value is not literal data:
 // the build computes it, and refuses it (E0643) when its evaluation is
 // impure or fails. A `#Persist` cell still needs a literal.
-sema_checked_module_value_computed: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, definition: ConstDef) -> Bool {
+sema_checked_module_value_computed: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: ConstDef) -> Bool {
     if definition.is_persist { return false }
-    !sema_checked_module_value_evaluates(type_table, ^type_delta, tables, definition)
+    !sema_checked_module_value_evaluates(type_table, ^type_delta, ast_names, tables, definition)
 }
 
 sema_checked_module_value_error: fn(tables: ASTTables, definition: ConstDef) -> Diagnostic {
@@ -4687,7 +4697,7 @@ sema_checked_module_value_error: fn(tables: ASTTables, definition: ConstDef) -> 
 
 // Literal data only: no calls, operators, or name reads. An uppercase
 // `Type.Case` path, optionally `Type.Case(args)`, names an enum case.
-sema_checked_module_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+sema_checked_module_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, value) == {
         .Int | .Float | .Bool | .Char | .Unit | .Absent -> true
         .Str -> {
@@ -4708,36 +4718,36 @@ sema_checked_module_literal: fn(type_table: Interner, type_delta: ^[InternerDelt
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            sema_checked_module_literal(type_table, ^type_delta, tables, own, inner)
+            sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, inner)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, value)
             inner: present_view.value
-            sema_checked_module_literal(type_table, ^type_delta, tables, own, inner)
+            sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, inner)
         }
         .ListLit -> {
             list_lit_view: ast_over_expr_list_lit(tables, own, value)
             elements: list_lit_view.elements
-            sema_checked_module_literal_list(type_table, ^type_delta, tables, own, elements)
+            sema_checked_module_literal_list(type_table, ^type_delta, ast_names, tables, own, elements)
         }
         .MapLit -> {
             map_lit_view: ast_over_expr_map_lit(tables, own, value)
             entries: map_lit_view.entries
-            sema_checked_module_literal_pairs(type_table, ^type_delta, tables, own, entries)
+            sema_checked_module_literal_pairs(type_table, ^type_delta, ast_names, tables, own, entries)
         }
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, value)
             fields: struct_lit_view.fields
-            sema_checked_module_literal_fields(type_table, ^type_delta, tables, own, fields)
+            sema_checked_module_literal_fields(type_table, ^type_delta, ast_names, tables, own, fields)
         }
         .TypedLit -> {
             typed_lit_view: ast_over_expr_typed_lit(tables, own, value)
             body: typed_lit_view.body
             if body == {
-                .Fields(fields) -> sema_checked_module_literal_fields(type_table, ^type_delta, tables, own, fields)
-                .Elements(elements) -> sema_checked_module_literal_list(type_table, ^type_delta, tables, own, elements)
-                .Entries(entries) -> sema_checked_module_literal_pairs(type_table, ^type_delta, tables, own, entries)
-                .Value(inner) -> sema_checked_module_literal(type_table, ^type_delta, tables, own, inner)
+                .Fields(fields) -> sema_checked_module_literal_fields(type_table, ^type_delta, ast_names, tables, own, fields)
+                .Elements(elements) -> sema_checked_module_literal_list(type_table, ^type_delta, ast_names, tables, own, elements)
+                .Entries(entries) -> sema_checked_module_literal_pairs(type_table, ^type_delta, ast_names, tables, own, entries)
+                .Value(inner) -> sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, inner)
                 .ByteText(_) | .Empty -> true
             }
         }
@@ -4749,22 +4759,22 @@ sema_checked_module_literal: fn(type_table: Interner, type_delta: ^[InternerDelt
                     .Positional(inner) -> inner
                     .Named(_, inner) -> inner
                 }
-                if !sema_checked_module_literal(type_table, ^type_delta, tables, own, item) { return false }
+                if !sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, item) { return false }
             }
             true
         }
-        .Field -> sema_checked_module_type_path(tables, own, value)
+        .Field -> sema_checked_module_type_path(ast_names, tables, own, value)
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, value)
             receiver: method_call_view.receiver
             method: method_call_view.method
             type_args: method_call_view.type_args
             args: method_call_view.args
-            if type_args.len() != 0 || !sema_checked_module_uppercase(method) || !sema_checked_module_type_path(tables, own, receiver) {
+            if type_args.len() != 0 || !sema_checked_module_uppercase(ast_over_name_text(ast_names, own, method)) || !sema_checked_module_type_path(ast_names, tables, own, receiver) {
                 return false
             }
             loop argument in args {
-                if !sema_checked_module_literal(type_table, ^type_delta, tables, own, argument.expr) { return false }
+                if !sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, argument.expr) { return false }
             }
             true
         }
@@ -4772,35 +4782,35 @@ sema_checked_module_literal: fn(type_table: Interner, type_delta: ^[InternerDelt
     }
 }
 
-sema_checked_module_literal_list: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, values: [ExprNode]) -> Bool {
+sema_checked_module_literal_list: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, values: [ExprNode]) -> Bool {
     loop value in values {
-        if !sema_checked_module_literal(type_table, ^type_delta, tables, own, value) { return false }
+        if !sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, value) { return false }
     }
     true
 }
 
-sema_checked_module_literal_pairs: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, entries: [ExprPair]) -> Bool {
+sema_checked_module_literal_pairs: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, entries: [ExprPair]) -> Bool {
     loop entry in entries {
-        if !sema_checked_module_literal(type_table, ^type_delta, tables, own, entry.key) || !sema_checked_module_literal(type_table, ^type_delta, tables, own, entry.value) {
+        if !sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, entry.key) || !sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, entry.value) {
             return false
         }
     }
     true
 }
 
-sema_checked_module_literal_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, fields: [ExprField]) -> Bool {
+sema_checked_module_literal_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, fields: [ExprField]) -> Bool {
     loop field in fields {
-        if !sema_checked_module_literal(type_table, ^type_delta, tables, own, field.value) { return false }
+        if !sema_checked_module_literal(type_table, ^type_delta, ast_names, tables, own, field.value) { return false }
     }
     true
 }
 
-sema_checked_module_type_path: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
+sema_checked_module_type_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, value) == {
-        .Ident -> sema_checked_module_uppercase(ast_over_expr_ident(tables, own, value).name)
+        .Ident -> sema_checked_module_uppercase(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, value).name))
         .Field -> {
             field_view: ast_over_expr_field(tables, own, value)
-            sema_checked_module_uppercase(field_view.member) && sema_checked_module_type_path(tables, own, field_view.base)
+            sema_checked_module_uppercase(ast_over_name_text(ast_names, own, field_view.member)) && sema_checked_module_type_path(ast_names, tables, own, field_view.base)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
@@ -4859,33 +4869,33 @@ sema_checked_add_nested_impls: fn(type_delta: ^[InternerDelta], tables: ASTTable
     if definition == {
         .Struct(value) -> {
             loop block in value.trait_impls {
-                constants: sema_trait_constants_check_impl(^type_delta, tables, graph, module_row.module_identity, Val(block.trait_name), value.name, block.constants, block.trait_span, ^diagnostics)
-                impls.push(sema_checked_nested_impl_row(^type_delta, graph, module_row, value.name, block, constants))
+                constants: sema_trait_constants_check_impl(^type_delta, tables, graph, module_row.module_identity, Val(sema_graph_name_text(graph, block.trait_name)), sema_graph_name_text(graph, value.name), block.constants, block.trait_span, ^diagnostics)
+                impls.push(sema_checked_nested_impl_row(^type_delta, graph, module_row, sema_graph_name_text(graph, value.name), block, constants))
             }
         }
         .Enum(value) -> {
             loop block in value.trait_impls {
-                constants: sema_trait_constants_check_impl(^type_delta, tables, graph, module_row.module_identity, Val(block.trait_name), value.name, block.constants, block.trait_span, ^diagnostics)
-                impls.push(sema_checked_nested_impl_row(^type_delta, graph, module_row, value.name, block, constants))
+                constants: sema_trait_constants_check_impl(^type_delta, tables, graph, module_row.module_identity, Val(sema_graph_name_text(graph, block.trait_name)), sema_graph_name_text(graph, value.name), block.constants, block.trait_span, ^diagnostics)
+                impls.push(sema_checked_nested_impl_row(^type_delta, graph, module_row, sema_graph_name_text(graph, value.name), block, constants))
             }
         }
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-sema_checked_layout_item_name: fn(item: Item) -> String? {
+sema_checked_layout_item_name: fn(ast_names: NameTable, item: Item) -> String? {
     if item == {
-        .Struct(value) -> Val(value.name)
-        .Enum(value) -> Val(value.name)
-        .Distinct(value) -> Val(value.name)
-        .TypeAlias(value) -> Val(value.name)
+        .Struct(value) -> Val(ast_name_text(ast_names, value.name))
+        .Enum(value) -> Val(ast_name_text(ast_names, value.name))
+        .Distinct(value) -> Val(ast_name_text(ast_names, value.name))
+        .TypeAlias(value) -> Val(ast_name_text(ast_names, value.name))
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
 sema_checked_layout_type_resolution: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, owner_qualified_name: String, source_name: String, generic_params: [TypeParam], resolutions: ^[TargetLayoutNameResolution]) {
     loop parameter in generic_params {
-        if parameter.name == source_name {
+        if sema_graph_name_text(graph, parameter.name) == source_name {
             return
         }
     }
@@ -4968,13 +4978,13 @@ sema_checked_layout_engine: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     ^name_resolutions: [TargetLayoutNameResolution]{}
     loop source_module_index in 0..<graph.modules.len() {
         loop item_index in 0..<graph.modules[source_module_index].program.items.len() {
-            item_name: sema_checked_layout_item_name(graph.modules[source_module_index].program.items[item_index]) ?? skip
+            item_name: sema_checked_layout_item_name(graph.interner.names, graph.modules[source_module_index].program.items[item_index]) ?? skip
             identity: sema_checked_module_key(module_text(graph.module_table, graph.modules[source_module_index].module_identity), item_name)
             qualified_items.push(TargetLayoutQualifiedItem{qualified_name: identity, core: module_is_core(graph.modules[source_module_index].module_identity), item: graph.modules[source_module_index].program.items[item_index]})
             sema_checked_layout_item_resolutions(^type_delta, graph, graph.modules[source_module_index], identity, graph.modules[source_module_index].program.items[item_index], ^name_resolutions)
         }
     }
-    jet_target_layout_engine_with_registry([Item]{}, qualified_items, name_resolutions, jet_target_layout_from_machine(graph.target_machine))
+    jet_target_layout_engine_with_registry(graph.interner.names, [Item]{}, qualified_items, name_resolutions, jet_target_layout_from_machine(graph.target_machine))
 }
 
 sema_checked_declaration_facts: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_index: Int, diagnostics: ^[Diagnostic], values: [SemaComptimeItemValue], boxed: [U32:[String]]) -> TDeclarationFacts {
@@ -5003,7 +5013,7 @@ sema_checked_declaration_facts: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         if definition == .Val(value) { type_defs.push(value) }
         if source_item == .Val(item) {
             if item == .UnitFamily(value) {
-                sema_checked_standard_unit_defs(module_row, module_text(graph.module_table, module_row.module_identity), value, ^type_defs)
+                sema_checked_standard_unit_defs(graph.interner.names, module_row, module_text(graph.module_table, module_row.module_identity), value, ^type_defs)
             }
             if item == .Trait(value) {
                 sema_trait_constants_check_trait(^type_delta, tables, graph, module_row.module_identity, value, ^diagnostics)
@@ -5018,7 +5028,7 @@ sema_checked_declaration_facts: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     sema_checked_impl_coherence(^type_delta, tables, graph, module_row, ^diagnostics)
     loop implementation in module_row.impls {
         sema_checked_validate_impl(^type_delta, graph, module_row, implementation, ^diagnostics)
-        impl_constants: sema_trait_constants_check_impl(^type_delta, tables, graph, module_row.module_identity, implementation.declaration.trait_name, implementation.declaration.type_name, implementation.declaration.constants, implementation.declaration.type_span, ^diagnostics)
+        impl_constants: sema_trait_constants_check_impl(^type_delta, tables, graph, module_row.module_identity, (if implementation.declaration.trait_name != name_empty() { Val(sema_graph_name_text(graph, implementation.declaration.trait_name)) } else { None }), sema_graph_name_text(graph, implementation.declaration.type_name), implementation.declaration.constants, implementation.declaration.type_span, ^diagnostics)
         impls.push(sema_checked_impl_row(^type_delta, graph, module_row, implementation, impl_constants))
     }
     // The module's staged constant values by symbol, first row winning: one

@@ -19,7 +19,7 @@ use {
         pkg_split_channel_ref,
     ]
     jetpack_foundation.[BUILTIN_FIND, DEFAULT_ENTRY_FILE, FILE_EXT, PACKAGE_FILE]
-    jet_foundation.[ASTTables, Expr, Item, ModuleDecl, ExprNode, ast_expr_call, ast_expr_kind, ast_expr_span, ast_expr_str]
+    jet_foundation.[NameTable, ast_name_text, name_table_compilation, ASTTables, Expr, Item, ModuleDecl, ExprNode, ast_expr_call, ast_expr_kind, ast_expr_span, ast_expr_str]
 }
 
 // Read-only source access for an environment graph. Paths passed to the
@@ -161,6 +161,7 @@ envmodel_module_decl: fn(item: Item) -> ModuleDecl? {
 // file's AST nodes; `base_dir` is the dir the file's relative refs and
 // `embed_file` calls resolve against.
 EvalUnit: struct {
+    names: NameTable{name_table_compilation()},
     tables: ASTTables,
     items: [Item],
     src: String,
@@ -182,13 +183,13 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
         ^directives: [Expr]{}
         loop import in decl.imports { envmodel_collect_import_leaves(root.tables, import, ^directives) }
         loop directive in directives {
-            if envmodel_qualified_call_name(root.tables, directive) == {
+            if envmodel_qualified_call_name(root.names, root.tables, directive) == {
                 .Val(name) -> {
                     if IntegrationKind.from_call(name) != None { skip }
                 }
                 .None -> {}
             }
-            written: envmodel_find_dir_arg(root.tables, directive)!
+            written: envmodel_find_dir_arg(root.names, root.tables, directive)!
             relative: envmodel_normalize_relative_path(written)
             find_span: if ast_expr_kind(root.tables, directive) == {
                 .Call -> {
@@ -214,7 +215,8 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
                 if seen_files.contains(canonical_file) { skip }
                 seen_files.push(canonical_file.copy())
                 file_src: loader.read_file(file_relative)!
-                program: envmodel_parse_program(file_src)!
+                parsed: envmodel_parse_program(file_src)!
+                program: parsed.program
                 // Liftability law (U4): a discovered module may not import.
                 loop nested in program.items {
                     if nested == {
@@ -227,7 +229,7 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
                     }
                 }
                 parent: envmodel_source_files.dirname(canonical_file)
-                out.push(EvalUnit{tables: program.tables.move(), items: program.items, src: file_src, base_dir: if parent == "" { base_dir } else { parent }, source_path: canonical_file})
+                out.push(EvalUnit{names: parsed.names, tables: program.tables.move(), items: program.items, src: file_src, base_dir: if parent == "" { base_dir } else { parent }, source_path: canonical_file})
             }
         }
     }
@@ -237,7 +239,7 @@ envmodel_discover_imports: fn<L: SourceLoader>(root: EvalUnit, base_dir: String,
 // Extract the literal directory path from an `imports: find("dir")`
 // directive. Anything else — a non-`find` expression, the wrong arity, or a
 // non-literal (interpolated) argument — is E0969.
-envmodel_find_dir_arg: fn(tables: ASTTables, directive: ExprNode) -> String EnvModelEvalError! {
+envmodel_find_dir_arg: fn(ast_names: NameTable, tables: ASTTables, directive: ExprNode) -> String EnvModelEvalError! {
     call: if ast_expr_kind(tables, directive) == {
         // copy: `call` is a payload of read parameter `directive`, which keeps the original; the assigned `call` owns this one
         .Call -> {
@@ -249,7 +251,7 @@ envmodel_find_dir_arg: fn(tables: ASTTables, directive: ExprNode) -> String EnvM
             return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
         }
     }
-    if call.name != BUILTIN_FIND || call.args.len() != 1 {
+    if ast_name_text(ast_names, call.name) != BUILTIN_FIND || call.args.len() != 1 {
         return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
     }
     parts: if ast_expr_kind(tables, call.args[0].expr) == {
@@ -265,7 +267,7 @@ envmodel_find_dir_arg: fn(tables: ASTTables, directive: ExprNode) -> String EnvM
     ^path: ""
     loop part in parts {
         if part == {
-            .Lit(text) -> path = "{path}{text}"
+            .Lit(text) -> path = "{path}{ast_name_text(ast_names, text)}"
             .Interp(_, _) | .Byte(_) -> {
                 return Err(envmodel_bad_import_directive(ast_expr_span(tables, directive)))
             }
@@ -301,11 +303,12 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
                 span: if is_root { Val(declaration.ref_span) } else { None }
                 reference: ProviderRef.classify(ref_text) !! return Err(envmodel_bad_source_ref(ref_text, span))
                 upstream: reference.upstream()
-                if map.get(declaration.name) == {
+                decl_name: ast_name_text(unit.names, declaration.name)
+                if map.get(decl_name) == {
                     .Val(existing) -> {
-                        declared_policy: policies.get(declaration.name) ?? ChannelPolicy.Pinned
-                        if existing != upstream || !policies.has_key(declaration.name) || declared_policy != reference.policy {
-                            return Err(envmodel_merge_error_to_diagnostic(MergeError.SourceConflict{name: declaration.name, a: existing, b: upstream}))
+                        declared_policy: policies.get(decl_name) ?? ChannelPolicy.Pinned
+                        if existing != upstream || !policies.has_key(decl_name) || declared_policy != reference.policy {
+                            return Err(envmodel_merge_error_to_diagnostic(MergeError.SourceConflict{name: decl_name, a: existing, b: upstream}))
                         }
                         skip
                     }
@@ -314,17 +317,17 @@ envmodel_build_source_table: fn(units: [EvalUnit]) -[FS]> SourceTable EnvModelEv
                 // Probe the resolved target against the declaring file's dir,
                 // so a bare `./local` path resolves where it was written.
                 kind: envmodel_infer_provider_kind(reference, unit.base_dir)
-                if kinds.get(declaration.name) == {
+                if kinds.get(decl_name) == {
                     .Val(existing) -> {
                         if existing != kind {
-                            return Err(envmodel_error("E0967", "Source `{declaration.name}` resolves to conflicting provider kinds", "One named source must have one deterministic realization path across the environment graph", "Make every declaration use the same source location and provider kind", span))
+                            return Err(envmodel_error("E0967", "Source `{decl_name}` resolves to conflicting provider kinds", "One named source must have one deterministic realization path across the environment graph", "Make every declaration use the same source location and provider kind", span))
                         }
                     }
-                    .None -> kinds[declaration.name] = kind
+                    .None -> kinds[decl_name] = kind
                 }
-                policies[declaration.name] = reference.policy
-                raw_refs[declaration.name] = reference.raw
-                map[declaration.name] = upstream
+                policies[decl_name] = reference.policy
+                raw_refs[decl_name] = reference.raw
+                map[decl_name] = upstream
             }
             maps.push(map)
         }

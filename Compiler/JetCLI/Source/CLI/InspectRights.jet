@@ -26,6 +26,8 @@ use {
         effect_access_max,
         effect_access_name,
         effect_scope_split,
+        NameTable,
+        ast_name_text,
     ]
     jet_semindex.[semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
 }
@@ -144,68 +146,72 @@ jet_cli_rights_effect_names: fn(effects: [EffectRowEntry]?) -> [String]? {
     Val([loop entry in entries { entry.name }])
 }
 
-jet_cli_rights_func_is_repeatable: fn(function: Func) -> Bool {
+jet_cli_rights_func_is_repeatable: fn(ast_names: NameTable, function: Func) -> Bool {
     loop marker in function.markers {
-        if !marker.negated && marker.name == MARKER_REPEATABLE { return true }
+        if !marker.negated && ast_name_text(ast_names, marker.name) == MARKER_REPEATABLE { return true }
     }
     false
 }
 
-jet_cli_rights_add_func: fn(out: ^[JetCLICallableView], alias: String, namespace: String, source: String, owner: String?, function: Func) {
-    identity: if owner == .Val(name) { "{namespace}{name}.{function.name}" } else { "{namespace}{function.name}" }
-    out.push(JetCLICallableView{key: "{alias}.{identity}", name: function.name, source: source, span: function.span, declared_effects: jet_cli_rights_effect_names(function.declared_effects), is_pure: function.is_pure, is_comptime: function.is_comptime, is_replayable: function.is_replayable, is_repeatable: jet_cli_rights_func_is_repeatable(function), inferred_seed: None})
+jet_cli_rights_add_func: fn(ast_names: NameTable, out: ^[JetCLICallableView], alias: String, namespace: String, source: String, owner: String?, function: Func) {
+    fn_name: ast_name_text(ast_names, function.name)
+    identity: if owner == .Val(name) { "{namespace}{name}.{fn_name}" } else { "{namespace}{fn_name}" }
+    out.push(JetCLICallableView{key: "{alias}.{identity}", name: fn_name, source: source, span: function.span, declared_effects: jet_cli_rights_effect_names(function.declared_effects), is_pure: function.is_pure, is_comptime: function.is_comptime, is_replayable: function.is_replayable, is_repeatable: jet_cli_rights_func_is_repeatable(ast_names, function), inferred_seed: None})
 }
 
 // `run_rights` `collect_items`: functions, impl/struct/enum methods and trait
 // blocks, trait requirements, extern bindings, and nested code modules.
-jet_cli_rights_collect: fn(items: [Item], alias: String, namespace: String, source: String, out: ^[JetCLICallableView]) {
+jet_cli_rights_collect: fn(ast_names: NameTable, items: [Item], alias: String, namespace: String, source: String, out: ^[JetCLICallableView]) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                jet_cli_rights_add_func(^out, alias, namespace, source, None, function)
+                jet_cli_rights_add_func(ast_names, ^out, alias, namespace, source, None, function)
             }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_rights_add_func(^out, alias, namespace, source, Val(definition.type_name), method)
+                    jet_cli_rights_add_func(ast_names, ^out, alias, namespace, source, Val(ast_name_text(ast_names, definition.type_name)), method)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_rights_add_func(^out, alias, namespace, source, Val(definition.name), method)
+                    jet_cli_rights_add_func(ast_names, ^out, alias, namespace, source, Val(ast_name_text(ast_names, definition.name)), method)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        jet_cli_rights_add_func(^out, alias, namespace, source, Val(definition.name), method)
+                        jet_cli_rights_add_func(ast_names, ^out, alias, namespace, source, Val(ast_name_text(ast_names, definition.name)), method)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_rights_add_func(^out, alias, namespace, source, Val(definition.name), method)
+                    jet_cli_rights_add_func(ast_names, ^out, alias, namespace, source, Val(ast_name_text(ast_names, definition.name)), method)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        jet_cli_rights_add_func(^out, alias, namespace, source, Val(definition.name), method)
+                        jet_cli_rights_add_func(ast_names, ^out, alias, namespace, source, Val(ast_name_text(ast_names, definition.name)), method)
                     }
                 }
             }
             .Trait(definition) -> {
+                trait_name: ast_name_text(ast_names, definition.name)
                 loop method in definition.methods {
-                    out.push(JetCLICallableView{key: "{alias}.{namespace}{definition.name}.{method.name}", name: method.name, source: source, span: method.span, declared_effects: jet_cli_rights_effect_names(method.declared_effects), is_pure: method.is_pure, is_comptime: false, is_replayable: false, inferred_seed: None})
+                    method_name: ast_name_text(ast_names, method.name)
+                    out.push(JetCLICallableView{key: "{alias}.{namespace}{trait_name}.{method_name}", name: method_name, source: source, span: method.span, declared_effects: jet_cli_rights_effect_names(method.declared_effects), is_pure: method.is_pure, is_comptime: false, is_replayable: false, inferred_seed: None})
                 }
             }
             .ExternRust(block) -> {
                 loop function in block.functions {
-                    out.push(JetCLICallableView{key: "{alias}.{namespace}{function.name}", name: function.name, source: source, span: function.span, declared_effects: None, is_pure: false, is_comptime: false, is_replayable: false, inferred_seed: Val(function.effect_root ?? "FFI")})
+                    fn_name: ast_name_text(ast_names, function.name)
+                    out.push(JetCLICallableView{key: "{alias}.{namespace}{fn_name}", name: fn_name, source: source, span: function.span, declared_effects: None, is_pure: false, is_comptime: false, is_replayable: false, inferred_seed: Val(function.effect_root ?? "FFI")})
                 }
             }
             .CodeModule(nested) -> {
                 if nested.body == .Val(body) {
-                    jet_cli_rights_collect(body, alias, "{namespace}{nested.name}__", source, ^out)
+                    jet_cli_rights_collect(ast_names, body, alias, "{namespace}{ast_name_text(ast_names, nested.name)}__", source, ^out)
                 }
             }
             .GenericModule(nested) -> {
-                jet_cli_rights_collect(nested.body, alias, "{namespace}{nested.name}__", source, ^out)
+                jet_cli_rights_collect(ast_names, nested.body, alias, "{namespace}{ast_name_text(ast_names, nested.name)}__", source, ^out)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -349,7 +355,7 @@ jet_cli_inspect_rights: fn(result: JetDriverCompileResult, project: Bool, target
     ^views: [JetCLICallableView]{}
     loop doc_module in modules {
         if !project && !jet_cli_rights_selected(doc_module, target) { skip }
-        jet_cli_rights_collect(doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
+        jet_cli_rights_collect(doc_module.ast_names, doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
     }
     callables: jet_cli_rights_sorted(views)
     summaries: semindex_summaries(modules, result.doc_name_ledger)
@@ -561,7 +567,7 @@ jet_cli_run_preview: fn(result: JetDriverCompileResult, target: String, json: Bo
     ^views: [JetCLICallableView]{}
     loop doc_module in modules {
         if !jet_cli_rights_selected(doc_module, target) { skip }
-        jet_cli_rights_collect(doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
+        jet_cli_rights_collect(doc_module.ast_names, doc_module.items, semindex_module_alias(doc_module), "", doc_module.path, ^views)
     }
     callables: jet_cli_rights_sorted(views)
     summaries: semindex_summaries(modules, result.doc_name_ledger)

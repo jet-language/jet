@@ -1,5 +1,7 @@
 // Loop-expression state transitions shared by statement dispatch and inline-loop lowering.
 use jet_foundation.[
+    NameTable,
+    NAME_NEW,
     AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -421,7 +423,7 @@ sema_loop_value_widen_result_breaks: fn(type_delta: [InternerDelta], body: ^[TSt
 // `loop { ^head: <empty head>; <the loop, adding each item to head>; break head }`.
 // Copies: the parts come from the read parameter `body`, and the generated
 // tree owns its own.
-sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, result_head: TypeID, body: TypedLitBody, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
+sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, result_head: TypeID, body: TypedLitBody, span: Span, check: ^SemaBodyCheck) -> ExprNode? {
     ^loop_body: [Stmt]?{None}
     ^entry_value: Expr?{None}
     ^empty: Expr?{None}
@@ -440,9 +442,9 @@ sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta]
             if name == "Set" && args.len() == 1 && body == .Value(value) {
                 loop_body = sema_loop_value_collecting_body(tables, check.tables_own, value)
                 if loop_body != None {
-                    set_owner: ast_add_expr_ident(^check.tables_own, "Set", span, AST_NODE_GENERATED)
+                    set_owner: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, "Set"), span, AST_NODE_GENERATED)
                     // copy: `ast_add_expr_method_call` stores its own `args`; `args` is bound from a borrowed value.
-                    empty = Val(ast_add_expr_method_call(^check.tables_own, set_owner, "new", span, [loop each_type in args.copy() { types_syntax(type_table, type_delta, each_type) }], [Type]{}, [CallArg]{}, AST_NODE_GENERATED))
+                    empty = Val(ast_add_expr_method_call(^check.tables_own, set_owner, NAME_NEW, span, [loop each_type in args.copy() { types_syntax(type_table, type_delta, each_type) }], [Type]{}, [CallArg]{}, AST_NODE_GENERATED))
                 }
             }
         }
@@ -451,9 +453,9 @@ sema_loop_value_typed_head: fn(type_table: Interner, type_delta: [InternerDelta]
     ^filled: loop_body ?? return None
     head_name: "__jet_head_{span.start}"
     // copy: the head name is both the head's reads and the binding that declares it.
-    head: ast_add_expr_ident(^check.tables_own, head_name.copy(), span, AST_NODE_GENERATED)
-    sema_loop_value_head_items(tables, ^filled, head, entry_value, ^check)
-    head_binding: ast_add_stmt_val(^check.tables_own, ast_binding(head_name, span, true, empty ?? return None, Val(span)))
+    head: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, head_name), span, AST_NODE_GENERATED)
+    sema_loop_value_head_items(ast_names, tables, ^filled, head, entry_value, ^check)
+    head_binding: ast_add_stmt_val(^check.tables_own, ast_binding(sema_check_intern_name(ast_names, ^check.context, head_name), span, true, empty ?? return None, Val(span)))
     ^statements: [Stmt]{head_binding}
     loop statement in filled { statements.push(statement) }
     statements.push(ast_add_stmt_break_value(^check.tables_own, head, span))
@@ -487,7 +489,7 @@ sema_loop_value_collecting_body: fn(tables: ASTTables, own: ASTTables, value: Ex
 // the entry's value. Every nested block is walked, loops included, because a
 // `yield` there still feeds this loop. Nested loop values are expressions and
 // keep their own items.
-sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) {
+sema_loop_value_head_items: fn(ast_names: NameTable, tables: ASTTables, statements: ^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) {
     ^pending: [Stmt]{}
     loop statements.len() > 0 {
         pending.push(statements.pop() ?? break)
@@ -509,7 +511,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                     .None -> {
                         argument: CallArg{convention: AccessConvention.Read, expr: item, span: item_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
                         // copy: `ast_add_expr_method_call` stores its own `head`; the caller keeps `head`.
-                        add_call: ast_add_expr_method_call(^check.tables_own, head.copy(), "add", item_span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+                        add_call: ast_add_expr_method_call(^check.tables_own, head.copy(), sema_check_intern_name(ast_names, ^check.context, "add"), item_span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
                         ast_add_stmt_expr(^check.tables_own, add_call)
                     }
                 }
@@ -522,7 +524,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 span: while_view.span
                 arrow_body: while_view.arrow_body
                 label: while_view.label.move()
-                while_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                while_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_while(^check.tables_own, cond, while_body, span, arrow_body, label)
             }
             .For -> {
@@ -537,7 +539,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 arrow_body: for_view.arrow_body
                 label: for_view.label.move()
                 auto_vectorization: for_view.auto_vectorization.move()
-                for_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                for_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_for(^check.tables_own, var, var_span, var2, kind, for_body, span, arrow_body, label, auto_vectorization)
             }
             .Loop -> {
@@ -547,7 +549,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 span: loop_view.span
                 arrow_body: loop_view.arrow_body
                 label: loop_view.label.move()
-                loop_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                loop_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_loop(^check.tables_own, loop_body, span, arrow_body, label)
             }
             .CountedLoop -> {
@@ -560,7 +562,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 span: counted_loop_view.span
                 arrow_body: counted_loop_view.arrow_body
                 label: counted_loop_view.label.move()
-                counted_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                counted_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_counted_loop(^check.tables_own, init, cond, step, counted_body, span, arrow_body, label)
             }
             .Switch -> {
@@ -570,8 +572,8 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
                 span: switch_view.span
-                switch_arms: sema_loop_value_head_items_arms(tables, arms, head, entry_value, ^check)
-                switch_else: sema_loop_value_head_items_else(tables, ast_list_owned(else_body), head, entry_value, ^check)
+                switch_arms: sema_loop_value_head_items_arms(ast_names, tables, arms, head, entry_value, ^check)
+                switch_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
                 ast_add_stmt_switch(^check.tables_own, subject, switch_arms, switch_else, span)
             }
             .ComptimeSwitch -> {
@@ -581,8 +583,8 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 arms: comptime_switch_view.arms.copy()
                 else_body: comptime_switch_view.else_body.move()
                 span: comptime_switch_view.span
-                switch_arms: sema_loop_value_head_items_arms(tables, arms, head, entry_value, ^check)
-                switch_else: sema_loop_value_head_items_else(tables, ast_list_owned(else_body), head, entry_value, ^check)
+                switch_arms: sema_loop_value_head_items_arms(ast_names, tables, arms, head, entry_value, ^check)
+                switch_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
                 ast_add_stmt_comptime_switch(^check.tables_own, subject, switch_arms, switch_else, span)
             }
             .ComptimeIf -> {
@@ -594,8 +596,8 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 else_body: comptime_if_view.else_body.move()
                 span: comptime_if_view.span
                 selected_then: comptime_if_view.selected_then
-                if_then: sema_loop_value_head_items_in(tables, then_body, head, entry_value, ^check)
-                if_else: sema_loop_value_head_items_else(tables, ast_list_owned(else_body), head, entry_value, ^check)
+                if_then: sema_loop_value_head_items_in(ast_names, tables, then_body, head, entry_value, ^check)
+                if_else: sema_loop_value_head_items_else(ast_names, tables, ast_list_owned(else_body), head, entry_value, ^check)
                 ast_add_stmt_comptime_if(^check.tables_own, cond, cond_span, if_then, if_else, span, selected_then)
             }
             .Unsafe -> {
@@ -605,7 +607,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: unsafe_view.body.copy()
                 span: unsafe_view.span
-                unsafe_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                unsafe_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_unsafe(^check.tables_own, audit, audit_expr, unsafe_body, span)
             }
             .Impure -> {
@@ -615,7 +617,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: impure_view.body.copy()
                 span: impure_view.span
-                impure_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                impure_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_impure(^check.tables_own, reason, reason_expr, impure_body, span)
             }
             .Reactive -> {
@@ -623,7 +625,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: reactive_view.body.copy()
                 span: reactive_view.span
-                reactive_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                reactive_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_reactive(^check.tables_own, reactive_body, span)
             }
             .Shield -> {
@@ -631,7 +633,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: shield_view.body.copy()
                 span: shield_view.span
-                shield_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                shield_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_shield(^check.tables_own, shield_body, span)
             }
             .Defer -> {
@@ -639,7 +641,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: defer_view.body.copy()
                 span: defer_view.span
-                defer_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                defer_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_defer(^check.tables_own, defer_body, span)
             }
             .Switched -> {
@@ -648,7 +650,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: switched_view.body.copy()
                 span: switched_view.span
-                switched_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                switched_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_switched(^check.tables_own, marker, switched_body, span)
             }
             .Region -> {
@@ -658,7 +660,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: region_view.body.copy()
                 span: region_view.span
-                region_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                region_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_region(^check.tables_own, name, name_span, region_body, span)
             }
             .Policy -> {
@@ -668,7 +670,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: policy_view.body.copy()
                 span: policy_view.span
-                policy_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                policy_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_policy(^check.tables_own, declarations, policy_body, span)
             }
             .TaskGroup -> {
@@ -679,7 +681,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: task_group_view.body.copy()
                 span: task_group_view.span
-                task_group_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                task_group_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_task_group(^check.tables_own, name, name_span, args, task_group_body, span)
             }
             .Layout -> {
@@ -689,7 +691,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: layout_view.body.copy()
                 span: layout_view.span
-                layout_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                layout_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_layout(^check.tables_own, name, name_span, layout_body, span)
             }
             .AuthorityScope -> {
@@ -701,7 +703,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: authority_scope_view.body.copy()
                 span: authority_scope_view.span
-                authority_scope_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                authority_scope_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_authority_scope(^check.tables_own, caps, caps_span, binding, authority_scope_body, span)
             }
             .ComptimeBlock -> {
@@ -710,7 +712,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 body: comptime_block_view.body.copy()
                 is_template_loop: comptime_block_view.is_template_loop
                 span: comptime_block_view.span
-                comptime_block_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                comptime_block_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_comptime_block(^check.tables_own, comptime_block_body, is_template_loop, span)
             }
             .ContextBlock -> {
@@ -720,7 +722,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: context_block_view.body.copy()
                 span: context_block_view.span
-                context_block_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                context_block_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_context_block(^check.tables_own, fields, context_block_body, span)
             }
             .Live -> {
@@ -728,7 +730,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: live_view.body.copy()
                 span: live_view.span
-                live_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                live_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_live(^check.tables_own, live_body, span)
             }
             .AssumeDet -> {
@@ -738,7 +740,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: assume_det_view.body.copy()
                 span: assume_det_view.span
-                assume_det_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                assume_det_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_assume_det(^check.tables_own, reason, reason_expr, assume_det_body, span)
             }
             .Transact -> {
@@ -749,7 +751,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 body: transact_view.body.copy()
                 implicit: transact_view.implicit
                 span: transact_view.span
-                transact_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                transact_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_transact(^check.tables_own, name, name_span, transact_body, implicit, span)
             }
             .ScopeMember -> {
@@ -764,7 +766,7 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
                 dsl: scope_member_view.dsl
                 dot_span: scope_member_view.dot_span
                 span: scope_member_view.span
-                scope_member_body: sema_loop_value_head_items_in(tables, body, head, entry_value, ^check)
+                scope_member_body: sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check)
                 ast_add_stmt_scope_member(^check.tables_own, name, name_span, args, args_span, scope_member_body, dsl, dot_span, span)
             }
             .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .DeferClose -> statement
@@ -773,25 +775,25 @@ sema_loop_value_head_items: fn(tables: ASTTables, statements: ^[StmtNode], head:
     }
 }
 
-sema_loop_value_head_items_in: fn(tables: ASTTables, body: ^^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode] {
+sema_loop_value_head_items_in: fn(ast_names: NameTable, tables: ASTTables, body: ^^[StmtNode], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode] {
     ^updated: body
-    sema_loop_value_head_items(tables, ^updated, head, entry_value, ^check)
+    sema_loop_value_head_items(ast_names, tables, ^updated, head, entry_value, ^check)
     updated
 }
 
-sema_loop_value_head_items_arms: fn(tables: ASTTables, arms: ^^[SwitchArm], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [SwitchArm] {
+sema_loop_value_head_items_arms: fn(ast_names: NameTable, tables: ASTTables, arms: ^^[SwitchArm], head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [SwitchArm] {
     ^updated: arms
     loop arm_index in 0..<updated.len() {
         ^arm: updated[arm_index]
-        arm.body = sema_loop_value_head_items_in(tables, arm.body.move(), head, entry_value, ^check)
+        arm.body = sema_loop_value_head_items_in(ast_names, tables, arm.body.move(), head, entry_value, ^check)
         updated[arm_index] = arm
     }
     updated
 }
 
-sema_loop_value_head_items_else: fn(tables: ASTTables, else_body: ^^[StmtNode]?, head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode]? {
+sema_loop_value_head_items_else: fn(ast_names: NameTable, tables: ASTTables, else_body: ^^[StmtNode]?, head: ExprNode, entry_value: ExprNode?, check: ^SemaBodyCheck) -> [StmtNode]? {
     if else_body == {
-        .Val(body) -> Val(sema_loop_value_head_items_in(tables, body, head, entry_value, ^check))
+        .Val(body) -> Val(sema_loop_value_head_items_in(ast_names, tables, body, head, entry_value, ^check))
         .None -> None
     }
 }
@@ -860,8 +862,9 @@ sema_check_set_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables
     if body == .Empty {
         elem: element_ty
         if type_is_none(elem) { return None }
-        set_owner: ast_add_expr_ident(^check.tables_own, "Set", span, AST_NODE_GENERATED)
-        new_expr: ast_add_expr_method_call(^check.tables_own, set_owner, "new", span, [Type]{types_syntax(program.registration_graph.interner, type_delta, elem)}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        interned_name_844_0: sema_intern_name(program, ^check.context, "Set")
+        set_owner: ast_add_expr_ident(^check.tables_own, interned_name_844_0, span, AST_NODE_GENERATED)
+        new_expr: ast_add_expr_method_call(^check.tables_own, set_owner, NAME_NEW, span, [Type]{types_syntax(program.registration_graph.interner, type_delta, elem)}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         checked_empty: sema_check_expression(^type_delta, tables, new_expr, expected, program, environment, ^check) ?? return None
         return sema_expr_expected_owned(^type_delta, checked_empty, expected, environment, program, ^check.diagnostics)
     }

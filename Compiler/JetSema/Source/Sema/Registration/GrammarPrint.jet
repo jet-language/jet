@@ -18,6 +18,9 @@
 // code arranges calls and reads one more generated constant, the printer.
 use {
     jet_foundation.[
+        name_intern,
+        NameTable,
+        NAME_VAL,
         AST_NODE_GENERATED,
         AccessConvention,
         BinOp,
@@ -115,8 +118,8 @@ sema_grammar_operator_index: fn(plan: SemaGrammarItemsPlan, rule: Int) -> Int {
 // AST builders.
 
 // `runtime.method(args…)`.
-sema_grammar_print_runtime: fn(tables: ^ASTTables, method: ^^String, args: ^^[ExprNode], span: Span) -> ExprNode {
-    sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, method, args, span)
+sema_grammar_print_runtime: fn(ast_names: ^NameTable, tables: ^ASTTables, method: ^^String, args: ^^[ExprNode], span: Span) -> ExprNode {
+    sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, method, args, span)
 }
 
 // `if !printed { return false }`.
@@ -128,38 +131,38 @@ sema_grammar_print_check: fn(tables: ^ASTTables, printed: ^^ExprNode, span: Span
 }
 
 // `return runtime.method(out, pen, "field")`: a recorded failure.
-sema_grammar_print_fail: fn(tables: ^ASTTables, method: ^^String, field: ^^String, span: Span) -> StmtNode {
-    args: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_string(^tables, field, span)}
-    print_runtime: sema_grammar_print_runtime(^tables, method, args, span)
+sema_grammar_print_fail: fn(ast_names: ^NameTable, tables: ^ASTTables, method: ^^String, field: ^^String, span: Span) -> StmtNode {
+    args: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_string(^ast_names, ^tables, field, span)}
+    print_runtime: sema_grammar_print_runtime(^ast_names, ^tables, method, args, span)
     sema_serde_items_return(^tables, print_runtime, span)
 }
 
 // `runtime.print_token(out, pen, printer, kind)`.
-sema_grammar_print_token: fn(tables: ^ASTTables, kind: Int, span: Span) -> StmtNode {
-    args: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PRINTER, span), sema_grammar_number(^tables, kind, span)}
-    expr_expr: sema_grammar_print_runtime(^tables, "print_token", args, span)
+sema_grammar_print_token: fn(ast_names: ^NameTable, tables: ^ASTTables, kind: Int, span: Span) -> StmtNode {
+    args: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PRINTER, span), sema_grammar_number(^tables, kind, span)}
+    expr_expr: sema_grammar_print_runtime(^ast_names, ^tables, "print_token", args, span)
     ast_add_stmt_expr(^tables, expr_expr)
 }
 
 // The call that prints `value` of rule `rule`: at `place` when the rule is
 // an operator rule and the value is one of its operands.
-sema_grammar_print_call: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, rule: Int, value: ExprNode, place: ^^SemaGrammarPlace?, span: Span) -> ExprNode {
-    ^args: [Expr]{value, sema_serde_items_ident(^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_SCANNER, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PRINTER, span)}
+sema_grammar_print_call: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, rule: Int, value: ExprNode, place: ^^SemaGrammarPlace?, span: Span) -> ExprNode {
+    ^args: [Expr]{value, sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SCANNER, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PRINTER, span)}
     if sema_grammar_operator_index(plan, rule) >= 0 {
         if place.move() == .Val(at) {
             args.push(at.level)
             args.push(at.follow)
-            return sema_serde_items_free_call(^tables, sema_grammar_print_level_function(gen, plan, rule), args, span)
+            return sema_serde_items_free_call(^ast_names, ^tables, sema_grammar_print_level_function(gen, plan, rule), args, span)
         }
     }
-    sema_serde_items_free_call(^tables, sema_grammar_print_function(gen, plan, rule), args, span)
+    sema_serde_items_free_call(^ast_names, ^tables, sema_grammar_print_function(gen, plan, rule), args, span)
 }
 
 // The value of field `f`: the struct value's member, or the case's local.
-sema_grammar_print_field: fn(tables: ^ASTTables, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, f: Int, span: Span) -> ExprNode {
+sema_grammar_print_field: fn(ast_names: ^NameTable, tables: ^ASTTables, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, f: Int, span: Span) -> ExprNode {
     field: fields[f]
-    if scope.in_struct { return sema_serde_items_field_read(^tables, SEMA_GRAMMAR_VALUE, field.name, span) }
-    sema_serde_items_ident(^tables, sema_grammar_local(field), span)
+    if scope.in_struct { return sema_serde_items_field_read(^ast_names, ^tables, SEMA_GRAMMAR_VALUE, field.name, span) }
+    sema_serde_items_ident(^ast_names, ^tables, sema_grammar_local(field), span)
 }
 
 // `test || …`, the tests joined; `false` for none.
@@ -194,23 +197,23 @@ sema_grammar_print_fields_in: fn(plan: SemaGrammarItemsPlan, scope: SemaGrammarP
 // with elements left and, unless `lists_only`, an optional field under it
 // that holds a value or a flag under it that is set. Empty when no field
 // under it is either.
-sema_grammar_print_tests: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, lists_only: Bool, span: Span) -> [ExprNode] {
+sema_grammar_print_tests: fn(ast_names: ^NameTable, tables: ^ASTTables, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, lists_only: Bool, span: Span) -> [ExprNode] {
     ^found: [Int]{}
     sema_grammar_print_fields_in(plan, scope, n, ^found)
     ^tests: [Expr]{}
     loop f in found {
         field: fields[f]
-        value: sema_grammar_print_field(^tables, fields, scope, f, span)
+        value: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
         if {
             field.list -> {
-                count: sema_serde_items_method_call(^tables, value, "len", [Expr]{}, span)
-                ident: sema_serde_items_ident(^tables, sema_grammar_print_index(field), span)
+                count: sema_serde_items_method_call(^ast_names, ^tables, value, "len", [Expr]{}, span)
+                ident: sema_serde_items_ident(^ast_names, ^tables, sema_grammar_print_index(field), span)
                 tests.push(sema_grammar_compare(^tables, .Lt, ident, count, span))
             }
             lists_only -> {}
             field.kind == .Flag -> tests.push(value)
             field.optional -> {
-                present: ast_add_pattern_variant(^tables, "Val", [PatSlot]{PatSlot.Wildcard}, true, span)
+                present: ast_add_pattern_variant(^tables, NAME_VAL, [PatSlot]{PatSlot.Wildcard}, true, span)
                 tests.push(ast_add_expr_pattern_test(^tables, value, present, span, AST_NODE_GENERATED))
             }
             else -> {}
@@ -221,57 +224,57 @@ sema_grammar_print_tests: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, fie
 
 // Prints `value`, held by field `f` at node `n`: a text checked against
 // the token or tokens the node takes, or a rule's value at `place`.
-sema_grammar_print_held: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], f: Int, n: Int, value: ExprNode, place: ^^SemaGrammarPlace?, body: ^[StmtNode]) {
+sema_grammar_print_held: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], f: Int, n: Int, value: ExprNode, place: ^^SemaGrammarPlace?, body: ^[StmtNode]) {
     span: gen.span
     field: fields[f]
     if field.kind == .Rule {
-        print_call: sema_grammar_print_call(^tables, gen, plan, field.rule, value, place.move(), span)
+        print_call: sema_grammar_print_call(^ast_names, ^tables, gen, plan, field.rule, value, place.move(), span)
         body.push(sema_grammar_print_check(^tables, print_call, span))
         return
     }
     ^kinds: [Int]{}
     sema_grammar_print_kinds(plan, n, ^kinds)
-    ^args: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_SCANNER, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PRINTER, span), sema_serde_items_string(^tables, field.name, span), value}
+    ^args: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_OUT, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PEN, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SCANNER, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PRINTER, span), sema_serde_items_string(^ast_names, ^tables, field.name, span), value}
     if kinds.len() == 1 {
         args.push(sema_grammar_number(^tables, kinds[0], span))
-        print_runtime: sema_grammar_print_runtime(^tables, "print_text", args, span)
+        print_runtime: sema_grammar_print_runtime(^ast_names, ^tables, "print_text", args, span)
         body.push(sema_grammar_print_check(^tables, print_runtime, span))
         return
     }
     numbers: [loop kind in kinds { sema_grammar_number(^tables, kind, span) }]
     args.push(ast_add_expr_list_lit(^tables, numbers, span, AST_NODE_GENERATED))
-    print_runtime_2: sema_grammar_print_runtime(^tables, "print_text_in", args, span)
+    print_runtime_2: sema_grammar_print_runtime(^ast_names, ^tables, "print_text_in", args, span)
     body.push(sema_grammar_print_check(^tables, print_runtime_2, span))
 }
 
 // Prints field `f` at node `n`: a flag's literal, the next element of a
 // list, an optional field's value, or the field's value. A list with no
 // element left, or an optional field with no value, is a recorded failure.
-sema_grammar_print_field_at: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, f: Int, n: Int, place: ^^SemaGrammarPlace?, body: ^[StmtNode]) {
+sema_grammar_print_field_at: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, f: Int, n: Int, place: ^^SemaGrammarPlace?, body: ^[StmtNode]) {
     span: gen.span
     field: fields[f]
     if field.kind == .Flag {
         ^kinds: [Int]{}
         sema_grammar_print_kinds(plan, n, ^kinds)
-        loop kind in kinds { body.push(sema_grammar_print_token(^tables, kind, span)) }
+        loop kind in kinds { body.push(sema_grammar_print_token(^ast_names, ^tables, kind, span)) }
         return
     }
     if field.list {
         index: sema_grammar_print_index(field)
-        print_field: sema_grammar_print_field(^tables, fields, scope, f, span)
-        count: sema_serde_items_method_call(^tables, print_field, "len", [Expr]{}, span)
+        print_field: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
+        count: sema_serde_items_method_call(^ast_names, ^tables, print_field, "len", [Expr]{}, span)
         // copy: `sema_serde_items_ident` stores its own `index`, which is used again below.
-        ident_2: sema_serde_items_ident(^tables, index.copy(), span)
+        ident_2: sema_serde_items_ident(^ast_names, ^tables, index.copy(), span)
         compare: sema_grammar_compare(^tables, .Ge, ident_2, count, span)
-        stmts: [Stmt]{sema_grammar_print_fail(^tables, "print_missing", field.name, span)}
+        stmts: [Stmt]{sema_grammar_print_fail(^ast_names, ^tables, "print_missing", field.name, span)}
         body.push(sema_serde_items_if(^tables, compare, stmts, span))
-        index_base: sema_grammar_print_field(^tables, fields, scope, f, span)
+        index_base: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
         // copy: `sema_serde_items_ident` stores its own `index`, which is used again below.
-        index_index: sema_serde_items_ident(^tables, index.copy(), span)
+        index_index: sema_serde_items_ident(^ast_names, ^tables, index.copy(), span)
         element: ast_add_expr_index(^tables, index_base, index_index, span, IndexKind.Unknown, AST_NODE_GENERATED)
-        sema_grammar_print_held(^tables, gen, plan, fields, f, n, element, place.move(), ^body)
+        sema_grammar_print_held(^ast_names, ^tables, gen, plan, fields, f, n, element, place.move(), ^body)
         assign_value: sema_grammar_number(^tables, 1, span)
-        counter: sema_serde_items_ident(^tables, index, span)
+        counter: sema_serde_items_ident(^ast_names, ^tables, index, span)
         body.push(ast_add_stmt_assign(^tables, counter, Val(BinOp.Add), span, assign_value))
         return
     }
@@ -279,43 +282,43 @@ sema_grammar_print_field_at: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: S
         held: "__jet_held_{n}"
         ^present: [Stmt]{}
         // copy: `sema_serde_items_ident` stores its own `held`, which is used again below.
-        ident: sema_serde_items_ident(^tables, held.copy(), span)
-        sema_grammar_print_held(^tables, gen, plan, fields, f, n, ident, place.move(), ^present)
-        pattern_test_subject: sema_grammar_print_field(^tables, fields, scope, f, span)
-        pattern_test_pattern: sema_serde_items_variant_pattern(^tables, "Val", [String]{held}, span)
+        ident: sema_serde_items_ident(^ast_names, ^tables, held.copy(), span)
+        sema_grammar_print_held(^ast_names, ^tables, gen, plan, fields, f, n, ident, place.move(), ^present)
+        pattern_test_subject: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
+        pattern_test_pattern: sema_serde_items_variant_pattern(^ast_names, ^tables, "Val", [String]{held}, span)
         present_test: ast_add_expr_pattern_test(^tables, pattern_test_subject, pattern_test_pattern, span, AST_NODE_GENERATED)
-        pattern_test_subject_2: sema_grammar_print_field(^tables, fields, scope, f, span)
-        pattern_test_pattern_2: sema_serde_items_variant_pattern(^tables, "None", [String]{}, span)
+        pattern_test_subject_2: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
+        pattern_test_pattern_2: sema_serde_items_variant_pattern(^ast_names, ^tables, "None", [String]{}, span)
         absent_test: ast_add_expr_pattern_test(^tables, pattern_test_subject_2, pattern_test_pattern_2, span, AST_NODE_GENERATED)
-        arms: [SwitchArm]{SwitchArm{cond: present_test, body: present, span: span}, SwitchArm{cond: absent_test, body: [Stmt]{sema_grammar_print_fail(^tables, "print_missing", field.name, span)}, span: span}}
-        switch_subject: sema_grammar_print_field(^tables, fields, scope, f, span)
+        arms: [SwitchArm]{SwitchArm{cond: present_test, body: present, span: span}, SwitchArm{cond: absent_test, body: [Stmt]{sema_grammar_print_fail(^ast_names, ^tables, "print_missing", field.name, span)}, span: span}}
+        switch_subject: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
         body.push(ast_add_stmt_switch(^tables, switch_subject, arms, None, span))
         return
     }
-    print_field_2: sema_grammar_print_field(^tables, fields, scope, f, span)
-    sema_grammar_print_held(^tables, gen, plan, fields, f, n, print_field_2, place.move(), ^body)
+    print_field_2: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
+    sema_grammar_print_held(^ast_names, ^tables, gen, plan, fields, f, n, print_field_2, place.move(), ^body)
 }
 
 // `^__jet_index_<list>: 0` for each list field.
-sema_grammar_print_counters: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, fields: [SemaGrammarField], body: ^[StmtNode], span: Span) {
+sema_grammar_print_counters: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, fields: [SemaGrammarField], body: ^[StmtNode], span: Span) {
     loop field in fields {
         if field.list {
             number: sema_grammar_number(^tables, 0, span)
-            body.push(sema_serde_items_binding(type_table, type_delta, ^tables, sema_grammar_print_index(field), type_none(), number, true, span))
+            body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, sema_grammar_print_index(field), type_none(), number, true, span))
         }
     }
 }
 
 // Ends a printed alternative: each list field must have printed all its
 // elements; then `return true`.
-sema_grammar_print_done: fn(tables: ^ASTTables, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, body: ^[StmtNode], span: Span) {
+sema_grammar_print_done: fn(ast_names: ^NameTable, tables: ^ASTTables, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, body: ^[StmtNode], span: Span) {
     loop (f, field) in fields {
         if !field.list { skip }
-        print_field: sema_grammar_print_field(^tables, fields, scope, f, span)
-        count: sema_serde_items_method_call(^tables, print_field, "len", [Expr]{}, span)
-        ident: sema_serde_items_ident(^tables, sema_grammar_print_index(field), span)
+        print_field: sema_grammar_print_field(^ast_names, ^tables, fields, scope, f, span)
+        count: sema_serde_items_method_call(^ast_names, ^tables, print_field, "len", [Expr]{}, span)
+        ident: sema_serde_items_ident(^ast_names, ^tables, sema_grammar_print_index(field), span)
         compare: sema_grammar_compare(^tables, .Ne, ident, count, span)
-        stmts: [Stmt]{sema_grammar_print_fail(^tables, "print_extra", field.name, span)}
+        stmts: [Stmt]{sema_grammar_print_fail(^ast_names, ^tables, "print_extra", field.name, span)}
         body.push(sema_serde_items_if(^tables, compare, stmts, span))
     }
     flag: sema_grammar_flag(^tables, true, span)
@@ -326,32 +329,32 @@ sema_grammar_print_done: fn(tables: ^ASTTables, fields: [SemaGrammarField], scop
 // Elements.
 
 // Prints element `n` from the fields of `scope`.
-sema_grammar_print_element: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, body: ^[StmtNode]) {
+sema_grammar_print_element: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, body: ^[StmtNode]) {
     span: gen.span
     node: plan.nodes[n]
     f: scope.field_of[n]
     if f >= 0 {
-        sema_grammar_print_field_at(^tables, gen, plan, fields, scope, f, n, None, ^body)
+        sema_grammar_print_field_at(^ast_names, ^tables, gen, plan, fields, scope, f, n, None, ^body)
         return
     }
     if node.kind == {
-        "Alt" -> loop child in node.children { sema_grammar_print_element(^tables, gen, plan, fields, scope, child, ^body) }
-        "Choice" -> sema_grammar_print_choice(^tables, gen, plan, fields, scope, n, ^body)
+        "Alt" -> loop child in node.children { sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, child, ^body) }
+        "Choice" -> sema_grammar_print_choice(^ast_names, ^tables, gen, plan, fields, scope, n, ^body)
         "Optional" -> {
-            tests: sema_grammar_print_tests(^tables, plan, fields, scope, n, false, span)
+            tests: sema_grammar_print_tests(^ast_names, ^tables, plan, fields, scope, n, false, span)
             if tests.len() == 0 { return }
             ^taken: [Stmt]{}
-            sema_grammar_print_element(^tables, gen, plan, fields, scope, node.children[0], ^taken)
+            sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, node.children[0], ^taken)
             print_any: sema_grammar_print_any(^tables, tests.move(), span)
             body.push(sema_serde_items_if(^tables, print_any, taken, span))
         }
-        "Star" -> sema_grammar_print_repeat(^tables, gen, plan, fields, scope, n, ^body)
+        "Star" -> sema_grammar_print_repeat(^ast_names, ^tables, gen, plan, fields, scope, n, ^body)
         "Plus" -> {
-            sema_grammar_print_element(^tables, gen, plan, fields, scope, node.children[0], ^body)
-            sema_grammar_print_repeat(^tables, gen, plan, fields, scope, n, ^body)
+            sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, node.children[0], ^body)
+            sema_grammar_print_repeat(^ast_names, ^tables, gen, plan, fields, scope, n, ^body)
         }
-        "Ref" -> if node.token >= 0 { body.push(sema_grammar_print_token(^tables, node.token, span)) }
-        "Literal" -> body.push(sema_grammar_print_token(^tables, node.token, span))
+        "Ref" -> if node.token >= 0 { body.push(sema_grammar_print_token(^ast_names, ^tables, node.token, span)) }
+        "Literal" -> body.push(sema_grammar_print_token(^ast_names, ^tables, node.token, span))
         // The end of input and a hole print nothing; a class or `.` is a
         // token rule's alone.
         else -> {}
@@ -359,31 +362,31 @@ sema_grammar_print_element: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: Se
 }
 
 // Prints repeat `n` again while a list field under it has elements left.
-sema_grammar_print_repeat: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, body: ^[StmtNode]) {
+sema_grammar_print_repeat: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, body: ^[StmtNode]) {
     span: gen.span
-    tests: sema_grammar_print_tests(^tables, plan, fields, scope, n, true, span)
+    tests: sema_grammar_print_tests(^ast_names, ^tables, plan, fields, scope, n, true, span)
     if tests.len() == 0 { return }
     ^again: [Stmt]{}
-    sema_grammar_print_element(^tables, gen, plan, fields, scope, plan.nodes[n].children[0], ^again)
+    sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, plan.nodes[n].children[0], ^again)
     while_cond: sema_grammar_print_any(^tables, tests.move(), span)
     body.push(ast_add_stmt_while(^tables, while_cond, again, span, false, None))
 }
 
 // Prints choice `n`: the first alternative a field under it calls for,
 // else the first that needs none, else the last.
-sema_grammar_print_choice: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, body: ^[StmtNode]) {
+sema_grammar_print_choice: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, n: Int, body: ^[StmtNode]) {
     span: gen.span
     alts: plan.nodes[n].children
     if alts.len() == 1 {
-        sema_grammar_print_element(^tables, gen, plan, fields, scope, alts[0], ^body)
+        sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, alts[0], ^body)
         return
     }
     ^arms: [SwitchArm]{}
     ^otherwise: [Stmt]?{None}
     loop (i, alt) in alts {
         ^printed: [Stmt]{}
-        sema_grammar_print_element(^tables, gen, plan, fields, scope, alt, ^printed)
-        tests: sema_grammar_print_tests(^tables, plan, fields, scope, alt, false, span)
+        sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, alt, ^printed)
+        tests: sema_grammar_print_tests(^ast_names, ^tables, plan, fields, scope, alt, false, span)
         if tests.len() == 0 || i == alts.len() - 1 {
             otherwise = Val(printed.move())
             break
@@ -396,16 +399,16 @@ sema_grammar_print_choice: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: Sem
 
 // Prints the elements of alternative `alt`, each operand of operator `op_index`
 // in `plan.operators[op_rule_index]` at its place (sema_grammar_print_place).
-sema_grammar_print_alt: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, alt: Int, op_rule_index: Int, op_index: Int, body: ^[StmtNode]) {
+sema_grammar_print_alt: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, fields: [SemaGrammarField], scope: SemaGrammarPrintScope, alt: Int, op_rule_index: Int, op_index: Int, body: ^[StmtNode]) {
     span: gen.span
     kids: plan.nodes[alt].children
     loop (k, kid) in kids {
         f: scope.field_of[kid]
-        place: sema_grammar_print_place(^tables, plan, op_rule_index, op_index, k, kids.len(), f, span)
+        place: sema_grammar_print_place(^ast_names, ^tables, plan, op_rule_index, op_index, k, kids.len(), f, span)
         if place != None {
-            sema_grammar_print_field_at(^tables, gen, plan, fields, scope, f, kid, place.move(), ^body)
+            sema_grammar_print_field_at(^ast_names, ^tables, gen, plan, fields, scope, f, kid, place.move(), ^body)
         } else {
-            sema_grammar_print_element(^tables, gen, plan, fields, scope, kid, ^body)
+            sema_grammar_print_element(^ast_names, ^tables, gen, plan, fields, scope, kid, ^body)
         }
     }
 }
@@ -415,7 +418,7 @@ sema_grammar_print_alt: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGr
 // or suffix operator at the operator's level (one tighter when it groups from
 // the right), with the operator after it; another at the level the plan
 // gives, followed by what follows the whole when it is last.
-sema_grammar_print_place: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, op_rule_index: Int, op_index: Int, k: Int, count: Int, f: Int, span: Span) -> SemaGrammarPlace? {
+sema_grammar_print_place: fn(ast_names: ^NameTable, tables: ^ASTTables, plan: SemaGrammarItemsPlan, op_rule_index: Int, op_index: Int, k: Int, count: Int, f: Int, span: Span) -> SemaGrammarPlace? {
     if f < 0 || op_rule_index < 0 || op_index < 0 { return None }
     o: plan.operators[op_rule_index].operators[op_index]
     if k == 0 && o.kind != "Prefix" {
@@ -423,7 +426,7 @@ sema_grammar_print_place: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, op_
         return Val(SemaGrammarPlace{level: sema_grammar_number(^tables, level, span), follow: sema_grammar_number(^tables, o.level, span)})
     }
     if k < o.operands.len() && o.operands[k] >= 0 {
-        follow: if k == count - 1 { sema_serde_items_ident(^tables, SEMA_GRAMMAR_FOLLOW, span) } else { sema_grammar_number(^tables, -1, span) }
+        follow: if k == count - 1 { sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_FOLLOW, span) } else { sema_grammar_number(^tables, -1, span) }
         return Val(SemaGrammarPlace{level: sema_grammar_number(^tables, o.operands[k], span), follow: follow})
     }
     None
@@ -432,30 +435,30 @@ sema_grammar_print_place: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, op_
 // ---------------------------------------------------------------------------
 // Print functions.
 
-sema_grammar_print_params: fn(type_table: Interner, type_delta: ^[InternerDelta], gen: SemaGrammarGen, rule: Int, span: Span) -> [Param] {
-    ^out: sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_OUT, types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}), span)
+sema_grammar_print_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, gen: SemaGrammarGen, rule: Int, span: Span) -> [Param] {
+    ^out: sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_OUT, types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}), span)
     out.convention = AccessConvention.Write
-    ^pen: sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_PEN, types_make(type_table, ^type_delta, TypeView.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_RUNTIME_MODULE)}.GrammarPen"}), span)
+    ^pen: sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_PEN, types_make(type_table, ^type_delta, TypeView.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_RUNTIME_MODULE)}.GrammarPen"}), span)
     pen.convention = AccessConvention.Write
-    printer: sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_PRINTER, types_make(type_table, ^type_delta, TypeView.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_PLAN_MODULE)}.GrammarPrinter"}), span)
+    printer: sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_PRINTER, types_make(type_table, ^type_delta, TypeView.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_PLAN_MODULE)}.GrammarPrinter"}), span)
     // copy: generated print parameter Type.Named owns the rule type name apart from gen.types
-    [Param]{sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_VALUE, types_make(type_table, ^type_delta, TypeView.Named{name: gen.types[rule].copy()}), span), out, pen, sema_grammar_scanner_param(type_table, ^type_delta, span), printer}
+    [Param]{sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_VALUE, types_make(type_table, ^type_delta, TypeView.Named{name: gen.types[rule].copy()}), span), out, pen, sema_grammar_scanner_param(type_table, ^type_delta, ^ast_names, span), printer}
 }
 
 // The statements that print case `case` of rule `rule`, bound by its
 // pattern: the wrapped rule's value, or the case's alternative.
-sema_grammar_print_case: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, case: SemaGrammarCase, op_rule_index: Int, op_index: Int, body: ^[StmtNode]) {
+sema_grammar_print_case: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, case: SemaGrammarCase, op_rule_index: Int, op_index: Int, body: ^[StmtNode]) {
     span: gen.span
     if case.wraps >= 0 {
-        ident: sema_serde_items_ident(^tables, SEMA_GRAMMAR_WRAPPED, span)
-        print_call: sema_grammar_print_call(^tables, gen, plan, case.wraps, ident, None, span)
+        ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_WRAPPED, span)
+        print_call: sema_grammar_print_call(^ast_names, ^tables, gen, plan, case.wraps, ident, None, span)
         body.push(sema_serde_items_return(^tables, print_call, span))
         return
     }
     scope: SemaGrammarPrintScope{field_of: sema_grammar_field_of(plan, case.fields), in_struct: false}
-    sema_grammar_print_counters(type_table, type_delta, ^tables, case.fields, ^body, span)
-    sema_grammar_print_alt(^tables, gen, plan, case.fields, scope, case.alt, op_rule_index, op_index, ^body)
-    sema_grammar_print_done(^tables, case.fields, scope, ^body, span)
+    sema_grammar_print_counters(type_table, type_delta, ^ast_names, ^tables, case.fields, ^body, span)
+    sema_grammar_print_alt(^ast_names, ^tables, gen, plan, case.fields, scope, case.alt, op_rule_index, op_index, ^body)
+    sema_grammar_print_done(^ast_names, ^tables, case.fields, scope, ^body, span)
 }
 
 // The pattern locals of case `case`: the wrapped value, or each field.
@@ -466,16 +469,16 @@ sema_grammar_print_bindings: fn(case: SemaGrammarCase) -> [String] {
 }
 
 // `if value == { .Case(…) -> arms[i] … }` over the cases of `shape`.
-sema_grammar_print_cases: fn(tables: ^ASTTables, shape: SemaGrammarShape, arms: ^^[[StmtNode]], span: Span) -> StmtNode {
+sema_grammar_print_cases: fn(ast_names: ^NameTable, tables: ^ASTTables, shape: SemaGrammarShape, arms: ^^[[StmtNode]], span: Span) -> StmtNode {
     ^switch_arms: [SwitchArm]{}
     loop (i, arm) in arms.move() {
         case: shape.cases[i]
-        pattern_test_subject: sema_serde_items_ident(^tables, SEMA_GRAMMAR_VALUE, span)
-        pattern_test_pattern: sema_serde_items_variant_pattern(^tables, case.name, sema_grammar_print_bindings(case), span)
+        pattern_test_subject: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_VALUE, span)
+        pattern_test_pattern: sema_serde_items_variant_pattern(^ast_names, ^tables, case.name, sema_grammar_print_bindings(case), span)
         test: ast_add_expr_pattern_test(^tables, pattern_test_subject, pattern_test_pattern, span, AST_NODE_GENERATED)
         switch_arms.push(SwitchArm{cond: test, body: arm, span: span})
     }
-    switch_subject: sema_serde_items_ident(^tables, SEMA_GRAMMAR_VALUE, span)
+    switch_subject: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_VALUE, span)
     ast_add_stmt_switch(^tables, switch_subject, switch_arms, None, span)
 }
 
@@ -489,36 +492,38 @@ sema_grammar_print_operator_index: fn(op_rule: SemaGrammarOperatorRule, alt: Int
 
 // What an operator case prints when it binds looser than its place: the
 // value inside the rule's grouping alternative, or a recorded failure.
-sema_grammar_print_grouped: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, rule: Int, case: SemaGrammarCase) -> [StmtNode] {
+sema_grammar_print_grouped: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, rule: Int, case: SemaGrammarCase) -> [StmtNode] {
     span: gen.span
     group: if rule < plan.groups.len() { plan.groups[rule] } else { -1 }
-    if group < 0 { return [Stmt]{sema_grammar_print_fail(^tables, "print_ungrouped", case.name, span)} }
+    if group < 0 { return [Stmt]{sema_grammar_print_fail(^ast_names, ^tables, "print_ungrouped", case.name, span)} }
     kids: plan.nodes[group].children
     inner: SemaGrammarPlace{level: sema_grammar_number(^tables, 0, span), follow: sema_grammar_number(^tables, -1, span)}
-    ident: sema_serde_items_ident(^tables, SEMA_GRAMMAR_VALUE, span)
-    print_call: sema_grammar_print_call(^tables, gen, plan, rule, ident, Val(inner), span)
+    ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_VALUE, span)
+    print_call: sema_grammar_print_call(^ast_names, ^tables, gen, plan, rule, ident, Val(inner), span)
     flag: sema_grammar_flag(^tables, true, span)
     [Stmt]{
-        sema_grammar_print_token(^tables, plan.nodes[kids[0]].token, span),
+        sema_grammar_print_token(^ast_names, ^tables, plan.nodes[kids[0]].token, span),
         sema_grammar_print_check(^tables, print_call, span),
-        sema_grammar_print_token(^tables, plan.nodes[kids[2]].token, span),
+        sema_grammar_print_token(^ast_names, ^tables, plan.nodes[kids[2]].token, span),
         sema_serde_items_return(^tables, flag, span),
     }
 }
 
 // The print functions of rule `shape.rule`: an operator rule's prints at
 // level 0 through its level function.
-sema_grammar_print_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, items: ^[Item]) {
+sema_grammar_print_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, items: ^[Item]) {
     span: gen.span
     r: shape.rule
     rules: plan.rules.len()
     operator_index: sema_grammar_operator_index(plan, r)
     if operator_index >= 0 && shape.is_enum {
         top: SemaGrammarPlace{level: sema_grammar_number(^tables, 0, span), follow: sema_grammar_number(^tables, -1, span)}
-        ident: sema_serde_items_ident(^tables, SEMA_GRAMMAR_VALUE, span)
-        print_call: sema_grammar_print_call(^tables, gen, plan, r, ident, Val(top), span)
+        ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_VALUE, span)
+        print_call: sema_grammar_print_call(^ast_names, ^tables, gen, plan, r, ident, Val(top), span)
         body: [Stmt]{sema_serde_items_return(^tables, print_call, span)}
-        items.push(sema_grammar_free_function(type_table, type_delta, sema_grammar_print_function(gen, plan, r), sema_grammar_print_params(type_table, ^type_delta, gen, r, span), sema_grammar_bool_never(type_table, ^type_delta), body.move(), sema_grammar_span_at(gen, 2 * rules + r)))
+        p_params: sema_grammar_print_params(type_table, ^type_delta, ^ast_names, gen, r, span)
+        bool_never: sema_grammar_bool_never(type_table, ^type_delta)
+        items.push(sema_grammar_free_function(type_table, type_delta, ^ast_names, sema_grammar_print_function(gen, plan, r), p_params, bool_never, body.move(), sema_grammar_span_at(gen, 2 * rules + r)))
         op_rule: plan.operators[operator_index]
         ^arms: [[Stmt]]{}
         loop case in shape.cases {
@@ -528,19 +533,19 @@ sema_grammar_print_functions: fn(type_table: Interner, type_delta: ^[InternerDel
                 o: op_rule.operators[op_index]
                 prefix: o.kind == "Prefix"
                 level_number: sema_grammar_number(^tables, o.level, span)
-                bound: sema_serde_items_ident(^tables, if prefix { SEMA_GRAMMAR_FOLLOW } else { SEMA_GRAMMAR_LEVEL }, span)
+                bound: sema_serde_items_ident(^ast_names, ^tables, if prefix { SEMA_GRAMMAR_FOLLOW } else { SEMA_GRAMMAR_LEVEL }, span)
                 looser: sema_grammar_compare(^tables, if prefix { BinOp.Le } else { BinOp.Lt }, level_number, bound, span)
-                print_grouped: sema_grammar_print_grouped(^tables, gen, plan, r, case)
+                print_grouped: sema_grammar_print_grouped(^ast_names, ^tables, gen, plan, r, case)
                 arm.push(sema_serde_items_if(^tables, looser, print_grouped, span))
             }
-            sema_grammar_print_case(type_table, type_delta, ^tables, gen, plan, case, operator_index, op_index, ^arm)
+            sema_grammar_print_case(type_table, type_delta, ^ast_names, ^tables, gen, plan, case, operator_index, op_index, ^arm)
             arms.push(arm)
         }
-        ^level_params: sema_grammar_print_params(type_table, ^type_delta, gen, r, span)
-        level_params.push(sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_LEVEL, TYPE_ID_INT, span))
-        level_params.push(sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_FOLLOW, TYPE_ID_INT, span))
-        level_body: [Stmt]{sema_grammar_print_cases(^tables, shape, arms.move(), span)}
-        items.push(sema_grammar_free_function(type_table, type_delta, sema_grammar_print_level_function(gen, plan, r), level_params, sema_grammar_bool_never(type_table, ^type_delta), level_body.move(), sema_grammar_span_at(gen, 3 * rules + r)))
+        ^level_params: sema_grammar_print_params(type_table, ^type_delta, ^ast_names, gen, r, span)
+        level_params.push(sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_LEVEL, TYPE_ID_INT, span))
+        level_params.push(sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_FOLLOW, TYPE_ID_INT, span))
+        level_body: [Stmt]{sema_grammar_print_cases(^ast_names, ^tables, shape, arms.move(), span)}
+        items.push(sema_grammar_free_function(type_table, type_delta, ^ast_names, sema_grammar_print_level_function(gen, plan, r), level_params, sema_grammar_bool_never(type_table, ^type_delta), level_body.move(), sema_grammar_span_at(gen, 3 * rules + r)))
         return
     }
     ^body: [Stmt]{}
@@ -548,30 +553,32 @@ sema_grammar_print_functions: fn(type_table: Interner, type_delta: ^[InternerDel
         ^arms: [[Stmt]]{}
         loop case in shape.cases {
             ^arm: [Stmt]{}
-            sema_grammar_print_case(type_table, type_delta, ^tables, gen, plan, case, -1, -1, ^arm)
+            sema_grammar_print_case(type_table, type_delta, ^ast_names, ^tables, gen, plan, case, -1, -1, ^arm)
             arms.push(arm)
         }
-        body.push(sema_grammar_print_cases(^tables, shape, arms.move(), span))
+        body.push(sema_grammar_print_cases(^ast_names, ^tables, shape, arms.move(), span))
     } else {
         scope: SemaGrammarPrintScope{field_of: sema_grammar_field_of(plan, shape.fields), in_struct: true}
-        sema_grammar_print_counters(type_table, type_delta, ^tables, shape.fields, ^body, span)
-        sema_grammar_print_element(^tables, gen, plan, shape.fields, scope, plan.rules[r].body, ^body)
-        sema_grammar_print_done(^tables, shape.fields, scope, ^body, span)
+        sema_grammar_print_counters(type_table, type_delta, ^ast_names, ^tables, shape.fields, ^body, span)
+        sema_grammar_print_element(^ast_names, ^tables, gen, plan, shape.fields, scope, plan.rules[r].body, ^body)
+        sema_grammar_print_done(^ast_names, ^tables, shape.fields, scope, ^body, span)
     }
-    items.push(sema_grammar_free_function(type_table, type_delta, sema_grammar_print_function(gen, plan, r), sema_grammar_print_params(type_table, ^type_delta, gen, r, span), sema_grammar_bool_never(type_table, ^type_delta), body.move(), sema_grammar_span_at(gen, 2 * rules + r)))
+    p_params: sema_grammar_print_params(type_table, ^type_delta, ^ast_names, gen, r, span)
+    bool_never: sema_grammar_bool_never(type_table, ^type_delta)
+    items.push(sema_grammar_free_function(type_table, type_delta, ^ast_names, sema_grammar_print_function(gen, plan, r), p_params, bool_never, body.move(), sema_grammar_span_at(gen, 2 * rules + r)))
 }
 
 // ---------------------------------------------------------------------------
 // Members.
 
 // `if !print(value, out, pen, scanner, printer) { return Err(print_error(out, pen)) }`.
-sema_grammar_print_run: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, out: String, span: Span) -> StmtNode {
+sema_grammar_print_run: fn(ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, out: String, span: Span) -> StmtNode {
     // copy: `sema_serde_items_ident` stores its own `out`, which this function reads again; `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_PEN`, which is used again below.
-    args: [Expr]{sema_serde_items_ident(^tables, "self", span), sema_serde_items_ident(^tables, out.copy(), span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PEN.copy(), span), sema_serde_items_ident(^tables, sema_grammar_scanner_constant(gen), span), sema_serde_items_ident(^tables, sema_grammar_printer_constant(gen), span)}
-    printed: sema_serde_items_free_call(^tables, sema_grammar_print_function(gen, plan, shape.rule), args, span)
+    args: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "self", span), sema_serde_items_ident(^ast_names, ^tables, out.copy(), span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PEN.copy(), span), sema_serde_items_ident(^ast_names, ^tables, sema_grammar_scanner_constant(gen), span), sema_serde_items_ident(^ast_names, ^tables, sema_grammar_printer_constant(gen), span)}
+    printed: sema_serde_items_free_call(^ast_names, ^tables, sema_grammar_print_function(gen, plan, shape.rule), args, span)
     // copy: `sema_serde_items_ident` stores its own `out`, which this function reads again.
-    exprs: [Expr]{sema_serde_items_ident(^tables, out.copy(), span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_PEN, span)}
-    refused: sema_grammar_print_runtime(^tables, "print_error", exprs, span)
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, out.copy(), span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_PEN, span)}
+    refused: sema_grammar_print_runtime(^ast_names, ^tables, "print_error", exprs, span)
     not: sema_serde_items_not(^tables, printed, span)
     err_node: ast_add_expr_err(^tables, refused, span, AST_NODE_GENERATED)
     stmts: [Stmt]{sema_serde_items_return(^tables, err_node, span)}
@@ -579,17 +586,17 @@ sema_grammar_print_run: fn(tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGr
 }
 
 // `^pen: runtime.pen_of(out)`.
-sema_grammar_print_pen: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, out: ^^String, span: Span) -> StmtNode {
-    exprs: [Expr]{sema_serde_items_ident(^tables, out, span)}
-    print_runtime: sema_grammar_print_runtime(^tables, "pen_of", exprs, span)
-    sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_PEN, type_none(), print_runtime, true, span)
+sema_grammar_print_pen: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, out: ^^String, span: Span) -> StmtNode {
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, out, span)}
+    print_runtime: sema_grammar_print_runtime(^ast_names, ^tables, "pen_of", exprs, span)
+    sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_PEN, type_none(), print_runtime, true, span)
 }
 
 // A print member of rule `shape.rule`'s type.
-sema_grammar_print_member: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, params: [Param], ok: TypeID, is_pub: Bool, is_package_pub: Bool, at: Span) -> Func {
+sema_grammar_print_member: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, name: String, params: [Param], ok: TypeID, is_pub: Bool, is_package_pub: Bool, at: Span) -> Func {
     named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_ERROR_MODULE)}.GrammarError"})
     result: types_make(type_table, ^type_delta, TypeView.Result{ok: ok, err: named_id})
-    ^method: sema_serde_items_method(type_table, type_delta, name, [TypeParam]{}, params, result, at)
+    ^method: sema_serde_items_method(type_table, type_delta, ^ast_names, name, [TypeParam]{}, params, result, at)
     method.is_pub = is_pub
     method.is_package_pub = is_package_pub
     method
@@ -598,48 +605,51 @@ sema_grammar_print_member: fn(type_table: Interner, type_delta: ^[InternerDelta]
 // `print() -> String GrammarError!` and `print_into(out) -> Unit
 // GrammarError!` of rule `shape.rule`'s type. A refused value leaves `out`
 // as it was.
-sema_grammar_print_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool, methods: ^[Func]) {
+sema_grammar_print_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool, methods: ^[Func]) {
     span: gen.span
     named_id: types_make(type_table, ^type_delta, TypeView.Named{name: ""})
-    ^print_member: sema_grammar_print_member(type_table, ^type_delta, "print", [Param]{sema_serde_items_param(type_table, type_delta, "self", named_id, span)}, TYPE_ID_STRING, is_pub, is_package_pub, Span{start: span.start + 1, end: span.start + 1})
+    self_p1: sema_serde_items_param(type_table, type_delta, ^ast_names, "self", named_id, span)
+    ^print_member: sema_grammar_print_member(type_table, ^type_delta, ^ast_names, "print", [Param]{self_p1}, TYPE_ID_STRING, is_pub, is_package_pub, Span{start: span.start + 1, end: span.start + 1})
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_OUT`, which is used again below.
-    exprs: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_OUT.copy(), span)}
-    ok_value: sema_grammar_print_runtime(^tables, "print_result", exprs, span)
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_OUT.copy(), span)}
+    ok_value: sema_grammar_print_runtime(^ast_names, ^tables, "print_result", exprs, span)
     ok: ast_add_expr_ok(^tables, ok_value, span, AST_NODE_GENERATED)
     list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
     // copy: `sema_grammar_print_pen` stores its own `SEMA_GRAMMAR_OUT`, which is used again below.
     print_member.body = [Stmt]{
-        sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_OUT, types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}), list_lit_node, true, span),
-        sema_grammar_print_pen(type_table, type_delta, ^tables, SEMA_GRAMMAR_OUT.copy(), span),
-        sema_grammar_print_run(^tables, gen, plan, shape, SEMA_GRAMMAR_OUT, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_OUT, types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}), list_lit_node, true, span),
+        sema_grammar_print_pen(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_OUT.copy(), span),
+        sema_grammar_print_run(^ast_names, ^tables, gen, plan, shape, SEMA_GRAMMAR_OUT, span),
         sema_serde_items_return(^tables, ok, span),
     }
     methods.push(print_member)
-    ^out: sema_serde_items_param(type_table, type_delta, "out", types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}), span)
+    ^out: sema_serde_items_param(type_table, type_delta, ^ast_names, "out", types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_U8}), span)
     out.convention = AccessConvention.Write
     named_id2: types_make(type_table, ^type_delta, TypeView.Named{name: ""})
-    ^into_member: sema_grammar_print_member(type_table, ^type_delta, "print_into", [Param]{sema_serde_items_param(type_table, type_delta, "self", named_id2, span), out}, TYPE_ID_UNIT, is_pub, is_package_pub, Span{start: span.start + 2, end: span.start + 2})
+    self_p2: sema_serde_items_param(type_table, type_delta, ^ast_names, "self", named_id2, span)
+    ^into_member: sema_grammar_print_member(type_table, ^type_delta, ^ast_names, "print_into", [Param]{self_p2, out}, TYPE_ID_UNIT, is_pub, is_package_pub, Span{start: span.start + 2, end: span.start + 2})
     unit_node: ast_add_expr_unit(^tables, span, AST_NODE_GENERATED)
     ok_node: ast_add_expr_ok(^tables, unit_node, span, AST_NODE_GENERATED)
     into_member.body = [Stmt]{
-        sema_grammar_print_pen(type_table, type_delta, ^tables, "out", span),
-        sema_grammar_print_run(^tables, gen, plan, shape, "out", span),
+        sema_grammar_print_pen(type_table, type_delta, ^ast_names, ^tables, "out", span),
+        sema_grammar_print_run(^ast_names, ^tables, gen, plan, shape, "out", span),
         sema_serde_items_return(^tables, ok_node, span),
     }
     methods.push(into_member)
 }
 
 // `__jet_grammar_<Start>_printer`: plan `printer`'s constant.
-sema_grammar_printer_item: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, printer_value: ^^CtValue?) -> Item {
+sema_grammar_printer_item: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, printer_value: ^^CtValue?) -> Item {
     span: gen.span
-    init: if printer_value.move() == .Val(value) { sema_grammar_literal(type_table, type_delta, ^tables, value, "GrammarPrinter", span) } else { ast_add_expr_absent(^tables, span, AST_NODE_GENERATED) }
-    Item.Const{value: ast_const(sema_grammar_printer_constant(gen), span, span, init)}
+    init: if printer_value.move() == .Val(value) { sema_grammar_literal(type_table, type_delta, ^ast_names, ^tables, value, "GrammarPrinter", span) } else { ast_add_expr_absent(^tables, span, AST_NODE_GENERATED) }
+    interned_name_625_0: name_intern(^ast_names, sema_grammar_printer_constant(gen))
+    Item.Const{value: ast_const(interned_name_625_0, span, span, init)}
 }
 
 // The printer items of a grammar: the printer constant and each parser
 // rule's print functions.
-sema_grammar_printer_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, printer_value: ^^CtValue?, items: ^[Item]) {
+sema_grammar_printer_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, printer_value: ^^CtValue?, items: ^[Item]) {
     if plan.shapes.len() == 0 { return }
-    items.push(sema_grammar_printer_item(type_table, type_delta, ^tables, gen, printer_value.move()))
-    loop shape in plan.shapes { sema_grammar_print_functions(type_table, ^type_delta, ^tables, gen, plan, shape, ^items) }
+    items.push(sema_grammar_printer_item(type_table, type_delta, ^ast_names, ^tables, gen, printer_value.move()))
+    loop shape in plan.shapes { sema_grammar_print_functions(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, shape, ^items) }
 }

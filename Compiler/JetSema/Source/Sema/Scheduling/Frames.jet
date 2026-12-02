@@ -2,6 +2,8 @@
 // Call/resource facts are supplied by the sema caller; this module does not
 // invent identities or completion contracts.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AccessConvention,
     CallArg,
     DerivationPayload,
@@ -71,10 +73,10 @@ SemaFrameOperationFact: struct {
 
 // Checked ordinary-call parameter conventions take precedence; elaborated
 // argument conventions are the fallback for omitted signature slots.
-sema_frame_checked_call_operation: fn(tables: ASTTables, own: ASTTables, name: String, args: [CallArg], signature_accesses: [AccessConvention]?, extern_or_unknown: Bool, external_effect: Bool, source_index: Int) -> SemaFrameOperationFact {
+sema_frame_checked_call_operation: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, name: String, args: [CallArg], signature_accesses: [AccessConvention]?, extern_or_unknown: Bool, external_effect: Bool, source_index: Int) -> SemaFrameOperationFact {
     ^accesses: [ResourceAccess]{}
     loop (index, argument) in args {
-        identity: sema_frame_resource_identity(tables, own, argument.expr) ?? skip
+        identity: sema_frame_resource_identity(ast_names, tables, own, argument.expr) ?? skip
         ^convention: argument.convention
         if signature_accesses != None {
             parameters: signature_accesses
@@ -102,43 +104,43 @@ sema_frame_checked_call_operation: fn(tables: ASTTables, own: ASTTables, name: S
     }
 }
 
-sema_frame_resource_identity: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> ResourceIdentity? {
+sema_frame_resource_identity: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> ResourceIdentity? {
     if ast_over_expr_kind(tables, own, expression) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expression)
             inner: paren_view.value
-            sema_frame_resource_identity(tables, own, inner)
+            sema_frame_resource_identity(ast_names, tables, own, inner)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expression)
             inner: place_view.value
-            sema_frame_resource_identity(tables, own, inner)
+            sema_frame_resource_identity(ast_names, tables, own, inner)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expression)
             inner: copy_view.value
-            sema_frame_resource_identity(tables, own, inner)
+            sema_frame_resource_identity(ast_names, tables, own, inner)
         }
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
-            Val(ResourceIdentity.Named{name: name})
+            Val(ResourceIdentity.Named{name: ast_over_name_text(ast_names, own, name)})
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expression)
             base: field_view.base
-            sema_frame_resource_identity(tables, own, base)
+            sema_frame_resource_identity(ast_names, tables, own, base)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, expression)
             base: index_view.base
-            identity: sema_frame_resource_identity(tables, own, base) ?? return Val(ResourceIdentity.Unknown)
+            identity: sema_frame_resource_identity(ast_names, tables, own, base) ?? return Val(ResourceIdentity.Unknown)
             Val(identity)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expression)
             base: slice_view.base
-            identity: sema_frame_resource_identity(tables, own, base) ?? return Val(ResourceIdentity.Unknown)
+            identity: sema_frame_resource_identity(ast_names, tables, own, base) ?? return Val(ResourceIdentity.Unknown)
             Val(identity)
         }
         .Call | .MethodCall | .CallValue -> Val(ResourceIdentity.Unknown)

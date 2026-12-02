@@ -15,6 +15,8 @@
 // snapshot and parsed entry packet; it never reopens display paths or infers
 // a project root. Missing inputs follow ordinary diagnostics.
 use {
+    jet_parser.[parse_lexed]
+    jet_lexer.[lex, lexed_sweep_names]
     jet_sema.[sema_output_legacy_run_contract, sema_output_resolve]
     jet_foundation.[InternerDelta, interner_empty, 
         Diagnostic,
@@ -27,6 +29,9 @@ use {
         name_column_set_first,
         name_column_table,
         source_file_id,
+        name_table_resolve,
+        name_table_merge_resolved,
+        ast_merge_late_names,
     ]
     jet_sema.[
         SemaCompilerModuleSource,
@@ -337,12 +342,20 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     registration_inputs.push(canonical)
     loop index in 0..<registration_inputs.len() {
         if registration_inputs[index].module_identity == load.entry_module_identity {
-            registration_inputs[index].program = input.parsed.parsed.program
+            if input.parsed.lexed.diagnostics.len() == 0 {
+                ^entry_lexed: lex(input.parsed.source.bytes())
+                ^entry_resolved: name_table_resolve(load.compilation_names, entry_lexed.tables.names)
+                name_table_merge_resolved(^load.compilation_names, entry_lexed.tables.names, ^entry_resolved)
+                lexed_sweep_names(^entry_lexed, entry_resolved.remap)
+                registration_inputs[index].program = ast_merge_late_names(^load.compilation_names, parse_lexed(entry_lexed.move())).program
+            } else {
+                registration_inputs[index].program = input.parsed.parsed.program
+            }
             jet_driver_script_carry_parameters(load, ^registration_inputs[index].program)
         }
     }
     registration_count: registration_inputs.len()
-    plugin_facts: jet_driver_plugin_facts(input.request, registration_inputs, load.package_identity)
+    plugin_facts: jet_driver_plugin_facts(load.compilation_names, input.request, registration_inputs, load.package_identity)
     loaded_names: load.compilation_names.move()
     load.compilation_names = jet_driver_empty_compilation_names()
     ^td: [InternerDelta]{}

@@ -13,6 +13,9 @@
 // to consume it (a task's `join` or `detach`, sema_single_use_duty_methods),
 // or `consume` for a type that declares none.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    Name,
     ASTTables,
     AccessConvention,
     BinOp,
@@ -152,7 +155,7 @@ sema_single_use_note_binding: fn(type_delta: ^[InternerDelta], program: SemaProg
 // nothing: its value was already consumed and the write is the written `None`
 // (sema_derive_none_literal), so it holds no value with a job. `None` over a
 // value that still owes its job leaves that job owed.
-sema_single_use_write_owes_nothing: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, id: SymbolID, value: ExprNode) -> Bool {
+sema_single_use_write_owes_nothing: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, id: SymbolID, value: ExprNode) -> Bool {
     row: sema_ownership_last_row(state, id)
     if row < 0 || !state.declarations[row].single_use { return false }
     sema_single_use_moved(state, state.declarations[row]) && sema_derive_none_literal(tables, own, value)
@@ -226,13 +229,13 @@ sema_single_use_key: fn(state: SemaOwnershipState, id: SymbolID) -> Bool {
 }
 
 // The name of a bare identifier argument whose binding owns a consume duty.
-sema_single_use_argument: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable) -> String? {
+sema_single_use_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable) -> String? {
     if ast_over_expr_kind(tables, own, expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, expr)
         name: ident_view.name
         span: ident_view.span
-        index: sema_scope_resolve_index_at(scopes, name, span) ?? return None
-        if sema_single_use_key(state, scopes.bindings[index].symbol.id) { return Val(name) }
+        index: sema_scope_resolve_index_at(scopes, ast_over_name_text(ast_names, own, name), span) ?? return None
+        if sema_single_use_key(state, scopes.bindings[index].symbol.id) { return Val(ast_over_name_text(ast_names, own, name)) }
     }
     None
 }
@@ -261,9 +264,9 @@ sema_single_use_lendable: fn(type_delta: ^[InternerDelta], ty: TypeID, program: 
 
 // E0142: only an owning (`^^`) parameter may receive a `#SingleUse` value.
 // A lendable holder (sema_single_use_lendable) may be lent.
-sema_single_use_check_argument: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, callee: String, param_convention: AccessConvention, expr: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_single_use_check_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, callee: String, param_convention: AccessConvention, expr: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if param_convention == AccessConvention.Move { return true }
-    name: sema_single_use_argument(tables, own, state, expr, scopes) ?? return true
+    name: sema_single_use_argument(ast_names, tables, own, state, expr, scopes) ?? return true
     index: sema_scope_resolve_index_at(scopes, name, ast_over_expr_span(tables, own, expr)) ?? return true
     row: sema_ownership_first_row(state, scopes.bindings[index].symbol.id)
     if state.declarations[row].lendable { return true }
@@ -348,23 +351,23 @@ sema_single_use_leave_scope: fn(check: ^SemaBodyCheck) {
 // `xs` is empty. Each popped element's duty passed to the binding that popped
 // it, so `xs` owes nothing. A body that refills `xs`, hands it elsewhere or
 // may break keeps the duty (E0140 at scope end).
-sema_single_use_note_drain: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable) {
-    receiver: sema_single_use_drained_receiver(tables, own, condition) ?? return
+sema_single_use_note_drain: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable) {
+    receiver: sema_single_use_drained_receiver(ast_names, tables, own, condition) ?? return
     if ast_over_expr_kind(tables, own, receiver) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, receiver)
         name: ident_view.name.move()
         span: ident_view.span
-        if sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, tables, own, body) {
+        if sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body) {
             return
         }
-        ^drain: SemaSingleUseDrain{name: name, mentions: 0, reads: 0, pops: 0}
+        ^drain: SemaSingleUseDrain{name: ast_over_name_text(ast_names, own, name), mentions: 0, reads: 0, pops: 0}
         loop statement in body {
-            ast_visit_statement(tables, own, statement, fn(expression: ExprNode) { drain.visit(tables, own, expression) }, true)
+            ast_visit_statement(tables, own, statement, fn(expression: ExprNode) { drain.visit(ast_names, tables, own, expression) }, true)
         }
         if drain.pops == 0 || drain.mentions != drain.reads {
             return
         }
-        index: sema_scope_resolve_index_at(scopes, name, span) ?? return
+        index: sema_scope_resolve_index_at(scopes, ast_over_name_text(ast_names, own, name), span) ?? return
         row: sema_ownership_last_row(state, scopes.bindings[index].symbol.id)
         if row < 0 || !state.declarations[row].single_use {
             return
@@ -376,7 +379,7 @@ sema_single_use_note_drain: fn(type_table: Interner, type_delta: ^[InternerDelta
 
 // The list a loop condition waits to empty: `xs` in `xs.len() > 0`,
 // `xs.len() != 0`, `0 < xs.len()` or `!xs.is_empty()`.
-sema_single_use_drained_receiver: fn(tables: ASTTables, own: ASTTables, condition: ExprNode) -> ExprNode? {
+sema_single_use_drained_receiver: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode) -> ExprNode? {
     if ast_over_expr_kind(tables, own, condition) == {
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, condition)
@@ -384,10 +387,10 @@ sema_single_use_drained_receiver: fn(tables: ASTTables, own: ASTTables, conditio
             left: binary_view.left
             right: binary_view.right
             if (op == BinOp.Gt || op == BinOp.Ne) && ast_over_expr_kind(tables, own, right) == .Int && ast_over_expr_int(tables, own, right).value == 0 {
-                return sema_single_use_query_receiver(tables, own, left, "len")
+                return sema_single_use_query_receiver(ast_names, tables, own, left, "len")
             }
             if op == BinOp.Lt && ast_over_expr_kind(tables, own, left) == .Int && ast_over_expr_int(tables, own, left).value == 0 {
-                return sema_single_use_query_receiver(tables, own, right, "len")
+                return sema_single_use_query_receiver(ast_names, tables, own, right, "len")
             }
             None
         }
@@ -395,31 +398,31 @@ sema_single_use_drained_receiver: fn(tables: ASTTables, own: ASTTables, conditio
             unary_view: ast_over_expr_unary(tables, own, condition)
             op: unary_view.op
             operand: unary_view.operand
-            if op == UnOp.Not { sema_single_use_query_receiver(tables, own, operand, "is_empty") } else { None }
+            if op == UnOp.Not { sema_single_use_query_receiver(ast_names, tables, own, operand, "is_empty") } else { None }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_single_use_query_receiver: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, query: String) -> ExprNode? {
-    if ast_over_expr_kind(tables, own, expression) == .MethodCall && ast_over_expr_method_call(tables, own, expression).method == query && ast_over_expr_method_call(tables, own, expression).args.len() == 0 {
+sema_single_use_query_receiver: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, query: String) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, expression) == .MethodCall && ast_over_name_text(ast_names, own, ast_over_expr_method_call(tables, own, expression).method) == query && ast_over_expr_method_call(tables, own, expression).args.len() == 0 {
         return Val(ast_over_expr_method_call(tables, own, expression).receiver)
     }
     None
 }
 
 // The local a method receiver names, through any `^` place marker.
-sema_single_use_receiver_name: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+sema_single_use_receiver_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expression) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
-            Val(name)
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expression)
             value: place_view.value
-            sema_single_use_receiver_name(tables, own, value)
+            sema_single_use_receiver_name(ast_names, tables, own, value)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -434,23 +437,23 @@ SemaSingleUseDrain: struct {
     reads: Int,
     pops: Int,
 
-    visit: fn(^self, tables: ASTTables, own: ASTTables, expression: ExprNode) {
+    visit: fn(^self, ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) {
         if ast_over_expr_kind(tables, own, expression) == {
             .Ident -> {
                 ident_view: ast_over_expr_ident(tables, own, expression)
                 mentioned: ident_view.name
-                if mentioned == self.name { self.mentions += 1 }
+                if ast_over_name_text(ast_names, own, mentioned) == self.name { self.mentions += 1 }
             }
             .MethodCall -> {
                 method_call_view: ast_over_expr_method_call(tables, own, expression)
                 receiver: method_call_view.receiver
                 method: method_call_view.method
                 args: method_call_view.args
-                if sema_single_use_receiver_name(tables, own, receiver) == .Val(owner) && owner == self.name && args.len() == 0 {
-                    if method == "pop" {
+                if sema_single_use_receiver_name(ast_names, tables, own, receiver) == .Val(owner) && owner == self.name && args.len() == 0 {
+                    if ast_over_name_text(ast_names, own, method) == "pop" {
                         self.reads += 1
                         self.pops += 1
-                    } else if method == "len" || method == "is_empty" { self.reads += 1 }
+                    } else if method == Name{id: U32{359}} || ast_over_name_text(ast_names, own, method) == "is_empty" { self.reads += 1 }
                 }
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -509,8 +512,8 @@ sema_single_use_check_consume: fn(type_delta: ^[InternerDelta], tables: ASTTable
         ident_view: ast_over_expr_ident(tables, check.tables_own, argument.expr)
         name: ident_view.name
         span: ident_view.span
-        if check.context.unsafe_depth == 0 && sema_single_use_argument(tables, check.tables_own, check.state, argument.expr, check.scopes) != None {
-            check.diagnostics.push(sema_single_use_diag_unaudited(name, span))
+        if check.context.unsafe_depth == 0 && sema_single_use_argument(program.registration_graph.interner.names, tables, check.tables_own, check.state, argument.expr, check.scopes) != None {
+            check.diagnostics.push(sema_single_use_diag_unaudited(sema_name_text(program, check.context, name), span))
         }
         if !sema_ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, argument.expr, check.scopes, "`consume`", ^check.diagnostics) {
             return SemaDirectSpecialCheck{handled: true, value: None}

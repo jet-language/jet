@@ -1,6 +1,9 @@
 // Multi-head normalization: one module's ordered heads of one function name
 // fold into one pattern table before registration.
 use jet_foundation.[
+    name_intern,
+    ast_name_text,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     Diagnostic,
@@ -86,7 +89,7 @@ sema_head_pattern_payload_types: fn(type_table: Interner, type_delta: ^[Interner
     [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
 }
 
-sema_head_pattern_fold_function: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, heads: [Func], variants: [SemaHeadPatternVariant], diagnostics: ^[Diagnostic]) -> Func {
+sema_head_pattern_fold_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, heads: [Func], variants: [SemaHeadPatternVariant], diagnostics: ^[Diagnostic]) -> Func {
     ^folded: heads[0]
     ^enum_name: String?{None}
     ^invalid: false
@@ -100,7 +103,7 @@ sema_head_pattern_fold_function: fn(type_table: Interner, type_delta: ^[Interner
         pattern_span: sema_head_pattern_pattern_span(tables, pattern)
         ^variant_name: String?{None}
         if ast_pattern_kind(tables, pattern) == .Variant {
-            variant_name = Val(ast_pattern_variant(tables, pattern).variant)
+            variant_name = Val(ast_name_text(ast_names, ast_pattern_variant(tables, pattern).variant))
         }
         if variant_name == None {
             diagnostics.push(sema_error("E0305", pattern_span, "a multi-head declaration needs an enum variant head", "multi-head coverage is proved by the enum pattern table", "write a variant head such as `Circle(radius: Float)`"))
@@ -151,13 +154,14 @@ sema_head_pattern_fold_function: fn(type_table: Interner, type_delta: ^[Interner
             parameter: head.params[payload_index]
             expected_type: expected[payload_index]
             if parameter.ty != types_syntax(type_table, type_delta, expected_type) {
-                diagnostics.push(sema_error("E0305", parameter.ty_span, "multi-head binding `{parameter.name}` has type `{type_name(parameter.ty)}` but variant `{variant}` carries `{type_name(types_syntax(type_table, type_delta, expected_type))}`", "head bindings must use the variant payload types", "write `{type_name(types_syntax(type_table, type_delta, expected_type))}` for this binding"))
+                diagnostics.push(sema_error("E0305", parameter.ty_span, "multi-head binding `{ast_name_text(ast_names, parameter.name)}` has type `{type_name(parameter.ty)}` but variant `{variant}` carries `{type_name(types_syntax(type_table, type_delta, expected_type))}`", "head bindings must use the variant payload types", "write `{type_name(types_syntax(type_table, type_delta, expected_type))}` for this binding"))
                 invalid = true
             }
             payload_index += 1
         }
 
-        subject: ast_add_expr_ident(^tables, "__jet_multi_head_subject", folded.name_span, AST_NODE_GENERATED)
+        interned_name_155_0: name_intern(^ast_names, "__jet_multi_head_subject")
+        subject: ast_add_expr_ident(^tables, interned_name_155_0, folded.name_span, AST_NODE_GENERATED)
         // copy: `heads` is a read parameter the caller keeps; the arm's test owns this head pattern
         cond: ast_add_expr_pattern_test(^tables, subject, pattern.move(), pattern_span, AST_NODE_GENERATED)
         arms.push(
@@ -178,12 +182,13 @@ sema_head_pattern_fold_function: fn(type_table: Interner, type_delta: ^[Interner
     full_span: Span{start: folded.span.start, end: last_head.span.end}
     subject_name: "__jet_multi_head_subject"
     // copy: the folded parameter below is named `subject_name` too
-    subject: ast_add_expr_ident(^tables, subject_name.copy(), folded.name_span, AST_NODE_GENERATED)
+    interned_name_176_0: name_intern(^ast_names, subject_name)
+    subject: ast_add_expr_ident(^tables, interned_name_176_0, folded.name_span, AST_NODE_GENERATED)
     folded.params = [Param]{
         Param{
             convention: AccessConvention.Read,
             root: false,
-            name: subject_name,
+            name: name_intern(^ast_names, subject_name),
             name_span: folded.name_span,
             public_label: None,
             zone: ParamZone.Either,
@@ -208,14 +213,14 @@ sema_head_pattern_fold_function: fn(type_table: Interner, type_delta: ^[Interner
 // into one function over the enum its heads name, at the first head's
 // position. Variants come from the module's enums. Items without a head
 // pattern are left in place, uncopied.
-sema_head_patterns_fold_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_head_patterns_fold_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], diagnostics: ^[Diagnostic]) {
     ^has_heads: false
     ^variants: [SemaHeadPatternVariant]{}
     loop item in items {
         if item == {
             .Enum(definition) -> {
                 loop variant in definition.variants {
-                    variants.push(SemaHeadPatternVariant{name: variant.name, enum_name: definition.name, payload: variant.payload})
+                    variants.push(SemaHeadPatternVariant{name: ast_name_text(ast_names, variant.name), enum_name: ast_name_text(ast_names, definition.name), payload: variant.payload})
                 }
             }
             .Func(function) -> {
@@ -236,11 +241,11 @@ sema_head_patterns_fold_items: fn(type_table: Interner, type_delta: ^[InternerDe
         }
         if head == .Val(function) {
             ^group_index: 0
-            loop group_index < groups.len() && groups[group_index].name != function.name {
+            loop group_index < groups.len() && groups[group_index].name != ast_name_text(ast_names, function.name) {
                 group_index += 1
             }
             if group_index == groups.len() {
-                groups.push(SemaHeadPatternGroup{name: function.name, heads: [Func]{}})
+                groups.push(SemaHeadPatternGroup{name: ast_name_text(ast_names, function.name), heads: [Func]{}})
                 ordered.push(SemaHeadPatternOrderedItem.Heads{group_index: group_index})
             }
             groups[group_index].heads.push(function)
@@ -253,7 +258,7 @@ sema_head_patterns_fold_items: fn(type_table: Interner, type_delta: ^[InternerDe
         if entry == {
             .Item(item) -> { folded.push(item) }
             .Heads(group_index) -> {
-                folded.push(Item.Func{value: sema_head_pattern_fold_function(type_table, ^type_delta, ^tables, groups[group_index].heads, variants, ^diagnostics)})
+                folded.push(Item.Func{value: sema_head_pattern_fold_function(type_table, ^type_delta, ^ast_names, ^tables, groups[group_index].heads, variants, ^diagnostics)})
             }
         }
     }

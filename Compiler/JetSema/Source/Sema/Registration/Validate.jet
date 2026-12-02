@@ -7,6 +7,9 @@
 // calls. The generated decode of a struct with a block returns
 // `T.validate(decoded)` (sema_serde_items_struct_decode_body).
 use jet_foundation.[
+    Name,
+    ast_name_text,
+    name_empty,
     ASTTables,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -79,55 +82,55 @@ SemaValidateRule: struct {
 
 // One generated impl per struct with a non-empty block, after the written
 // items. A block with a malformed rule reports it and generates nothing.
-sema_validate_blocks: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_validate_blocks: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], diagnostics: ^[Diagnostic]) {
     ^generated: [Item]{}
     loop index in 0..<items.len() {
         if items[index] == .Struct(definition) {
             if definition.validate_block.len() == 0 { skip }
-            implementation: sema_validate_impl(type_table, ^type_delta, ^tables, definition, ^diagnostics) ?? skip
+            implementation: sema_validate_impl(type_table, ^type_delta, ^ast_names, ^tables, definition, ^diagnostics) ?? skip
             generated.push(Item.Impl{value: implementation})
         }
     }
     loop item in generated { items.push(item) }
 }
 
-sema_validate_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) -> ImplDef? {
-    fields: sema_validate_field_names(definition)
+sema_validate_impl: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, diagnostics: ^[Diagnostic]) -> ImplDef? {
+    fields: sema_validate_field_names(ast_names, definition)
     ^rules: [SemaValidateRule]{}
     ^valid: true
     loop statement in definition.validate_block {
-        if sema_validate_rule(tables, statement, fields, ^diagnostics) == .Val(rule) { rules.push(rule) } else {
+        if sema_validate_rule(ast_names, tables, statement, fields, ^diagnostics) == .Val(rule) { rules.push(rule) } else {
             valid = false
         }
     }
     if !valid { return None }
-    Val(sema_validate_build(type_table, ^type_delta, ^tables, definition, rules, definition.validate_span ?? definition.name_span))
+    Val(sema_validate_build(type_table, ^type_delta, ^ast_names, ^tables, definition, rules, definition.validate_span ?? definition.name_span))
 }
 
 // The struct's field names: the set a rule's `at:` and bare names are tested
 // against.
-sema_validate_field_names: fn(definition: StructDef) -> NameTable {
+sema_validate_field_names: fn(ast_names: NameTable, definition: StructDef) -> NameTable {
     ^fields: name_column_table(definition.fields.len())
-    loop field in definition.fields { ^_: name_intern(^fields, field.name) }
+    loop field in definition.fields { ^_: name_intern(^fields, ast_name_text(ast_names, field.name)) }
     fields
 }
 
 // `check(condition, at: field, message)` with a bare sibling field after `at:`.
 // A malformed rule reports its one problem and gives None.
-sema_validate_rule: fn(tables: ASTTables, statement: StmtNode, fields: NameTable, diagnostics: ^[Diagnostic]) -> SemaValidateRule? {
+sema_validate_rule: fn(ast_names: NameTable, tables: ASTTables, statement: StmtNode, fields: NameTable, diagnostics: ^[Diagnostic]) -> SemaValidateRule? {
     if ast_stmt_kind(tables, statement) == .Expr {
         expr_view: ast_stmt_expr(tables, statement)
         expression: expr_view.expr
         if ast_expr_kind(tables, expression) == .Call {
             call: ast_expr_call(tables, expression).call
-            if call.name != SEMA_VALIDATE_CHECK || call.args.len() != 3 {
+            if ast_name_text(ast_names, call.name) != SEMA_VALIDATE_CHECK || call.args.len() != 3 {
                 return sema_validate_refuse(sema_validate_e0353(call.name_span), ^diagnostics)
             }
             if call.args[0].label != None {
                 return sema_validate_refuse(sema_validate_e0353(call.args[0].span), ^diagnostics)
             }
             at_label: call.args[1].label ?? return sema_validate_refuse(sema_validate_e0353(call.args[1].span), ^diagnostics)
-            if at_label.name != "at" {
+            if at_label.name != Name{id: U32{387}} {
                 return sema_validate_refuse(sema_validate_e0353(call.args[1].span), ^diagnostics)
             }
             if call.args[2].label != None {
@@ -137,10 +140,10 @@ sema_validate_rule: fn(tables: ASTTables, statement: StmtNode, fields: NameTable
                 ident_view: ast_expr_ident(tables, call.args[1].expr)
                 name: ident_view.name.move()
                 name_span: ident_view.span
-                if name_find(fields, name) == None {
-                    return sema_validate_refuse(sema_validate_e0354(name, name_span), ^diagnostics)
+                if name_find(fields, ast_name_text(ast_names, name)) == None {
+                    return sema_validate_refuse(sema_validate_e0354(ast_name_text(ast_names, name), name_span), ^diagnostics)
                 }
-                return Val(SemaValidateRule{cond: call.args[0].expr.copy(), field: name, message: call.args[2].expr.copy()})
+                return Val(SemaValidateRule{cond: call.args[0].expr.copy(), field: ast_name_text(ast_names, name), message: call.args[2].expr.copy()})
             }
             return sema_validate_refuse(sema_validate_e0353(call.args[1].span), ^diagnostics)
         }
@@ -165,36 +168,36 @@ sema_validate_e0354: fn(name: String, span: Span) -> Diagnostic {
 // each field a rule names is bound to `value.<field>` in the rules' own block,
 // so the rules and messages read exactly those fields and `value` stays the
 // parameter after the block.
-sema_validate_build: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, definition: StructDef, rules: ^^[SemaValidateRule], span: Span) -> ImplDef {
-    fields: sema_validate_field_names(definition)
-    referenced: sema_validate_referenced_fields(type_table, ^type_delta, tables, rules, fields)
+sema_validate_build: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, rules: ^^[SemaValidateRule], span: Span) -> ImplDef {
+    fields: sema_validate_field_names(ast_names, definition)
+    referenced: sema_validate_referenced_fields(type_table, ^type_delta, ast_names, tables, rules, fields)
     ^checks: [Stmt]{}
     // copy: `sema_serde_items_field_read` stores its own `name`, which is used again below.
     loop name in referenced {
-        field_read: sema_serde_items_field_read(^tables, SEMA_VALIDATE_VALUE, name.copy(), span)
-        checks.push(sema_serde_items_binding(type_table, type_delta, ^tables, name, type_none(), field_read, false, span))
+        field_read: sema_serde_items_field_read(^ast_names, ^tables, SEMA_VALIDATE_VALUE, name.copy(), span)
+        checks.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, name, type_none(), field_read, false, span))
     }
     loop rule in rules.move() {
-        string: sema_serde_items_string(^tables, rule.field, span)
-        failure: sema_serde_items_field_error_value(type_table, type_delta, ^tables, string, rule.message, span)
+        string: sema_serde_items_string(^ast_names, ^tables, rule.field, span)
+        failure: sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, string, rule.message, span)
         // `__errors.push(failure)`: the push writes the collected list.
-        place_value: sema_serde_items_ident(^tables, SEMA_VALIDATE_ERRORS, span)
+        place_value: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_ERRORS, span)
         errors: ast_add_expr_place(^tables, place_value, PlaceAccess.Write, span, AST_NODE_GENERATED)
-        expr_expr: sema_serde_items_method_call(^tables, errors, "push", [Expr]{failure}, span)
+        expr_expr: sema_serde_items_method_call(^ast_names, ^tables, errors, "push", [Expr]{failure}, span)
         push: ast_add_stmt_expr(^tables, expr_expr)
         not: sema_serde_items_not(^tables, rule.cond, span)
         checks.push(sema_serde_items_if(^tables, not, [Stmt]{push}, span))
     }
     list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
     _df_188_1: sema_data_decode_error(type_table, ^type_delta)
-    ^body: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_VALIDATE_ERRORS, _df_188_1, list_lit_node, true, span)}
+    ^body: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_VALIDATE_ERRORS, _df_188_1, list_lit_node, true, span)}
     bool_node: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
     body.push(sema_serde_items_if(^tables, bool_node, checks, span))
     // copy: `sema_serde_items_ident` stores its own `SEMA_VALIDATE_ERRORS`, which is used again below.
-    ident: sema_serde_items_ident(^tables, SEMA_VALIDATE_ERRORS.copy(), span)
-    method_call: sema_serde_items_method_call(^tables, ident, "is_empty", [Expr]{}, span)
+    ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_ERRORS.copy(), span)
+    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident, "is_empty", [Expr]{}, span)
     has_errors: sema_serde_items_not(^tables, method_call, span)
-    err_value: sema_serde_items_ident(^tables, SEMA_VALIDATE_ERRORS, span)
+    err_value: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_ERRORS, span)
     errors_err: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
     stmts: [Stmt]{sema_serde_items_return(^tables, errors_err, span)}
     body.push(sema_serde_items_if(^tables, has_errors, stmts, span))
@@ -202,15 +205,16 @@ sema_validate_build: fn(type_table: Interner, type_delta: ^[InternerDelta], tabl
     // (sema_stmt_value_block_tail_lints), so nothing is reported at the
     // user's `validate {`.
     // copy: `sema_serde_items_ident` stores its own `SEMA_VALIDATE_VALUE`, which is used again below.
-    ident_2: sema_serde_items_ident(^tables, SEMA_VALIDATE_VALUE.copy(), span)
+    ident_2: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_VALUE.copy(), span)
     ok_value: sema_serde_items_copy(^tables, ident_2, span)
     ok: ast_add_expr_ok(^tables, ok_value, span, AST_NODE_GENERATED)
     body.push(sema_serde_items_return(^tables, ok, span))
-    target: types_make(type_table, ^type_delta, TypeView.Named{name: definition.name})
-    ^function: ast_func("validate", span, span)
+    target: types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, definition.name)})
+    interned_name_201_0: name_intern(^ast_names, "validate")
+    ^function: ast_func(interned_name_201_0, span, span)
     function.is_pub = definition.is_pub
     function.is_package_pub = definition.is_package_pub
-    function.params = [Param]{sema_serde_items_param(type_table, type_delta, SEMA_VALIDATE_VALUE, target, span)}
+    function.params = [Param]{sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_VALIDATE_VALUE, target, span)}
     _df_212_2: sema_data_decode_error(type_table, ^type_delta)
     _df_212_3: sema_data_result(type_table, ^type_delta, target, _df_212_2)
     function.return_type = Val(types_syntax(type_table, type_delta, _df_212_3))
@@ -218,29 +222,29 @@ sema_validate_build: fn(type_table: Interner, type_delta: ^[InternerDelta], tabl
     // S60/E3401: the purity check covers the whole synthesized rule body.
     function.is_pure = true
     function.body = body
-    ImplDef{span: span, type_name: definition.name, type_span: definition.name_span, trait_name: None, trait_span: None, operator_rhs: None, operator_marker: None, methods: [Func]{function}, delegation_field: None, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: None}
+    ImplDef{span: span, type_name: definition.name, type_span: definition.name_span, trait_name: name_empty(), trait_span: None, operator_rhs: None, operator_marker: None, methods: [Func]{function}, delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: name_empty()}
 }
 
 // The struct fields the rules' conditions and messages name, in order of
 // first reference.
-sema_validate_referenced_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, rules: [SemaValidateRule], fields: NameTable) -> [String] {
+sema_validate_referenced_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, rules: [SemaValidateRule], fields: NameTable) -> [String] {
     ^found: [String]{}
     // Each visit is written at its call, where it takes the visitor's effect row.
     loop rule in rules {
-        ast_visit_expr(tables, tables, rule.cond, fn(expression: ExprNode) { sema_validate_note_name(tables, fields, ^found, expression) })
-        ast_visit_expr(tables, tables, rule.message, fn(expression: ExprNode) { sema_validate_note_name(tables, fields, ^found, expression) })
+        ast_visit_expr(tables, tables, rule.cond, fn(expression: ExprNode) { sema_validate_note_name(ast_names, tables, fields, ^found, expression) })
+        ast_visit_expr(tables, tables, rule.message, fn(expression: ExprNode) { sema_validate_note_name(ast_names, tables, fields, ^found, expression) })
     }
     found
 }
 
-sema_validate_note_name: fn(tables: ASTTables, fields: NameTable, found: ^[String], expression: ExprNode) -[Mem.Alloc]> {
+sema_validate_note_name: fn(ast_names: NameTable, tables: ASTTables, fields: NameTable, found: ^[String], expression: ExprNode) -[Mem.Alloc]> {
     if ast_expr_kind(tables, expression) == .Ident {
         ident_view: ast_expr_ident(tables, expression)
         name: ident_view.name.move()
-        if name_find(fields, name) == None || found.contains(name) {
+        if name_find(fields, ast_name_text(ast_names, name)) == None || found.contains(ast_name_text(ast_names, name)) {
             return
         }
-        found.push(name)
+        found.push(ast_name_text(ast_names, name))
     }
 }
 
@@ -267,7 +271,7 @@ sema_validate_over_rule: fn(type_delta: ^[InternerDelta], tables: ASTTables, sub
         return sema_validate_over_refuse(sema_validate_e0353(args[0].span), ^check.diagnostics)
     }
     at_label: args[1].label ?? return sema_validate_over_refuse(sema_validate_e0353(args[1].span), ^check.diagnostics)
-    if at_label.name != "at" {
+    if at_label.name != Name{id: U32{387}} {
         return sema_validate_over_refuse(sema_validate_e0353(args[1].span), ^check.diagnostics)
     }
     if args[2].label != None {
@@ -277,8 +281,8 @@ sema_validate_over_rule: fn(type_delta: ^[InternerDelta], tables: ASTTables, sub
         ident_view: ast_over_expr_ident(tables, check.tables_own, args[1].expr)
         name: ident_view.name.move()
         name_span: ident_view.span
-        if !sema_validate_over_has_field(^type_delta, subject, name, program, environment, ^check) {
-            return sema_validate_over_refuse(sema_validate_e0354(name, name_span), ^check.diagnostics)
+        if !sema_validate_over_has_field(^type_delta, subject, sema_name_text(program, check.context, name), program, environment, ^check) {
+            return sema_validate_over_refuse(sema_validate_e0354(sema_name_text(program, check.context, name), name_span), ^check.diagnostics)
         }
         ^rule: args
         rule[1] = CallArg{
@@ -316,7 +320,7 @@ sema_validate_over_has_field: fn(type_delta: ^[InternerDelta], subject: TypeID, 
     if owner == .Val(owner_symbol) {
         if sema_scope_declaration_struct(environment, program, owner_symbol.id) == .Val(shape) {
             loop field in shape.fields {
-                if field.name == name { return true }
+                if sema_name_text(program, check.context, field.name) == name { return true }
             }
             return false
         }

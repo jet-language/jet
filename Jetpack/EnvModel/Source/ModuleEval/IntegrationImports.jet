@@ -4,6 +4,7 @@
 // stringly escape hatch here.
 use {
     jet_foundation.[
+        NameTable, ast_name_text,
         CallArg,
         CtEnumArg,
         CtKey,
@@ -38,11 +39,11 @@ envmodel_plan_integration_imports: fn(tables: ASTTables, plan: ^EnvValueProgram,
     ^leaves: [Expr]{}
     loop import in imports { envmodel_collect_import_leaves(tables, import, ^leaves) }
     loop import in leaves {
-        name: envmodel_qualified_call_name(tables, import) ?? skip
+        name: envmodel_qualified_call_name(plan.names, tables, import) ?? skip
         kind: IntegrationKind.from_call(name) ?? skip
         call: envmodel_integration_call_parts(tables, import) ?? skip
         loop arg in call.args {
-            if envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(tables, arg.expr) == None {
+            if envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(plan.names, tables, arg.expr) == None {
                 skip
             }
             envmodel_plan_integration_arg(tables, ^plan, arg.expr, globals)!
@@ -51,7 +52,7 @@ envmodel_plan_integration_imports: fn(tables: ASTTables, plan: ^EnvValueProgram,
 }
 
 envmodel_plan_integration_arg: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(tables, expr) == .Val(record) {
+    if envmodel_record_literal(plan.names, tables, expr) == .Val(record) {
         loop field in record.fields { envmodel_plan_integration_arg(tables, ^plan, field.value, globals)! }
         return
     }
@@ -94,7 +95,7 @@ envmodel_evaluate_integration_imports: fn(tables: ASTTables, imports: [ExprNode]
     loop import in imports { envmodel_collect_import_leaves(tables, import, ^leaves) }
     ^integrations: [EnvironmentIntegration]{}
     loop import in leaves {
-        name: envmodel_qualified_call_name(tables, import) ?? skip
+        name: envmodel_qualified_call_name(scope.names, tables, import) ?? skip
         if name == BUILTIN_FIND { skip }
         kind: IntegrationKind.from_call(name) ?? return Err(envmodel_bad_import_directive(ast_expr_span(tables, import)))
         call: envmodel_integration_call_parts(tables, import) ?? skip
@@ -214,36 +215,36 @@ envmodel_evaluate_integration_call: fn(tables: ASTTables, name: String, args: [C
     }
     loop index in 0..<args.len() {
         arg: args[index]
-        key: arg.label?.name ?? "arg{index}"
+        key: if arg.label == .Val(lbl) { ast_name_text(scope.names, lbl.name) } else { "arg{index}" }
         // Do not evaluate an invalid secret expression. Comptime values can
         // contain the caller's plaintext, while the only accepted secret
         // shape is a named reference already visible in the AST.
-        skip_value: envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(tables, arg.expr) == None
+        skip_value: envmodel_integration_takes_secrets(kind) && envmodel_integration_reference_names(scope.names, tables, arg.expr) == None
         value: if skip_value { CtValue.Int{value: 0} } else { envmodel_integration_arg_value(tables, arg.expr, scope)! }
-        envmodel_lower_integration_arg(tables, ^integration, key, arg.expr, value)
+        envmodel_lower_integration_arg(scope.names, tables, ^integration, key, arg.expr, value)
     }
     Ok(integration)
 }
 
 envmodel_integration_arg_value: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
-    if envmodel_record_literal(tables, expr) == .Val(record) {
+    if envmodel_record_literal(scope.names, tables, expr) == .Val(record) {
         ^lowered: [NamedCtValue]{}
         loop field in record.fields {
-            lowered.push(NamedCtValue{name: field.name, value: envmodel_integration_arg_value(tables, field.value, scope)!})
+            lowered.push(NamedCtValue{name: ast_name_text(scope.names, field.name), value: envmodel_integration_arg_value(tables, field.value, scope)!})
         }
         return Ok(CtValue.Struct{type_name: record.type_name, fields: lowered})
     }
     if ast_expr_kind(tables, expr) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
-            name: ident_view.name
+            name: ast_name_text(scope.names, ident_view.name)
             Ok(CtValue.Str{value: name})
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             base: field_view.base
             member: field_view.member
-            Ok(CtValue.Str{value: "{envmodel_expression_name(tables, base)}.{member}"})
+            Ok(CtValue.Str{value: "{envmodel_expression_name(scope.names, tables, base)}.{ast_name_text(scope.names, member)}"})
         }
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expr)
@@ -268,8 +269,8 @@ envmodel_integration_arg_value: fn(tables: ASTTables, expr: ExprNode, scope: Mod
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expr)
-            type_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
+            type_name: ast_name_text(scope.names, enum_lit_view.type_name)
+            variant: ast_name_text(scope.names, enum_lit_view.variant)
             args: enum_lit_view.args
             ^lowered: [CtEnumArg]{}
             loop arg in args {
@@ -278,7 +279,7 @@ envmodel_integration_arg_value: fn(tables: ASTTables, expr: ExprNode, scope: Mod
                         lowered.push(CtEnumArg{label: None, value: envmodel_integration_arg_value(tables, value, scope)!})
                     }
                     .Named(label, value) -> {
-                        lowered.push(CtEnumArg{label: Val(label), value: envmodel_integration_arg_value(tables, value, scope)!})
+                        lowered.push(CtEnumArg{label: Val(ast_name_text(scope.names, label)), value: envmodel_integration_arg_value(tables, value, scope)!})
                     }
                 }
             }
@@ -289,11 +290,11 @@ envmodel_integration_arg_value: fn(tables: ASTTables, expr: ExprNode, scope: Mod
     }
 }
 
-envmodel_lower_integration_arg: fn(tables: ASTTables, integration: ^EnvironmentIntegration, key: String, expr: ExprNode, value: CtValue) {
+envmodel_lower_integration_arg: fn(ast_names: NameTable, tables: ASTTables, integration: ^EnvironmentIntegration, key: String, expr: ExprNode, value: CtValue) {
     display: envmodel_integration_value_text(value)
     if integration.kind == {
         .Certificates | .CloudCredentials | .Vault -> {
-            names: envmodel_integration_reference_names(tables, expr) ?? [String]{}
+            names: envmodel_integration_reference_names(ast_names, tables, expr) ?? [String]{}
             if names.len() == 0 {
                 integration.losses.push("{key}: secret input must be a named reference; value was redacted")
             } else {
@@ -326,16 +327,16 @@ envmodel_lower_integration_arg: fn(tables: ASTTables, integration: ^EnvironmentI
 
 // The named references a secret input spells (a name, a field path, or a
 // list of them), or None when any element is not a reference.
-envmodel_integration_reference_names: fn(tables: ASTTables, expr: ExprNode) -> [String]? {
+envmodel_integration_reference_names: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> [String]? {
     unwrapped: envmodel_unparen(tables, expr)
     if ast_expr_kind(tables, unwrapped) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, unwrapped)
-            name: ident_view.name.move()
+            name: ast_name_text(ast_names, ident_view.name)
             Val([String]{name})
         }
         .Field -> {
-            path: envmodel_integration_reference_path(tables, unwrapped) ?? return None
+            path: envmodel_integration_reference_path(ast_names, tables, unwrapped) ?? return None
             Val([String]{path})
         }
         .ListLit -> {
@@ -343,7 +344,7 @@ envmodel_integration_reference_names: fn(tables: ASTTables, expr: ExprNode) -> [
             values: list_lit_view.elements.copy()
             ^names: [String]{}
             loop value in values {
-                found: envmodel_integration_reference_names(tables, value) ?? return None
+                found: envmodel_integration_reference_names(ast_names, tables, value) ?? return None
                 loop name in found { names.push(name) }
             }
             Val(names)
@@ -352,20 +353,19 @@ envmodel_integration_reference_names: fn(tables: ASTTables, expr: ExprNode) -> [
     }
 }
 
-envmodel_integration_reference_path: fn(tables: ASTTables, expr: ExprNode) -> String? {
+envmodel_integration_reference_path: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
     unwrapped: envmodel_unparen(tables, expr)
     if ast_expr_kind(tables, unwrapped) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, unwrapped)
-            name: ident_view.name.move()
-            Val(name)
+            Val(ast_name_text(ast_names, ident_view.name))
         }
         .Field -> {
             field_view: ast_expr_field(tables, unwrapped)
             base: field_view.base.move()
-            member: field_view.member.move()
-            prefix: envmodel_integration_reference_path(tables, base) ?? return None
-            Val("{prefix}.{member}")
+            member: field_view.member
+            prefix: envmodel_integration_reference_path(ast_names, tables, base) ?? return None
+            Val("{prefix}.{ast_name_text(ast_names, member)}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }

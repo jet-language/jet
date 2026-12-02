@@ -2,6 +2,9 @@
 // method, the check entry points by registration, generics and thread, and
 // the protocol-unit return rules of registered methods.
 use jet_foundation.[
+    name_empty,
+    ast_name_text,
+    NameTable,
     Diagnostic,
     module_index,
     module_text,
@@ -77,7 +80,7 @@ sema_check_method_input_row: fn(type_delta: ^[InternerDelta], module_identity: M
 sema_check_method_impl_conditions: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, registered: SemaRegistrationFunction, params: ^[TGenericParam], diagnostics: ^[Diagnostic]) {
     loop condition in registered.impl_conditions {
         loop index in 0..<params.len() {
-            if params[index].name != condition.name { skip }
+            if params[index].name != sema_graph_name_text(graph, condition.name) { skip }
             loop bound in condition.bounds {
                 symbol: sema_type_graph_bound_symbol(^type_delta, graph, module_identity, bound) ?? skip
                 if sema_resolved_kind(graph, symbol) != SymbolKind.Trait {
@@ -134,7 +137,7 @@ sema_function_check_registered: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     base_generic_params: environment.generic_params.copy()
     generics: sema_function_check_registered_generics(^type_delta, declaration, memory_plan, memory_position, environment, program)
     environment.generic_params = generics.merged.copy()
-    sema_function_check_registered_name(declaration, memory_plan, memory_position, ^environment)
+    sema_function_check_registered_name(program.registration_graph.interner.names, declaration, memory_plan, memory_position, ^environment)
     checked: sema_function_check_registered_passes(^type_delta, tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
     environment.generic_params = base_generic_params.move()
     checked
@@ -210,14 +213,14 @@ sema_function_check_unregistered_in_graph: fn(graph: SemaRegistrationGraph, job:
 
 // Keep the actual environment's retained function name, not a context shadow.
 // The graph payload window permits only the disjoint context-field write.
-sema_function_check_registered_name: fn(declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, environment: ^SemaScopeEnvironment) {
+sema_function_check_registered_name: fn(ast_names: NameTable, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, environment: ^SemaScopeEnvironment) {
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
-            environment.function_name = planned.name
+            environment.function_name = ast_name_text(ast_names, planned.name)
             return
         }
     }
-    environment.function_name = declaration.name
+    environment.function_name = ast_name_text(ast_names, declaration.name)
 }
 
 sema_function_check_registered_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, generics: SemaFunctionCheckGenerics, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
@@ -294,7 +297,7 @@ sema_function_check_registered_shared: fn(type_delta: ^[InternerDelta], tables: 
         return unavailable
     }
     generics: sema_function_check_registered_generics(^type_delta, declaration, memory_plan, memory_position, environment, program)
-    sema_function_check_registered_location(declaration, memory_plan, memory_position, ^module_scopes)
+    sema_function_check_registered_location(program.registration_graph.interner.names, declaration, memory_plan, memory_position, ^module_scopes)
     sema_function_check_registered_passes(^type_delta, tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
@@ -320,7 +323,7 @@ sema_function_check_registered_on_thread: fn(type_delta: ^[InternerDelta], table
 sema_function_check_registered_with_generics: fn(type_delta: ^[InternerDelta], job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, owner_id: SymbolID, function_kind: TFuncKind, raw_protocol_return: Bool, generic_params: [TGenericParam], environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: ^SemaScopeTable, host_hooks: SemaHostServices, diagnostics: ^[Diagnostic], call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact]) -> SemaFunctionResult {
     ^job_environment: environment
     job_environment.generic_params = generic_params
-    sema_function_check_registered_location(declaration, memory_plan, memory_position, ^module_scopes)
+    sema_function_check_registered_location(program.registration_graph.interner.names, declaration, memory_plan, memory_position, ^module_scopes)
     sema_function_check_registered(^type_delta, program.registration_graph.modules[job_environment.module_row].program.tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, function_kind, raw_protocol_return, ^job_environment, program, ^module_scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
 }
 
@@ -336,21 +339,21 @@ sema_function_registered_declares_generics: fn(declaration: Func, memory_plan: S
     declaration.type_params.len() != 0
 }
 
-sema_function_check_registered_location: fn(declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, scopes: ^SemaScopeTable) {
+sema_function_check_registered_location: fn(ast_names: NameTable, declaration: Func, memory_plan: SemaFunctionMemoryPlan, memory_position: Int?, scopes: ^SemaScopeTable) {
     if memory_position == .Val(position) {
         if memory_plan.functions[position].function == .Val(planned) {
-            scopes.location_function = Val(planned.name)
+            scopes.location_function = Val(ast_name_text(ast_names, planned.name))
             return
         }
     }
-    scopes.location_function = Val(declaration.name)
+    scopes.location_function = Val(ast_name_text(ast_names, declaration.name))
 }
 
 // Return only the existing identity and plan position; never a source Func.
 sema_check_registered_function_id: fn(job: SemaBodyJob, declaration: Func, module_index_value: Int, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SymbolID {
     graph: program.registration_graph
     if job.kind == {
-        .TopLevel -> sema_check_top_level_function_id(program, module_index_value, declaration.name)
+        .TopLevel -> sema_check_top_level_function_id(program, module_index_value, sema_program_name_text(program, declaration.name))
         .NominalMethod -> graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].symbol.id
         .ImplMethod -> graph.modules[module_index_value].impls[job.owner].methods[job.method_index].symbol.id
     }
@@ -371,9 +374,9 @@ sema_check_top_level_function_id: fn(program: SemaProgramTables, module_index_va
 sema_check_registered_memory_position: fn(job: SemaBodyJob, declaration: Func, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Int? {
     graph: program.registration_graph
     if job.kind == {
-        .TopLevel -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, "", declaration.name, declaration.span)
-        .NominalMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_type_graph_base_name(program.registration_graph.interner, [InternerDelta]{}, graph.modules[module_index_value].nominals[job.owner].ty) ?? "", graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.name, graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.span)
-        .ImplMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_function_memory_type_owner(program.registration_graph.interner, [InternerDelta]{}, graph.modules[module_index_value].impls[job.owner].target_type), graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.name, graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.span)
+        .TopLevel -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, "", sema_program_name_text(program, declaration.name), declaration.span)
+        .NominalMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_type_graph_base_name(program.registration_graph.interner, [InternerDelta]{}, graph.modules[module_index_value].nominals[job.owner].ty) ?? "", sema_program_name_text(program, graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.name), graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.span)
+        .ImplMethod -> sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, sema_function_memory_type_owner(program.registration_graph.interner, [InternerDelta]{}, graph.modules[module_index_value].impls[job.owner].target_type), sema_program_name_text(program, graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.name), graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.span)
     }
 }
 
@@ -425,7 +428,7 @@ sema_check_registered_protocol_unit_return: fn(method: SemaMethodJob, module_ind
             if graph.modules[module_index_value].impls[owner].methods[row].declaration.return_type != None {
                 return false
             }
-            sema_check_protocol_unit_trait(graph.modules[module_index_value].impls[owner].declaration.trait_name)
+            sema_check_protocol_unit_trait((if graph.modules[module_index_value].impls[owner].declaration.trait_name != name_empty() { Val(sema_program_name_text(program, graph.modules[module_index_value].impls[owner].declaration.trait_name)) } else { None }))
         }
         .Nominal -> sema_check_registered_nominal_protocol_unit(graph, module_index_value, owner, row)
     }
@@ -440,8 +443,8 @@ sema_check_registered_nominal_protocol_unit: fn(graph: SemaRegistrationGraph, mo
     method_span: graph.modules[module_index_value].nominals[owner].methods[row].declaration.span
     if graph.modules[module_index_value].nominals[owner].source == .SourceAST(item) {
         if item == {
-            .Struct(definition) -> return sema_check_protocol_unit_block(definition.trait_impls, method_span)
-            .Enum(definition) -> return sema_check_protocol_unit_block(definition.trait_impls, method_span)
+            .Struct(definition) -> return sema_check_protocol_unit_block(graph.interner.names, definition.trait_impls, method_span)
+            .Enum(definition) -> return sema_check_protocol_unit_block(graph.interner.names, definition.trait_impls, method_span)
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
@@ -450,10 +453,10 @@ sema_check_registered_nominal_protocol_unit: fn(graph: SemaRegistrationGraph, mo
 
 // Whether the trait block declaring the method at `span` is a raw Close or
 // Rollback protocol.
-sema_check_protocol_unit_block: fn(blocks: [TraitImplBlock], span: Span) -> Bool {
+sema_check_protocol_unit_block: fn(ast_names: NameTable, blocks: [TraitImplBlock], span: Span) -> Bool {
     loop block in blocks {
         loop method in block.methods {
-            if method.span == span { return sema_check_protocol_unit_trait(Val(block.trait_name)) }
+            if method.span == span { return sema_check_protocol_unit_trait(Val(ast_name_text(ast_names, block.trait_name))) }
         }
     }
     false

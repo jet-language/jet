@@ -10,6 +10,9 @@
 // and `run` decodes the arguments and calls the method on a copy of the
 // service, replying `{"err":...}` when the method failed.
 use jet_foundation.[
+    name_empty,
+    NameTable,
+    NAME_SELF,
     AST_NODE_GENERATED,
     CallArg,
     Diagnostic,
@@ -123,10 +126,11 @@ sema_call_enqueue: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: St
     // only, so they are built in the check's own tables (SemaBodyCheck
     // `tables_own`) and checked there. The copy's `self` keeps the written
     // receiver's node id.
-    receiver: ast_add_expr_ident(^check.tables_own, "self", job.receiver_span, job.receiver_id)
+    receiver: ast_add_expr_ident(^check.tables_own, NAME_SELF, job.receiver_span, job.receiver_id)
     service: ast_add_expr_copy(^check.tables_own, receiver, job.receiver_span, AST_NODE_GENERATED)
-    held: sema_stmt_check_binding(^type_delta, tables, ast_binding(service_name, span, false, service, None), None, program, environment, ^check)
-    statements: sema_app_job_statements(^type_delta, ^check.tables_own, args_name, service_name, job.method, job.module, span, graph, environment)
+    interned_name_119_0: sema_intern_name(program, ^check.context, service_name)
+    held: sema_stmt_check_binding(^type_delta, tables, ast_binding(interned_name_119_0, span, false, service, None), None, program, environment, ^check)
+    statements: sema_app_job_statements(^type_delta, ^check.tables_own, ^check.context, args_name, service_name, job.method, job.module, span, graph, environment)
     run_checked: if held != None { sema_app_mount_callback(^type_delta, tables, args_name, statements, params.run, span, program, environment, ^check) } else { TCallArg?{None} }
     statement: held ?? {
         sema_single_use_leave_scope(^check)
@@ -174,7 +178,7 @@ sema_app_enqueue_params: fn(type_delta: ^[InternerDelta], signature: TypeID, pro
 // parameter of the AppEnqueue filler.
 sema_app_enqueue_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ^^ExprNode, param_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
     checked: sema_check_expression(^type_delta, tables, value, param_type, program, environment, ^check) ?? return None
-    Val(sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, checked, sema_http_mount_arg(value, span)))
+    Val(sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, checked, sema_http_mount_arg(value, span)))
 }
 
 // The body of a function of `args_name` that runs the job or schedule
@@ -182,19 +186,19 @@ sema_app_enqueue_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, value:
 // value: service.method(a_1, …) ?? return Ok(args.__reply_err<E>(err));
 // Ok(args.__ran(value))`. A method error that doesn't encode replies
 // `__failed`, a bare failure.
-sema_app_job_statements: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, args_name: String, service_name: String, method: Func, method_module: ModuleID, span: Span, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment) -> [StmtNode] {
+sema_app_job_statements: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, context: ^SemaCheckContext, args_name: String, service_name: String, method: Func, method_module: ModuleID, span: Span, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment) -> [StmtNode] {
     ^statements: [Stmt]{}
     reads: [loop index in 1..<method.params.len() {
         local_name: "{args_name}_{index}"
         ty_id: types_intern_syntax(graph.interner, ^type_delta, method.params[index].ty)
         param: sema_type_resolve_declared(^type_delta, graph, ty_id, method_module)
-        taken: ast_add_expr_int(^tables, index - 1, span, None, None, AST_NODE_GENERATED)
-        decoded: sema_app_remote_method_call(graph.interner, type_delta, ^tables, args_name, "__take", [TypeID]{param}, [CallArg]{sema_http_mount_arg(taken, span)}, span)
-        statements.push(ast_add_stmt_val(^tables, ast_binding(local_name, span, false, decoded, None)))
-        sema_http_mount_arg(sema_app_remote_ident(^tables, local_name, span), span)
+        taken: ast_add_expr_int(^tables, index - 1, span, None, name_empty(), AST_NODE_GENERATED)
+        decoded: sema_app_remote_method_call(graph.interner, type_delta, graph.interner.names, ^tables, ^context, args_name, "__take", [TypeID]{param}, [CallArg]{sema_http_mount_arg(taken, span)}, span)
+        statements.push(ast_add_stmt_val(^tables, ast_binding(sema_check_intern_name(graph.interner.names, ^context, local_name), span, false, decoded, None)))
+        sema_http_mount_arg(sema_app_remote_ident(graph.interner.names, ^tables, ^context, local_name, span), span)
     }]
-    service_ident: sema_app_remote_ident(^tables, service_name, span)
-    invocation: ast_add_expr_method_call(^tables, service_ident, "{method.name}", span, [Type]{}, [Type]{}, reads, AST_NODE_GENERATED)
+    service_ident: sema_app_remote_ident(graph.interner.names, ^tables, ^context, service_name, span)
+    invocation: ast_add_expr_method_call(^tables, service_ident, sema_check_intern_name(graph.interner.names, ^context, "{sema_graph_name_text(graph, method.name)}"), span, [Type]{}, [Type]{}, reads, AST_NODE_GENERATED)
     return_type_id: if method.return_type == .Val(written) { types_intern_syntax(graph.interner, ^type_delta, written) } else { type_none() }
     declared: sema_type_resolve_declared(^type_delta, graph, type_or(return_type_id, TYPE_ID_UNIT), method_module)
     value_name: "{args_name}_value"
@@ -202,20 +206,20 @@ sema_app_job_statements: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, ar
         types_view(graph.interner, type_delta, declared) == .Result(ok, failure) -> {
             encodes: sema_type_bound_satisfied(^type_delta, graph, failure, "Encode", environment.module_identity) == (Val(true))
             reply: if encodes { "__reply_err" } else { "__failed" }
-            err_ident: sema_app_remote_ident(^tables, "err", span)
-            failed: sema_app_remote_method_call(graph.interner, type_delta, ^tables, args_name, reply, [TypeID]{failure}, [CallArg]{sema_http_mount_arg(err_ident, span)}, span)
+            err_ident: sema_app_remote_ident(graph.interner.names, ^tables, ^context, "err", span)
+            failed: sema_app_remote_method_call(graph.interner, type_delta, graph.interner.names, ^tables, ^context, args_name, reply, [TypeID]{failure}, [CallArg]{sema_http_mount_arg(err_ident, span)}, span)
             or_fallback_fallback: OrFallback.Return{value: Val(ast_add_expr_ok(^tables, failed, span, AST_NODE_GENERATED)), span: span}
             settled: ast_add_expr_or_fallback(^tables, invocation, or_fallback_fallback, false, span, AST_NODE_GENERATED)
-            statements.push(ast_add_stmt_val(^tables, ast_binding(value_name, span, false, settled, None)))
+            statements.push(ast_add_stmt_val(^tables, ast_binding(sema_check_intern_name(graph.interner.names, ^context, value_name), span, false, settled, None)))
             ok
         }
         else -> {
-            statements.push(ast_add_stmt_val(^tables, ast_binding(value_name, span, false, invocation, None)))
+            statements.push(ast_add_stmt_val(^tables, ast_binding(sema_check_intern_name(graph.interner.names, ^context, value_name), span, false, invocation, None)))
             declared
         }
     }
-    value_ident: sema_app_remote_ident(^tables, value_name, span)
-    ran: sema_app_remote_method_call(graph.interner, type_delta, ^tables, args_name, "__ran", [TypeID]{value_type}, [CallArg]{sema_http_mount_arg(value_ident, span)}, span)
+    value_ident: sema_app_remote_ident(graph.interner.names, ^tables, ^context, value_name, span)
+    ran: sema_app_remote_method_call(graph.interner, type_delta, graph.interner.names, ^tables, ^context, args_name, "__ran", [TypeID]{value_type}, [CallArg]{sema_http_mount_arg(value_ident, span)}, span)
     expr_expr: ast_add_expr_ok(^tables, ran, span, AST_NODE_GENERATED)
     statements.push(ast_add_stmt_expr(^tables, expr_expr))
     statements
@@ -279,18 +283,18 @@ sema_app_job_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: 
             written: ident_view.name.move()
             at: ident_view.span
             id: ident_view.id
-            on_self = written == "self"
+            on_self = written == NAME_SELF
             receiver_span = at
             receiver_id = id
         }
         if !on_self {
-            return sema_app_job_not_one("its call of `{method}` is not on `self`", ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
+            return sema_app_job_not_one("its call of `{sema_name_text(program, check.context, method)}` is not on `self`", ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
         }
         index: sema_scope_resolve_index(check.scopes, "self") ?? return sema_app_job_not_one("it is not in a method of a service, so no `self` names one", receiver_span, ^check.diagnostics)
         held: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
         if type_is_none(held) { return None }
         service: sema_call_resolved_type(^type_delta, held, environment, program)
-        return sema_app_job_endpoint(^type_delta, alias, service, method, method_span, args, receiver_span, receiver_id, program, environment, ^check)
+        return sema_app_job_endpoint(^type_delta, alias, service, sema_name_text(program, check.context, method), method_span, args, receiver_span, receiver_id, program, environment, ^check)
     }
     sema_app_job_not_one("its closure's body is not a method call on `self`", span, ^check.diagnostics)
 }
@@ -308,7 +312,7 @@ sema_app_job_endpoint: fn(type_delta: ^[InternerDelta], alias: String, service: 
     ^method_at: -1
     ^marker_at: -1
     loop (index, candidate) in definition.methods {
-        if candidate.name != method { skip }
+        if sema_name_text(program, check.context, candidate.name) != method { skip }
         loop (at, written) in candidate.markers {
             if sema_app_marker_is(written, SEMA_APP_JOB_MARKER, graph, service_module) {
                 method_at = index
@@ -328,9 +332,9 @@ sema_app_job_endpoint: fn(type_delta: ^[InternerDelta], alias: String, service: 
         return None
     }
     loop (index, argument) in args {
-        name: "{declaration.params[index + 1].name}"
+        name: "{sema_name_text(program, check.context, declaration.params[index + 1].name)}"
         relabeled: if {
-            argument.label == .Val(label) -> label.name != name
+            argument.label == .Val(label) -> sema_name_text(program, check.context, label.name) != name
             else -> false
         }
         if argument.spread || relabeled {
@@ -349,17 +353,17 @@ sema_app_job_endpoint: fn(type_delta: ^[InternerDelta], alias: String, service: 
         } ?? ""
         argument: args[index - 1]
         if missing != "" {
-            return sema_app_job_not_one("parameter `{declaration.params[index].name}` of `{service_name}.{method}` has the type {sema_type_show_quoted(program.registration_graph.interner, type_delta, param)}, which isn't `{missing}`", argument.span, ^check.diagnostics)
+            return sema_app_job_not_one("parameter `{sema_name_text(program, check.context, declaration.params[index].name)}` of `{service_name}.{method}` has the type {sema_type_show_quoted(program.registration_graph.interner, type_delta, param)}, which isn't `{missing}`", argument.span, ^check.diagnostics)
         }
-        encoded.push(sema_live_module_call(program.registration_graph.interner, type_delta, ^check.tables_own, alias, arg_member, [TypeID]{param}, [CallArg]{sema_live_arg(argument.expr, argument.span)}, argument.span))  // copy: the written call keeps its argument
+        encoded.push(sema_live_module_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.tables_own, ^check.context, alias, arg_member, [TypeID]{param}, [CallArg]{sema_live_arg(argument.expr, argument.span)}, argument.span))  // copy: the written call keeps its argument
     }
-    Val(SemaAppJob{method: declaration, module: service_module, wire: "{module_text(graph.module_table, service_module)}.{service_name}.{method}", retries: sema_app_job_retries(marker), marker_span: marker.span, receiver_span: receiver_span, receiver_id: receiver_id, encoded: encoded})
+    Val(SemaAppJob{method: declaration, module: service_module, wire: "{module_text(graph.module_table, service_module)}.{service_name}.{method}", retries: sema_app_job_retries(program.registration_graph.interner.names, marker), marker_span: marker.span, receiver_span: receiver_span, receiver_id: receiver_id, encoded: encoded})
 }
 
 // The retries a job's `#App.Job` marker writes as `retries:`; None when it
 // writes none, for the default.
-sema_app_job_retries: fn(marker: Marker) -> ExprNode? {
-    if sema_app_marker_arg_at(marker, "retries", 0) == .Val(at) {
+sema_app_job_retries: fn(ast_names: NameTable, marker: Marker) -> ExprNode? {
+    if sema_app_marker_arg_at(ast_names, marker, "retries", 0) == .Val(at) {
         if marker.args[at] == .Expr(value) { return Val(value.copy()) }  // copy: the marker keeps its argument
     }
     None

@@ -6,7 +6,7 @@
 // the module), then the declared module's name (`shapes.jet`'s `geo` is
 // `shapes.geo`).
 use {
-    jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_render_all]
+    jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_render_all, ast_name_text]
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverAuthorizedSourceFile, jet_driver_module_display]
     cli_files: core.files
 }
@@ -50,24 +50,26 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
         if filename == "package.jet" || filename == "pkg.jet" || (jet_cli_relative_parent(file.relative_path) == "" && JET_CLI_COMMAND_ROLE_FILES.contains(filename)) {
             skip
         }
-        program: jet_cli_parsed_program(file.source) ?? skip
+        parsed: jet_cli_parsed_program(file.source) ?? skip
         sources.push(file.relative_path)
         // An exact `use project._name` opts a skipped part in (spec.md,
         // module discovery). Two segments parse as a member import of
         // `project`; a longer path parses as a module import.
-        loop imported in program.imports {
+        loop imported in parsed.program.imports {
             if imported.kind == {
                 .Module(name, _) -> {
-                    if name.starts_with("project.") {
-                        leaf: name.slice(8..<name.len())
+                    name_text: ast_name_text(parsed.names, name)
+                    if name_text.starts_with("project.") {
+                        leaf: name_text.slice(8..<name_text.len())
                         if !explicit.contains(leaf) { explicit.push(leaf) }
                     }
                 }
                 .Unqualified(module_alias, _, items, _, _) -> {
-                    if module_alias == "project" {
+                    if ast_name_text(parsed.names, module_alias) == "project" {
                         loop item in items {
-                            if !explicit.contains(item.original) {
-                                explicit.push(item.original.copy())
+                            orig_text: ast_name_text(parsed.names, item.original)
+                            if !explicit.contains(orig_text) {
+                                explicit.push(orig_text)
                             }
                         }
                     }
@@ -76,15 +78,17 @@ jet_cli_project_parts: fn(args: [String], color: Bool, json: Bool) -[FS, Env]> J
             }
         }
         module_path: jet_driver_module_display(file.relative_path)
-        loop item in program.items {
+        loop item in parsed.program.items {
             if item == {
                 .Module(declared) -> {
-                    declarations.push(JetCLIProjectPart{name: declared.name, module_path: "{module_path}.{declared.name}", path: file.relative_path, automatic: declared.auto_discovered})
-                    if !names.contains(declared.name) { names.push(declared.name) }
+                    decl_name: ast_name_text(parsed.names, declared.name)
+                    declarations.push(JetCLIProjectPart{name: ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path, automatic: declared.auto_discovered})
+                    if !names.contains(decl_name) { names.push(decl_name) }
                 }
                 .CodeModule(declared) -> {
-                    declarations.push(JetCLIProjectPart{name: declared.name, module_path: "{module_path}.{declared.name}", path: file.relative_path, automatic: !declared.name.starts_with("_")})
-                    if !names.contains(declared.name) { names.push(declared.name) }
+                    decl_name: ast_name_text(parsed.names, declared.name)
+                    declarations.push(JetCLIProjectPart{name: ast_name_text(parsed.names, declared.name), module_path: "{module_path}.{decl_name}", path: file.relative_path, automatic: !decl_name.starts_with("_")})
+                    if !names.contains(decl_name) { names.push(decl_name) }
                 }
                 .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }

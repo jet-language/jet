@@ -35,7 +35,7 @@ use {
     files: core.files
     process: core.process
     core.encoding.[Dyn]
-    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, StructDef, Type, compiler_take_rows, foundation_size_alias]
+    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, NameTable, StructDef, Type, ast_name_text, compiler_take_rows, foundation_size_alias]
     jet_parser.[jfmt_escape_str_lit, parse_source]
     jet_sema.[
         SemaPreludeTextError,
@@ -154,45 +154,45 @@ read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
                 return Err(rows_fail("{path} does not parse: {diagnostic.what}"))
             }
         }
-        loop item in parsed.program.items.move() { add_item(^out, item.move()) }
+        loop item in parsed.program.items.move() { add_item(parsed.names, ^out, item.move()) }
     }
     Ok()
 }
 
-add_item: fn(out: ^RowsOut, item: ^^Item) {
+add_item: fn(names: NameTable, out: ^RowsOut, item: ^^Item) {
     if item == .Struct(_) {
-        if item.move() == .Struct(def) { add_struct(^out, def.move()) }
+        if item.move() == .Struct(def) { add_struct(names, ^out, def.move()) }
         return
     }
-    if item.move() == .Enum(def) { add_enum(^out, def.move()) }
+    if item.move() == .Enum(def) { add_enum(names, ^out, def.move()) }
 }
 
-add_struct: fn(out: ^RowsOut, def: ^^StructDef) {
+add_struct: fn(names: NameTable, out: ^RowsOut, def: ^^StructDef) {
     ^fields: [RowField]{}
     loop field in def.fields.move() {
         if field.computed != None { skip }
         defaulted: field.default != None
-        fields.push(RowField{name: field.name.move(), ty: field.ty.move(), defaulted: defaulted})
+        fields.push(RowField{name: ast_name_text(names, field.name), ty: field.ty.move(), defaulted: defaulted})
     }
-    add_shape(^out, def.name.move(), RowShape{is_enum: false, fields: fields.move(), variants: [RowVariant]{}, twice: false, used: false})
+    add_shape(^out, ast_name_text(names, def.name), RowShape{is_enum: false, fields: fields.move(), variants: [RowVariant]{}, twice: false, used: false})
 }
 
-add_enum: fn(out: ^RowsOut, def: ^^EnumDef) {
+add_enum: fn(names: NameTable, out: ^RowsOut, def: ^^EnumDef) {
     ^variants: [RowVariant]{}
     loop variant in def.variants.move() {
-        ^row: RowVariant{name: variant.name.move(), unit: false, single: None, fields: [RowField]{}}
+        ^row: RowVariant{name: ast_name_text(names, variant.name), unit: false, single: None, fields: [RowField]{}}
         if variant.payload.move() == {
             .Unit -> { row.unit = true }
             .Single(ty, _) -> { row.single = Val(ty.move()) }
             .Named(fields) -> {
                 loop field in fields.move() {
-                    row.fields.push(RowField{name: field.name.move(), ty: field.ty.move(), defaulted: false})
+                    row.fields.push(RowField{name: ast_name_text(names, field.name), ty: field.ty.move(), defaulted: false})
                 }
             }
         }
         variants.push(row.move())
     }
-    add_shape(^out, def.name.move(), RowShape{is_enum: true, fields: [RowField]{}, variants: variants.move(), twice: false, used: false})
+    add_shape(^out, ast_name_text(names, def.name), RowShape{is_enum: true, fields: [RowField]{}, variants: variants.move(), twice: false, used: false})
 }
 
 // The first declaration of a name keeps its place; another one marks it

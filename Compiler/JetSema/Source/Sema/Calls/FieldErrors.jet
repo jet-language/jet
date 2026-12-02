@@ -7,6 +7,9 @@
 // of the function it is written in, so the error shows beside that field, as
 // a failed `validate` check does; any other path is E2813.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    Name,
     CallArg,
     Diagnostic,
     Span,
@@ -57,7 +60,7 @@ sema_app_field_error_refused: fn(type_delta: ^[InternerDelta], tables: ASTTables
     at_index: sema_field_error_at(args) ?? return false
     at_span: ast_over_expr_span(tables, check.tables_own, args[at_index].expr)
     roots: sema_field_error_roots(^type_delta, graph, program, environment, check)
-    path: sema_field_error_path(tables, check.tables_own, args[at_index].expr) ?? {
+    path: sema_field_error_path(program.registration_graph.interner.names, tables, check.tables_own, args[at_index].expr) ?? {
         check.diagnostics.push(sema_field_error_computed(graph, roots, at_span))
         return true
     }
@@ -106,7 +109,7 @@ sema_app_field_error_refused: fn(type_delta: ^[InternerDelta], tables: ASTTables
 sema_field_error_at: fn(args: [CallArg]) -> Int? {
     loop (index, argument) in args {
         if argument.label == .Val(label) {
-            if label.name == "at" { return Val(index) }
+            if label.name == Name{id: U32{387}} { return Val(index) }
         }
     }
     if args.len() > 0 && args[0].label == None { return Val(0) }
@@ -116,7 +119,7 @@ sema_field_error_at: fn(args: [CallArg]) -> Int? {
 // The path the string literal `expression` writes, or None when it is
 // computed: anything but literal text, or an interpolation that is not the
 // whole of a `[…]` index.
-sema_field_error_path: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> SemaFieldErrorPath? {
+sema_field_error_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> SemaFieldErrorPath? {
     if ast_over_expr_kind(tables, own, expression) == .Str {
         str_view: ast_over_expr_str(tables, own, expression)
         parts: str_view.parts
@@ -124,13 +127,13 @@ sema_field_error_path: fn(tables: ASTTables, own: ASTTables, expression: ExprNod
         ^checked: ""
         loop (index, part) in parts {
             if part == .Lit(text) {
-                shown = "{shown}{text}"
-                checked = "{checked}{text}"
+                shown = "{shown}{ast_over_name_text(ast_names, own, text)}"
+                checked = "{checked}{ast_over_name_text(ast_names, own, text)}"
                 skip
             }
             if part == .Interp(_, _) {
                 if !checked.ends_with("[") || index + 1 >= parts.len() { return None }
-                closed: if parts[index + 1] == .Lit(after) { after.starts_with("]") } else { false }
+                closed: if parts[index + 1] == .Lit(after) { ast_over_name_text(ast_names, own, after).starts_with("]") } else { false }
                 if !closed { return None }
                 shown = "{shown}{{…}}"
                 checked = "{checked}0"
@@ -209,7 +212,7 @@ sema_field_error_field: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop field in definition.fields {
-                if field.name == name && field.computed == None { return if Val(field.ty.copy()) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() } }  // copy: the graph keeps its declaration
+                if sema_graph_name_text(graph, field.name) == name && field.computed == None { return if Val(field.ty.copy()) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() } }  // copy: the graph keeps its declaration
             }
         }
     }
@@ -223,8 +226,8 @@ sema_field_error_field_names: fn(graph: SemaRegistrationGraph, rows: [SemaRegist
         if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
             if item == .Struct(definition) {
                 loop field in definition.fields {
-                    if field.computed == None && !names.contains(field.name) {
-                        names.push("{field.name}")
+                    if field.computed == None && !names.contains(sema_graph_name_text(graph, field.name)) {
+                        names.push("{sema_graph_name_text(graph, field.name)}")
                     }
                 }
             }

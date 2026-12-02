@@ -16,7 +16,7 @@ use {
         jet_driver_foreign_library_from_header,
         jet_driver_foreign_valid_library,
     ]
-    jet_foundation.[CModuleKind, DIAGNOSTIC_ERROR, ImportDecl, Item]
+    jet_foundation.[CModuleKind, DIAGNOSTIC_ERROR, ImportDecl, Item, NameTable, ast_name_text]
     jet_parser.[parse_source]
     jet_pkg_model.[
         ArchiveInput,
@@ -100,27 +100,28 @@ jet_cli_c_bind_provenance: fn(root: String, directory: String, stem: String, lib
 // Admit the close contracts a parsed `#Import c.<lib>: module` overlay names:
 // a constructor's `#Close(f)` maps its returned handle to `f`. Contracts
 // already present stay; source markers only fill missing ones.
-jet_cli_c_bind_admit_overlays: fn(items: [Item], overlays: ^[String:HandleOverlay]) {
+jet_cli_c_bind_admit_overlays: fn(ast_names: NameTable, items: [Item], overlays: ^[String:HandleOverlay]) {
     loop item in items {
         if item == {
             .CModule(c_module) -> {
                 if c_module.kind != CModuleKind.Extern { skip }
-                ^overlay: overlays.get(c_module.lib) ?? HandleOverlay.empty()
+                lib_text: ast_name_text(ast_names, c_module.lib)
+                ^overlay: overlays.get(lib_text) ?? HandleOverlay.empty()
                 loop function in c_module.functions {
                     close: function.close ?? skip
                     returned: function.return_type ?? skip
                     if returned == .Named(handle) {
                         if !overlay.close_functions.has_key(handle) {
-                            overlay.close_functions[handle] = close.name
+                            overlay.close_functions[handle] = ast_name_text(ast_names, close.name)
                         }
                     }
                 }
-                overlays[c_module.lib] = overlay
+                overlays[lib_text] = overlay
             }
             .CodeModule(definition) -> {
-                jet_cli_c_bind_admit_overlays(definition.body ?? [Item]{}, ^overlays)
+                jet_cli_c_bind_admit_overlays(ast_names, definition.body ?? [Item]{}, ^overlays)
             }
-            .GenericModule(definition) -> jet_cli_c_bind_admit_overlays(definition.body, ^overlays)
+            .GenericModule(definition) -> jet_cli_c_bind_admit_overlays(ast_names, definition.body, ^overlays)
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
@@ -132,18 +133,19 @@ jet_cli_c_bind_admit_overlays: fn(items: [Item], overlays: ^[String:HandleOverla
 // `name.jet` and `name/module.jet` (Loader/ModuleImports.jet's rules). A header whose
 // library the same scope also brings in through `c.<lib>` or `c.[<lib>]` is
 // not bound: the compile reports that pair as E3204.
-jet_cli_c_bind_collect_imports: fn(relative_path: String, imports: [ImportDecl], items: [Item], headers: ^[JetCLICHeaderImport], modules: ^[String]) {
+jet_cli_c_bind_collect_imports: fn(ast_names: NameTable, relative_path: String, imports: [ImportDecl], items: [Item], headers: ^[JetCLICHeaderImport], modules: ^[String]) {
     loop declaration in imports {
         if declaration.kind == .File(path, _) {
+            path_text: ast_name_text(ast_names, path)
             if {
-                jet_driver_foreign_library_from_header(path) == .Val(lib) -> {
+                jet_driver_foreign_library_from_header(path_text) == .Val(lib) -> {
                     known: loop existing in headers {
                         if existing.lib == lib {
                             break true
                         }
                     } ?? false
                     duplicated: loop other in imports {
-                        imported: jet_driver_foreign_import_libraries(other)
+                        imported: jet_driver_foreign_import_libraries(ast_names, other)
                         if imported.form == "header" { skip }
                         named: loop library in imported.libraries {
                             if library == lib {
@@ -155,11 +157,11 @@ jet_cli_c_bind_collect_imports: fn(relative_path: String, imports: [ImportDecl],
                         }
                     } ?? false
                     if !known && !duplicated {
-                        headers.push(JetCLICHeaderImport{lib: lib, header: path})
+                        headers.push(JetCLICHeaderImport{lib: lib, header: path_text})
                     }
                 }
                 else -> {
-                    jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, path).path, ^modules)
+                    jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, path_text).path, ^modules)
                 }
             }
         }
@@ -169,16 +171,17 @@ jet_cli_c_bind_collect_imports: fn(relative_path: String, imports: [ImportDecl],
             .CodeModule(definition) -> {
                 if {
                     definition.body == .Val(body) -> {
-                        jet_cli_c_bind_collect_imports(relative_path, definition.imports, body, ^headers, ^modules)
+                        jet_cli_c_bind_collect_imports(ast_names, relative_path, definition.imports, body, ^headers, ^modules)
                     }
                     else -> {
-                        jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, definition.name).path, ^modules)
-                        jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, "{definition.name}/module").path, ^modules)
+                        def_name: ast_name_text(ast_names, definition.name)
+                        jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, def_name).path, ^modules)
+                        jet_cli_c_bind_reach(jet_driver_file_import_path(relative_path, "{def_name}/module").path, ^modules)
                     }
                 }
             }
             .GenericModule(definition) -> {
-                jet_cli_c_bind_collect_imports(relative_path, definition.imports, definition.body, ^headers, ^modules)
+                jet_cli_c_bind_collect_imports(ast_names, relative_path, definition.imports, definition.body, ^headers, ^modules)
             }
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -233,9 +236,9 @@ jet_cli_c_bind_read_file: fn(file: JetDriverAuthorizedSourceFile, inputs: ^JetCL
     if failed {
         return
     }
-    jet_cli_c_bind_collect_imports(file.relative_path, parsed.program.imports, parsed.program.items, ^inputs.headers, ^modules)
+    jet_cli_c_bind_collect_imports(parsed.names, file.relative_path, parsed.program.imports, parsed.program.items, ^inputs.headers, ^modules)
     if file.source.contains("#Import") {
-        jet_cli_c_bind_admit_overlays(parsed.program.items, ^inputs.overlays)
+        jet_cli_c_bind_admit_overlays(parsed.names, parsed.program.items, ^inputs.overlays)
     }
 }
 
@@ -351,7 +354,7 @@ jet_cli_c_header_bind: fn(args: [String], color: Bool) -[FS, Env, Time]> JetCLIP
                 return jet_cli_fail("E3208", jet_cli_c_bind_what(header), "the overlay `{path}` does not parse: {diagnostic.what}", jet_cli_c_bind_fix(library), color, JET_DRIVER_EXIT_USER_ERROR)
             }
         }
-        jet_cli_c_bind_admit_overlays(parsed.program.items, ^overlays)
+        jet_cli_c_bind_admit_overlays(parsed.names, parsed.program.items, ^overlays)
     }
     ^overlay: overlays.get(library) ?? HandleOverlay.empty()
     loop link in links { overlay = overlay.with_link(link) }

@@ -48,6 +48,11 @@ use {
         ast_add_expr_pattern_test,
         ast_add_expr_unary,
         ast_add_stmt_expr,
+        NAME_KW_NONE,
+        name_empty,
+        NAME_HOLE,
+        NAME_UNDERSCORE,
+        Name,
     ]
     jet_lexer.[
         TOKEN_AND_AND,
@@ -171,7 +176,7 @@ parser_hole_table_open: fn(state: JetParserState, start: Int) -> Int {
     loop index < state.tokens.len() {
         kind: state.tokens[index].kind
         if kind == TOKEN_EOF { return -1 }
-        if kind == TOKEN_LT_GT || (kind == TOKEN_IDENT && parser_value(state, state.tokens[index]) == PARSER_DISPATCH_UNDERSCORE) {
+        if kind == TOKEN_LT_GT || (kind == TOKEN_IDENT && parser_token_name(state, state.tokens[index]) == PARSER_DISPATCH_UNDERSCORE) {
             hole = true
         }
         if parens == 0 && brackets == 0 {
@@ -303,9 +308,9 @@ parser_expression_form_same_dispatch_subject: fn(tables: ASTTables, left: ExprNo
             name: ident_view.name
             name
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> name_empty()
     }
-    if left_value == "" { return false }
+    if left_value == name_empty() { return false }
     if left_value == INTERNAL_TABLE_SUBJECT { return true }
     if ast_expr_kind(tables, right) == {
         .Ident -> {
@@ -792,14 +797,14 @@ parser_expression_form_pattern_arm: fn(tables: ASTTables, cond: ExprNode) -> Boo
 // Each arm gets its own copy of the header with its candidate in the hole:
 // every attempt evaluates the header afresh, a candidate runs only where its
 // arm is reached, and `&&`/`||` after a candidate keep their precedence.
-PARSER_DISPATCH_HOLE: "<>"
+PARSER_DISPATCH_HOLE: NAME_HOLE
 
 // `_`, the hole's old spelling. A header holding one still reads as a hole
 // table, so its arms are checked, and each `_` is refused with the edit
 // that writes `<>` (E0443).
-PARSER_DISPATCH_UNDERSCORE: "_"
+PARSER_DISPATCH_UNDERSCORE: NAME_UNDERSCORE
 
-parser_dispatch_hole_name: fn(name: String) -> Bool {
+parser_dispatch_hole_name: fn(name: Name) -> Bool {
     name == PARSER_DISPATCH_HOLE || name == PARSER_DISPATCH_UNDERSCORE
 }
 
@@ -1107,9 +1112,9 @@ parser_dispatch_hole_group_ahead: fn(state: ^JetParserState) -> Bool {
 parser_dispatch_hole_pattern: fn(state: ^JetParserState, subject: ExprNode, pattern: ^^ParsedPattern) -> ExprNode {
     if ast_pattern_kind(state.ast[0], pattern.pattern) == .Variant {
         variant_view: ast_pattern_variant(state.ast[0], pattern.pattern)
-        if variant_view.bindings.len() == 0 && (variant_view.leading_dot || variant_view.variant == "None") {
+        if variant_view.bindings.len() == 0 && (variant_view.leading_dot || variant_view.variant == NAME_KW_NONE) {
             enum_lit_id: parser_node_id(^state)
-            case_value: ast_add_expr_enum_lit(^state.ast[0], "", variant_view.variant.move(), Val(variant_view.span), [EnumLitArg]{}, variant_view.leading_dot, variant_view.span, enum_lit_id)
+            case_value: ast_add_expr_enum_lit(^state.ast[0], name_empty(), variant_view.variant.move(), Val(variant_view.span), [EnumLitArg]{}, variant_view.leading_dot, variant_view.span, enum_lit_id)
             return parser_dispatch_hole_filled(^state, case_value)
         }
     }
@@ -1130,7 +1135,7 @@ parser_dispatch_hole_check_header: fn(state: ^JetParserState, header: ExprNode, 
     ^underscores: [Span]{}
     parser_dispatch_underscore_holes(state.ast[0], header, ^underscores)
     loop span in underscores {
-        parser_add_error_code_edit(^state, "E0443", span, "an `if` table's hole is written `<>`, not `_`", "`_` is a value thrown away, so it can't stand for the candidate each arm puts in the header", "write `<>` in place of `_`", TextEdit{span: span, new_text: PARSER_DISPATCH_HOLE})
+        parser_add_error_code_edit(^state, "E0443", span, "an `if` table's hole is written `<>`, not `_`", "`_` is a value thrown away, so it can't stand for the candidate each arm puts in the header", "write `<>` in place of `_`", TextEdit{span: span, new_text: "<>"})
     }
     if underscores.len() > 0 || holes != 1 {
         return

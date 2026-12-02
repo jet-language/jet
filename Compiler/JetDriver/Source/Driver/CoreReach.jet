@@ -45,8 +45,11 @@
 // (jet_driver_reach_hold), so load time and memory follow reach, not the
 // size of the library.
 use {
-    jet_foundation.[BOUNDARY_TYPED_HEADS, BUILTIN_METHOD_ROWS, BUILTIN_STATIC_ROWS, CORE_ROOT_TYPES, CompilerThreads, DIAGNOSTIC_LINT, Diagnostic, Func, ImportDecl, Item, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_TARGET, NameTable, PRECISE_TYPES, ParseResult, Span, TraitImplBlock, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, core_module_export, core_module_has_member, core_module_has_type, diagnostic_with_source_path, name_find, name_index, name_intern, name_intern_bytes, name_table, name_table_sized, name_text, owned_trait, owned_trait_codec, sema_casing_marker_qualifier, ASTTables, ast_expr_enum_lit, ast_expr_kind]
+    jet_foundation.[ast_merge_late_names, ast_name_text, name_empty, name_table_merge_resolved, name_table_resolve, BOUNDARY_TYPED_HEADS, BUILTIN_METHOD_ROWS, BUILTIN_STATIC_ROWS, CORE_ROOT_TYPES, CompilerThreads, DIAGNOSTIC_LINT, Diagnostic, Func, ImportDecl, Item, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_TARGET, NameTable, PRECISE_TYPES, ParseResult, Span, TraitImplBlock, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, core_module_export, core_module_has_member, core_module_has_type, diagnostic_with_source_path, name_find, name_index, name_intern, name_intern_bytes, name_table, name_table_sized, name_text, owned_trait, owned_trait_codec, sema_casing_marker_qualifier, ASTTables, ast_expr_enum_lit, ast_expr_kind]
     jet_lexer.[
+        lexed_sweep_names,
+        token_name_text,
+
         Lexed,
         STRING_PART_INTERPOLATION,
         TOKEN_AT,
@@ -239,7 +242,7 @@ jet_driver_reach_pascal: fn(name: String) -> Bool {
 jet_driver_reach_variant_head: fn(lexed: Lexed, at: Int) -> Bool {
     if at + 1 >= lexed.tokens.len() || lexed.tokens[at].kind != TOKEN_IDENT { return false }
     after: lexed.tokens[at + 1].kind
-    after == TOKEN_LPAREN || (after == TOKEN_RPAREN && jet_driver_reach_upper(name_text(lexed.tables.names, lexed.tokens[at].decoded)))
+    after == TOKEN_LPAREN || (after == TOKEN_RPAREN && jet_driver_reach_upper(token_name_text(lexed.tables, lexed.tokens[at].decoded)))
 }
 
 // Whether the statement's tokens `code..<to` are markers alone (`#Name` or
@@ -369,7 +372,7 @@ jet_driver_reach_hold: fn(lexed: ^Lexed, cutover_module: String, owned_members: 
         loop last > code && (lexed.tokens[last].kind == TOKEN_SEMI || jet_driver_reach_trivia(lexed.tokens[last].kind)) {
             last -= 1
         }
-        name: name_text(lexed.tables.names, lexed.tokens[code].decoded)
+        name: token_name_text(lexed.tables, lexed.tokens[code].decoded)
         value: lexed.tokens[code + 2].kind
         function: value == TOKEN_KW_FN && lexed.tokens[code + 3].kind == TOKEN_LPAREN && lexed.tokens[last].kind == TOKEN_RBRACE && !jet_driver_reach_variant_head(lexed, code + 4)
         constant: !function && jet_driver_reach_constant_value(value) && !jet_driver_reach_pascal(name)
@@ -424,23 +427,25 @@ jet_driver_reach_lazy_shape: fn(value: Func) -> Bool {
 // jet_driver_core_family_owner). A compiler route (jet_driver_core_route)
 // and a private part's owned member, reached through its owner's name, are
 // always reached.
-jet_driver_reach_lazy_span: fn(tables: ASTTables, item: Item, part_members: [String], routes: JetDriverCoreRoutes) -> Span? {
+jet_driver_reach_lazy_span: fn(ast_names: NameTable, tables: ASTTables, item: Item, part_members: [String], routes: JetDriverCoreRoutes) -> Span? {
     if item == {
         .Func(value) -> {
-            if !jet_driver_reach_lazy_shape(value) || part_members.contains(value.name) {
+            fn_name: ast_name_text(ast_names, value.name)
+            if !jet_driver_reach_lazy_shape(value) || part_members.contains(fn_name) {
                 return None
             }
-            if jet_driver_core_f32_member(tables, routes, value) != None || jet_driver_core_family_owner(tables, routes, value) != None {
+            if jet_driver_core_f32_member(ast_names, tables, routes, value) != None || jet_driver_core_family_owner(ast_names, tables, routes, value) != None {
                 return Val(value.span)
             }
-            if value.markers.len() > 0 || jet_driver_core_route(routes, value.name) { return None }
+            if value.markers.len() > 0 || jet_driver_core_route(routes, fn_name) { return None }
             Val(value.span)
         }
         .Const(value) -> {
+            const_name: ast_name_text(ast_names, value.name)
             if value.markers.len() > 0 || value.meta != None || value.is_persist || value.mutable || value.resolved_output != None {
                 return None
             }
-            if jet_driver_core_route(routes, value.name) || part_members.contains(value.name) {
+            if jet_driver_core_route(routes, const_name) || part_members.contains(const_name) {
                 return None
             }
             Val(value.span)
@@ -624,36 +629,37 @@ jet_driver_reach_impl_row: fn(rows: ^JetDriverReachRows, position: Int, owner: I
 // A trait block that is a lazy row: one of a lazy trait
 // (jet_driver_reach_lazy_trait) with source and no markers, OS gate or
 // delegated body. Any other block is reached with its type.
-jet_driver_reach_lazy_block: fn(block: TraitImplBlock) -> Bool {
-    block.span != None && block.markers.len() == 0 && block.os_target == None && block.delegation_field == None && !block.compiler_generated && jet_driver_reach_lazy_trait(block.trait_name)
+jet_driver_reach_lazy_block: fn(ast_names: NameTable, block: TraitImplBlock) -> Bool {
+    block.span != None && block.markers.len() == 0 && block.os_target == name_empty() && block.delegation_field == name_empty() && !block.compiler_generated && jet_driver_reach_lazy_trait(ast_name_text(ast_names, block.trait_name))
 }
 
 // The rows of the lazy trait blocks of the type `type_name`, at `position`.
-jet_driver_reach_block_rows: fn(rows: ^JetDriverReachRows, position: Int, owner: Int, type_name: String, blocks: [TraitImplBlock]) {
+jet_driver_reach_block_rows: fn(ast_names: NameTable, rows: ^JetDriverReachRows, position: Int, owner: Int, type_name: String, blocks: [TraitImplBlock]) {
     loop block in blocks {
-        if !jet_driver_reach_lazy_block(block) { skip }
+        if !jet_driver_reach_lazy_block(ast_names, block) { skip }
         span: block.span ?? skip
-        jet_driver_reach_impl_row(^rows, position, owner, type_name, block.trait_name, span)
+        jet_driver_reach_impl_row(^rows, position, owner, type_name, ast_name_text(ast_names, block.trait_name), span)
     }
 }
 
-jet_driver_reach_method_rows: fn(rows: ^JetDriverReachRows, position: Int, owner: Int, methods: [Func]) {
+jet_driver_reach_method_rows: fn(ast_names: NameTable, rows: ^JetDriverReachRows, position: Int, owner: Int, methods: [Func]) {
     loop method in methods {
-        if !jet_driver_reach_lazy_func(method) || method.name.starts_with("__") || JET_DRIVER_MEMBER_ROUTES.contains(method.name) {
+        method_name: ast_name_text(ast_names, method.name)
+        if !jet_driver_reach_lazy_func(method) || method_name.starts_with("__") || JET_DRIVER_MEMBER_ROUTES.contains(method_name) {
             skip
         }
-        jet_driver_reach_row(^rows, position, method.name, owner, method.name, false, method.span)
+        jet_driver_reach_row(^rows, position, method_name, owner, method_name, false, method.span)
     }
 }
 
 // A lazy type's row, reached by its name, and a row for each of its methods
 // and each of its lazy trait blocks.
-jet_driver_reach_type_rows: fn(rows: ^JetDriverReachRows, types: ^NameTable, position: Int, name: String, methods: [Func], blocks: [TraitImplBlock], span: Span) {
+jet_driver_reach_type_rows: fn(ast_names: NameTable, rows: ^JetDriverReachRows, types: ^NameTable, position: Int, name: String, methods: [Func], blocks: [TraitImplBlock], span: Span) {
     ^_: name_intern(^types, name)
     owner: rows.items.len()
     jet_driver_reach_row(^rows, position, "", -1, name, true, span)
-    jet_driver_reach_method_rows(^rows, position, owner, methods)
-    jet_driver_reach_block_rows(^rows, position, owner, name, blocks)
+    jet_driver_reach_method_rows(ast_names, ^rows, position, owner, methods)
+    jet_driver_reach_block_rows(ast_names, ^rows, position, owner, name, blocks)
 }
 
 // The rows of a top-level declaration reached by its name.
@@ -672,7 +678,7 @@ jet_driver_reach_name_rows: fn(rows: ^JetDriverReachRows, declaration: JetDriver
 
 // The lazy declarations of `items`; a stub of a `held` declaration
 // (jet_driver_reach_hold) gets the declaration's rows.
-jet_driver_reach_rows: fn(tables: ASTTables, items: [Item], held: [JetDriverReachDeclaration], part_members: [String], routes: JetDriverCoreRoutes) -> JetDriverReachRows {
+jet_driver_reach_rows: fn(ast_names: NameTable, tables: ASTTables, items: [Item], held: [JetDriverReachDeclaration], part_members: [String], routes: JetDriverCoreRoutes) -> JetDriverReachRows {
     ^rows: jet_driver_reach_no_rows()
     ^next_held: 0
     loop (position, item) in items {
@@ -681,21 +687,21 @@ jet_driver_reach_rows: fn(tables: ASTTables, items: [Item], held: [JetDriverReac
             next_held += 1
             skip
         }
-        span: jet_driver_reach_lazy_span(tables, item, part_members, routes) ?? skip
+        span: jet_driver_reach_lazy_span(ast_names, tables, item, part_members, routes) ?? skip
         if item == .Func(value) {
             // An F32-width source is reached by its member's name.
-            if jet_driver_core_f32_member(tables, routes, value) == .Val(member) {
+            if jet_driver_core_f32_member(ast_names, tables, routes, value) == .Val(member) {
                 jet_driver_reach_row(^rows, position, "", -1, member, false, span)
                 skip
             }
             // A precise family member is reached by its type's name and its own.
-            if jet_driver_core_family_owner(tables, routes, value) == .Val(owner) {
+            if jet_driver_core_family_owner(ast_names, tables, routes, value) == .Val(owner) {
                 jet_driver_reach_row(^rows, position, "", -1, owner, false, span)
-                jet_driver_reach_row(^rows, position, "", -1, value.name, false, span)
+                jet_driver_reach_row(^rows, position, "", -1, ast_name_text(ast_names, value.name), false, span)
                 skip
             }
         }
-        jet_driver_reach_name_rows(^rows, JetDriverReachDeclaration{position: position, name: jet_driver_reach_item_name(item), name_start: span.start, span: span, constant: item == .Const(_)})
+        jet_driver_reach_name_rows(^rows, JetDriverReachDeclaration{position: position, name: jet_driver_reach_item_name(ast_names, item), name_start: span.start, span: span, constant: item == .Const(_)})
     }
     // The names of the lazy types given rows.
     ^types: name_table()
@@ -703,25 +709,26 @@ jet_driver_reach_rows: fn(tables: ASTTables, items: [Item], held: [JetDriverReac
         span: jet_driver_reach_lazy_type(item) ?? skip
         if item == {
             .Struct(value) -> {
+                s_name: ast_name_text(ast_names, value.name)
                 if routes.routed {
-                    jet_driver_reach_type_rows(^rows, ^types, position, value.name, value.methods, value.trait_impls, span)
-                } else if BOUNDARY_TYPED_HEADS.contains(value.name) {
-                    jet_driver_reach_type_rows(^rows, ^types, position, value.name, [Func]{}, value.trait_impls, span)
+                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, s_name, value.methods, value.trait_impls, span)
+                } else if BOUNDARY_TYPED_HEADS.contains(s_name) {
+                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, s_name, [Func]{}, value.trait_impls, span)
                 }
             }
             .Enum(value) -> {
                 if routes.routed {
-                    jet_driver_reach_type_rows(^rows, ^types, position, value.name, value.methods, value.trait_impls, span)
+                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, ast_name_text(ast_names, value.name), value.methods, value.trait_impls, span)
                 }
             }
             .Distinct(value) -> {
                 if routes.routed {
-                    jet_driver_reach_type_rows(^rows, ^types, position, value.name, [Func]{}, [TraitImplBlock]{}, span)
+                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, ast_name_text(ast_names, value.name), [Func]{}, [TraitImplBlock]{}, span)
                 }
             }
             .TypeAlias(value) -> {
                 if routes.routed {
-                    jet_driver_reach_type_rows(^rows, ^types, position, value.name, [Func]{}, [TraitImplBlock]{}, span)
+                    jet_driver_reach_type_rows(ast_names, ^rows, ^types, position, ast_name_text(ast_names, value.name), [Func]{}, [TraitImplBlock]{}, span)
                 }
             }
             .Func(_) | .Const(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -729,23 +736,29 @@ jet_driver_reach_rows: fn(tables: ASTTables, items: [Item], held: [JetDriverReac
     }
     loop (position, item) in items {
         if item == .Struct(value) {
-            if name_find(types, value.name) == None {
-                jet_driver_reach_block_rows(^rows, position, -1, value.name, value.trait_impls)
+            s_name: ast_name_text(ast_names, value.name)
+            if name_find(types, s_name) == None {
+                jet_driver_reach_block_rows(ast_names, ^rows, position, -1, s_name, value.trait_impls)
             }
         } else if item == .Enum(value) {
-            if name_find(types, value.name) == None {
-                jet_driver_reach_block_rows(^rows, position, -1, value.name, value.trait_impls)
+            e_name: ast_name_text(ast_names, value.name)
+            if name_find(types, e_name) == None {
+                jet_driver_reach_block_rows(ast_names, ^rows, position, -1, e_name, value.trait_impls)
             }
         } else if item == .Impl(value) {
-            if value.markers.len() > 0 || value.is_generated_serde || value.os_target != None {
+            if value.markers.len() > 0 || value.is_generated_serde || value.os_target != name_empty() {
                 skip
             }
-            if name_find(types, value.type_name) != None {
-                jet_driver_reach_row(^rows, position, "", -1, value.type_name, false, value.span)
+            imp_type: ast_name_text(ast_names, value.type_name)
+            if name_find(types, imp_type) != None {
+                jet_driver_reach_row(^rows, position, "", -1, imp_type, false, value.span)
             } else if value.operator_rhs == .Val(rhs) && rhs == .Named(rhs_name) && name_find(types, rhs_name) != None {
                 jet_driver_reach_row(^rows, position, "", -1, rhs_name, false, value.span)
-            } else if value.trait_name == .Val(trait_name) && value.delegation_field == None && (jet_driver_reach_lazy_trait(trait_name) || (trait_name == "DSL" && BOUNDARY_TYPED_HEADS.contains(value.type_name))) {
-                jet_driver_reach_impl_row(^rows, position, -1, value.type_name, trait_name, value.span)
+            } else if value.trait_name != name_empty() && value.delegation_field == name_empty() {
+                trait_name: ast_name_text(ast_names, value.trait_name)
+                if jet_driver_reach_lazy_trait(trait_name) || (trait_name == "DSL" && BOUNDARY_TYPED_HEADS.contains(imp_type)) {
+                    jet_driver_reach_impl_row(^rows, position, -1, imp_type, trait_name, value.span)
+                }
             }
         }
     }
@@ -803,18 +816,19 @@ jet_driver_core_route: fn(routes: JetDriverCoreRoutes, name: String) -> Bool {
 
 // The jet_builtins role the one marker of function `value` of a routed
 // module names (`#Builtin.Role(.SinF32)`), or None.
-jet_driver_core_role: fn(tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
+jet_driver_core_role: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
     if !routes.routed || value.markers.len() != 1 { return None }
     marker: value.markers[0]
     if marker.negated || marker.args.len() != 1 { return None }
-    if marker.name != SEMA_CORE_ROLE_MARKER && !marker.name.ends_with(".{SEMA_CORE_ROLE_MARKER}") {
+    marker_name: ast_name_text(ast_names, marker.name)
+    if marker_name != SEMA_CORE_ROLE_MARKER && !marker_name.ends_with(".{SEMA_CORE_ROLE_MARKER}") {
         return None
     }
     if marker.args[0] == .Expr(expression) {
         if ast_expr_kind(tables, expression) == .EnumLit {
             enum_lit_view: ast_expr_enum_lit(tables, expression)
             variant: enum_lit_view.variant
-            return Val("{variant}")
+            return Val(ast_name_text(ast_names, variant))
         }
     }
     None
@@ -824,8 +838,8 @@ jet_driver_core_role: fn(tables: ASTTables, routes: JetDriverCoreRoutes, value: 
 // its role is that source's (sema_call_core_f32_role_member), which a call
 // of the member on an F32 runs, so it is reached by the member's name (`sin`
 // for the filler of SinF32).
-jet_driver_core_f32_member: fn(tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
-    sema_call_core_f32_role_member(jet_driver_core_role(tables, routes, value) ?? return None)
+jet_driver_core_f32_member: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
+    sema_call_core_f32_role_member(jet_driver_core_role(ast_names, tables, routes, value) ?? return None)
 }
 
 // The precise type whose operation function `value` of a routed module runs:
@@ -835,16 +849,16 @@ jet_driver_core_f32_member: fn(tables: ASTTables, routes: JetDriverCoreRoutes, v
 // FractionTryInt). None for any other function, and for the role of an
 // operation JetIR runs itself (ir_precise_source_role), which an Int `/`
 // reaches with no Fraction spelled.
-jet_driver_core_family_owner: fn(tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
-    role: sema_precise_role_operation(jet_driver_core_role(tables, routes, value) ?? return None) ?? return None
+jet_driver_core_family_owner: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
+    role: sema_precise_role_operation(jet_driver_core_role(ast_names, tables, routes, value) ?? return None) ?? return None
     if ir_precise_source_role(role.owner, role.operation) != None { return None }
     Val(role.owner)
 }
 
-jet_driver_reach_item_name: fn(item: Item) -> String {
+jet_driver_reach_item_name: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
-        .Func(value) -> value.name
-        .Const(value) -> value.name
+        .Func(value) -> ast_name_text(ast_names, value.name)
+        .Const(value) -> ast_name_text(ast_names, value.name)
         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
     }
 }
@@ -976,9 +990,9 @@ jet_driver_span_order: fn(spans: [Span]) -> [Int] {
 // every spelling in the rest row, so all of it is reached. A spelling inside
 // one of the `quiet` spans (the unit's imports, and the declarations its
 // program leaves out) counts for nothing.
-jet_driver_unit_words: fn(tables: ASTTables, input: ^^JetDriverSpellings, items: [Item], held: [JetDriverReachDeclaration], quiet: [Span], lazy: Bool, part_members: [String], routes: JetDriverCoreRoutes) -> JetDriverUnitWords {
+jet_driver_unit_words: fn(ast_names: NameTable, tables: ASTTables, input: ^^JetDriverSpellings, items: [Item], held: [JetDriverReachDeclaration], quiet: [Span], lazy: Bool, part_members: [String], routes: JetDriverCoreRoutes) -> JetDriverUnitWords {
     spellings: input.move()
-    ^rows: if lazy { jet_driver_reach_rows(tables, items, held, part_members, routes) } else { jet_driver_reach_no_rows() }
+    ^rows: if lazy { jet_driver_reach_rows(ast_names, tables, items, held, part_members, routes) } else { jet_driver_reach_no_rows() }
     ^order: jet_driver_span_order(rows.spans)
     hush: jet_driver_span_order(quiet)
     // `open[0..<depth]` holds the rows around the current byte, outermost
@@ -1043,8 +1057,8 @@ jet_driver_unit_words: fn(tables: ASTTables, input: ^^JetDriverSpellings, items:
             spells[row - 1] = spells[row].copy()
         }
     }
-    spells.push(rest)
-    JetDriverUnitWords{words: spellings.table.texts.move(), items: rows.items.move(), members: rows.members.move(), owners: rows.owners.move(), names: rows.names.move(), cascades: rows.cascades.move(), traits: rows.traits.move(), spells: spells, held: held}
+    spells.push(rest.move())
+    JetDriverUnitWords{words: spellings.table.texts.move(), items: rows.items.move(), members: rows.members.move(), owners: rows.owners.move(), names: rows.names.move(), cascades: rows.cascades.move(), traits: rows.traits.move(), spells: spells.move(), held: held}
 }
 
 // One lazy declaration of a reached module: its module (`unit`), position in
@@ -1163,8 +1177,8 @@ jet_driver_reach_has: fn(flags: [Bool], id: Int) -> Bool { id < flags.len() && f
 // Whether a Core module defers `scoped`: a private, unscoped, aliased import
 // of a Core module or a private part that the catalog holds, whose alias no
 // member list of the module selects from.
-jet_driver_reach_deferrable: fn(scoped: JetDriverScopedImport, scoped_imports: [JetDriverScopedImport], core_sources: [JetDriverCoreSource]) -> Bool {
-    if scoped.scope != "" || scoped.declaration.is_pub || scoped.declaration.is_package_pub || scoped.declaration.alias == "" {
+jet_driver_reach_deferrable: fn(ast_names: NameTable, scoped: JetDriverScopedImport, scoped_imports: [JetDriverScopedImport], core_sources: [JetDriverCoreSource]) -> Bool {
+    if scoped.scope != "" || scoped.declaration.is_pub || scoped.declaration.is_package_pub || scoped.declaration.alias == name_empty() {
         return false
     }
     if scoped.declaration.kind == .Module(name, _) {
@@ -1173,11 +1187,12 @@ jet_driver_reach_deferrable: fn(scoped: JetDriverScopedImport, scoped_imports: [
                 return false
             }
         }
-        core_name: jet_driver_core_import_module(scoped.declaration)
+        core_name: jet_driver_core_import_module(ast_names, scoped.declaration)
+        name_text: ast_name_text(ast_names, name)
         loop row in core_sources {
             if core_name == .Val(module_name) {
                 if row.owner == "" && row.module_name == module_name { return true }
-            } else if row.owner != "" && row.alias == name { return true }
+            } else if row.owner != "" && row.alias == name_text { return true }
         }
     }
     false
@@ -1188,7 +1203,7 @@ jet_driver_reach_deferrable: fn(scoped: JetDriverScopedImport, scoped_imports: [
 // The module's declarations count as reached for implementations
 // (jet_driver_core_impl_reached), and each waiting implementation of a trait
 // it declares tries again.
-jet_driver_reach_admit: fn(reach: ^JetDriverReach, loaded: Int, module_name: String, words: JetDriverUnitWords, imports: [ImportDecl], open: Bool) -> Int {
+jet_driver_reach_admit: fn(ast_names: NameTable, reach: ^JetDriverReach, loaded: Int, module_name: String, words: JetDriverUnitWords, imports: [ImportDecl], open: Bool) -> Int {
     unit: reach.units.len()
     reach.units.push(JetDriverReachUnit{loaded: loaded, module_name: module_name, open: open || reach.open_names.contains(module_name), user_open: open, local: [Int:Bool]{}, dotted: [Int:Bool]{}, heads: [Int:Bool]{}})
     _: name_intern(^reach.reached, module_name)
@@ -1203,7 +1218,7 @@ jet_driver_reach_admit: fn(reach: ^JetDriverReach, loaded: Int, module_name: Str
     loop declaration in imports {
         if declaration.kind == .Unqualified(_, _, selected, _, _) {
             loop selected_item in selected {
-                selected_name: Int{name_intern(^reach.names, selected_item.original).id}
+                selected_name: Int{name_intern(^reach.names, ast_name_text(ast_names, selected_item.original)).id}
                 jet_driver_reach_global(^reach, selected_name)
             }
         }
@@ -1220,7 +1235,7 @@ jet_driver_reach_admit: fn(reach: ^JetDriverReach, loaded: Int, module_name: Str
         loop spell in words.spells[row] { spells.push(ids[spell >> 2] * 4 + (spell & 3)) }
         index: reach.items.len()
         owner: if words.owners[row] >= 0 { base + words.owners[row] } else { -1 }
-        lazy_impl: if words.traits[row] == "" { -1 } else { jet_driver_reach_impl(^reach, module_name, words.names[row], words.traits[row], imports) }
+        lazy_impl: if words.traits[row] == "" { -1 } else { jet_driver_reach_impl(ast_names, ^reach, module_name, words.names[row], words.traits[row], imports) }
         // copy: the unit's words stay whole for its other rows.
         reach.items.push(JetDriverReachItem{unit: unit, item: position, member: words.members[row].copy(), owner: owner, children: [Int]{}, wanted: false, name: name, cascade: words.cascades[row], spells: spells.move(), live: false, held: jet_driver_reach_has(held, position), lazy_impl: lazy_impl})
         if owner >= 0 { reach.items[owner].children.push(index) }
@@ -1260,7 +1275,7 @@ jet_driver_reach_admit: fn(reach: ^JetDriverReach, loaded: Int, module_name: Str
 // next item, and returns its index in the reach's impls. A trait written
 // `alias.Trait` is declared by the module the alias imports; the module of
 // any other lazy trait is "", an owned one's.
-jet_driver_reach_impl: fn(reach: ^JetDriverReach, module_name: String, type_name: String, written: String, imports: [ImportDecl]) -> Int {
+jet_driver_reach_impl: fn(ast_names: NameTable, reach: ^JetDriverReach, module_name: String, type_name: String, written: String, imports: [ImportDecl]) -> Int {
     ^trait_module: ""
     ^trait_name: written
     ^triggers: [Int]{}
@@ -1286,8 +1301,8 @@ jet_driver_reach_impl: fn(reach: ^JetDriverReach, module_name: String, type_name
         parts: written.partition(".")
         trait_module = module_name
         loop declaration in imports {
-            if declaration.alias == parts.head {
-                if jet_driver_core_import_module(declaration) == .Val(imported) {
+            if ast_name_text(ast_names, declaration.alias) == parts.head {
+                if jet_driver_core_import_module(ast_names, declaration) == .Val(imported) {
                     trait_module = imported
                 }
                 break
@@ -1295,7 +1310,7 @@ jet_driver_reach_impl: fn(reach: ^JetDriverReach, module_name: String, type_name
         }
         trait_name = parts.tail.move()
     }
-    reach.impls.push(JetDriverReachImpl{item: reach.items.len(), row: JetDriverCoreImplRow{type_module: module_name, type_name: type_name, trait_module: trait_module, trait_name: trait_name}, written: written, triggers: triggers, dotted_triggers: dotted_triggers})
+    reach.impls.push(JetDriverReachImpl{item: reach.items.len(), row: JetDriverCoreImplRow{type_module: module_name, type_name: type_name, trait_module: trait_module.move(), trait_name: trait_name.move()}, written: written, triggers: triggers.move(), dotted_triggers: dotted_triggers.move()})
     reach.impls.len() - 1
 }
 
@@ -1339,11 +1354,12 @@ jet_driver_reach_open_typed_head: fn(reach: ^JetDriverReach, module_name: String
 }
 
 // Defers `scoped`, an import of the module at `unit`.
-jet_driver_reach_defer: fn(reach: ^JetDriverReach, unit: Int, scoped: JetDriverScopedImport) {
-    alias: Int{name_intern(^reach.names, scoped.declaration.alias).id}
-    marker: Int{name_intern(^reach.names, "#{sema_casing_marker_qualifier(scoped.declaration.alias)}").id}
+jet_driver_reach_defer: fn(ast_names: NameTable, reach: ^JetDriverReach, unit: Int, scoped: JetDriverScopedImport) {
+    alias_text: ast_name_text(ast_names, scoped.declaration.alias)
+    alias: Int{name_intern(^reach.names, alias_text).id}
+    marker: Int{name_intern(^reach.names, "#{sema_casing_marker_qualifier(alias_text)}").id}
     ^types: [Int]{}
-    if jet_driver_core_import_module(scoped.declaration) == .Val(module_name) {
+    if jet_driver_core_import_module(ast_names, scoped.declaration) == .Val(module_name) {
         if core_module_export(module_name) == .Val(exported) {
             loop type_name in exported.type_exports {
                 types.push(Int{name_intern(^reach.names, type_name).id})
@@ -1670,7 +1686,7 @@ jet_driver_reach_reached_items: fn(reach: JetDriverReach, count: Int) -> [[Bool]
 // admitted threads and join in `held` order: a parse reads nothing but its
 // own blanked source, so the programs and diagnostics are those of parsing
 // each in turn.
-jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriverReach, reached: [[Bool]], held: [JetDriverReachHeldModule], modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], diagnostics: ^[Diagnostic], window: ^JetDriverCoreInterfaceWindow) -> JetDriverReachHeldParse Err! {
+jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriverReach, reached: [[Bool]], held: [JetDriverReachHeldModule], modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], compilation_names: ^NameTable, diagnostics: ^[Diagnostic], window: ^JetDriverCoreInterfaceWindow) -> JetDriverReachHeldParse Err! {
     ^done: JetDriverReachHeldParse{count: 0, fragments: 0, fragment_bytes: 0, fragment_reads: 0, problem: None}
     reads_before: window.reads
     // The held modules with a declaration to parse, in `held` order: each
@@ -1705,9 +1721,9 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         }
         if positions.len() == 0 { skip }
         jet_driver_blank_bytes(^source, cursor, source.len())
-        sources.push(JetDriverReachSource{bytes: source, hold: None, loaded: row.loaded, positions: positions})
+        sources.push(JetDriverReachSource{bytes: source.move(), hold: None, loaded: row.loaded, positions: positions.move()})
     }
-    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, ready_places, request.compiler_threads)!
+    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, ready_places.move(), request.compiler_threads)!
     done.fragment_reads = window.reads - reads_before
     parts.reverse()
     loop {
@@ -1728,7 +1744,25 @@ jet_driver_reach_parse_held: fn(request: JetDriverCompileRequest, reach: JetDriv
         done.fragments += 1
         done.fragment_bytes += part.size
     }
-    ^parses: jet_driver_reach_parse_sources(request.compiler_threads, ^sources)!
+    ^parses: [JetDriverReachParse]{}
+    loop sources.len() > 0 {
+        source: sources.pop() ?? break
+        ^lexed: lex_generated_threads(source.bytes, request.compiler_threads)!
+        tokens: lexed.lexed.tokens.len()
+        ^runs: lexed.runs
+        if source.hold == .Val(row) {
+            part_members: if row.module_name.starts_with("__") { row.owned_members } else { [String]{} }
+            held_hold: jet_driver_reach_hold(^lexed.lexed, if row.runtime { "" } else { row.module_name }, row.owned_members, part_members, jet_driver_core_routes(row.module_name))
+            if held_hold.declarations.len() > 0 || held_hold.dropped.len() > 0 {
+                runs = [Int]{0, lexed.lexed.tokens.len()}
+            }
+        }
+        ^resolved: name_table_resolve(compilation_names, lexed.lexed.tables.names)
+        name_table_merge_resolved(^compilation_names, lexed.lexed.tables.names, ^resolved)
+        lexed_sweep_names(^lexed.lexed, resolved.remap)
+        merged: ast_merge_late_names(^compilation_names, parse_lexed_with_source_threads(lexed.lexed.move(), source.bytes, lexed.line_starts, runs, request.compiler_threads)!)
+        parses.push(JetDriverReachParse{parsed: merged.move(), tokens: tokens, loaded: source.loaded, positions: source.positions.move()})
+    }
     ^failed: false
     loop {
         parse: parses.pop() ?? break
@@ -1910,7 +1944,7 @@ jet_driver_reach_parse_part: fn(sources: ^^[JetDriverReachSource]) -> [JetDriver
 // anywhere), until no remaining declaration names a dropped one. A dropped
 // method or trait block leaves its type; a method's name stays, since other
 // types may share it.
-jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModule]) {
+jet_driver_reach_strip: fn(ast_names: NameTable, reach: JetDriverReach, modules: ^[JetDriverLoadedModule]) {
     ^dead: [[Bool]]{}
     ^dead_imports: [[Span]]{}
     // Per unit, the words of its demands never followed: after a `.`, and
@@ -2037,12 +2071,12 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
         if drop[unit].len() == 0 && cut[unit].len() == 0 && blocks[unit].len() == 0 { skip }
         loop position in 0..<cut[unit].len() {
             if cut[unit][position].len() > 0 {
-                jet_driver_reach_cut(^modules[loaded].program.items, position, cut[unit][position])
+                jet_driver_reach_cut(ast_names, ^modules[loaded].program.items, position, cut[unit][position])
             }
         }
         loop position in 0..<blocks[unit].len() {
             if blocks[unit][position].len() > 0 {
-                jet_driver_reach_cut_blocks(^modules[loaded].program.items, position, blocks[unit][position])
+                jet_driver_reach_cut_blocks(ast_names, ^modules[loaded].program.items, position, blocks[unit][position])
             }
         }
         ^items: [Item]{}
@@ -2057,28 +2091,28 @@ jet_driver_reach_strip: fn(reach: JetDriverReach, modules: ^[JetDriverLoadedModu
 
 // Takes the methods named in `names` out of `items[position]`, a struct or
 // enum.
-jet_driver_reach_cut: fn(items: ^[Item], position: Int, names: [String]) {
+jet_driver_reach_cut: fn(ast_names: NameTable, items: ^[Item], position: Int, names: [String]) {
     if items[position] == .Struct(value) {
         ^updated: value
         methods: updated.methods.move()
         updated.methods = [Func]{}
-        updated.methods = jet_driver_reach_kept_methods(methods, names)
+        updated.methods = jet_driver_reach_kept_methods(ast_names, methods, names)
         items[position] = Item.Struct{value: updated}
     } else if items[position] == .Enum(value) {
         ^updated: value
         methods: updated.methods.move()
         updated.methods = [Func]{}
-        updated.methods = jet_driver_reach_kept_methods(methods, names)
+        updated.methods = jet_driver_reach_kept_methods(ast_names, methods, names)
         items[position] = Item.Enum{value: updated}
     }
 }
 
-jet_driver_reach_kept_methods: fn(methods: ^^[Func], names: [String]) -> [Func] {
+jet_driver_reach_kept_methods: fn(ast_names: NameTable, methods: ^^[Func], names: [String]) -> [Func] {
     ^source: methods.move()
     ^reversed: [Func]{}
     loop source.len() > 0 {
         method: source.pop() ?? break
-        if !names.contains(method.name) { reversed.push(method) }
+        if !names.contains(ast_name_text(ast_names, method.name)) { reversed.push(method) }
     }
     ^kept: [Func]{}
     loop reversed.len() > 0 {
@@ -2090,28 +2124,28 @@ jet_driver_reach_kept_methods: fn(methods: ^^[Func], names: [String]) -> [Func] 
 
 // Takes the lazy trait blocks (jet_driver_reach_lazy_block) whose traits
 // are written as in `traits` out of `items[position]`, a struct or enum.
-jet_driver_reach_cut_blocks: fn(items: ^[Item], position: Int, traits: [String]) {
+jet_driver_reach_cut_blocks: fn(ast_names: NameTable, items: ^[Item], position: Int, traits: [String]) {
     if items[position] == .Struct(value) {
         ^updated: value
         trait_impls: updated.trait_impls.move()
         updated.trait_impls = [TraitImplBlock]{}
-        updated.trait_impls = jet_driver_reach_kept_blocks(trait_impls, traits)
+        updated.trait_impls = jet_driver_reach_kept_blocks(ast_names, trait_impls, traits)
         items[position] = Item.Struct{value: updated}
     } else if items[position] == .Enum(value) {
         ^updated: value
         trait_impls: updated.trait_impls.move()
         updated.trait_impls = [TraitImplBlock]{}
-        updated.trait_impls = jet_driver_reach_kept_blocks(trait_impls, traits)
+        updated.trait_impls = jet_driver_reach_kept_blocks(ast_names, trait_impls, traits)
         items[position] = Item.Enum{value: updated}
     }
 }
 
-jet_driver_reach_kept_blocks: fn(blocks: ^^[TraitImplBlock], traits: [String]) -> [TraitImplBlock] {
+jet_driver_reach_kept_blocks: fn(ast_names: NameTable, blocks: ^^[TraitImplBlock], traits: [String]) -> [TraitImplBlock] {
     ^source: blocks.move()
     ^reversed: [TraitImplBlock]{}
     loop source.len() > 0 {
         block: source.pop() ?? break
-        if !jet_driver_reach_lazy_block(block) || !traits.contains(block.trait_name) {
+        if !jet_driver_reach_lazy_block(ast_names, block) || !traits.contains(ast_name_text(ast_names, block.trait_name)) {
             reversed.push(block)
         }
     }

@@ -3,6 +3,9 @@
 // app routes and assets a web package attaches.
 use {
     jet_foundation.[InternerDelta, interner, 
+        NameTable,
+        ast_name_text,
+
         AppRouteFile,
         AppRouteRoot,
         ASTTables,
@@ -31,7 +34,7 @@ use {
 // another loaded user module declares, or a qualified Output entry
 // `module.function`, gets its generated entry once every module has loaded
 // (sema_cli_entry_expand_imported).
-jet_driver_expand_imported_cli_entry: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], entry_module_identity: ModuleID) {
+jet_driver_expand_imported_cli_entry: fn(compilation_names: ^NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], entry_module_identity: ModuleID) {
     ^entry: -1
     loop index in 0..<modules.len() {
         if modules[index].module_identity == entry_module_identity { entry = index }
@@ -40,7 +43,7 @@ jet_driver_expand_imported_cli_entry: fn(modules: ^[JetDriverLoadedModule], sour
         return
     }
     ^td: [InternerDelta]{}
-    targets: sema_cli_entry_pending(interner(), ^td, modules[entry].program.tables, modules[entry].program.items)
+    targets: sema_cli_entry_pending(interner(), ^td, compilation_names, modules[entry].program.tables, modules[entry].program.items)
     if targets.len() == 0 {
         return
     }
@@ -52,8 +55,8 @@ jet_driver_expand_imported_cli_entry: fn(modules: ^[JetDriverLoadedModule], sour
         if jet_driver_unit_is_embedded(source_units[modules[index].source_unit_index]) {
             skip
         }
-        if sema_cli_entry_module_needed(targets, modules[index].program.items) {
-            sema_cli_entry_expand_imported(interner(), ^td, ^entry_module.program, modules[index].program.items, modules[index].program.tables)
+        if sema_cli_entry_module_needed(compilation_names, targets, modules[index].program.items) {
+            sema_cli_entry_expand_imported(interner(), ^td, ^compilation_names, ^entry_module.program, modules[index].program.items, modules[index].program.tables)
         }
     }
     modules.insert(entry, entry_module)
@@ -63,7 +66,7 @@ jet_driver_expand_imported_cli_entry: fn(modules: ^[JetDriverLoadedModule], sour
 // `meta.rewrite_body` module replaced it: the one that replaces a function
 // of the entry file and declares `run`. None when the entry module keeps
 // its own `run`.
-jet_driver_entry_run_module: fn(request: JetDriverCompileRequest, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], entry_module_identity: ModuleID) -> ModuleID? {
+jet_driver_entry_run_module: fn(ast_names: NameTable, request: JetDriverCompileRequest, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], entry_module_identity: ModuleID) -> ModuleID? {
     ^entry_path: ""
     loop loaded in modules {
         if loaded.module_identity != entry_module_identity || loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
@@ -89,7 +92,7 @@ jet_driver_entry_run_module: fn(request: JetDriverCompileRequest, modules: [JetD
                 skip
             }
             loop item in loaded.program.items {
-                if item == .Func(function) && function.name == "run" {
+                if item == .Func(function) && ast_name_text(ast_names, function.name) == "run" {
                     return Val(loaded.module_identity)
                 }
             }
@@ -142,7 +145,7 @@ jet_driver_replaced_import_uses: fn(request: JetDriverCompileRequest, modules: ^
 // declare a top-level `run: fn`, in load order: the host's library test
 // (JetCLI `jet_cli_package_is_library_only`) reads them from the load
 // instead of parsing every member again.
-jet_driver_run_member_paths: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], package_identity: String) -> [String] {
+jet_driver_run_member_paths: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], package_identity: String) -> [String] {
     ^paths: [String]{}
     loop loaded in modules {
         if loaded.package_identity != package_identity || loaded.source_unit_index < 0 || loaded.source_unit_index >= source_units.len() {
@@ -152,7 +155,7 @@ jet_driver_run_member_paths: fn(modules: [JetDriverLoadedModule], source_units: 
         if !unit.in_namespace || unit.path.starts_with("<build-generated>/") { skip }
         loop item in loaded.program.items {
             if item == .Func(function) {
-                if function.name == "run" {
+                if ast_name_text(ast_names, function.name) == "run" {
                     paths.push(unit.path)
                     break
                 }
@@ -180,7 +183,7 @@ jet_driver_pascal_segment: fn(part: String) -> String {
 // the module's Program for sema's App graph check. A file whose name starts
 // with `_` opts out of routing and is left out. A file whose source never
 // spells `routes` names no root, and its tree isn't walked.
-jet_driver_attach_app_route_roots: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], snapshot: JetDriverAuthorizedSourceSnapshot) {
+jet_driver_attach_app_route_roots: fn(ast_names: NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], snapshot: JetDriverAuthorizedSourceSnapshot) {
     loop index in 0..<modules.len() {
         unit_index: modules[index].source_unit_index
         if unit_index < 0 || unit_index >= source_units.len() { skip }
@@ -191,7 +194,7 @@ jet_driver_attach_app_route_roots: fn(modules: ^[JetDriverLoadedModule], source_
             skip
         }
         if !root.files[unit.file_index].source.contains("routes") { skip }
-        names: jet_driver_app_route_names(modules[index].program)
+        names: jet_driver_app_route_names(ast_names, modules[index].program)
         if names.len() == 0 { skip }
         directory: jet_driver_parent_path(root.files[unit.file_index].path)
         loop name in names {
@@ -201,23 +204,23 @@ jet_driver_attach_app_route_roots: fn(modules: ^[JetDriverLoadedModule], source_
 }
 
 // The literal roots of every `.routes(from: "…")` call in the file, once each.
-jet_driver_app_route_names: fn(program: Program) -> [String] {
+jet_driver_app_route_names: fn(ast_names: NameTable, program: Program) -> [String] {
     ^names: [String]{}
     loop item in program.items {
         if item == .Func(function) {
-            ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_route_name(program.tables, ^names, expression) }, false)
+            ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_route_name(ast_names, program.tables, ^names, expression) }, false)
         }
     }
-    ast_visit_body(program.tables, program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_route_name(program.tables, ^names, expression) }, false)
+    ast_visit_body(program.tables, program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_route_name(ast_names, program.tables, ^names, expression) }, false)
     names
 }
 
-jet_driver_note_app_route_name: fn(tables: ASTTables, names: ^[String], expression: ExprNode) {
+jet_driver_note_app_route_name: fn(ast_names: NameTable, tables: ASTTables, names: ^[String], expression: ExprNode) {
     if ast_expr_kind(tables, expression) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, expression)
         method: method_call_view.method
         args: method_call_view.args
-        if method != "routes" || args.len() != 1 {
+        if ast_name_text(ast_names, method) != "routes" || args.len() != 1 {
             return
         }
         if ast_expr_kind(tables, args[0].expr) == .Str {
@@ -225,7 +228,7 @@ jet_driver_note_app_route_name: fn(tables: ASTTables, names: ^[String], expressi
             parts: str_view.parts
             ^text: ""
             loop part in parts {
-                if part == .Lit(value) { text = "{text}{value}" } else {
+                if part == .Lit(value) { text = "{text}{ast_name_text(ast_names, value)}" } else {
                     return
                 }
             }
@@ -258,7 +261,7 @@ jet_driver_app_route_directory: fn(directory: String, name: String) -> String {
 
 // The route directories the package's members name with `.routes(from:)`,
 // resolved as jet_driver_attach_app_route_roots resolves them.
-jet_driver_package_route_directories: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], members: [Int], snapshot: JetDriverAuthorizedSourceSnapshot) -> [String] {
+jet_driver_package_route_directories: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], members: [Int], snapshot: JetDriverAuthorizedSourceSnapshot) -> [String] {
     ^directories: [String]{}
     loop module_index in members {
         unit: source_units[modules[module_index].source_unit_index]
@@ -267,7 +270,7 @@ jet_driver_package_route_directories: fn(modules: [JetDriverLoadedModule], sourc
         if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
         if !root.files[unit.file_index].source.contains("routes") { skip }
         directory: jet_driver_parent_path(root.files[unit.file_index].path)
-        loop name in jet_driver_app_route_names(modules[module_index].program) {
+        loop name in jet_driver_app_route_names(ast_names, modules[module_index].program) {
             directories.push(jet_driver_app_route_directory(directory, name))
         }
     }
@@ -318,7 +321,7 @@ jet_driver_app_route_has_page: fn(root: JetDriverAuthorizedSourceRoot, path: Str
         parsed: jet_driver_parse_user_source(file.source)
         if jet_driver_has_errors(parsed.diagnostics) { return false }
         loop item in parsed.program.items {
-            if item == .Func(function) && function.name == "page" { return true }
+            if item == .Func(function) && ast_name_text(parsed.names, function.name) == "page" { return true }
         }
         return false
     }
@@ -334,7 +337,7 @@ jet_driver_app_route_has_page: fn(root: JetDriverAuthorizedSourceRoot, path: Str
 // comptime input path law is sema's E0957, not a missing file. A file whose
 // source never spells `asset` isn't searched, and a compile with no comptime
 // input host checks nothing.
-jet_driver_attach_app_missing_assets: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest) {
+jet_driver_attach_app_missing_assets: fn(ast_names: NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest) {
     snapshot: request.authorized_sources
     loop index in 0..<modules.len() {
         unit_index: modules[index].source_unit_index
@@ -344,7 +347,7 @@ jet_driver_attach_app_missing_assets: fn(modules: ^[JetDriverLoadedModule], sour
         root: snapshot.roots[unit.root_index]
         if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
         if !root.files[unit.file_index].source.contains("asset") { skip }
-        paths: jet_driver_app_asset_paths(modules[index].program)
+        paths: jet_driver_app_asset_paths(ast_names, modules[index].program)
         if paths.len() == 0 { skip }
         ^host: jet_driver_comptime_inputs_for(request, unit.path) ?? skip
         loop path in paths {
@@ -358,34 +361,35 @@ jet_driver_attach_app_missing_assets: fn(modules: ^[JetDriverLoadedModule], sour
 
 // The literal paths of every `asset("…")` call in the file, once each: a
 // method call named `asset`, or a call of `asset` through an import.
-jet_driver_app_asset_paths: fn(program: Program) -> [String] {
+jet_driver_app_asset_paths: fn(ast_names: NameTable, program: Program) -> [String] {
     ^paths: [String]{}
     loop item in program.items {
         if item == .Func(function) {
-            ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(program.tables, ^paths, expression) }, false)
+            ast_visit_body(program.tables, program.tables, function.body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(ast_names, program.tables, ^paths, expression) }, false)
         }
     }
-    ast_visit_body(program.tables, program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(program.tables, ^paths, expression) }, false)
+    ast_visit_body(program.tables, program.tables, program.script_body, fn(expression: ExprNode) { jet_driver_note_app_asset_path(ast_names, program.tables, ^paths, expression) }, false)
     paths
 }
 
-jet_driver_note_app_asset_path: fn(tables: ASTTables, paths: ^[String], expression: ExprNode) {
+jet_driver_note_app_asset_path: fn(ast_names: NameTable, tables: ASTTables, paths: ^[String], expression: ExprNode) {
     if ast_expr_kind(tables, expression) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, expression)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        if method_call_view.method == "asset" { jet_driver_note_app_asset_literal(tables, ^paths, method_call_view.args.copy()) }
+        if ast_name_text(ast_names, method_call_view.method) == "asset" { jet_driver_note_app_asset_literal(ast_names, tables, ^paths, method_call_view.args.copy()) }
         return
     }
     if ast_expr_kind(tables, expression) == .Call {
         call: ast_expr_call(tables, expression).call
-        if call.name == "asset" || call.name.ends_with(".asset") {
-            jet_driver_note_app_asset_literal(tables, ^paths, call.args)
+        call_name: ast_name_text(ast_names, call.name)
+        if call_name == "asset" || call_name.ends_with(".asset") {
+            jet_driver_note_app_asset_literal(ast_names, tables, ^paths, call.args)
         }
     }
 }
 
 // A path written as one string literal; a built path isn't checked.
-jet_driver_note_app_asset_literal: fn(tables: ASTTables, paths: ^[String], args: [CallArg]) {
+jet_driver_note_app_asset_literal: fn(ast_names: NameTable, tables: ASTTables, paths: ^[String], args: [CallArg]) {
     if args.len() != 1 {
         return
     }
@@ -394,7 +398,7 @@ jet_driver_note_app_asset_literal: fn(tables: ASTTables, paths: ^[String], args:
         parts: str_view.parts
         ^text: ""
         loop part in parts {
-            if part == .Lit(value) { text = "{text}{value}" } else {
+            if part == .Lit(value) { text = "{text}{ast_name_text(ast_names, value)}" } else {
                 return
             }
         }

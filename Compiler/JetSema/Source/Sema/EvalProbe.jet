@@ -40,6 +40,7 @@ use {
         name_find,
         name_index,
         name_intern,
+        name_table_compilation,
         name_table_sized,
         type_marked_name,
         type_name,
@@ -130,6 +131,7 @@ SemaEvalAsk: struct {
 SemaEvalProbeParse: struct {
     expression: Expr?,
     diagnostics: [Diagnostic],
+    names: NameTable{name_table_compilation()},
 }
 
 SEMA_EVAL_PROBE_LEAD: "eval_probe: fn() {{\n"
@@ -232,7 +234,7 @@ sema_eval_probe_parse: fn(text: String, offset: Int) -> SemaEvalProbeParse {
         return SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
     }
     if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(func) && func.body.len() == 1 && func.body[0] == .Expr(value) {
-        return SemaEvalProbeParse{expression: Val(value), diagnostics: diagnostics}
+        return SemaEvalProbeParse{expression: Val(value), diagnostics: diagnostics, names: parsed.names.move()}
     }
     diagnostics.push(sema_error("E0003", Span{start: offset, end: offset + text.len()}, "the debugger evaluates one expression", "`{text}` is not a single expression", "write one expression, such as a name, a field or a call"))
     SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
@@ -378,7 +380,7 @@ sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value
     probe_context.fresh_expr_ids = true
     probe_context.lambda_escapes = Val(false)
     span: ast_over_expr_span(tables, check.tables_own, value)
-    lent: sema_eval_probe_lends(program.registration_graph.interner, ^type_delta, tables, value, check)
+    lent: sema_eval_probe_lends(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, value, check)
     lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}
     expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     ^diagnostics: [Diagnostic]{}
@@ -410,11 +412,11 @@ sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value
 // (`^^`) and returns it. A debugger passes the stopped frame's value and
 // drops nothing of the result, so the frame keeps its value and nothing is
 // copied. A value of a generic parameter's type is returned as-is.
-sema_eval_probe_lends: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
+sema_eval_probe_lends: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, value: ExprNode, check: SemaBodyCheck) -> Bool {
     if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, value)
         name: ident_view.name
-        index: sema_scope_resolve_index(check.scopes, name) ?? return false
+        index: sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, name)) ?? return false
         ty: check.scopes.bindings[index].symbol.ty ?? return false
         return !sema_ownership_type_is_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)) && !sema_copy_site_is_type_parameter(type_delta, type_table, types_intern_syntax(type_table, ^type_delta, ty), check.context)
     }

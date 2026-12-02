@@ -5,7 +5,7 @@
 // has one home, jet_parser's parser_impl_placement_lints.
 use {
     jet_driver.[JetDriverAuthorizedSourceSnapshot, jet_driver_apply_edits]
-    jet_foundation.[COMMENT_PREFIX, Diagnostic, ImplDef, Span, TextEdit, diagnostic_with_source_path]
+    jet_foundation.[COMMENT_PREFIX, Diagnostic, ImplDef, Span, TextEdit, diagnostic_with_source_path, ast_name_text, name_empty]
     jet_parser.[parse_source, parser_impl_placement_exception, parser_impl_placement_lints]
 }
 
@@ -19,7 +19,7 @@ jet_cli_style_diagnostics: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [D
         loop file in root.files {
             if !file.path.ends_with(".jet") { skip }
             parsed: parse_source(file.source.bytes())
-            loop diagnostic in parser_impl_placement_lints(parsed.program, file.source.bytes(), parsed.diagnostics) {
+            loop diagnostic in parser_impl_placement_lints(parsed.names, parsed.program, file.source.bytes(), parsed.diagnostics) {
                 found.push(diagnostic_with_source_path(diagnostic, file.path, 0))
             }
         }
@@ -46,8 +46,8 @@ jet_cli_fix_style: fn(before: String) -> JetCLIFixApply {
     ^closes: [String:Int]{}
     loop item in parsed.program.items {
         if item == {
-            .Struct(value) -> { closes[value.name] = jet_cli_style_close_line(bytes, value.span) }
-            .Enum(value) -> closes[value.name] = jet_cli_style_close_line(bytes, value.span)
+            .Struct(value) -> { closes[ast_name_text(parsed.names, value.name)] = jet_cli_style_close_line(bytes, value.span) }
+            .Enum(value) -> closes[ast_name_text(parsed.names, value.name)] = jet_cli_style_close_line(bytes, value.span)
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
@@ -60,16 +60,17 @@ jet_cli_fix_style: fn(before: String) -> JetCLIFixApply {
     ^floor: 0
     loop item in parsed.program.items {
         if item == .Impl(value) {
-            at: closes.get(value.type_name) ?? skip
-            if parser_impl_placement_exception(value) != None { skip }
+            type_name: ast_name_text(parsed.names, value.type_name)
+            at: closes.get(type_name) ?? skip
+            if parser_impl_placement_exception(parsed.names, value) != None { skip }
             ^lifted: JetCLIStyleLift?{None}
             if at >= 0 { lifted = jet_cli_style_lift(bytes, value, floor) }
             if {
                 lifted == .Val(block) -> {
                     edits.push(TextEdit{span: Span{start: block.start, end: block.end}, new_text: ""})
                     floor = block.end
-                    if !order.contains(value.type_name) { order.push(value.type_name.copy()) }  // copy: the order list keeps the name.
-                    moved[value.type_name] = "{moved.get(value.type_name) ?? ""}\n{block.text}"
+                    if !order.contains(type_name) { order.push(type_name.copy()) }  // copy: the order list keeps the name.
+                    moved[type_name] = "{moved.get(type_name) ?? ""}\n{block.text}"
                 }
                 else -> { deferred += 1 }
             }
@@ -127,7 +128,7 @@ jet_cli_style_lift: fn(bytes: [U8], value: ImplDef, floor: Int) -> JetCLIStyleLi
     leading: jet_cli_style_text(bytes, start, head)
     ^body: ""
     if {
-        value.trait_name == None -> {
+        value.trait_name == name_empty() -> {
             // Inherent: the members, at the indentation they already have.
             open: jet_cli_style_find(bytes, value.type_span.end, 123)
             close: value.span.end - 1

@@ -3,7 +3,7 @@
 // closures, constants and program stops (Build.jet holds the shared state).
 use {
     jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind, TYPE_ID_BOOL, TYPE_ID_CHAR, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, TYPE_ID_FLOAT32, type_is_none, type_none, type_or, type_view, type_syntax]
-    jet_foundation.[AutoVectorizationFacts, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
+    jet_foundation.[AutoVectorizationFacts, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
     jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
     jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS]
     jet_sema.[sema_type_def_instance_type]
@@ -6657,7 +6657,7 @@ ir_take_pattern: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
     count_word: ir_word_const(^m, ^b, count)
     ^selector: -1
     if binary {
-        parts: ir_take_binary_parts(^m, p, binary_parts)
+        parts: ir_take_binary_parts(^m, p, p.interner.names, binary_parts)
         ^cells: [Int]{}
         ^_: ir_binary_pattern_cells(^m, p, ^b, parts, ^pending, ^cells, span)
         if ir_failed(b) { return -1 }
@@ -6678,7 +6678,7 @@ ir_take_pattern: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
             selector = ir_runtime(^m, ^b, "jet_rt_reader_take_pattern", [Int]{handle, rows, count_word, error}, word)
         }
     } else {
-        text_parts2: ir_take_text_parts(^m, p, text_parts)
+        text_parts2: ir_take_text_parts(^m, p, p.interner.names, text_parts)
         rows: ir_text_pattern_rows(^m, p, ^b, text_parts2, ^pending, span)
         if ir_failed(b) { return -1 }
         selector = ir_runtime(^m, ^b, "jet_rt_cursor_take_pattern", [Int]{handle, rows, count_word, error}, word)
@@ -6720,20 +6720,20 @@ ir_take_pattern: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, recei
 
 // A Cursor pattern's parts as sema typed them (sema_pattern_text): an untyped
 // hole reads String.
-ir_take_text_parts: fn(m: ^IRModule, p: IRProgram, parts: [StrMatchPart]) -> [TTextPatternPart] {
+ir_take_text_parts: fn(m: ^IRModule, p: IRProgram, names: NameTable, parts: [StrMatchPart]) -> [TTextPatternPart] {
     [loop part in parts { if part == {
-        .Lit(text) -> TTextPatternPart.Literal{value: text}
-        .Hole(name, hole_ty, hole_span) -> TTextPatternPart.Hole{name: name, ty: if hole_ty == .Val(written) { ir_intern_tid(^m, p, written) } else { TYPE_ID_STRING }, span: hole_span}
+        .Lit(text) -> TTextPatternPart.Literal{value: ast_name_text(names, text)}
+        .Hole(name, hole_ty, hole_span) -> TTextPatternPart.Hole{name: ast_name_text(names, name), ty: if hole_ty == .Val(written) { ir_intern_tid(^m, p, written) } else { TYPE_ID_STRING }, span: hole_span}
     } }]
 }
 
 // A Reader pattern's parts as sema typed them (sema_pattern_binary): a bit
 // field's capture is the narrowest unsigned carrier holding its width.
-ir_take_binary_parts: fn(m: ^IRModule, p: IRProgram, parts: [BinMatchPart]) -> [TBinaryPatternPart] {
+ir_take_binary_parts: fn(m: ^IRModule, p: IRProgram, names: NameTable, parts: [BinMatchPart]) -> [TBinaryPatternPart] {
     [loop part in parts { if part == {
         .Lit(bytes) -> TBinaryPatternPart.Literal{value: bytes}
         .Hole(name, spec, hole_span) -> if spec == {
-            .Rest -> TBinaryPatternPart.Rest{name: name, ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_U8}), span: hole_span}
+            .Rest -> TBinaryPatternPart.Rest{name: ast_name_text(names, name), ty: ir_type_make(^m, p, TypeView.List{element: TYPE_ID_U8}), span: hole_span}
             .Bits(width, endian) -> {
                 bits: if {
                     width <= 8 -> 8
@@ -6741,7 +6741,7 @@ ir_take_binary_parts: fn(m: ^IRModule, p: IRProgram, parts: [BinMatchPart]) -> [
                     width <= 32 -> 32
                     else -> 64
                 }
-                TBinaryPatternPart.Bits{name: name, width: width, big_endian: endian == BinEndian.Big, ty: ir_type_make(^m, p, TypeView.IntN{signed: false, bits: bits}), span: hole_span}
+                TBinaryPatternPart.Bits{name: ast_name_text(names, name), width: width, big_endian: endian == BinEndian.Big, ty: ir_type_make(^m, p, TypeView.IntN{signed: false, bits: bits}), span: hole_span}
             }
         }
     } }]

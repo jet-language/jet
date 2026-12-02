@@ -1,6 +1,9 @@
 // Methods called through a Core module alias (`fs.read(path)`): the receiver
 // path, the receiver's copy and move forms, and the checked call.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    NAME_MOVE,
     AST_NODE_GENERATED,
     AccessConvention,
     Call,
@@ -34,27 +37,27 @@ sema_expr_core_module_alias_visible: fn(alias: String, scopes: SemaScopeTable) -
 // A receiver that names a declared type (`Recipe.copy()`, `Tally<Int>.copy()`,
 // `alias.Type.copy()`) keeps associated-function lookup; every other receiver
 // is a value.
-sema_expr_copy_receiver_names_type: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, has_owner_type_args: Bool, scopes: SemaScopeTable) -> Bool {
+sema_expr_copy_receiver_names_type: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode, has_owner_type_args: Bool, scopes: SemaScopeTable) -> Bool {
     if has_owner_type_args { return true }
     if ast_over_expr_kind(tables, own, receiver) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, receiver)
         name: ident_view.name
-        index: sema_scope_resolve_index(scopes, name) ?? return false
+        index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
         return scopes.bindings[index].symbol.kind == SymbolKind.Type
     }
     if ast_over_expr_kind(tables, own, receiver) == .Field {
         field_view: ast_over_expr_field(tables, own, receiver)
         base: field_view.base
-        if ast_over_expr_kind(tables, own, base) == .Ident { return sema_expr_core_module_alias_visible(ast_over_expr_ident(tables, own, base).name, scopes) }
+        if ast_over_expr_kind(tables, own, base) == .Ident { return sema_expr_core_module_alias_visible(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, base).name), scopes) }
     }
     false
 }
 
 // A `.move()` receiver that is a value: not a type (as for `.copy()`), and not
 // a module or import whose own `move` member the call names.
-sema_expr_move_receiver_names_value: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode, has_owner_type_args: Bool, scopes: SemaScopeTable) -> Bool {
-    if sema_expr_copy_receiver_names_type(tables, own, receiver, has_owner_type_args, scopes) { return false }
-    if ast_over_expr_kind(tables, own, receiver) == .Ident { return !sema_expr_core_module_alias_visible(ast_over_expr_ident(tables, own, receiver).name, scopes) }
+sema_expr_move_receiver_names_value: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode, has_owner_type_args: Bool, scopes: SemaScopeTable) -> Bool {
+    if sema_expr_copy_receiver_names_type(ast_names, tables, own, receiver, has_owner_type_args, scopes) { return false }
+    if ast_over_expr_kind(tables, own, receiver) == .Ident { return !sema_expr_core_module_alias_visible(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, receiver).name), scopes) }
     true
 }
 
@@ -62,7 +65,7 @@ sema_expr_move_receiver_names_value: fn(tables: ASTTables, own: ASTTables, recei
 // that place, which the call checks as its own take (`pair(d.title,
 // d.title.move())` is E0204, not a later use of a moved field). Returns the
 // bare place, which the caller passes with the `Move` convention.
-sema_expr_argument_move_place: fn(tables: ASTTables, own: ASTTables, arg: CallArg, scopes: SemaScopeTable) -> ExprNode? {
+sema_expr_argument_move_place: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, arg: CallArg, scopes: SemaScopeTable) -> ExprNode? {
     if arg.convention != AccessConvention.Read { return None }
     if ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, own, arg.expr)
@@ -71,8 +74,8 @@ sema_expr_argument_move_place: fn(tables: ASTTables, own: ASTTables, arg: CallAr
         owner_type_args: method_call_view.owner_type_args
         type_args: method_call_view.type_args
         args: method_call_view.args
-        if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
-        if !sema_expr_move_receiver_names_value(tables, own, receiver, owner_type_args.len() > 0, scopes) { return None }
+        if method != NAME_MOVE || args.len() > 0 || type_args.len() > 0 { return None }
+        if !sema_expr_move_receiver_names_value(ast_names, tables, own, receiver, owner_type_args.len() > 0, scopes) { return None }
         if ast_over_expr_kind(tables, own, receiver) == {
             .Ident | .Field -> return Val(receiver)
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
@@ -84,7 +87,7 @@ sema_expr_argument_move_place: fn(tables: ASTTables, own: ASTTables, arg: CallAr
 // `name.move()` or `name.field.move()` written where a statement reads its
 // operand's shape (a loop source): the exact take of that place, as the
 // expression check builds it. None for any other expression.
-sema_expr_take_place_form: fn(tables: ASTTables, expr: ExprNode, check: ^SemaBodyCheck) -> ExprNode? {
+sema_expr_take_place_form: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, check: ^SemaBodyCheck) -> ExprNode? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
         receiver: method_call_view.receiver.move()
@@ -93,8 +96,8 @@ sema_expr_take_place_form: fn(tables: ASTTables, expr: ExprNode, check: ^SemaBod
         owner_type_args: method_call_view.owner_type_args
         type_args: method_call_view.type_args
         args: method_call_view.args
-        if method != "move" || args.len() > 0 || type_args.len() > 0 { return None }
-        if !sema_expr_move_receiver_names_value(tables, check.tables_own, receiver, owner_type_args.len() > 0, check.scopes) { return None }
+        if method != NAME_MOVE || args.len() > 0 || type_args.len() > 0 { return None }
+        if !sema_expr_move_receiver_names_value(ast_names, tables, check.tables_own, receiver, owner_type_args.len() > 0, check.scopes) { return None }
         if ast_over_expr_kind(tables, check.tables_own, receiver) == {
             .Ident | .Field -> {
                 place_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}
@@ -123,20 +126,20 @@ SemaExprCoreReceiverPath: struct {
 
 // A Core call receiver: an import alias, or a field chain over one
 // (`core.math` in `core.math.fabs(n)`); the leaves name submodules.
-sema_expr_core_module_receiver_path: fn(tables: ASTTables, own: ASTTables, receiver: ExprNode) -> SemaExprCoreReceiverPath? {
+sema_expr_core_module_receiver_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, receiver: ExprNode) -> SemaExprCoreReceiverPath? {
     if ast_over_expr_kind(tables, own, receiver) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, receiver)
             name: ident_view.name
             span: ident_view.span
-            Val(SemaExprCoreReceiverPath{alias: name, alias_span: span, leaves: [String]{}})
+            Val(SemaExprCoreReceiverPath{alias: ast_over_name_text(ast_names, own, name), alias_span: span, leaves: [String]{}})
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, receiver)
             base: field_view.base
             leaf: field_view.member
-            ^path: sema_expr_core_module_receiver_path(tables, own, base) ?? return None
-            path.leaves.push(leaf.copy())
+            ^path: sema_expr_core_module_receiver_path(ast_names, tables, own, base) ?? return None
+            path.leaves.push(ast_over_name_text(ast_names, own, leaf.copy()))
             Val(path)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
@@ -158,7 +161,7 @@ sema_expr_try_core_module_method: fn(type_delta: ^[InternerDelta], tables: ASTTa
 SEMA_CORE_MEM_AUDITED: #run { [String]{"volatile_read", "volatile_write", "copy", "fill", "list_append", "list_copy", "alloc_raw", "free_raw", "mapped", "unmapping", "window"} }
 
 sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
-    path: sema_expr_core_module_receiver_path(tables, check.tables_own, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    path: sema_expr_core_module_receiver_path(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     alias: path.alias
     alias_span: path.alias_span
     if !sema_expr_core_module_alias_visible(alias, check.scopes) {
@@ -193,7 +196,7 @@ sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: A
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         sema_call_app_device(tables, check.tables_own, module_name, method, alias, method_span, args, environment, program, check.context.function_name, ^check.diagnostics)
-        sema_call_perf_name(tables, check.tables_own, module_name, method, args, ^check.diagnostics)
+        sema_call_perf_name(program.registration_graph.interner.names, tables, check.tables_own, module_name, method, args, ^check.diagnostics)
         live: sema_call_try_live(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)
         if live.handled { return SemaMethodSpecialCheck{handled: true, value: live.value} }
     }
@@ -218,7 +221,8 @@ sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: A
             return SemaMethodSpecialCheck{handled: true, value: described.value}
         }
         printed_type_args: [loop each_type in type_args { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
-        printed: sema_call_check_ambient_print(^type_delta, tables, Call{name: "{alias}.{method}", name_span: method_span, type_args: printed_type_args, args: args}, program, environment, ^check)
+        interned_name_219_0: sema_intern_name(program, ^check.context, "{alias}.{method}")
+        printed: sema_call_check_ambient_print(^type_delta, tables, Call{name: interned_name_219_0, name_span: method_span, type_args: printed_type_args, args: args}, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: printed.value}
     }
     diagnostics_before: check.diagnostics.len()

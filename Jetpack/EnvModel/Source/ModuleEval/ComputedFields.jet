@@ -2,6 +2,7 @@
 // from, and the expression helpers the record sites use to match the shape
 // a value was written in.
 use jet_foundation.[
+        NameTable, ast_name_text, name_table_compilation,
     CtKey,
     CtMapEntry,
     CtValue,
@@ -24,6 +25,7 @@ ModuleEvalScope: struct {
     base_dir: String,
     source: String,
     values: [Int:CtValue],
+    names: NameTable{name_table_compilation()},
 }
 
 // `expr` with every enclosing parenthesis removed.
@@ -53,11 +55,11 @@ EnvModelRecord: struct {
     fields: [ExprField],
 }
 
-envmodel_record_literal: fn(tables: ASTTables, expr: ExprNode) -> EnvModelRecord? {
+envmodel_record_literal: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> EnvModelRecord? {
     if ast_expr_kind(tables, expr) == {
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
-            return Val(EnvModelRecord{type_name: struct_lit_view.type_name.move(), fields: struct_lit_view.fields.copy()})
+            return Val(EnvModelRecord{type_name: ast_name_text(ast_names, struct_lit_view.type_name), fields: struct_lit_view.fields.copy()})
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expr)
@@ -77,11 +79,12 @@ envmodel_record_literal: fn(tables: ASTTables, expr: ExprNode) -> EnvModelRecord
 }
 
 // The sibling field names `expr` reads, sorted and de-duplicated.
-envmodel_dependencies_for_expression: fn(tables: ASTTables, expr: ExprNode, field_names: [String]) -> [String] {
+envmodel_dependencies_for_expression: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, field_names: [String]) -> [String] {
     ^dependencies: [String]{}
     loop site in comptime_walk_identifiers(tables, tables, expr) {
-        if field_names.contains(site.name) && !dependencies.contains(site.name) {
-            dependencies.push(site.name)
+        site_name: ast_name_text(ast_names, site.name)
+        if field_names.contains(site_name) && !dependencies.contains(site_name) {
+            dependencies.push(site_name)
         }
     }
     dependencies.sort()

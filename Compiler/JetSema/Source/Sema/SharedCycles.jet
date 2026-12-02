@@ -17,6 +17,13 @@
 // built in place. A function held in a field of a struct the place holds is
 // not seen through: the struct's type decides, as for any other value.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    NAME_COPY,
+    NAME_KW_NONE,
+    NAME_NEW,
+    NAME_SHARED,
+    NAME_VAL,
     CallArg,
     Diagnostic,
     EnumLitArg,
@@ -137,7 +144,7 @@ sema_shared_cycle_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
             field_view: ast_over_expr_field(tables, own, place)
             base: field_view.base
             member: field_view.member
-            return sema_shared_cycle_field_place(^type_delta, tables, own, base, member, environment, program, ^scopes)
+            return sema_shared_cycle_field_place(^type_delta, tables, own, base, ast_over_name_text(program.registration_graph.interner.names, own, member), environment, program, ^scopes)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, place)
@@ -265,7 +272,7 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
         .Call -> {
             call_view: ast_over_expr_call(tables, own, value)
             call: call_view.call
-            if call.name == "Val" && call.args.len() == 1 {
+            if call.name == NAME_VAL && call.args.len() == 1 {
                 return sema_shared_cycle_fresh(^type_delta, tables, own, call.args[0].expr, sema_shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
             }
         }
@@ -274,7 +281,7 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
             variant: enum_lit_view.variant
             args: enum_lit_view.args
             if args.len() == 0 { return true }
-            if variant == "Val" && args.len() == 1 {
+            if variant == NAME_VAL && args.len() == 1 {
                 return sema_shared_cycle_fresh(^type_delta, tables, own, sema_shared_cycle_enum_arg(args[0]), sema_shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
             }
         }
@@ -283,11 +290,11 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if method == "copy" && args.len() == 0 {
+            if method == NAME_COPY && args.len() == 0 {
                 return sema_shared_cycle_fresh(^type_delta, tables, own, receiver, ty, owner, ^allowed, environment, program, ^scopes, state)
             }
-            if method == "new" && args.len() == 1 && args[0].flags.shared_operand {
-                if ast_over_expr_kind(tables, own, receiver) == .Ident && ast_over_expr_ident(tables, own, receiver).name == "Shared" {
+            if method == NAME_NEW && args.len() == 1 && args[0].flags.shared_operand {
+                if ast_over_expr_kind(tables, own, receiver) == .Ident && ast_over_expr_ident(tables, own, receiver).name == NAME_SHARED {
                     return sema_shared_cycle_fresh(^type_delta, tables, own, args[0].expr, sema_shared_cycle_shared_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
                 }
             }
@@ -297,12 +304,12 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
             type_name: struct_lit_view.type_name
             type_args: struct_lit_view.type_args
             fields: struct_lit_view.fields
-            struct_ty: if type_args.len() == 0 { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: type_name}) } else {
+            struct_ty: if type_args.len() == 0 { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: ast_over_name_text(program.registration_graph.interner.names, own, type_name)}) } else {
                 type_arg_ids: [loop arg in type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, arg) }]
-                types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: type_name, args: type_arg_ids})
+                types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: ast_over_name_text(program.registration_graph.interner.names, own, type_name), args: type_arg_ids})
             }
             loop field in fields {
-                field_ty: sema_shared_access_field_type(^type_delta, struct_ty, field.name, environment, program, ^scopes)
+                field_ty: sema_shared_access_field_type(^type_delta, struct_ty, ast_over_name_text(program.registration_graph.interner.names, own, field.name), environment, program, ^scopes)
                 if !sema_shared_cycle_fresh(^type_delta, tables, own, field.value, field_ty, owner, ^allowed, environment, program, ^scopes, state) {
                     return false
                 }
@@ -337,7 +344,7 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
                     if type_is_none(target) { return false }
             struct_ty: target
                     loop field in fields {
-                        field_ty: sema_shared_access_field_type(^type_delta, struct_ty, field.name, environment, program, ^scopes)
+                        field_ty: sema_shared_access_field_type(^type_delta, struct_ty, ast_over_name_text(program.registration_graph.interner.names, own, field.name), environment, program, ^scopes)
                         if !sema_shared_cycle_fresh(^type_delta, tables, own, field.value, field_ty, owner, ^allowed, environment, program, ^scopes, state) {
                             return false
                         }
@@ -369,12 +376,12 @@ sema_shared_cycle_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTables, own
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
             name: ident_view.name
-            if name == "None" && sema_scope_resolve_index(scopes, name) == None { return true }
+            if name == NAME_KW_NONE && sema_scope_resolve_index(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) == None { return true }
             // A named function captures nothing.
-            if sema_scope_resolve(scopes, name) == .Val(symbol) && symbol.kind == SymbolKind.Function {
+            if sema_scope_resolve(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) == .Val(symbol) && symbol.kind == SymbolKind.Function {
                 return true
             }
-            if sema_shared_cycle_fresh_name(^type_delta, tables, own, name, owner, ^allowed, environment, program, ^scopes, state) {
+            if sema_shared_cycle_fresh_name(^type_delta, tables, own, ast_over_name_text(program.registration_graph.interner.names, own, name), owner, ^allowed, environment, program, ^scopes, state) {
                 return true
             }
         }
@@ -416,7 +423,7 @@ sema_shared_cycle_lambda_fresh: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name.move()
             if parameters.contains(name) { skip }
-            symbol: sema_scope_resolve(scopes, name) ?? skip
+            symbol: sema_scope_resolve(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) ?? skip
             if symbol.kind != SymbolKind.Local && symbol.kind != SymbolKind.Parameter { skip }
             if !sema_shared_cycle_fresh(^type_delta, tables, own, expression, type_none(), owner, ^allowed, environment, program, ^scopes, state) {
                 return false
@@ -437,7 +444,7 @@ sema_shared_cycle_check_write: fn(type_delta: ^[InternerDelta], tables: ASTTable
     if target == {
         .Local(_, _) -> {}
         .Field(base, field, field_span) -> {
-            field_place: sema_shared_cycle_field_place(^type_delta, tables, check.tables_own, base, field, environment, program, ^check.scopes)
+            field_place: sema_shared_cycle_field_place(^type_delta, tables, check.tables_own, base, sema_name_text(program, check.context, field), environment, program, ^check.scopes)
             sema_shared_cycle_check_stored(^type_delta, tables, check.tables_own, field_place, Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: field_span.end}, value, environment, program, ^check.scopes, check.state, ^check.diagnostics)
         }
         .Index(base, _, index_span, _) -> {
@@ -474,7 +481,7 @@ priv sema_shared_cycle_check_call_filtered: fn(type_delta: ^[InternerDelta], tab
     ^first_index: -1
     ^last_index: -1
     loop (index, argument) in args {
-        if only_bound && !sema_shared_access_binds_first(program.registration_graph.interner, ^type_delta, tables, check.tables_own, argument.expr, check.scopes) { skip }
+        if only_bound && !sema_shared_access_binds_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) { skip }
         if first_index < 0 { first_index = index }
         last_index = index
     }
@@ -489,8 +496,8 @@ priv sema_shared_cycle_check_call_filtered: fn(type_delta: ^[InternerDelta], tab
     // the allowed extent starts at its receiver.
     ^allowed: [Span]{Span{start: expr_source_span(args[first_index].expr).start, end: ast_over_expr_span(tables, check.tables_own, args[last_index].expr).end}}
     loop argument in args {
-        if only_bound && !sema_shared_access_binds_first(program.registration_graph.interner, ^type_delta, tables, check.tables_own, argument.expr, check.scopes) { skip }
-        if ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident && ast_over_expr_ident(tables, check.tables_own, argument.expr).name.starts_with(SEMA_SHARED_HOISTED_RHS) { skip }
+        if only_bound && !sema_shared_access_binds_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) { skip }
+        if ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident && sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, argument.expr).name).starts_with(SEMA_SHARED_HOISTED_RHS) { skip }
         // A place that holds no function value cannot store one: a function
         // argument (`kids.sort_by(fn(kid) { … })`) is a callback the call runs.
         if !stores_functions && sema_shared_cycle_function_argument(^type_delta, tables, argument.expr, program, environment, ^check) { skip }
@@ -552,37 +559,37 @@ sema_shared_cycle_diagnostic: fn(type_table: Interner, type_delta: [InternerDelt
 
 // The initializer a `:` binding keeps for the checks above: one that builds a
 // new `Shared` cell (sema_shared_cycle_cell_init) or a lambda.
-sema_shared_cycle_kept_init: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+sema_shared_cycle_kept_init: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, init) == .Lambda { return true }
-    sema_shared_cycle_cell_init(tables, own, init)
+    sema_shared_cycle_cell_init(ast_names, tables, own, init)
 }
 
 // An initializer that builds a new `Shared` cell (`Shared{T{…}}`, optionally
 // wrapped in `Val`).
-sema_shared_cycle_cell_init: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+sema_shared_cycle_cell_init: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, init) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, init)
             inner: paren_view.value
-            sema_shared_cycle_cell_init(tables, own, inner)
+            sema_shared_cycle_cell_init(ast_names, tables, own, inner)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, init)
             inner: present_view.value
-            sema_shared_cycle_cell_init(tables, own, inner)
+            sema_shared_cycle_cell_init(ast_names, tables, own, inner)
         }
         .Call -> {
             call_view: ast_over_expr_call(tables, own, init)
             call: call_view.call
-            call.name == "Val" && call.args.len() == 1 && sema_shared_cycle_cell_init(tables, own, call.args[0].expr)
+            call.name == NAME_VAL && call.args.len() == 1 && sema_shared_cycle_cell_init(ast_names, tables, own, call.args[0].expr)
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, init)
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if method != "new" || args.len() != 1 || !args[0].flags.shared_operand { return false }
-            if ast_over_expr_kind(tables, own, receiver) == .Ident { return ast_over_expr_ident(tables, own, receiver).name == "Shared" }
+            if method != NAME_NEW || args.len() != 1 || !args[0].flags.shared_operand { return false }
+            if ast_over_expr_kind(tables, own, receiver) == .Ident { return ast_over_expr_ident(tables, own, receiver).name == NAME_SHARED }
             false
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false

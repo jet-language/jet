@@ -2,6 +2,10 @@
 // render and trait sources they read, declaration checks, the check of one
 // item, and the effect sources of compile-time functions.
 use jet_foundation.[
+    ast_name_text,
+    NAME_DECODE,
+    NAME_ENCODE,
+    Name,
     BodyTree,
     CORE_ROLE_TYPED_DECODE_READ,
     FnBody,
@@ -77,6 +81,8 @@ use jet_foundation.[
     types_intern_syntax,
     types_view,
     types_syntax,
+    interner_marks,
+    name_empty,
 ]
 
 // The constants `references` name that have no compile-time value yet. A
@@ -289,7 +295,7 @@ sema_comptime_close_methods_add: fn(type_delta: ^[InternerDelta], graph: SemaReg
             // methods the nominal registers.
             if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
                 loop block in sema_registration_item_trait_blocks(item) {
-                    if block.trait_name != "Close" { skip }
+                    if block.trait_name != Name{id: U32{238}} { skip }
                     loop method in graph.modules[row.module_index].nominals[row.row].methods {
                         if method.symbol.name != "close" { skip }
                         loop written in block.methods {
@@ -395,8 +401,8 @@ sema_comptime_codec_methods_add: fn(type_delta: ^[InternerDelta], graph: SemaReg
             if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
                 loop block in sema_registration_item_trait_blocks(item) {
                     method_name: if {
-                        decode && block.trait_name == "Decode" -> "decode"
-                        encode && block.trait_name == "Encode" -> "encode"
+                        decode && block.trait_name == NAME_DECODE -> "decode"
+                        encode && block.trait_name == NAME_ENCODE -> "encode"
                         else -> ""
                     }
                     if method_name == "" { skip }
@@ -528,7 +534,7 @@ sema_comptime_render_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegist
     // nominal registers.
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            method_name: sema_comptime_render_method_name(block.trait_name, block.trait_name)
+            method_name: sema_comptime_render_method_name(sema_graph_name_text(graph, block.trait_name), sema_graph_name_text(graph, block.trait_name))
             if method_name == "" || sema_comptime_derived_compare(method_name, block.compiler_generated) {
                 skip
             }
@@ -605,7 +611,7 @@ sema_comptime_close_methods: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
     // nominal registers.
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "Close" { skip }
+            if block.trait_name != Name{id: U32{238}} { skip }
             loop method in nominal.methods {
                 if method.symbol.name != "close" { skip }
                 loop written in block.methods {
@@ -716,7 +722,7 @@ sema_comptime_trait_methods_add: fn(type_delta: ^[InternerDelta], graph: SemaReg
         target = declared.symbol.name.copy()
         if declared.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
-                written: block.trait_name.split(".").to_list()
+                written: sema_graph_name_text(graph, block.trait_name).split(".").to_list()
                 if written[written.len() - 1] != trait_name { skip }
                 loop method in declared.methods {
                     loop body_method in block.methods {
@@ -798,10 +804,10 @@ sema_comptime_call_facts_impurity_from: fn(graph: SemaRegistrationGraph, call_fa
                         if runtime_runs { return Val("it calls foreign code ({name})") }
                     }
                     .Function(declaring, index) -> {
-                        if sema_guest_runtime_only_read(graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) == .Val(reads) {
+                        if sema_guest_runtime_only_read(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) == .Val(reads) {
                             return Val("it calls {name}, which reads {reads}; only the running program has that")
                         }
-                        if runtime_runs && sema_guest_runtime_binding(graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) {
+                        if runtime_runs && sema_guest_runtime_binding(graph.interner.names, graph.modules[declaring].program.tables, graph.modules[declaring].package_identity, graph.modules[declaring].functions[index].declaration) {
                             return Val("it calls {name}, which the runtime answers from the running program")
                         }
                     }
@@ -855,9 +861,9 @@ sema_comptime_trait_method_callee: fn(graph: SemaRegistrationGraph, callee: Symb
 // declaration in place.
 sema_comptime_callable_memoized: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     memo: if row == {
-        .Function(module_index, index) -> sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration)
-        .NominalMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].declaration)
-        .ImplMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].declaration)
+        .Function(module_index, index) -> sema_function_header_memo_config(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration)
+        .NominalMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].declaration)
+        .ImplMethod(module_index, owner, index) -> sema_function_header_memo_config(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].declaration)
         .Foreign(_, _) -> SemaMemoConfig{bound: None, unbounded: false}
     }
     memo.bound != None || memo.unbounded
@@ -867,9 +873,9 @@ sema_comptime_callable_memoized: fn(graph: SemaRegistrationGraph, row: SemaRegis
 // running program, never while building. Read from its declaration in place.
 sema_callable_runtime_only: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     policy: if row == {
-        .Function(module_index, index) -> sema_function_runtime_policy(graph.modules[module_index].functions[index].declaration.markers)
-        .NominalMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
-        .ImplMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.modules[module_index].impls[owner].methods[index].declaration.markers)
+        .Function(module_index, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].functions[index].declaration.markers)
+        .NominalMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
+        .ImplMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration.markers)
         .Foreign(_, _) -> None
     }
     sema_runtime_policy_only(policy)
@@ -1027,18 +1033,18 @@ sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegist
 
 sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegistrationGraph, module_identity: ModuleID, owner_key: String, marker: Marker, expected_type: TypeID) {
     // A type's `#FX(…)` is its effect cap, read by the parser, not a value.
-    if marker.ct != None || marker.args.len() == 0 || marker.name == MARKER_FX {
+    if marker.ct != None || marker.args.len() == 0 || sema_graph_name_text(graph, marker.name) == MARKER_FX {
         return
     }
     module_index_value: sema_registration_module_index(graph, module_identity) ?? return
-    if !sema_marker_module_first_argument_evaluates(graph.modules[module_index_value].program.tables, marker) {
+    if !sema_marker_module_first_argument_evaluates(graph.interner.names, graph.modules[module_index_value].program.tables, marker) {
         return
     }
     if marker.args[0] == {
         .Expr(expression) -> {
-            destination_key: "{owner_key}.marker.{marker.name}.{marker.name_span.start}"
+            destination_key: "{owner_key}.marker.{sema_graph_name_text(graph, marker.name)}.{marker.name_span.start}"
             key: "{module_text(graph.module_table, module_identity)}.{destination_key}"
-            sema_comptime_add_source(^sources, graph, module_identity, key, destination_key, marker.name, SemaComptimeItemKind.MarkerArgument, expression, expected_type)
+            sema_comptime_add_source(^sources, graph, module_identity, key, destination_key, sema_graph_name_text(graph, marker.name), SemaComptimeItemKind.MarkerArgument, expression, expected_type)
         }
         .EffectRow(_, _) -> {}
     }
@@ -1057,8 +1063,8 @@ sema_comptime_add_meta_sources: fn(sources: ^SemaComptimeSourceList, graph: Sema
             }
             .Unknown(name, expression, span) -> {
                 if expression == .Val(source_expression) {
-                    destination_key: "{owner_key}.meta.{name}.{span.start}"
-                    sema_comptime_add_source(^sources, graph, module_identity, "{module_text(graph.module_table, module_identity)}.{destination_key}", destination_key, name, SemaComptimeItemKind.MarkerArgument, source_expression, type_none())
+                    destination_key: "{owner_key}.meta.{sema_graph_name_text(graph, name)}.{span.start}"
+                    sema_comptime_add_source(^sources, graph, module_identity, "{module_text(graph.module_table, module_identity)}.{destination_key}", destination_key, sema_graph_name_text(graph, name), SemaComptimeItemKind.MarkerArgument, source_expression, type_none())
                 }
             }
             // `maturity:` names the parser's closed documentation scale, read
@@ -1094,11 +1100,11 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             if !sema_comptime_function_has_sources(function) {
                 return
             }
-            owner_key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, source_module.module_identity), "", function.name)
+            owner_key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, source_module.module_identity), "", sema_graph_name_text(graph, function.name))
             sema_comptime_add_function_sources(^sources, graph, source_module, function, owner_key)
         }
         .Struct(definition) -> {
-            position: sema_comptime_nominal_position(source_module, definition.name) ?? return
+            position: sema_comptime_nominal_position(source_module, sema_graph_name_text(graph, definition.name)) ?? return
             nominal: source_module.nominals[position]
             nominal_key: symbol_table_key(graph.symbols, nominal.symbol.id)
             loop marker in definition.serde_markers {
@@ -1110,7 +1116,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             loop field in definition.fields {
                 ^field_symbol: Symbol?{None}
                 loop registered in nominal.fields {
-                    if registered.symbol.name == field.name { field_symbol = Val(registered.symbol) }
+                    if registered.symbol.name == sema_graph_name_text(graph, field.name) { field_symbol = Val(registered.symbol) }
                 }
                 if field_symbol != None {
                     symbol: field_symbol ?? return
@@ -1122,9 +1128,9 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                         key: "{destination_key}.default"
                         added: sources.items.len()
                         ty_id: if Val(field.ty) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-                        sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{definition.name}.{field.name}", SemaComptimeItemKind.FieldDefault, expression, ty_id)
+                        sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, field.name)}", SemaComptimeItemKind.FieldDefault, expression, ty_id)
                         if sources.items.len() > added {
-                            sources.items[added].baked_default = sema_comptime_struct_bakes_defaults(definition.derives)
+                            sources.items[added].baked_default = sema_comptime_struct_bakes_defaults(graph.interner.names, definition.derives)
                         }
                     }
                     // A field marker's argument has its rule's own parameter
@@ -1136,19 +1142,19 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             }
             loop function in definition.methods {
                 if sema_comptime_function_has_sources(function) {
-                    sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{function.name}")
+                    sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{sema_graph_name_text(graph, function.name)}")
                 }
             }
             loop block in definition.trait_impls {
                 loop function in block.methods {
                     if sema_comptime_function_has_sources(function) {
-                        sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{function.name}")
+                        sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{sema_graph_name_text(graph, function.name)}")
                     }
                 }
             }
         }
         .Enum(definition) -> {
-            position: sema_comptime_nominal_position(source_module, definition.name) ?? return
+            position: sema_comptime_nominal_position(source_module, sema_graph_name_text(graph, definition.name)) ?? return
             nominal: source_module.nominals[position]
             nominal_key: symbol_table_key(graph.symbols, nominal.symbol.id)
             loop marker in definition.serde_markers {
@@ -1161,7 +1167,7 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                 if variant.discriminant == None && variant.discriminant_expr == .Val(expression) {
                     ^registered_symbol: Symbol?{None}
                     loop registered in nominal.variants {
-                        if registered.symbol.name == variant.name {
+                        if registered.symbol.name == sema_graph_name_text(graph, variant.name) {
                             registered_symbol = Val(registered.symbol)
                         }
                     }
@@ -1169,22 +1175,22 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                         symbol: registered_symbol ?? return
                         destination_key: symbol_table_key(graph.symbols, symbol.id)
                         key: "{destination_key}.discriminant"
-                        sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{definition.name}.{variant.name}", SemaComptimeItemKind.TypeLevel, expression, TYPE_ID_INT)
+                        sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, variant.name)}", SemaComptimeItemKind.TypeLevel, expression, TYPE_ID_INT)
                     }
                 }
                 loop marker in variant.serde_markers {
-                    sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, "{nominal_key}.{variant.name}", marker, type_none())
+                    sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, "{nominal_key}.{sema_graph_name_text(graph, variant.name)}", marker, type_none())
                 }
             }
             loop function in definition.methods {
                 if sema_comptime_function_has_sources(function) {
-                    sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{function.name}")
+                    sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{sema_graph_name_text(graph, function.name)}")
                 }
             }
             loop block in definition.trait_impls {
                 loop function in block.methods {
                     if sema_comptime_function_has_sources(function) {
-                        sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{function.name}")
+                        sema_comptime_add_function_sources(^sources, graph, source_module, function, "{nominal_key}.{sema_graph_name_text(graph, function.name)}")
                     }
                 }
             }
@@ -1198,11 +1204,11 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
             }
         }
         .Const(definition) -> {
-            owner_key: symbol_key_text(SymbolKind.Constant, module_text(graph.module_table, source_module.module_identity), "", definition.name)
+            owner_key: symbol_key_text(SymbolKind.Constant, module_text(graph.module_table, source_module.module_identity), "", sema_graph_name_text(graph, definition.name))
             sema_comptime_add_meta_sources(^sources, graph, source_module.module_identity, owner_key, definition.meta)
         }
         .Distinct(definition) -> {
-            owner_key: symbol_key_text(SymbolKind.Type, module_text(graph.module_table, source_module.module_identity), "", definition.name)
+            owner_key: symbol_key_text(SymbolKind.Type, module_text(graph.module_table, source_module.module_identity), "", sema_graph_name_text(graph, definition.name))
             loop marker in definition.type_markers {
                 sema_comptime_add_marker_source(^sources, graph, source_module.module_identity, owner_key, marker, type_none())
             }
@@ -1212,9 +1218,9 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
 }
 
 // A decode/CLI shape fills a missing field from its compile-time default value.
-sema_comptime_struct_bakes_defaults: fn(derives: [NamedSpan]) -> Bool {
+sema_comptime_struct_bakes_defaults: fn(ast_names: NameTable, derives: [NamedSpan]) -> Bool {
     loop marker in derives {
-        if owned_trait_codec_marker(marker.name) || marker.name == MARKER_CLI { return true }
+        if owned_trait_codec_marker(ast_name_text(ast_names, marker.name)) || ast_name_text(ast_names, marker.name) == MARKER_CLI { return true }
     }
     false
 }
@@ -1229,8 +1235,8 @@ sema_comptime_collect_module_sources: fn(type_delta: ^[InternerDelta], graph: Se
         if constant.declaration.ct != None { skip }
         // Registration reports a `#Persist` binding whose value is not a
         // literal (E0622); it is never evaluated.
-        module_value: sema_checked_module_value_computed(graph.interner, ^type_delta, source_module.program.tables, constant.declaration)
-        if !module_value && !sema_checked_module_value_evaluates(graph.interner, ^type_delta, source_module.program.tables, constant.declaration) { skip }
+        module_value: sema_checked_module_value_computed(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, constant.declaration)
+        if !module_value && !sema_checked_module_value_evaluates(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, constant.declaration) { skip }
         expression: constant.declaration.value
         // A bare decimal literal binding is a Float constant, not the
         // expression default Decimal.
@@ -1241,15 +1247,15 @@ sema_comptime_collect_module_sources: fn(type_delta: ^[InternerDelta], graph: Se
         if expected == None { expected = if type_is_none(constant.ty) { Type?{None} } else { Val(types_syntax(graph.interner, type_delta, constant.ty)) } }
         constant_key: symbol_table_key(graph.symbols, constant.symbol.id)
         expected_id: if expected == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-        sema_comptime_add_source(^sources, graph, source_module.module_identity, constant_key, constant_key, constant.declaration.name, SemaComptimeItemKind.Constant, expression, expected_id)
+        sema_comptime_add_source(^sources, graph, source_module.module_identity, constant_key, constant_key, sema_graph_name_text(graph, constant.declaration.name), SemaComptimeItemKind.Constant, expression, expected_id)
         if sources.items.len() > 0 {
             last: sources.items.len() - 1
             if sources.items[last].key == constant_key {
                 if module_value { sources.items[last].module_value = true }
-                if module_value && !constant.declaration.mutable && !sema_context_key_declared(constant.declaration) && sema_casing_point_shaped(source_module.program.tables, constant.declaration.value) {
+                if module_value && !constant.declaration.mutable && !sema_context_key_declared(graph.interner.names, constant.declaration) && sema_casing_point_shaped(graph.interner.names, source_module.program.tables, constant.declaration.value) {
                     sources.items[last].point_name = Val(constant.declaration.name_span)
                 }
-                sources.items[last].step_limit = sema_comptime_step_limit(source_module.program.tables, constant.declaration.markers)
+                sources.items[last].step_limit = sema_comptime_step_limit(graph.interner.names, source_module.program.tables, constant.declaration.markers)
             }
         }
     }
@@ -1264,7 +1270,7 @@ sema_comptime_collect_module_sources: fn(type_delta: ^[InternerDelta], graph: Se
 // The step limit a binding's `#StepLimit(n)` among `markers` sets, None when
 // it has none. The parser refuses a limit that is not a whole number above 0
 // (parser_check_step_limit).
-sema_comptime_step_limit: fn(tables: ASTTables, markers: [Marker]) -> Int? {
+sema_comptime_step_limit: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> Int? {
     loop marker in markers {
         if !sema_marker_is_hook(marker, MarkerHook.StepLimit) || marker.args.len() != 1 { skip }
         if marker.args[0] == .Expr(written) {
@@ -1753,6 +1759,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     ^type_delta: [InternerDelta]{}
     comptime_scopes.slots[at].table.failure_carrier = Val(sema_failure_carrier(resolved_graph.interner, ^type_delta, type_none()))
     ^check: sema_body_check_init(tables)
+    sema_body_check_set_program_marks(^check, program)
     check.context.host_hooks = comptime_scopes.host_hooks
     check.context.compiler_records = sema_call_rule_batch_item(source)
     // The item reads the DSL runs landed so far (its environment's DSL view,
@@ -1895,7 +1902,7 @@ sema_comptime_dependency_cycle_diagnostic: fn(chain: [String], span: Span) -> Di
 // and its trait-value calls to it.
 sema_comptime_effect_sources: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, type_caps: [U32:SemaEffectTypeCap]) -> [SemaEffectFunctionSource] {
     ^sources: [SemaEffectFunctionSource]{}
-    compute_aliases: sema_kernel_compute_aliases(source_module, graph.module_table)
+    compute_aliases: sema_kernel_compute_aliases(graph.interner.names, source_module, graph.module_table)
     loop function in source_module.functions {
         sources.push(sema_comptime_effect_source(^type_delta, graph, source_module, function, compute_aliases, true))
     }
@@ -1930,9 +1937,9 @@ sema_comptime_effect_sources: fn(type_delta: ^[InternerDelta], graph: SemaRegist
 // aliases of `core.compute`).
 sema_comptime_effect_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, function: SemaRegistrationFunction, compute_aliases: [String], top_level: Bool) -> SemaEffectFunctionSource {
     body: sema_registration_function_body(source_module, function)
-    ^facts: sema_effect_body_facts(source_module.program.tables, body)
-    if top_level { facts.kernel = sema_kernel_pending(graph.interner, ^type_delta, source_module.program.tables, function.declaration, body, compute_aliases) }
-    ^source: sema_effect_source_from_header(graph.interner, ^type_delta, source_module.program.tables, function.declaration, symbol_table_key(graph.symbols, function.symbol.id), facts)
+    ^facts: sema_effect_body_facts(graph.interner.names, source_module.program.tables, body)
+    if top_level { facts.kernel = sema_kernel_pending(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, function.declaration, body, compute_aliases) }
+    ^source: sema_effect_source_from_header(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, function.declaration, symbol_table_key(graph.symbols, function.symbol.id), facts)
     source.job_retry = sema_effect_app_job_retry_spec(source_module.program.tables, graph, source_module.module_identity, function.declaration)
     source
 }
@@ -1953,7 +1960,7 @@ sema_effect_body_block_traits: fn(type_delta: ^[InternerDelta], graph: SemaRegis
         }
         loop _ in 0..<own { rows.push(None) }
         loop block in sema_registration_item_trait_blocks(item) {
-            trait_id: sema_effect_impl_trait(^type_delta, graph, module_identity, block.trait_name)
+            trait_id: sema_effect_impl_trait(^type_delta, graph, module_identity, sema_graph_name_text(graph, block.trait_name))
             loop _ in block.methods { rows.push(trait_id.copy()) }
         }
     }
@@ -1981,10 +1988,10 @@ sema_effect_module_input: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         sources: sema_comptime_effect_sources(^type_delta, graph, source, type_caps),
         // copy: the effect inputs locate their diagnostics; the graph keeps its segments.
         source_segments: source.source_segments.copy(),
-        trait_bounds: sema_effect_trait_bounds(source.program.items),
-        trait_implementers: sema_effect_trait_implementers(source.program.items),
+        trait_bounds: sema_effect_trait_bounds(graph.interner.names, source.program.items),
+        trait_implementers: sema_effect_trait_implementers(graph.interner.names, source.program.items),
         owned_trait_hooks: sema_effect_owned_trait_hooks(^type_delta, graph, source),
-        library_effects: sema_library_effect_view(library, source),
+        library_effects: sema_library_effect_view(graph.interner.names, library, source),
     }
 }
 
@@ -2002,13 +2009,13 @@ sema_effect_owned_trait_hooks: fn(type_delta: ^[InternerDelta], graph: SemaRegis
     loop nominal in source.nominals {
         if nominal.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
-                if !owned_trait_bounds_pure(block.trait_name) || sema_type_graph_trait_symbol(^type_delta, graph, source.module_identity, block.trait_name) != None {
+                if !owned_trait_bounds_pure(sema_graph_name_text(graph, block.trait_name)) || sema_type_graph_trait_symbol(^type_delta, graph, source.module_identity, sema_graph_name_text(graph, block.trait_name)) != None {
                     skip
                 }
                 loop method in nominal.methods {
                     loop written in block.methods {
                         if written.span == method.declaration.span {
-                            hooks[method.symbol.id.id] = block.trait_name
+                            hooks[method.symbol.id.id] = sema_graph_name_text(graph, block.trait_name)
                         }
                     }
                 }
@@ -2039,16 +2046,16 @@ sema_comptime_runtime_ceiling_diagnostic: fn(subject: String, needed: RuntimeLay
 
 // The Core modules one import declaration names: `use fs: core.files`
 // parses as member `files` of `core`; `use core.mem.[...]` names its module.
-sema_runtime_ceiling_import_modules: fn(declaration: ImportDecl) -> [String] {
+sema_runtime_ceiling_import_modules: fn(ast_names: NameTable, declaration: ImportDecl) -> [String] {
     ^names: [String]{}
     if declaration.kind == {
         .Module(name, _) -> {
-            if name.starts_with("core.") { names.push(name.copy()) }
+            if ast_name_text(ast_names, name).starts_with("core.") { names.push(ast_name_text(ast_names, name.copy())) }
         }
         .Unqualified(module_alias, _, items, _, _) -> {
-            if module_alias.starts_with("core.") { names.push(module_alias.copy()) }
-            if module_alias == "core" {
-                loop item in items { names.push("core.{item.original}") }
+            if ast_name_text(ast_names, module_alias).starts_with("core.") { names.push(ast_name_text(ast_names, module_alias.copy())) }
+            if ast_name_text(ast_names, module_alias) == "core" {
+                loop item in items { names.push("core.{ast_name_text(ast_names, item.original)}") }
             }
         }
         .File(_, _) -> {}
@@ -2058,27 +2065,27 @@ sema_runtime_ceiling_import_modules: fn(declaration: ImportDecl) -> [String] {
 
 // The local name an import gives `module_name`: the declaration alias, or
 // the alias of the member row that names that module.
-sema_runtime_ceiling_import_alias: fn(declaration: ImportDecl, module_name: String) -> String {
+sema_runtime_ceiling_import_alias: fn(ast_names: NameTable, declaration: ImportDecl, module_name: String) -> String {
     if declaration.kind == .Unqualified(module_alias, _, items, _, _) {
         loop item in items {
-            if "{module_alias}.{item.original}" != module_name { skip }
-            if item.alias == .Val(alias) { return alias.copy() }
-            return item.original.copy()
+            if "{ast_name_text(ast_names, module_alias)}.{ast_name_text(ast_names, item.original)}" != module_name { skip }
+            if item.alias != name_empty() { return ast_name_text(ast_names, item.alias) }
+            return ast_name_text(ast_names, item.original.copy())
         }
     }
-    declaration.alias.copy()
+    ast_name_text(ast_names, declaration.alias.copy())
 }
 
 // How a written usage reaches its Core helper: the ambient `input` helper,
 // an import of the helper's module, or the prelude itself.
-sema_runtime_ceiling_helper_chain: fn(usage: String, imports: [ImportDecl]) -> String {
+sema_runtime_ceiling_helper_chain: fn(ast_names: NameTable, usage: String, imports: [ImportDecl]) -> String {
     if usage == "core.term.input" { return "ambient `input` (core.term's InputLines)" }
     parts: core_path_parts(usage)
     if parts.member != "" {
         loop declaration in imports {
-            loop module_name in sema_runtime_ceiling_import_modules(declaration) {
+            loop module_name in sema_runtime_ceiling_import_modules(ast_names, declaration) {
                 if module_name == parts.module_name {
-                    return "`use {sema_runtime_ceiling_import_alias(declaration, module_name)}: {module_name}` → `{usage}`"
+                    return "`use {sema_runtime_ceiling_import_alias(ast_names, declaration, module_name)}: {module_name}` → `{usage}`"
                 }
             }
         }

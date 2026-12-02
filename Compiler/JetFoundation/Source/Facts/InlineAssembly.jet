@@ -73,9 +73,9 @@ InlineAsmContractCheck: enum {
 // The function has no `#FFI(asm)` body.
 // The first problem that keeps the operand contract incomplete.
 
-inline_assembly_contract: fn(function: Func, target: String) -> InlineAsmContractCheck {
+inline_assembly_contract: fn(names: NameTable, function: Func, target: String) -> InlineAsmContractCheck {
     inline: function.inline_foreign ?? return InlineAsmContractCheck.NotAssembly
-    if inline.lang != "asm" { return InlineAsmContractCheck.NotAssembly }
+    if inline.lang != NAME_ASM { return InlineAsmContractCheck.NotAssembly }
 
     params: function.params
     ^used: [String]{}
@@ -86,7 +86,7 @@ inline_assembly_contract: fn(function: Func, target: String) -> InlineAsmContrac
     ^bad: String?{None}
     target_supported: inline_assembly_target_supported(target)
 
-    loop raw_line in inline.source.split("\n") {
+    loop raw_line in ast_name_text(names, inline.source).split("\n") {
         line: raw_line.trim()
         if line.starts_with("; clobbers ") {
             prefix_len: "; clobbers ".bytes().len()
@@ -116,7 +116,7 @@ inline_assembly_contract: fn(function: Func, target: String) -> InlineAsmContrac
             operand: if parts.len() > 0 { inline_assembly_first_operand(parts[0].trim()) } else { None }
             checked_destination: if operand == {
                 None -> None
-                Val(value) -> inline_assembly_return_destination(value, params, target, target_supported)
+                Val(value) -> inline_assembly_return_destination(names, value, params, target, target_supported)
             }
             if {
                 checked_destination == None -> {
@@ -159,7 +159,7 @@ inline_assembly_contract: fn(function: Func, target: String) -> InlineAsmContrac
             ^parameter_index: -1
             index = 0
             loop index < params.len() {
-                if params[index].name == name {
+                if ast_name_text(names, params[index].name) == name {
                     parameter_index = index
                     break
                 }
@@ -175,8 +175,9 @@ inline_assembly_contract: fn(function: Func, target: String) -> InlineAsmContrac
 
     ^unused_name: String?{None}
     loop parameter in params {
-        if !used.contains(parameter.name) {
-            unused_name = Val(parameter.name)
+        param_name: ast_name_text(names, parameter.name)
+        if !used.contains(param_name) {
+            unused_name = Val(param_name)
             break
         }
     }
@@ -254,13 +255,13 @@ inline_assembly_first_operand: fn(line: String) -> String? {
     if operand == "" { None } else { Val(operand) }
 }
 
-inline_assembly_return_destination: fn(operand: String, params: [Param], target: String, target_supported: Bool) -> InlineAsmOutput? {
+inline_assembly_return_destination: fn(names: NameTable, operand: String, params: [Param], target: String, target_supported: Bool) -> InlineAsmOutput? {
     bytes: operand.bytes()
     if operand.starts_with("{{") && operand.ends_with("}}") {
         name: String.from_bytes(bytes.slice(1, bytes.len() - 1)) !! ""
         ^index: 0
         loop index < params.len() {
-            if params[index].name == name { return Val(InlineAsmOutput.Parameter{index: index}) }
+            if ast_name_text(names, params[index].name) == name { return Val(InlineAsmOutput.Parameter{index: index}) }
             index += 1
         }
         return None

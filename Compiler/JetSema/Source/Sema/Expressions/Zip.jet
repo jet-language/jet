@@ -243,11 +243,11 @@ sema_expression_zip_infer_arg: fn(type_delta: ^[InternerDelta], tables: ASTTable
 }
 
 sema_expression_zip_free_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if !sema_expression_zip_family_name(call.name) || sema_scope_resolve_index(check.scopes, call.name) != None {
+    if !sema_expression_zip_family_name(sema_name_text(program, check.context, call.name)) || sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, call.name)) != None {
         return None
     }
     method: call.name
-    is_pad: method == "zip_pad"
+    is_pad: sema_name_is(program, check.context, method, "zip_pad")
     ^inputs: [TExpr]{}
     ^fields: [String]{}
     loop arg_index in 0..<call.args.len() {
@@ -255,9 +255,10 @@ sema_expression_zip_free_call: fn(type_delta: ^[InternerDelta], tables: ASTTable
             .Val(value) -> Val(value.name)
             .None -> None
         }
-        if is_pad && (label == (Val("fill")) || label == (Val("fills"))) { skip }
+        interned_name_240_0: sema_intern_name(program, ^check.context, "fills")
+        if is_pad && (label == (Val(sema_intern_name(program, ^check.context, "fill"))) || label == (Val(interned_name_240_0))) { skip }
         checked: sema_expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
-        fields.push(sema_expression_zip_field_name(inputs.len(), label))
+        fields.push(sema_expression_zip_field_name(inputs.len(), label.map(fn(n) { sema_name_text(program, check.context, n) })))
         inputs.push(checked)
     }
 
@@ -270,19 +271,19 @@ sema_expression_zip_free_call: fn(type_delta: ^[InternerDelta], tables: ASTTable
             .None -> None
         }
         if {
-            is_pad && label == (Val("fill")) -> {
+            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fill"))) -> {
                 checked: sema_expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
                 common_fill_index = fill_args.len()
                 fill_args.push(checked)
             }
-            is_pad && label == (Val("fills")) -> {
+            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fills"))) -> {
                 checked: sema_expression_zip_infer_arg(^type_delta, tables, call.args[arg_index], program, environment, ^check) ?? return None
                 column_fills_index = fill_args.len()
                 fill_args.push(checked)
             }
         }
     }
-    sema_expression_zip_family(^type_delta, method, inputs, fields, common_fill_index, column_fills_index, fill_args.move(), call.name_span, expected, program, environment, ^check)
+    sema_expression_zip_family(^type_delta, sema_name_text(program, check.context, method), inputs, fields, common_fill_index, column_fills_index, fill_args.move(), call.name_span, expected, program, environment, ^check)
 }
 
 sema_expression_zip_consume_receiver: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_type: TypeID, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
@@ -291,10 +292,10 @@ sema_expression_zip_consume_receiver: fn(type_delta: ^[InternerDelta], tables: A
             ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
             name: ident_view.name
             receiver_span: ident_view.span
-            index: sema_scope_resolve_index(check.scopes, name) ?? return true
+            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return true
             binding: check.scopes.bindings[index]
             if binding.symbol.kind == SymbolKind.Parameter && !sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, receiver_type) && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write) {
-                check.diagnostics.push(sema_error("E0120", receiver_span, "`{name}` was not moved here, so `.{method}()` can't take it", "this function has read access only and does not own the value", "call it on a copy, or take ownership: `{name}: ^^{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_type))}`"))
+                check.diagnostics.push(sema_error("E0120", receiver_span, "`{sema_name_text(program, check.context, name)}` was not moved here, so `.{method}()` can't take it", "this function has read access only and does not own the value", "call it on a copy, or take ownership: `{sema_name_text(program, check.context, name)}: ^^{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_type))}`"))
                 return false
             }
             return sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Move, method, receiver_span)
@@ -323,19 +324,19 @@ sema_expression_zip_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             .None -> None
         }
         if {
-            is_pad && label == (Val("fill")) -> {
+            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fill"))) -> {
                 checked: sema_expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
                 common_fill_index = fill_args.len()
                 fill_args.push(checked)
             }
-            is_pad && label == (Val("fills")) -> {
+            is_pad && label == (Val(sema_intern_name(program, ^check.context, "fills"))) -> {
                 checked: sema_expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
                 column_fills_index = fill_args.len()
                 fill_args.push(checked)
             }
             else -> {
                 checked: sema_expression_zip_infer_arg(^type_delta, tables, arg, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-                fields.push(sema_expression_zip_field_name(inputs.len(), label))
+                fields.push(sema_expression_zip_field_name(inputs.len(), label.map(fn(n) { sema_name_text(program, check.context, n) })))
                 inputs.push(checked)
             }
         }

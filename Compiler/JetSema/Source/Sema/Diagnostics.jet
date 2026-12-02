@@ -1,6 +1,9 @@
 // Sema emits the shared Lexer Diagnostic value; it does not define a second
 // diagnostic payload or rebase the aggregate UTF-8 byte spans.
 use jet_foundation.[
+        ast_over_name_is,
+        ast_over_name_text,
+    NameTable,
     DIAGNOSTIC_ERROR,
     Diagnostic,
     DiagnosticRegistryRow,
@@ -485,10 +488,10 @@ sema_unknown_name_in: fn(name: String, span: Span, scopes: SemaScopeTable) -> Di
 // path, and `call` is what follows it in the fix: `(...)` for a call, else
 // empty. None when the path doesn't open with `core`, something in scope is
 // named `core`, or no prefix is a Core module.
-sema_core_path_unimported: fn(tables: ASTTables, own: ASTTables, base: ExprNode, member: String, call: String, scopes: SemaScopeTable) -> Diagnostic? {
-    root: sema_core_path_root(tables, own, base) ?? return None
+sema_core_path_unimported: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, base: ExprNode, member: String, call: String, scopes: SemaScopeTable) -> Diagnostic? {
+    root: sema_core_path_root(ast_names, tables, own, base) ?? return None
     if sema_scope_resolve_index(scopes, "core") != None { return None }
-    names: "{sema_core_path_text(tables, own, base)}.{member}".split(".").to_list()
+    names: "{sema_core_path_text(ast_names, tables, own, base)}.{member}".split(".").to_list()
     // The index of the last name of the longest prefix that is a Core module.
     ^module_end: 0
     ^prefix: "core"
@@ -505,23 +508,23 @@ sema_core_path_unimported: fn(tables: ASTTables, own: ASTTables, base: ExprNode,
 
 // The span of the `core` a dotted path `core.a.b` opens with; None for any
 // other expression.
-sema_core_path_root: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Span? {
+sema_core_path_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Span? {
     if ast_over_expr_kind(tables, own, expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, expr)
         name: ident_view.name
         span: ident_view.span
-        if name == "core" { return Val(span) }
+        if ast_over_name_is(ast_names, own, name, "core") { return Val(span) }
         return None
     }
-    if ast_over_expr_kind(tables, own, expr) == .Field { return sema_core_path_root(tables, own, ast_over_expr_field(tables, own, expr).base) }
+    if ast_over_expr_kind(tables, own, expr) == .Field { return sema_core_path_root(ast_names, tables, own, ast_over_expr_field(tables, own, expr).base) }
     None
 }
 
 // The dotted text of a path sema_core_path_root accepts, `core.a.b`.
-sema_core_path_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+sema_core_path_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
     if ast_over_expr_kind(tables, own, expr) == .Field {
         field_view: ast_over_expr_field(tables, own, expr)
-        return "{sema_core_path_text(tables, own, field_view.base)}.{field_view.member}"
+        return "{sema_core_path_text(ast_names, tables, own, field_view.base)}.{ast_over_name_text(ast_names, own, field_view.member)}"
     }
     "core"
 }
@@ -543,7 +546,7 @@ sema_unknown_name_at: fn(name: String, span: Span, environment: SemaScopeEnviron
         if graph.modules[index].program.entry_locals.contains(name) {
             items: graph.modules[index].program.items
             if sema_script_lines_hold(items, span) {
-                if sema_script_binding_span(items, name) == .Val(bound) {
+                if sema_script_binding_span(program.registration_graph.interner.names, items, name) == .Val(bound) {
                     line: sema_source_line_at(environment.source_segments, bound) ?? 0
                     report: sema_error("E0107", span, "`{name}` is used here before the script sets it on line {line}", "the script's lines run in order, and this use comes before line {line}, which sets `{name}`", "move this use below line {line}, or set `{name}` above it")
                     return diagnostic_with_label(report, bound, "`{name}` is set here")

@@ -1,6 +1,8 @@
 // Calls through a value whose type is Fn. The callee is checked first, then
 // the same binder/checker path as a named function is used.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AccessConvention,
     CallArg,
     Diagnostic,
@@ -33,17 +35,17 @@ use jet_foundation.[
     type_or,
 ]
 
-sema_call_value_root_name: fn(tables: ASTTables, own: ASTTables, callee: ExprNode) -> String? {
+sema_call_value_root_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, callee) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, callee)
             name: ident_view.name
-            Val(name)
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, callee)
             value: paren_view.value
-            sema_call_value_root_name(tables, own, value)
+            sema_call_value_root_name(ast_names, tables, own, value)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -51,7 +53,7 @@ sema_call_value_root_name: fn(tables: ASTTables, own: ASTTables, callee: ExprNod
 
 sema_call_local_value_defaults: fn(tables: ASTTables, callee: ExprNode, binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [SemaCallDefaultValue]? {
     if binding.default_refs.len() == 0 { return Val([SemaCallDefaultValue]{}) }
-    name: sema_call_value_root_name(tables, check.tables_own, callee) ?? return None
+    name: sema_call_value_root_name(program.registration_graph.interner.names, tables, check.tables_own, callee) ?? return None
     symbol: sema_scope_resolve(check.scopes, name) ?? return None
     if symbol.kind != SymbolKind.Function { return None }
     declaration: sema_scope_resolve_declaration(environment, program, symbol.id) ?? return None
@@ -91,19 +93,18 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, callee)
             name: ident_view.name
-            // copy: the binding owns its `name`; `name` is a field of a borrowed node's view.
-            name.copy()
+            sema_name_text(program, check.context, name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "this function value"
     }
-    declared: sema_call_value_is_declaration(tables, check.tables_own, callee, check.scopes)
+    declared: sema_call_value_is_declaration(program.registration_graph.interner.names, tables, check.tables_own, callee, check.scopes)
     value_params: if declared { sema_call_params_from_type(program.registration_graph.interner, type_delta, resolved_signature) } else { sema_call_params_from_value_type(program.registration_graph.interner, type_delta, resolved_signature) }
     params: value_params ?? {
-        check.diagnostics.push(sema_call_value_not_callable(program.registration_graph.interner, type_delta, tables, check.tables_own, callee, resolved_signature, span))
+        check.diagnostics.push(sema_call_value_not_callable(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, callee, resolved_signature, span))
         return None
     }
     ^checked_args: args
-    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, tables, check.tables_own, shown_callee, params, ^checked_args, span, ^check.diagnostics) ?? return None
+    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, shown_callee, params, ^checked_args, span, ^check.diagnostics) ?? return None
     ^resolved_defaults: defaults
     ^resolved_binding: binding
     if binding.default_refs.len() > 0 {
@@ -127,22 +128,22 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
                 }
             }
         }
-        resolved: sema_call_materialize_defaults(program.registration_graph.interner, type_delta, params, binding, ^checked_args, resolved_defaults, span, ^check.diagnostics) ?? return None
+        resolved: sema_call_materialize_defaults(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, params, binding, ^checked_args, resolved_defaults, span, ^check.diagnostics) ?? return None
         resolved_binding = resolved
     }
     // A call reads the lambda's captures: not after one moved.
-    sema_ownership_check_closure_captures(program.registration_graph.interner, type_delta, tables, ^check, callee)
+    sema_ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, callee)
     // Calling a `#Once fn(...)` value moves the callee place.
-    if !sema_ownership_call_once_fn(program.registration_graph.interner, type_delta, tables, ^check, callee, resolved_signature, span) { return None }
+    if !sema_ownership_call_once_fn(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, callee, resolved_signature, span) { return None }
     // A lambda that takes a capture with `.move()` runs once.
-    sema_ownership_call_once_lambda(tables, ^check, callee)
+    sema_ownership_call_once_lambda(program.registration_graph.interner.names, tables, ^check, callee)
     // A lambda that writes a capture changes it: not while a loop reads it,
     // and not while a view looks into it.
     if ast_over_expr_kind(tables, check.tables_own, callee) == .Ident {
         ident_view_2: ast_over_expr_ident(tables, check.tables_own, callee)
         callee_name: ident_view_2.name
         callee_span: ident_view_2.span
-        sema_ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, tables, ^check, callee, callee_name, callee_span)
+        sema_ownership_check_callee_closure_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, callee, sema_name_text(program, check.context, callee_name), callee_span)
     }
     {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, shown_callee, params, None, false, resolved_binding, ^checked_args, span) ?? return None
     ^call_callee: callee_value
@@ -152,7 +153,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
         symbol: sema_call_binder_ref_symbol(type_delta, environment, program, ^check.context, owner, span.start, pin_slot, "callee", callee_value.ty, span)
         ^local: checked_symbol_local("binder_ref_{span.start}_{pin_slot}", span, symbol.id, callee_value.ty)
         local.generated = true
-        borrowed: sema_ownership_places_from_expr_in_state(tables, check.tables_own, callee, check.scopes, check.state).len() > 0
+        borrowed: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, callee, check.scopes, check.state).len() > 0
         local.deref = borrowed
         ^init: callee_value
         if borrowed {
@@ -168,7 +169,7 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
     result_type: sema_call_resolved_type(^type_delta, result_type_raw, environment, program)
     ^contract_bindings: [TStmt]{}
     ^contract_nodes: [TContract]{}
-    if sema_call_value_root_name(tables, check.tables_own, callee) == .Val(root_name) {
+    if sema_call_value_root_name(program.registration_graph.interner.names, tables, check.tables_own, callee) == .Val(root_name) {
         if sema_scope_resolve(check.scopes, root_name) == .Val(target) {
             // The callee's declaration is copied only when a call checks its clauses.
             ^contract_callee: Func?{None}
@@ -200,23 +201,24 @@ sema_call_value_checked_from_type: fn(type_delta: ^[InternerDelta], tables: ASTT
     // contributes no effect; the callback's effects are the argument's,
     // accounted where it is passed. Any other unannotated function value stays
     // an unknown callee.
-    if facts.effect_bound == None && sema_call_value_is_parameter(tables, check.tables_own, callee, check.scopes) {
+    sema_sync_own_names(^check)
+    if facts.effect_bound == None && sema_call_value_is_parameter(program.registration_graph.interner.names, tables, check.tables_own, callee, check.scopes) {
         facts.effect_bound = Val([EffectRowEntry]{})
     }
-    facts.local_lambda = sema_scope_local_lambda_effects(tables, check.tables_own, check.scopes, callee)
-    return_view_facts: if sema_call_value_undeclared_view_provenance(program.registration_graph.interner, type_delta, tables, check.tables_own, callee, resolved_signature, check.scopes) == {
-        .Val(provenance) -> sema_call_return_view_facts(program.registration_graph.interner, type_delta, tables, types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: result_type_raw, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: Val(provenance)}), None, checked_args, resolved_binding, ^check, span)
-        .None -> sema_call_return_view_facts(program.registration_graph.interner, type_delta, tables, resolved_signature, None, checked_args, resolved_binding, ^check, span)
+    facts.local_lambda = sema_scope_local_lambda_effects(program.registration_graph.interner.names, tables, check.tables_own, check.scopes, callee)
+    return_view_facts: if sema_call_value_undeclared_view_provenance(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, callee, resolved_signature, check.scopes) == {
+        .Val(provenance) -> sema_call_return_view_facts(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: result_type_raw, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: Val(provenance)}), None, checked_args, resolved_binding, ^check, span)
+        .None -> sema_call_return_view_facts(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, resolved_signature, None, checked_args, resolved_binding, ^check, span)
     }
     Val(SemaCallChecked{value: checked, binding: resolved_binding, facts: facts, return_view_facts: return_view_facts})
 }
 
-sema_call_value_is_parameter: fn(tables: ASTTables, own: ASTTables, callee: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_call_value_is_parameter: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, callee) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, callee)
             name: ident_view.name
-            symbol: sema_scope_resolve(scopes, name) ?? return false
+            symbol: sema_scope_resolve(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
             symbol.kind == SymbolKind.Parameter
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
@@ -227,8 +229,8 @@ sema_call_value_is_parameter: fn(tables: ASTTables, own: ASTTables, callee: Expr
 // view provenance borrows every non-scalar argument of the call: nothing
 // narrower is known about the callback, so each of them stays frozen while
 // the view lives.
-sema_call_value_undeclared_view_provenance: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, callee: ExprNode, signature: TypeID, scopes: SemaScopeTable) -> ViewProvenanceMap? {
-    if !sema_call_value_is_parameter(tables, own, callee, scopes) { return None }
+sema_call_value_undeclared_view_provenance: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: ExprNode, signature: TypeID, scopes: SemaScopeTable) -> ViewProvenanceMap? {
+    if !sema_call_value_is_parameter(ast_names, tables, own, callee, scopes) { return None }
     if types_view(type_table, type_delta, signature) == .Fn(params, ret, _, _, _, provenance) {
         if provenance == .Val(_) { return None }
         result: ret
@@ -240,18 +242,18 @@ sema_call_value_undeclared_view_provenance: fn(type_table: Interner, type_delta:
     None
 }
 
-sema_call_value_is_declaration: fn(tables: ASTTables, own: ASTTables, callee: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_call_value_is_declaration: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, callee) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, callee)
             name: ident_view.name
-            symbol: sema_scope_resolve(scopes, name) ?? return false
+            symbol: sema_scope_resolve(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
             symbol.kind == SymbolKind.Function
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, callee)
             value: paren_view.value
-            sema_call_value_is_declaration(tables, own, value, scopes)
+            sema_call_value_is_declaration(ast_names, tables, own, value, scopes)
         }
         .If -> {
             if_view: ast_over_expr_if(tables, own, callee)
@@ -259,7 +261,7 @@ sema_call_value_is_declaration: fn(tables: ASTTables, own: ASTTables, callee: Ex
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            then_body.len() == 0 && else_body.len() == 0 && sema_call_value_is_declaration(tables, own, then_value, scopes) && sema_call_value_is_declaration(tables, own, else_value, scopes)
+            then_body.len() == 0 && else_body.len() == 0 && sema_call_value_is_declaration(ast_names, tables, own, then_value, scopes) && sema_call_value_is_declaration(ast_names, tables, own, else_value, scopes)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -294,13 +296,13 @@ sema_call_value_inline_loop: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     inline_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.InlineBlock{body: body}, span)
     checked_value: sema_expr_expected(^type_delta, inline_value, expected, environment, program, ^check.diagnostics) ?? return None
     ^checked_args: [CallArg]{}
-    binding: sema_call_bind_value(program.registration_graph.interner, type_delta, tables, check.tables_own, signature, ^checked_args, span, ^check.diagnostics) ?? return None
+    binding: sema_call_bind_value(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, signature, ^checked_args, span, ^check.diagnostics) ?? return None
     ^facts: sema_call_facts(program.registration_graph.interner, ^type_delta, signature, [TypeID]{}, binding) ?? return None
     // An inline loop is control flow, not a call: its body's calls are already
     // facts of the owner, so the loop site itself is known-pure rather than an
     // unknown callee.
     facts.effect_bound = Val([EffectRowEntry]{})
-    return_view_facts: sema_call_return_view_facts(program.registration_graph.interner, type_delta, tables, signature, None, checked_args, binding, ^check, span)
+    return_view_facts: sema_call_return_view_facts(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, signature, None, checked_args, binding, ^check, span)
     Val(SemaCallChecked{value: checked_value, binding: binding, facts: facts, return_view_facts: return_view_facts})
 }
 
@@ -353,7 +355,7 @@ sema_call_check_value_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     callee_value: checked_callee ?? return None
     signature: callee_value.ty
     if !sema_call_type_is_function(program.registration_graph.interner, type_delta, signature) {
-        check.diagnostics.push(sema_call_value_not_callable(program.registration_graph.interner, type_delta, tables, check.tables_own, callee, signature, span))
+        check.diagnostics.push(sema_call_value_not_callable(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, callee, signature, span))
         return None
     }
     sema_call_value_checked_from_type(^type_delta, tables, program, environment, ^check, callee, callee_value, signature, args, span, defaults, expected)
@@ -361,8 +363,8 @@ sema_call_check_value_owned: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 
 // A callee that isn't a function. A named one is reported by its name; any
 // other expression is reported at the argument list that tries to call it.
-sema_call_value_not_callable: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, callee: ExprNode, ty: TypeID, span: Span) -> Diagnostic {
-    if ast_over_expr_kind(tables, own, callee) == .Ident { return sema_call_not_callable(type_table, type_delta, ast_over_expr_ident(tables, own, callee).name, ty, span) }
+sema_call_value_not_callable: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, callee: ExprNode, ty: TypeID, span: Span) -> Diagnostic {
+    if ast_over_expr_kind(tables, own, callee) == .Ident { return sema_call_not_callable(type_table, type_delta, ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, callee).name), ty, span) }
     arguments: Span{start: ast_over_expr_span(tables, own, callee).end, end: span.end}
     sema_error("E0803", arguments, "this is {sema_type_show(type_table, type_delta, ty)}, not a function", "parentheses call functions and lambdas only", "call a defined `fn` by name, or a function value with `(…)`")
 }

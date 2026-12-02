@@ -3,6 +3,14 @@
 // tail.
 use {
     jet_foundation.[
+        ast_over_name_is,
+        ast_over_name_text,
+        NAME_KW_NONE,
+        NAME_VAL,
+        NameTable,
+        NAME_PANIC,
+        Name,
+        name_empty,
         Binding,
         CallArg,
         Diagnostic,
@@ -93,12 +101,12 @@ use {
 // name.replace("A", "a")` through `("Z", "z")`, all lowering or all raising,
 // spells out `name.to_ascii_lower()` (or upper) by hand. Reported at the
 // binding name when the binding is a `String`.
-sema_stmt_ascii_case_ladder: fn(tables: ASTTables, own: ASTTables, statements: [StmtNode], index: Int, binding: Binding) -> Bool {
-    if binding.name == "" || binding.pattern != None || binding.is_comptime { return false }
+sema_stmt_ascii_case_ladder: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], index: Int, binding: Binding) -> Bool {
+    if binding.name == name_empty() || binding.pattern != None || binding.is_comptime { return false }
     if index + 26 >= statements.len() { return false }
     ^direction: 0
     loop offset in 0..<26 {
-        pair: sema_stmt_ascii_replace(tables, own, statements[index + offset + 1], binding.name) ?? return false
+        pair: sema_stmt_ascii_replace(ast_names, tables, own, statements[index + offset + 1], ast_over_name_text(ast_names, own, binding.name)) ?? return false
         // ASCII `A` is 65 and `a` is 97.
         ^this_direction: 0
         if pair[0] == 65 + offset && pair[1] == 97 + offset { this_direction = 1 }
@@ -110,7 +118,7 @@ sema_stmt_ascii_case_ladder: fn(tables: ASTTables, own: ASTTables, statements: [
 }
 
 // `name = name.replace("X", "y")` with two one-byte literals: their bytes.
-sema_stmt_ascii_replace: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, name: String) -> [Int]? {
+sema_stmt_ascii_replace: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, name: String) -> [Int]? {
     if ast_over_stmt_kind(tables, own, statement) == .Assign {
         assign_view: ast_over_stmt_assign(tables, own, statement)
         target: ast_over_lvalue(tables, own, assign_view.place)
@@ -119,7 +127,7 @@ sema_stmt_ascii_replace: fn(tables: ASTTables, own: ASTTables, statement: StmtNo
         if op != None { return None }
         if target == {
             .Local(local_name, _) -> {
-                if local_name != name { return None }
+                if ast_over_name_text(ast_names, own, local_name) != name { return None }
             }
             .Index(_, _, _, _) | .Field(_, _, _) -> return None
         }
@@ -127,11 +135,11 @@ sema_stmt_ascii_replace: fn(tables: ASTTables, own: ASTTables, statement: StmtNo
         if ast_over_expr_kind(tables, own, unwrapped) == .MethodCall {
             method_call_view: ast_over_expr_method_call(tables, own, unwrapped)
             args: method_call_view.args
-            if method_call_view.method != "replace" || args.len() != 2 || sema_stmt_ident_name(tables, own, method_call_view.receiver) != (Val(name)) {
+            if !ast_over_name_is(ast_names, own, method_call_view.method, "replace") || args.len() != 2 || sema_stmt_ident_name(ast_names, tables, own, method_call_view.receiver) != (Val(name)) {
                 return None
             }
-            from: sema_stmt_single_byte_literal(tables, own, args[0]) ?? return None
-            to: sema_stmt_single_byte_literal(tables, own, args[1]) ?? return None
+            from: sema_stmt_single_byte_literal(ast_names, tables, own, args[0]) ?? return None
+            to: sema_stmt_single_byte_literal(ast_names, tables, own, args[1]) ?? return None
             return Val([Int]{from, to})
         }
     }
@@ -139,22 +147,22 @@ sema_stmt_ascii_replace: fn(tables: ASTTables, own: ASTTables, statement: StmtNo
 }
 
 // The name of a plain (possibly parenthesized) identifier.
-sema_stmt_ident_name: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+sema_stmt_ident_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     unwrapped: sema_registration_cli_without_parens(tables, own, expression)
-    if ast_over_expr_kind(tables, own, unwrapped) == .Ident { return Val(ast_over_expr_ident(tables, own, unwrapped).name) }
+    if ast_over_expr_kind(tables, own, unwrapped) == .Ident { return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, unwrapped).name)) }
     None
 }
 
 // A plain one-byte string literal argument; the ladder only matches ASCII
 // letters, so a longer (multi-byte) character never matches either.
-sema_stmt_single_byte_literal: fn(tables: ASTTables, own: ASTTables, arg: CallArg) -> Int? {
+sema_stmt_single_byte_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, arg: CallArg) -> Int? {
     if arg.label != None || arg.spread { return None }
     unwrapped: sema_registration_cli_without_parens(tables, own, arg.expr)
     if ast_over_expr_kind(tables, own, unwrapped) == .Str {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         parts: ast_over_expr_str(tables, own, unwrapped).parts.copy()
         if parts.len() == 1 && parts[0] == .Lit(text) {
-            bytes: text.bytes()
+            bytes: ast_over_name_text(ast_names, own, text).bytes()
             if bytes.len() == 1 { return Val(Int{bytes[0]}) }
         }
     }
@@ -174,7 +182,7 @@ SemaEmptyStartUse: struct {
 }
 
 // "list" for `[]`, "map" for an empty map literal, "none" for bare `None`.
-sema_stmt_empty_start_kind: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> String {
+sema_stmt_empty_start_kind: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> String {
     unwrapped: sema_registration_cli_without_parens(tables, own, init)
     if ast_over_expr_kind(tables, own, unwrapped) == {
         .ListLit -> if ast_over_expr_list_lit(tables, own, unwrapped).elements.len() == 0 { "list" } else { "" }
@@ -182,25 +190,25 @@ sema_stmt_empty_start_kind: fn(tables: ASTTables, own: ASTTables, init: ExprNode
         .Absent -> "none"
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, unwrapped)
-            if enum_lit_view.type_name == "" && enum_lit_view.variant == "None" && enum_lit_view.args.len() == 0 { "none" } else { "" }
+            if enum_lit_view.type_name == name_empty() && enum_lit_view.variant == NAME_KW_NONE && enum_lit_view.args.len() == 0 { "none" } else { "" }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> ""
     }
 }
 
 // The name a use reads: a plain, parenthesized or marked identifier.
-sema_stmt_empty_start_name: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String {
+sema_stmt_empty_start_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String {
     unwrapped: sema_registration_cli_without_parens(tables, own, expression)
     if ast_over_expr_kind(tables, own, unwrapped) == {
-        .Ident -> ast_over_expr_ident(tables, own, unwrapped).name
-        .Place -> sema_stmt_empty_start_name(tables, own, ast_over_expr_place(tables, own, unwrapped).value)
+        .Ident -> ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, unwrapped).name)
+        .Place -> sema_stmt_empty_start_name(ast_names, tables, own, ast_over_expr_place(tables, own, unwrapped).value)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> ""
     }
 }
 
 // The type a use's value shows without checking it: a literal's, or an
 // earlier binding's declared type.
-sema_stmt_empty_start_value_type: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> TypeID {
+sema_stmt_empty_start_value_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> TypeID {
     unwrapped: sema_registration_cli_without_parens(tables, own, value)
     if ast_over_expr_kind(tables, own, unwrapped) == {
         .Str -> TYPE_ID_STRING
@@ -208,22 +216,22 @@ sema_stmt_empty_start_value_type: fn(type_table: Interner, type_delta: ^[Interne
         .Float -> if ast_over_expr_float(tables, own, unwrapped).is_f32 { type_none() } else { TYPE_ID_FLOAT }
         .Bool -> TYPE_ID_BOOL
         .Present -> {
-            payload: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, ast_over_expr_present(tables, own, unwrapped).value, scopes)
+            payload: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_present(tables, own, unwrapped).value, scopes)
             if type_is_none(payload) { return type_none() }
             types_make(type_table, ^type_delta, TypeView.Option{inner: payload})
         }
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, unwrapped)
-            if enum_lit_view.type_name != "" || enum_lit_view.variant != "Val" || enum_lit_view.args.len() != 1 { return type_none() }
+            if enum_lit_view.type_name != name_empty() || enum_lit_view.variant != NAME_VAL || enum_lit_view.args.len() != 1 { return type_none() }
             if enum_lit_view.args[0] == .Positional(inner) {
-                payload: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, inner, scopes)
+                payload: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, inner, scopes)
                 if type_is_none(payload) { return type_none() }
                 return types_make(type_table, ^type_delta, TypeView.Option{inner: payload})
             }
             type_none()
         }
         .Ident -> {
-            index: sema_scope_resolve_index(scopes, ast_over_expr_ident(tables, own, unwrapped).name) ?? return type_none()
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, unwrapped).name)) ?? return type_none()
             if scopes.bindings[index].symbol.ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
         }
         .StrMatchLit | .BinMatchLit | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> type_none()
@@ -277,35 +285,35 @@ sema_stmt_empty_start_param_type: fn(type_table: Interner, type_delta: ^[Interne
 // nested loop, switch and if bodies, binding values and call arguments; a
 // later binding of the same name ends the search. `tail_span` is the value
 // tail's span when `statements` is the block whose value `return_type` types.
-sema_stmt_empty_start_use: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, name: String, kind: String, return_type: TypeID, tail_span: Span?, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
+sema_stmt_empty_start_use: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, name: String, kind: String, return_type: TypeID, tail_span: Span?, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
     loop index in start..<statements.len() {
         if tail_span == .Val(tail_at) && index + 1 == statements.len() && ast_over_stmt_kind(tables, own, statements[index]) == .Expr {
             tail: ast_over_stmt_expr(tables, own, statements[index]).expr
-            if sema_stmt_empty_start_name(tables, own, tail) == name && tail_at.start == ast_over_expr_span(tables, own, tail).start {
+            if sema_stmt_empty_start_name(ast_names, tables, own, tail) == name && tail_at.start == ast_over_expr_span(tables, own, tail).start {
                 return_type2: TypeID{id: return_type.id}
                 if type_is_none(return_type2) { return None }
                 ty: sema_stmt_empty_start_success(type_table, type_delta, return_type2)
                 return sema_stmt_empty_start_whole(type_table, ^type_delta, ty, kind, ast_over_expr_span(tables, own, tail), "gives `{name}` as the block's `{type_name(types_syntax(type_table, type_delta, ty))}` value")
             }
         }
-        found: sema_stmt_empty_start_use_in(type_table, ^type_delta, tables, own, statements[index], name, kind, return_type, scopes)
+        found: sema_stmt_empty_start_use_in(type_table, ^type_delta, ast_names, tables, own, statements[index], name, kind, return_type, scopes)
         if found != None { return found }
-        if statements[index] == .Val(binding) && binding.name == name { return None }
+        if statements[index] == .Val(binding) && ast_over_name_text(ast_names, own, binding.name) == name { return None }
     }
     None
 }
 
-sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, statement: StmtNode, name: String, kind: String, return_type: TypeID, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
+sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, name: String, kind: String, return_type: TypeID, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
     if ast_over_stmt_kind(tables, own, statement) == {
         .Expr -> {
             expr_view: ast_over_stmt_expr(tables, own, statement)
             expr: expr_view.expr
-            sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, expr, name, kind, return_type, scopes)
+            sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, expr, name, kind, return_type, scopes)
         }
         .Val -> {
             val_view: ast_over_stmt_val(tables, own, statement)
             binding: val_view.binding
-            sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, binding.init, name, kind, return_type, scopes)
+            sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, binding.init, name, kind, return_type, scopes)
         }
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, statement)
@@ -315,18 +323,18 @@ sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDel
             if op != None { return None }
             if target == {
                 .Local(target_name, _) -> {
-                    if target_name != name {
-                        return sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, value, name, kind, return_type, scopes)
+                    if ast_over_name_text(ast_names, own, target_name) != name {
+                        return sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, value, name, kind, return_type, scopes)
                     }
-                    ty: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, value, scopes)
+                    ty: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, value, scopes)
                     if type_is_none(ty) { return None }
                     sema_stmt_empty_start_whole(type_table, ^type_delta, ty, kind, ast_over_expr_span(tables, own, value), "assigns `{name}` {sema_stmt_empty_start_a(type_table, type_delta, ty)}")
                 }
                 .Index(base, key, span, _) -> {
-                    if kind == "none" || sema_stmt_empty_start_name(tables, own, base) != name { return None }
-                    key_ty: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, key, scopes)
+                    if kind == "none" || sema_stmt_empty_start_name(ast_names, tables, own, base) != name { return None }
+                    key_ty: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, key, scopes)
                     if type_is_none(key_ty) { return None }
-                    value_ty: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, value, scopes)
+                    value_ty: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, value, scopes)
                     if type_is_none(value_ty) { return None }
                     Val(SemaEmptyStartUse{ty: types_make(type_table, ^type_delta, TypeView.Map{key: key_ty, key_span: None, value: value_ty}), span: span, what: "stores {sema_stmt_empty_start_a(type_table, type_delta, value_ty)} under {sema_stmt_empty_start_a(type_table, type_delta, key_ty)} key in `{name}`"})
                 }
@@ -337,8 +345,8 @@ sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDel
             return_view: ast_over_stmt_return(tables, own, statement)
             value: return_view.value
             returned: value ?? return None
-            if sema_stmt_empty_start_name(tables, own, returned) != name {
-                return sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, returned, name, kind, return_type, scopes)
+            if sema_stmt_empty_start_name(ast_names, tables, own, returned) != name {
+                return sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, returned, name, kind, return_type, scopes)
             }
             if type_is_none(return_type) { return None }
     ty: sema_stmt_empty_start_success(type_table, type_delta, return_type)
@@ -347,33 +355,33 @@ sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDel
         .While -> {
             while_view: ast_over_stmt_while(tables, own, statement)
             body: while_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, body, 0, name, kind, return_type, None, scopes)
+            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body, 0, name, kind, return_type, None, scopes)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, statement)
             body: for_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, body, 0, name, kind, return_type, None, scopes)
+            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body, 0, name, kind, return_type, None, scopes)
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, body, 0, name, kind, return_type, None, scopes)
+            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body, 0, name, kind, return_type, None, scopes)
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
             body: counted_loop_view.body
-            sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, body, 0, name, kind, return_type, None, scopes)
+            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body, 0, name, kind, return_type, None, scopes)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
             arms: switch_view.arms
             else_body: switch_view.else_body
             loop arm in arms {
-                found: sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, arm.body, 0, name, kind, return_type, None, scopes)
+                found: sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, arm.body, 0, name, kind, return_type, None, scopes)
                 if found != None { return found }
             }
             if else_body == .Val(body) {
-                return sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, body, 0, name, kind, return_type, None, scopes)
+                return sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, body, 0, name, kind, return_type, None, scopes)
             }
             None
         }
@@ -382,37 +390,37 @@ sema_stmt_empty_start_use_in: fn(type_table: Interner, type_delta: ^[InternerDel
 }
 
 // The first implying use of `name` inside call arguments `args`.
-sema_stmt_empty_start_args_use: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, args: [CallArg], name: String, kind: String, return_type: TypeID, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
+sema_stmt_empty_start_args_use: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, args: [CallArg], name: String, kind: String, return_type: TypeID, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
     loop arg in args {
-        found: sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, arg.expr, name, kind, return_type, scopes)
+        found: sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, arg.expr, name, kind, return_type, scopes)
         if found != None { return found }
     }
     None
 }
 
-sema_stmt_empty_start_expr_use: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, name: String, kind: String, return_type: TypeID, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
+sema_stmt_empty_start_expr_use: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, name: String, kind: String, return_type: TypeID, scopes: SemaScopeTable) -> SemaEmptyStartUse? {
     if ast_over_expr_kind(tables, own, expr) == {
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if sema_stmt_empty_start_name(tables, own, receiver) != name {
-                return sema_stmt_empty_start_args_use(type_table, ^type_delta, tables, own, args, name, kind, return_type, scopes)
+            if sema_stmt_empty_start_name(ast_names, tables, own, receiver) != name {
+                return sema_stmt_empty_start_args_use(type_table, ^type_delta, ast_names, tables, own, args, name, kind, return_type, scopes)
             }
             if kind == "none" { return None }
-            if method == "push" && args.len() == 1 && kind == "list" {
-                element: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, args[0].expr, scopes)
+            if method == Name{id: U32{1289}} && args.len() == 1 && kind == "list" {
+                element: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, args[0].expr, scopes)
                 if type_is_none(element) { return None }
                 return Val(SemaEmptyStartUse{ty: types_make(type_table, ^type_delta, TypeView.List{element: element}), span: args[0].span, what: "pushes {sema_stmt_empty_start_a(type_table, type_delta, element)} onto `{name}`"})
             }
-            if (method == "insert" || method == "add") && args.len() == 2 {
-                key: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, args[0].expr, scopes)
+            if (ast_over_name_is(ast_names, own, method, "insert") || ast_over_name_is(ast_names, own, method, "add")) && args.len() == 2 {
+                key: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, args[0].expr, scopes)
                 if type_is_none(key) { return None }
-                value: sema_stmt_empty_start_value_type(type_table, ^type_delta, tables, own, args[1].expr, scopes)
+                value: sema_stmt_empty_start_value_type(type_table, ^type_delta, ast_names, tables, own, args[1].expr, scopes)
                 if type_is_none(value) { return None }
                 // `List.insert(index, value)` and `Map.add(key, value)`.
-                if method == "insert" {
+                if ast_over_name_is(ast_names, own, method, "insert") {
                     if kind != "list" || key != TYPE_ID_INT { return None }
                     return Val(SemaEmptyStartUse{ty: types_make(type_table, ^type_delta, TypeView.List{element: value}), span: args[1].span, what: "inserts {sema_stmt_empty_start_a(type_table, type_delta, value)} into `{name}`"})
                 }
@@ -426,13 +434,13 @@ sema_stmt_empty_start_expr_use: fn(type_table: Interner, type_delta: ^[InternerD
             ^labeled: false
             loop (position, arg) in call.args {
                 if arg.label != None || arg.spread { labeled = true }
-                if sema_stmt_empty_start_name(tables, own, arg.expr) == name {
+                if sema_stmt_empty_start_name(ast_names, tables, own, arg.expr) == name {
                     if labeled { return None }
-                    param: sema_stmt_empty_start_param_type(type_table, ^type_delta, call.name, position, scopes)
+                    param: sema_stmt_empty_start_param_type(type_table, ^type_delta, ast_over_name_text(ast_names, own, call.name), position, scopes)
     if type_is_none(param) { return None }
-                    return sema_stmt_empty_start_whole(type_table, ^type_delta, param, kind, arg.span, "passes `{name}` to `{call.name}` as {sema_stmt_empty_start_a(type_table, type_delta, param)}")
+                    return sema_stmt_empty_start_whole(type_table, ^type_delta, param, kind, arg.span, "passes `{name}` to `{ast_over_name_text(ast_names, own, call.name)}` as {sema_stmt_empty_start_a(type_table, type_delta, param)}")
                 }
-                found: sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, arg.expr, name, kind, return_type, scopes)
+                found: sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, arg.expr, name, kind, return_type, scopes)
                 if found != None { return found }
             }
             None
@@ -440,25 +448,25 @@ sema_stmt_empty_start_expr_use: fn(type_table: Interner, type_delta: ^[InternerD
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expr)
             value: place_view.value
-            sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, value, name, kind, return_type, scopes)
+            sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, value, name, kind, return_type, scopes)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             value: try_view.value
-            sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, value, name, kind, return_type, scopes)
+            sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, value, name, kind, return_type, scopes)
         }
         .OrFallback -> {
             or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
             value: or_fallback_view.value
-            sema_stmt_empty_start_expr_use(type_table, ^type_delta, tables, own, value, name, kind, return_type, scopes)
+            sema_stmt_empty_start_expr_use(type_table, ^type_delta, ast_names, tables, own, value, name, kind, return_type, scopes)
         }
         .If -> {
             if_view: ast_over_expr_if(tables, own, expr)
             then_body: if_view.then_body
             else_body: if_view.else_body
-            found: sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, then_body, 0, name, kind, return_type, None, scopes)
+            found: sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, then_body, 0, name, kind, return_type, None, scopes)
             if found != None { return found }
-            sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, else_body, 0, name, kind, return_type, None, scopes)
+            sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, else_body, 0, name, kind, return_type, None, scopes)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> None
     }
@@ -477,11 +485,11 @@ sema_stmt_empty_start_text: fn(type_table: Interner, type_delta: [InternerDelta]
 
 // Rewrites the literal check's report for the untyped `binding` at
 // `statements[index]` when a later use implies its type.
-sema_stmt_empty_start_report: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, binding: Binding, statements: [StmtNode], index: Int, return_type: TypeID, tail_span: Span?, environment: SemaScopeEnvironment, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
-    if binding.ty != None || binding.pattern != None || binding.name == "" {
+sema_stmt_empty_start_report: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, binding: Binding, statements: [StmtNode], index: Int, return_type: TypeID, tail_span: Span?, environment: SemaScopeEnvironment, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    if binding.ty != None || binding.pattern != None || binding.name == name_empty() {
         return
     }
-    kind: sema_stmt_empty_start_kind(tables, own, binding.init)
+    kind: sema_stmt_empty_start_kind(ast_names, tables, own, binding.init)
     if kind == "" {
         return
     }
@@ -496,7 +504,7 @@ sema_stmt_empty_start_report: fn(type_table: Interner, type_delta: ^[InternerDel
     if !reported {
         return
     }
-    found: sema_stmt_empty_start_use(type_table, ^type_delta, tables, own, statements, index + 1, binding.name, kind, return_type, tail_span, scopes) ?? return
+    found: sema_stmt_empty_start_use(type_table, ^type_delta, ast_names, tables, own, statements, index + 1, ast_over_name_text(ast_names, own, binding.name), kind, return_type, tail_span, scopes) ?? return
     written: sema_stmt_empty_start_text(type_table, type_delta, found.ty)
     ^what: "an empty list needs a type"
     if kind == "map" { what = "an empty map needs a type" }
@@ -505,8 +513,8 @@ sema_stmt_empty_start_report: fn(type_table: Interner, type_delta: ^[InternerDel
     if sema_source_line_at(environment.source_segments, found.span) == .Val(line) {
         use_text = "line {line}"
     }
-    diagnostic: sema_error(code, site, what, "{use_text} {found.what}, so `{binding.name}` is `{type_name(types_syntax(type_table, type_delta, found.ty))}`", "write `{written}`; `jet fix` writes it")
-    labeled: diagnostic_with_label(diagnostic, found.span, "this use makes `{binding.name}` {sema_stmt_empty_start_a(type_table, type_delta, found.ty)}")
+    diagnostic: sema_error(code, site, what, "{use_text} {found.what}, so `{ast_over_name_text(ast_names, own, binding.name)}` is `{type_name(types_syntax(type_table, type_delta, found.ty))}`", "write `{written}`; `jet fix` writes it")
+    labeled: diagnostic_with_label(diagnostic, found.span, "this use makes `{ast_over_name_text(ast_names, own, binding.name)}` {sema_stmt_empty_start_a(type_table, type_delta, found.ty)}")
     rewritten: diagnostic_with_edit_grade(labeled, TextEdit{span: site, new_text: written}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
     // The literal check can run more than once over one binding; every copy
     // of its report becomes the rewritten one.
@@ -523,7 +531,7 @@ sema_stmt_empty_start_report: fn(type_table: Interner, type_delta: ^[InternerDel
 // route, restates `fs.walk_files(root)`.
 sema_stmt_lint_walk_filter: fn(type_delta: ^[InternerDelta], tables: ASTTables, var: String, collection: ExprNode, body: [StmtNode], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     walk: sema_stmt_direct_fs_walk(tables, collection, program, environment, check) ?? return
-    if body.len() == 0 || !sema_stmt_is_directory_filter(tables, check.tables_own, body[0], var) {
+    if body.len() == 0 || !sema_stmt_is_directory_filter(program.registration_graph.interner.names, tables, check.tables_own, body[0], var) {
         return
     }
     ^path_uses: 0
@@ -532,7 +540,7 @@ sema_stmt_lint_walk_filter: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             return
         }
         ^facts: SemaStmtWalkFacts{path_uses: 0, path_bases: [Int]{}, variable_uses: [Int]{}, fallback_exit: false}
-        ast_visit_statement(tables, check.tables_own, body[index], fn(expression: ExprNode) { sema_stmt_note_walk_use(tables, check.tables_own, ^facts, var, ast_over_expr(tables, check.tables_own, expression)) }, true)
+        ast_visit_statement(tables, check.tables_own, body[index], fn(expression: ExprNode) { sema_stmt_note_walk_use(program.registration_graph.interner.names, tables, check.tables_own, ^facts, var, ast_over_expr(tables, check.tables_own, expression)) }, true)
         if facts.fallback_exit {
             return
         }
@@ -556,16 +564,16 @@ SemaStmtWalkFacts: struct {
     fallback_exit: Bool,
 }
 
-sema_stmt_note_walk_use: fn(tables: ASTTables, own: ASTTables, facts: ^SemaStmtWalkFacts, var: String, expression: ExprNode) {
+sema_stmt_note_walk_use: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, facts: ^SemaStmtWalkFacts, var: String, expression: ExprNode) {
     if ast_over_expr_kind(tables, own, expression) == {
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expression)
             base: field_view.base
             member: field_view.member
             unwrapped: sema_registration_cli_without_parens(tables, own, base)
-            if member == "path" && ast_over_expr_kind(tables, own, unwrapped) == .Ident {
+            if ast_over_name_is(ast_names, own, member, "path") && ast_over_expr_kind(tables, own, unwrapped) == .Ident {
                 ident_view: ast_over_expr_ident(tables, own, unwrapped)
-                if ident_view.name == var {
+                if ast_over_name_text(ast_names, own, ident_view.name) == var {
                     facts.path_bases.push(ident_view.span.start)
                     facts.path_uses += 1
                 }
@@ -575,7 +583,7 @@ sema_stmt_note_walk_use: fn(tables: ASTTables, own: ASTTables, facts: ^SemaStmtW
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
             span: ident_view.span
-            if name == var { facts.variable_uses.push(span.start) }
+            if ast_over_name_text(ast_names, own, name) == var { facts.variable_uses.push(span.start) }
         }
         .OrFallback | .Try | .Todo -> {
             facts.fallback_exit = true
@@ -583,7 +591,7 @@ sema_stmt_note_walk_use: fn(tables: ASTTables, own: ASTTables, facts: ^SemaStmtW
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expression)
             call: call_view.call
-            if call.name == "panic" { facts.fallback_exit = true }
+            if call.name == NAME_PANIC { facts.fallback_exit = true }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -613,7 +621,7 @@ sema_stmt_direct_fs_walk: fn(tables: ASTTables, collection: ExprNode, program: S
     }
     walked: if ast_over_expr_kind(tables, check.tables_own, expression) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, check.tables_own, expression)
-        if method_call_view.method != "list" || method_call_view.args.len() != 0 { return None }
+        if !sema_name_is(program, check.context, method_call_view.method, "list") || method_call_view.args.len() != 0 { return None }
         sema_registration_cli_without_parens(tables, check.tables_own, method_call_view.receiver)
     } else { return None }
     expression = walked
@@ -623,14 +631,14 @@ sema_stmt_direct_fs_walk: fn(tables: ASTTables, collection: ExprNode, program: S
         method: method_call_view.method.move()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         args: method_call_view.args.copy()
-        if method != "walk" || args.len() < 1 || args.len() > 2 { return None }
+        if !sema_name_is(program, check.context, method, "walk") || args.len() < 1 || args.len() > 2 { return None }
         loop (index, arg) in args {
             if arg.spread { return None }
             if arg.label == .Val(label) {
-                if index == 0 || label.name != "ignore" { return None }
+                if index == 0 || !sema_name_is(program, check.context, label.name, "ignore") { return None }
             }
         }
-        if sema_stmt_ident_name(tables, check.tables_own, receiver) != (Val("fs")) || !sema_expr_core_module_alias_visible("fs", check.scopes) {
+        if sema_stmt_ident_name(program.registration_graph.interner.names, tables, check.tables_own, receiver) != (Val("fs")) || !sema_expr_core_module_alias_visible("fs", check.scopes) {
             return None
         }
         if sema_call_core_import_module(environment, program, "fs") != (Val("core.files")) {
@@ -642,7 +650,7 @@ sema_stmt_direct_fs_walk: fn(tables: ASTTables, collection: ExprNode, program: S
 }
 
 // `if entry.is_dir { skip }` with no `else`.
-sema_stmt_is_directory_filter: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, var: String) -> Bool {
+sema_stmt_is_directory_filter: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, var: String) -> Bool {
     if ast_over_stmt_kind(tables, own, statement) == .Switch {
         switch_view: ast_over_stmt_switch(tables, own, statement)
         subject: switch_view.subject
@@ -660,7 +668,7 @@ sema_stmt_is_directory_filter: fn(tables: ASTTables, own: ASTTables, statement: 
         unwrapped: sema_registration_cli_without_parens(tables, own, arms[0].cond)
         if ast_over_expr_kind(tables, own, unwrapped) == .Field {
             field_view: ast_over_expr_field(tables, own, unwrapped)
-            return field_view.member == "is_dir" && sema_stmt_ident_name(tables, own, field_view.base) == (Val(var))
+            return ast_over_name_is(ast_names, own, field_view.member, "is_dir") && sema_stmt_ident_name(ast_names, tables, own, field_view.base) == (Val(var))
         }
     }
     false

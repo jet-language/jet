@@ -1,4 +1,7 @@
 use jet_foundation.[
+    ast_name_text,
+    name_intern,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     CallArg,
@@ -72,10 +75,10 @@ sema_migration_wire_name: fn(style: String?, name: String) -> String {
     sema_checked_wire_case(style, name)
 }
 
-sema_migration_json_key: fn(tables: ASTTables, definition: StructDef, style: String?, name: String) -> String {
+sema_migration_json_key: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, style: String?, name: String) -> String {
     loop field_index in 0..<definition.fields.len() {
-        if definition.fields[field_index].name == name {
-            names: sema_checked_field_shape_names(tables, tables, definition, definition.fields[field_index])
+        if ast_name_text(ast_names, definition.fields[field_index].name) == name {
+            names: sema_checked_field_shape_names(ast_names, tables, tables, definition, definition.fields[field_index])
             return names.format_key("json") ?? names.text
         }
     }
@@ -84,16 +87,16 @@ sema_migration_json_key: fn(tables: ASTTables, definition: StructDef, style: Str
 
 // The JSON key sets of a struct's shapes. `stored` reads the storage
 // codec's shapes, which keep `#Secret` fields; the wire codec's leave them off.
-sema_migration_canonical_shape: fn(tables: ASTTables, definition: StructDef, migrations: [MigrationDecl], stored: Bool) -> SemaMigrationCanonicalShape {
-    style: sema_checked_rename_case(tables, tables, definition.serde_markers)
+sema_migration_canonical_shape: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, migrations: [MigrationDecl], stored: Bool) -> SemaMigrationCanonicalShape {
+    style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
     ^names: [SemaMigrationFieldName]{}
     ^current: [String]{}
     ^skipped: [String]{}
     loop field_index in 0..<definition.fields.len() {
-        key: sema_migration_json_key(tables, definition, style, definition.fields[field_index].name)
-        names.push(SemaMigrationFieldName{field: definition.fields[field_index].name, json_key: key.copy()})
+        key: sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, definition.fields[field_index].name))
+        names.push(SemaMigrationFieldName{field: ast_name_text(ast_names, definition.fields[field_index].name), json_key: key.copy()})
         if {
-            sema_serde_items_drops(definition.fields[field_index], stored) -> {
+            sema_serde_items_drops(ast_names, definition.fields[field_index], stored) -> {
                 sema_migration_insert_sorted(^skipped, key)
             }
             else -> sema_migration_insert_sorted(^current, key)
@@ -108,14 +111,14 @@ sema_migration_canonical_shape: fn(tables: ASTTables, definition: StructDef, mig
         loop operation in migration.ops {
             if operation == {
                 .Add(field, _, _, _, _, _, _) -> {
-                    sema_migration_remove(^shape, sema_migration_json_key(tables, definition, style, field))
+                    sema_migration_remove(^shape, sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, field)))
                 }
                 .Remove(field, _) -> {
-                    sema_migration_insert_sorted(^shape, sema_migration_json_key(tables, definition, style, field))
+                    sema_migration_insert_sorted(^shape, sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, field)))
                 }
                 .Rename(from, _, to, _) -> {
-                    sema_migration_remove(^shape, sema_migration_json_key(tables, definition, style, to))
-                    sema_migration_insert_sorted(^shape, sema_migration_json_key(tables, definition, style, from))
+                    sema_migration_remove(^shape, sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, to)))
+                    sema_migration_insert_sorted(^shape, sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, from)))
                 }
                 .Change(_, _, _, _, _, _, _, _, _) -> {}
             }
@@ -127,8 +130,9 @@ sema_migration_canonical_shape: fn(tables: ASTTables, definition: StructDef, mig
 }
 
 // The migration helper that gives an `add`'s default, built in `tables`.
-sema_migration_default_function: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, name: String, ty: TypeID, default: ExprNode, span: Span) -> Func {
-    ^function: ast_func(name, span, span)
+sema_migration_default_function: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, name: String, ty: TypeID, default: ExprNode, span: Span) -> Func {
+    interned_name_128_0: name_intern(^ast_names, name)
+    ^function: ast_func(interned_name_128_0, span, span)
     function.return_type = Val(types_syntax(type_table, type_delta, ty))
     function.return_type_span = Val(span)
     function.body = [StmtNode]{ast_add_stmt_return(^tables, Val(default), span)}
@@ -137,8 +141,9 @@ sema_migration_default_function: fn(type_table: Interner, type_delta: [InternerD
 
 // The migration helper that calls a `change`'s converter value on the old
 // field, built in `tables`.
-sema_migration_callable_converter_function: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, name: String, old_ty: TypeID, new_ty: TypeID, converter: ExprNode, span: Span) -> Func {
-    old_value: ast_add_expr_ident(^tables, "__old", span, AST_NODE_GENERATED)
+sema_migration_callable_converter_function: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, name: String, old_ty: TypeID, new_ty: TypeID, converter: ExprNode, span: Span) -> Func {
+    interned_name_138_0: name_intern(^ast_names, "__old")
+    old_value: ast_add_expr_ident(^tables, interned_name_138_0, span, AST_NODE_GENERATED)
     argument: CallArg{
         convention: AccessConvention.Move,
         expr: old_value,
@@ -149,12 +154,13 @@ sema_migration_callable_converter_function: fn(type_table: Interner, type_delta:
     }
     // copy: `ast_add_expr_call_value` stores its own `converter`; the caller keeps it.
     call: ast_add_expr_call_value(^tables, converter.copy(), [CallArg]{argument}, span, AST_NODE_GENERATED)
-    ^function: ast_func(name, span, span)
+    interned_name_149_0: name_intern(^ast_names, name)
+    ^function: ast_func(interned_name_149_0, span, span)
     function.params = [Param]{
         Param{
             convention: AccessConvention.Move,
             root: false,
-            name: "__old",
+            name: name_intern(^ast_names, "__old"),
             name_span: span,
             public_label: None,
             zone: ParamZone.Either,
@@ -173,7 +179,7 @@ sema_migration_callable_converter_function: fn(type_table: Interner, type_delta:
     function
 }
 
-sema_migration_converter_function: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, name: String, old_ty: TypeID, new_ty: TypeID, converter: ExprNode, span: Span) -> Func {
+sema_migration_converter_function: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, name: String, old_ty: TypeID, new_ty: TypeID, converter: ExprNode, span: Span) -> Func {
     if ast_expr_kind(tables, converter) == {
         .Lambda -> {
             lambda: ast_expr_lambda(tables, converter).lambda
@@ -183,7 +189,8 @@ sema_migration_converter_function: fn(type_table: Interner, type_delta: [Interne
                     .Expr(value) -> [StmtNode]{ast_add_stmt_return(^tables, Val(value), span)}
                     .Block(statements) -> statements
                 }
-                ^function: ast_func(name, span, span)
+                interned_name_183_0: name_intern(^ast_names, name)
+                ^function: ast_func(interned_name_183_0, span, span)
                 function.params = [Param]{
                     Param{
                         convention: AccessConvention.Move,
@@ -209,5 +216,5 @@ sema_migration_converter_function: fn(type_table: Interner, type_delta: [Interne
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    sema_migration_callable_converter_function(type_table, type_delta, ^tables, name, old_ty, new_ty, converter, span)
+    sema_migration_callable_converter_function(type_table, type_delta, ^ast_names, ^tables, name, old_ty, new_ty, converter, span)
 }

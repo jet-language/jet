@@ -2,6 +2,9 @@
 // the auto-derive policy, reserved roots, and package languages.
 use {
     jet_foundation.[
+        ast_name_text,
+        name_empty,
+
         CORE_BUILTINS_MODULE,
         DeriveBodyItem,
         Diagnostic,
@@ -74,23 +77,23 @@ jet_driver_apply_auto_derive_policy: fn(program: ^Program, unit: JetDriverSource
 
 // The top-level names one package file contributes to its
 // package namespace, with their declaring spans, from item `from` on.
-jet_driver_namespace_item_names: fn(items: [Item], from: Int) -> [NamedSpan] {
-    ^names: [NamedSpan]{}
+jet_driver_namespace_item_names: fn(ast_names: NameTable, items: [Item], from: Int) -> [{name: String, span: Span}] {
+    ^names: [{name: String, span: Span}]{}
     loop (index, item) in items {
         if index < from { skip }
         if item == {
-            .Func(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .Struct(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .Enum(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .Distinct(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .TypeAlias(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
+            .Func(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .Struct(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .Enum(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .Distinct(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .TypeAlias(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
             .UnitFamily(value) -> {
-                loop member in sema_registration_unit_family_type_names(value) { names.push(member) }
+                loop member in sema_registration_unit_family_type_names(ast_names, value) { names.push(member) }
             }
-            .Trait(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .Tag(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .Const(value) -> { names.push(NamedSpan{name: value.name, span: value.name_span}) }
-            .ProtocolDecl(value) -> names.push(NamedSpan{name: value.name, span: value.name_span})
+            .Trait(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .Tag(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .Const(value) -> { names.push({name: ast_name_text(ast_names, value.name), span: value.name_span}) }
+            .ProtocolDecl(value) -> names.push({name: ast_name_text(ast_names, value.name), span: value.name_span})
             .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
@@ -160,7 +163,7 @@ jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_unit
             skip
         }
         ^names: [String]{}
-        loop named in jet_driver_namespace_item_names(member.parsed.program.items, 0) {
+        loop named in jet_driver_namespace_item_names(wave.names, member.parsed.program.items, 0) {
             names.push(named.name)
         }
         waiting.push(index)
@@ -188,9 +191,9 @@ jet_driver_build_entry_members: fn(request: JetDriverCompileRequest, source_unit
 
 // The first item of `module_row` that declares a name: a file module's
 // leading field lines set its Module record (sema_module_meta_field_lines).
-jet_driver_namespace_first_item: fn(module_row: JetDriverLoadedModule) -> Int {
+jet_driver_namespace_first_item: fn(ast_names: NameTable, module_row: JetDriverLoadedModule) -> Int {
     if module_row.declared_module == "" { return 0 }
-    sema_module_meta_field_lines(module_row.program.items)
+    sema_module_meta_field_lines(ast_names, module_row.program.items)
 }
 
 // The source bytes of one default (a parameter default or
@@ -224,8 +227,8 @@ jet_driver_default_key: fn(template: Bool, name: String) -> String {
     name.copy()
 }
 
-jet_driver_func_default_regions: fn(function: Func, template: Bool, module_index: Int, regions: ^[JetDriverDefaultRegion]) {
-    key: jet_driver_default_key(template, function.name)
+jet_driver_func_default_regions: fn(ast_names: NameTable, function: Func, template: Bool, module_index: Int, regions: ^[JetDriverDefaultRegion]) {
+    key: jet_driver_default_key(template, ast_name_text(ast_names, function.name))
     ^last_end: function.span.end
     if function.return_type_span == .Val(span) { last_end = span.start }
     jet_driver_param_default_regions(key, function.params, last_end, module_index, ^regions)
@@ -236,11 +239,11 @@ jet_driver_func_default_regions: fn(function: Func, template: Bool, module_index
     }
 }
 
-jet_driver_default_regions: fn(items: [Item], template: Bool, module_index: Int, regions: ^[JetDriverDefaultRegion]) {
+jet_driver_default_regions: fn(ast_names: NameTable, items: [Item], template: Bool, module_index: Int, regions: ^[JetDriverDefaultRegion]) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                jet_driver_func_default_regions(function, template, module_index, ^regions)
+                jet_driver_func_default_regions(ast_names, function, template, module_index, ^regions)
             }
             .Struct(definition) -> {
                 loop index in 0..<definition.fields.len() {
@@ -258,17 +261,17 @@ jet_driver_default_regions: fn(items: [Item], template: Bool, module_index: Int,
                     regions.push(JetDriverDefaultRegion{key: "", module_index: module_index, start: field.ty_span.end, end: end})
                 }
                 loop method in definition.methods {
-                    jet_driver_func_default_regions(method, template, module_index, ^regions)
+                    jet_driver_func_default_regions(ast_names, method, template, module_index, ^regions)
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    jet_driver_func_default_regions(method, template, module_index, ^regions)
+                    jet_driver_func_default_regions(ast_names, method, template, module_index, ^regions)
                 }
             }
             .Impl(definition) -> {
                 loop method in definition.methods {
-                    jet_driver_func_default_regions(method, template || definition.trait_name != None, module_index, ^regions)
+                    jet_driver_func_default_regions(ast_names, method, template || definition.trait_name != name_empty(), module_index, ^regions)
                 }
             }
             .Trait(definition) -> {
@@ -278,26 +281,26 @@ jet_driver_default_regions: fn(items: [Item], template: Bool, module_index: Int,
             }
             .ExternRust(block) -> {
                 loop function in block.functions {
-                    jet_driver_param_default_regions(jet_driver_default_key(template, function.name), function.params, function.span.end, module_index, ^regions)
+                    jet_driver_param_default_regions(jet_driver_default_key(template, ast_name_text(ast_names, function.name)), function.params, function.span.end, module_index, ^regions)
                 }
             }
             .CModule(block) -> {
                 loop function in block.functions {
-                    jet_driver_param_default_regions(jet_driver_default_key(template, function.name), function.params, function.span.end, module_index, ^regions)
+                    jet_driver_param_default_regions(jet_driver_default_key(template, ast_name_text(ast_names, function.name)), function.params, function.span.end, module_index, ^regions)
                 }
             }
             .CodeModule(definition) -> {
-                jet_driver_default_regions(definition.body ?? [Item]{}, template, module_index, ^regions)
+                jet_driver_default_regions(ast_names, definition.body ?? [Item]{}, template, module_index, ^regions)
             }
             .GenericModule(definition) -> {
-                jet_driver_default_regions(definition.body, template, module_index, ^regions)
+                jet_driver_default_regions(ast_names, definition.body, template, module_index, ^regions)
             }
             .TemplateLoop(definition) -> {
-                jet_driver_template_default_regions(definition.body, module_index, ^regions)
+                jet_driver_template_default_regions(ast_names, definition.body, module_index, ^regions)
             }
             .MarkerDecl(definition) -> {
                 if definition.body == .Val(body) {
-                    jet_driver_template_default_regions(body, module_index, ^regions)
+                    jet_driver_template_default_regions(ast_names, body, module_index, ^regions)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .Module(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
@@ -305,17 +308,17 @@ jet_driver_default_regions: fn(items: [Item], template: Bool, module_index: Int,
     }
 }
 
-jet_driver_template_default_regions: fn(body: [DeriveBodyItem], module_index: Int, regions: ^[JetDriverDefaultRegion]) {
+jet_driver_template_default_regions: fn(ast_names: NameTable, body: [DeriveBodyItem], module_index: Int, regions: ^[JetDriverDefaultRegion]) {
     loop entry in body {
         if entry == {
-            .Item(item) -> { jet_driver_default_regions([Item]{item}, true, module_index, ^regions) }
+            .Item(item) -> { jet_driver_default_regions(ast_names, [Item]{item}, true, module_index, ^regions) }
             .Loop(_, _, _, nested, _) -> {
-                jet_driver_template_default_regions(nested, module_index, ^regions)
+                jet_driver_template_default_regions(ast_names, nested, module_index, ^regions)
             }
             .If(_, _, then_body, else_body, _) -> {
-                jet_driver_template_default_regions(then_body, module_index, ^regions)
+                jet_driver_template_default_regions(ast_names, then_body, module_index, ^regions)
                 if else_body == .Val(branch) {
-                    jet_driver_template_default_regions(branch, module_index, ^regions)
+                    jet_driver_template_default_regions(ast_names, branch, module_index, ^regions)
                 }
             }
             .Stmt(_) -> {}
@@ -333,10 +336,10 @@ jet_driver_template_default_regions: fn(body: [DeriveBodyItem], module_index: In
 // namespace for a module whose items come from a template elsewhere.
 // `members` and `owners` hold each package of two or more members: its
 // module positions and its name -> member position table.
-jet_driver_namespace_reach: fn(modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, members: [[Int]], owners: [JetDriverNamespaceOwners]) Err! {
+jet_driver_namespace_reach: fn(ast_names: NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, members: [[Int]], owners: [JetDriverNamespaceOwners]) Err! {
     ^regions: [JetDriverDefaultRegion]{}
     loop module_index in 0..<modules.len() {
-        jet_driver_default_regions(modules[module_index].program.items, false, module_index, ^regions)
+        jet_driver_default_regions(ast_names, modules[module_index].program.items, false, module_index, ^regions)
     }
     // Default key -> slot of its words: a key's id in `default_table` binds
     // its slot in `default_slots`. Each default keeps the words that name a
@@ -525,6 +528,7 @@ jet_driver_path_leaf: fn(path: String) -> String {
 // module's own declarations and imports. No member receives import rows or
 // edges for its siblings.
 jet_driver_bind_package_namespaces: fn(
+    ast_names: NameTable,
     modules: ^[JetDriverLoadedModule],
     source_units: [JetDriverSourceUnit],
     packages: [JetDriverPackageInfo],
@@ -554,8 +558,8 @@ jet_driver_bind_package_namespaces: fn(
         // the package it is E0621 (sema_check_script_entries). A page file
         // under one of the package's `.routes(from:)` roots keeps its
         // `page: fn` too: file routing gives every such file its own page.
-        ^names: [[NamedSpan]]{}
-        route_directories: jet_driver_package_route_directories(modules, source_units, members, request.authorized_sources)
+        ^names: [[{name: String, span: Span}]]{}
+        route_directories: jet_driver_package_route_directories(ast_names, modules, source_units, members, request.authorized_sources)
         loop module_index in members {
             unit: source_units[modules[module_index].source_unit_index]
             named_entry: loop entry_module in package.outputs.entry_modules {
@@ -571,14 +575,14 @@ jet_driver_bind_package_namespaces: fn(
                 else -> ""
             }
             route_page: jet_driver_unit_is_route_page(unit, request.authorized_sources, route_directories)
-            ^member_names: [NamedSpan]{}
+            ^member_names: [{name: String, span: Span}]{}
             ^member_private: [String]{}
             build_entry: loop item in modules[module_index].program.items {
-                if jet_driver_item_is_build_entry(item) {
+                if jet_driver_item_is_build_entry(ast_names, item) {
                     break true
                 }
             } ?? false
-            loop declared in jet_driver_namespace_item_names(modules[module_index].program.items, jet_driver_namespace_first_item(modules[module_index])) {
+            loop declared in jet_driver_namespace_item_names(ast_names, modules[module_index].program.items, jet_driver_namespace_first_item(ast_names, modules[module_index])) {
                 if (named_entry && declared.name == "run") || declared.name == role_command || (build_entry && declared.name == "build") || (declared.name == "run" && declared.span.start == declared.span.end) || (route_page && declared.name == "page") {
                     member_private.push(declared.name)
                     skip
@@ -608,7 +612,7 @@ jet_driver_bind_package_namespaces: fn(
         // A library package has no `run: fn`, not even in a `run.jet` home.
         if package.outputs.library && !package.outputs.executable {
             loop module_index in members {
-                loop declared in jet_driver_namespace_item_names(modules[module_index].program.items, jet_driver_namespace_first_item(modules[module_index])) {
+                loop declared in jet_driver_namespace_item_names(ast_names, modules[module_index].program.items, jet_driver_namespace_first_item(ast_names, modules[module_index])) {
                     if declared.name != "run" { skip }
                     unit: source_units[modules[module_index].source_unit_index]
                     diagnostics.push(jet_driver_diagnostic_at_source("E0625", Val(declared.span), unit.path, 0, "a library package can't declare `run: fn`", "a package is one namespace: an executable package has one `run: fn`, or one in each entry file its `outputs` name, and a library package, which other code imports, has none.", "move the program into its own package or a loose file that uses this library, or make this package an executable."))
@@ -627,7 +631,7 @@ jet_driver_bind_package_namespaces: fn(
         }
     }
     if shared_members.len() > 0 {
-        jet_driver_namespace_reach(^modules, source_units, request, shared_members, shared_owners)!
+        jet_driver_namespace_reach(ast_names, ^modules, source_units, request, shared_members, shared_owners)!
     }
     true
 }
@@ -650,11 +654,11 @@ jet_driver_core_source_owner_key: fn(module_name: String) -> String {
 // The Core module an import names, including a selective `use core.x.[T]`
 // import. A `jet.runtime.<m>` interface module loads through the same Core unit
 // lookup (RuntimeInterface.jet).
-jet_driver_core_import_module: fn(declaration: ImportDecl) -> String? {
+jet_driver_core_import_module: fn(ast_names: NameTable, declaration: ImportDecl) -> String? {
     ^name: ""
     if declaration.kind == {
-        .Module(module_name, _) -> name = module_name
-        .Unqualified(module_alias, _, _, _, _) -> name = module_alias
+        .Module(module_name, _) -> name = ast_name_text(ast_names, module_name)
+        .Unqualified(module_alias, _, _, _, _) -> name = ast_name_text(ast_names, module_alias)
         .File(_, _) -> return None
     }
     if name == "core" || name == "app" || name == CORE_BUILTINS_MODULE || name.starts_with("core.") || name.starts_with("{CORE_BUILTINS_MODULE}.") || jet_driver_runtime_interface_module(name) {
@@ -668,19 +672,20 @@ jet_driver_core_import_module: fn(declaration: ImportDecl) -> String? {
 // loaded packages declare (jet_driver_check_package_languages). Selective imports
 // load nothing, Core paths are resolved by the Core unit lookup (E1001), and target
 // profiles are compiler-owned namespaces.
-jet_driver_check_reserved_import: fn(declaration: ImportDecl, reserved: [String], diagnostics: ^[Diagnostic]) -> Bool {
+jet_driver_check_reserved_import: fn(ast_names: NameTable, declaration: ImportDecl, reserved: [String], diagnostics: ^[Diagnostic]) -> Bool {
     if declaration.kind == .Unqualified(_, _, _, _, _) { return true }
-    if jet_driver_core_import_module(declaration) != None { return true }
+    if jet_driver_core_import_module(ast_names, declaration) != None { return true }
     if declaration.kind == .Module(profile, _) {
-        if profile == "board.sensor_v1" || profile == "board.virt_aarch64" { return true }
+        profile_text: ast_name_text(ast_names, profile)
+        if profile_text == "board.sensor_v1" || profile_text == "board.virt_aarch64" { return true }
     }
-    alias: declaration.alias
+    alias: ast_name_text(ast_names, declaration.alias)
     if reserved.contains(alias) {
         diagnostics.push(jet_driver_diagnostic("E1002", declaration.alias_span, "`{alias}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "rename the module, or import it as `other_name: …`"))
         return false
     }
     if declaration.kind == .Module(name, span) {
-        root: name.split(".").to_list()[0]
+        root: ast_name_text(ast_names, name).split(".").to_list()[0]
         if reserved.contains(root) {
             diagnostics.push(jet_driver_diagnostic("E1002", span, "`{root}` is reserved for first-party or foreign packages", "`core`, `jet`, first-party ring names, and foreign-language roots can't be used for local modules", "choose a different module name"))
             return false
@@ -694,7 +699,7 @@ jet_driver_check_reserved_import: fn(declaration: ImportDecl, reserved: [String]
 // JET_DRIVER_RESERVED_ROOTS does not already hold, then E1002 for each import of a
 // package's module that binds one, wherever the declaring package loaded.
 // Returns whether no import took one.
-jet_driver_check_package_languages: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], diagnostics: ^[Diagnostic]) -> Bool {
+jet_driver_check_package_languages: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], diagnostics: ^[Diagnostic]) -> Bool {
     ^languages: [String]{}
     loop loaded in modules {
         if loaded.source_unit_index < 0 || jet_driver_unit_is_embedded(source_units[loaded.source_unit_index]) {
@@ -703,7 +708,7 @@ jet_driver_check_package_languages: fn(modules: [JetDriverLoadedModule], source_
         loop item in loaded.program.items {
             if item == .Struct(definition) {
                 loop block in definition.trait_impls {
-                    root: jet_driver_language_root(loaded.program.tables, block) ?? skip
+                    root: jet_driver_language_root(ast_names, loaded.program.tables, block) ?? skip
                     if !JET_DRIVER_RESERVED_ROOTS.contains(root) && !languages.contains(root) {
                         languages.push(root)
                     }
@@ -718,11 +723,11 @@ jet_driver_check_package_languages: fn(modules: [JetDriverLoadedModule], source_
         unit: source_units[loaded.source_unit_index]
         if jet_driver_unit_is_embedded(unit) { skip }
         ^scoped_imports: [JetDriverScopedImport]{}
-        jet_driver_scoped_imports(loaded.program.imports, loaded.program.items, "", true, ^scoped_imports)
+        jet_driver_scoped_imports(ast_names, loaded.program.imports, loaded.program.items, "", true, ^scoped_imports)
         loop scoped in scoped_imports {
-            if jet_driver_is_foreign_provider_import(scoped.declaration) { skip }
+            if jet_driver_is_foreign_provider_import(ast_names, scoped.declaration) { skip }
             start: diagnostics.len()
-            if !jet_driver_check_reserved_import(scoped.declaration, languages, ^diagnostics) {
+            if !jet_driver_check_reserved_import(ast_names, scoped.declaration, languages, ^diagnostics) {
                 diagnostics[start] = diagnostic_with_source_path(diagnostics[start], unit.path, 0)
                 clean = false
             }
@@ -732,13 +737,13 @@ jet_driver_check_package_languages: fn(modules: [JetDriverLoadedModule], source_
 }
 
 // The root an `impl Language` block supplies as one plain string, else None.
-jet_driver_language_root: fn(tables: ASTTables, block: TraitImplBlock) -> String? {
-    if block.trait_name != "Language" { return None }
+jet_driver_language_root: fn(ast_names: NameTable, tables: ASTTables, block: TraitImplBlock) -> String? {
+    if ast_name_text(ast_names, block.trait_name) != "Language" { return None }
     loop constant in block.constants {
-        if constant.name == "root" && ast_expr_kind(tables, constant.value) == .Str {
+        if ast_name_text(ast_names, constant.name) == "root" && ast_expr_kind(tables, constant.value) == .Str {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             parts: ast_expr_str(tables, constant.value).parts.copy()
-            if parts.len() == 1 && parts[0] == .Lit(text) { return Val(text) }
+            if parts.len() == 1 && parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
         }
     }
     None

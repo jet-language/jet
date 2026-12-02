@@ -2,6 +2,8 @@
 // `core.reflect.of`. Runtime reflection may expose only values accepted by the
 // same semantic predicate as display interpolation.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     BodyHandleOp,
     AccessConvention,
     CallArg,
@@ -167,20 +169,20 @@ sema_call_reflection_field_args: fn(type_delta: ^[InternerDelta], ty: TypeID, sp
     ^count: 0
     loop field in definition.fields {
         if field.computed != None { skip }
-        field_ty: sema_shared_access_field_type(^type_delta, ty, field.name, environment, program, ^check.scopes)
+        field_ty: sema_shared_access_field_type(^type_delta, ty, sema_name_text(program, check.context, field.name), environment, program, ^check.scopes)
         if type_is_none(field_ty) {
-            check.diagnostics.push(sema_error("E0112", value_span, "field `{field.name}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} can't be captured", "`reflect.of` captures every stored field of the value or refuses the value, and this field's type is unknown here", "pass one of the value's other fields instead"))
+            check.diagnostics.push(sema_error("E0112", value_span, "field `{sema_name_text(program, check.context, field.name)}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} can't be captured", "`reflect.of` captures every stored field of the value or refuses the value, and this field's type is unknown here", "pass one of the value's other fields instead"))
             return false
         }
         if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, field_ty) {
-            check.diagnostics.push(sema_error("E0112", value_span, "field `{field.name}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds secret-bearing {sema_type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and this field would expose a cryptographic secret", "reflect the value's public fields instead"))
+            check.diagnostics.push(sema_error("E0112", value_span, "field `{sema_name_text(program, check.context, field.name)}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds secret-bearing {sema_type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and this field would expose a cryptographic secret", "reflect the value's public fields instead"))
             return false
         }
         if !sema_call_reflection_field_capturable(^type_delta, field_ty, program, environment, check) {
-            check.diagnostics.push(sema_error("E0112", value_span, "field `{field.name}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds {sema_type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and each field must show the way `\"{{x}}\"` interpolation does", "implement `Display` for the field's type, or reflect the fields that show instead"))
+            check.diagnostics.push(sema_error("E0112", value_span, "field `{sema_name_text(program, check.context, field.name)}` of {sema_type_show(program.registration_graph.interner, type_delta, ty)} holds {sema_type_show(program.registration_graph.interner, type_delta, field_ty)}, which can't be reflected", "`reflect.of` captures every stored field of the value or refuses the value, and each field must show the way `\"{{x}}\"` interpolation does", "implement `Display` for the field's type, or reflect the fields that show instead"))
             return false
         }
-        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, field.name, span))
+        args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, field.name), span))
         sema_call_reflection_names(^type_delta, field_ty, span, program, environment, check, ^args)
         if !sema_call_reflection_level_args(^type_delta, field_ty, span, value_span, program, environment, ^check, ^open, ^args) {
             return false
@@ -230,7 +232,7 @@ sema_call_reflection_case_args: fn(type_delta: ^[InternerDelta], ty: TypeID, pat
         labels: if variant.payload == {
             .Unit -> [String]{}
             .Single(_, _) -> [String]{"value"}
-            .Named(fields) -> [loop field in fields { field.name }]
+            .Named(fields) -> [loop field in fields { sema_name_text(program, check.context, field.name) }]
         }
         members: sema_pattern_variant_types(^type_delta, program.registration_graph, variant.payload, nominal, ty)
         args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, leaf, span))
@@ -359,8 +361,8 @@ sema_call_reflection_marked_names: fn(type_delta: ^[InternerDelta], ty: TypeID, 
 sema_call_reflection_row_names: fn(graph: SemaRegistrationGraph, row: SemaRegistrationRowRef) -> {type_name: String, path: String} {
     registered: graph.modules[row.module_index]
     name: registered.nominals[row.row].symbol.name
-    leaf: sema_name_type_leaf(registered.program.items, name)
-    {type_name: leaf, path: sema_name_type_path(registered.module_path.replace("-", "_"), registered.program.items, name)}
+    leaf: sema_name_type_leaf(graph.interner.names, registered.program.items, name)
+    {type_name: leaf, path: sema_name_type_path(graph.interner.names, registered.module_path.replace("-", "_"), registered.program.items, name)}
 }
 
 sema_call_reflection_text: fn(type_table: Interner, type_delta: [InternerDelta], text: String, span: Span) -> TExpr {
@@ -591,7 +593,7 @@ sema_call_reflection_trait_holders: fn(graph: SemaRegistrationGraph, bounds: [St
             // Matched in place: a pattern on the indexed path copies the whole item.
             nominal: graph.modules[module_index].nominals[row]
             if nominal.source == .SourceAST(item) {
-                if sema_call_reflection_body_implements(item, leaf) {
+                if sema_call_reflection_body_implements(graph.interner.names, item, leaf) {
                     holders.nominals.push(SemaRegistrationRowRef{module_index: module_index, row: row})
                 }
             }
@@ -602,12 +604,12 @@ sema_call_reflection_trait_holders: fn(graph: SemaRegistrationGraph, bounds: [St
 
 // Whether the struct or enum `item` implements the trait named `leaf` in an
 // `impl` block of its own body or by a derive.
-sema_call_reflection_body_implements: fn(item: Item, leaf: String) -> Bool {
+sema_call_reflection_body_implements: fn(ast_names: NameTable, item: Item, leaf: String) -> Bool {
     if item == .Struct(definition) {
-        return sema_type_blocks_or_derives_name(definition.trait_impls, definition.derives, leaf)
+        return sema_type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
     }
     if item == .Enum(definition) {
-        return sema_type_blocks_or_derives_name(definition.trait_impls, definition.derives, leaf)
+        return sema_type_blocks_or_derives_name(ast_names, definition.trait_impls, definition.derives, leaf)
     }
     false
 }
@@ -646,7 +648,7 @@ sema_call_reflection_cases_reach: fn(type_delta: ^[InternerDelta], graph: SemaRe
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, ty))
             loop param in params {
-                if param.name == name { return None }
+                if sema_name_text(program, check.context, param.name) == name { return None }
             }
         }
         .Apply(_, args) -> {
@@ -712,7 +714,7 @@ sema_call_reflection_cases_row: fn(type_delta: ^[InternerDelta], graph: SemaRegi
         loop field in definition.fields {
             if field.computed != None { skip }
             if !sema_expression_field_visible(field.is_pub, field.is_package_pub, registered.module_identity, definition.inline_module, span, false, environment, program) {
-                return Val(sema_call_reflection_cases_private(written, "{nominal.symbol.name}.{field.name}", span))
+                return Val(sema_call_reflection_cases_private(written, "{nominal.symbol.name}.{sema_name_text(program, check.context, field.name)}", span))
             }
             ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
             refusal: sema_call_reflection_cases_reach(^type_delta, graph, ty_id, row.module_index, definition.type_params, written, span, program, environment, check, ^visited)
@@ -819,15 +821,15 @@ sema_call_reflection_metadata_method: fn(owner: String, method: String) -> Bool 
 }
 
 // The marker struct a `marker(T)` argument names: `T` or a dotted path to it.
-sema_call_reflection_marker_name: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+sema_call_reflection_marker_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     // copy: the result owns its `name`; the view it is read from is a borrowed node's.
-    if ast_over_expr_kind(tables, own, expression) == .Ident { return Val(ast_over_expr_ident(tables, own, expression).name.copy()) }
+    if ast_over_expr_kind(tables, own, expression) == .Ident { return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expression).name.copy())) }
     if ast_over_expr_kind(tables, own, expression) == .Field {
         field_view: ast_over_expr_field(tables, own, expression)
         base: field_view.base
         member: field_view.member
-        owner: sema_call_reflection_marker_name(tables, own, base) ?? return None
-        return Val("{owner}.{member}")
+        owner: sema_call_reflection_marker_name(ast_names, tables, own, base) ?? return None
+        return Val("{owner}.{ast_over_name_text(ast_names, own, member)}")
     }
     None
 }
@@ -858,7 +860,7 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
         check.diagnostics.push(sema_error("E0104", span, "`{owner}.marker` expects one marker type, got {args.len()} arguments", "`marker(T)` reads the one marker `T` written on the reflected item", "call `.marker(T)` with the marker struct's name"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    written: sema_call_reflection_marker_name(tables, check.tables_own, args[0].expr) ?? ""
+    written: sema_call_reflection_marker_name(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? ""
     ^declaration: MarkerDecl?{None}
     // The graph row of the module that declares the marker: its parameter
     // defaults index that module's AST tables.
@@ -874,7 +876,7 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     // the lookup is written. Its defaults index SEMA_PRELUDE_MARKER_TABLES.
     ^prelude: false
     if declaration == None && written != "" && !written.contains(".") {
-        declaration = sema_marker_module_prelude_declaration(written)
+        declaration = sema_marker_module_prelude_declaration(program.registration_graph.interner.names, written)
         prelude = declaration != None
     }
     marker: declaration ?? {
@@ -885,9 +887,9 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "{owner}.marker", span, [EffectRowEntry]{}) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    ^host_args: [TExpr]{sema_call_reflection_text(program.registration_graph.interner, type_delta, marker.name, span)}
+    ^host_args: [TExpr]{sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, marker.name), span)}
     loop param in marker.params {
-        if param.name.starts_with("$") { skip }
+        if sema_name_text(program, check.context, param.name).starts_with("$") { skip }
         default: param.value ?? skip
         if prelude {
             ^refusals: [Diagnostic]{}
@@ -896,13 +898,13 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
             sema_body_check_swap_diagnostics(^check, ^refusals)
             checked: refused_checked ?? skip
             if refusals.len() > 0 { skip }
-            host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, param.name, span))
+            host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
             host_args.push(checked)
             skip
         }
         declaring: declaring_index ?? skip
         checked: sema_check_expression(^type_delta, graph.modules[declaring].program.tables, default, type_none(), program, environment, ^check) ?? skip
-        host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, param.name, span))
+        host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
         host_args.push(checked)
     }
     named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: written})
@@ -939,7 +941,7 @@ sema_call_try_reflection_metadata_method: fn(type_delta: ^[InternerDelta], table
     }
     params: [SemaCallParam]{SemaCallParam{label: "name", name: "name", zone: ParamZone.PositionalOnly, default: None, default_ref: None, convention: AccessConvention.Read, ty: TYPE_ID_STRING, variadic: false}}
     ^checked_args: args
-    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
         loop argument in checked_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }

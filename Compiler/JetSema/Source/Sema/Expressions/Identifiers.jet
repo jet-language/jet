@@ -1,6 +1,8 @@
 // Checked identifiers: site roots (`#here`, `#caller`, `#phase`), name
 // references, and function values.
 use jet_foundation.[
+    ast_name_is,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     access_sigil,
@@ -32,6 +34,7 @@ use jet_foundation.[
     type_view,
     types_intern_syntax,
     types_view,
+    ast_name_text,
 ]
 
 // `#here` is the `SourceLocation` of where it is written (`#here.line`,
@@ -50,7 +53,9 @@ sema_expr_check_site_root: fn(type_delta: ^[InternerDelta], tables: ASTTables, n
     }
     if name == "#phase" {
         lexical: if check.scopes.comptime_execution_depth > 0 { "Preparation" } else { "Runtime" }
-        written: ast_add_expr_enum_lit(^check.tables_own, "Phase", lexical, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
+        interned_name_43_0: sema_intern_name(program, ^check.context, "Phase")
+        interned_name_43_1: sema_intern_name(program, ^check.context, lexical)
+        written: ast_add_expr_enum_lit(^check.tables_own, interned_name_43_0, interned_name_43_1, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
         if check.scopes.comptime_execution_depth > 0 {
             return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
         }
@@ -80,8 +85,8 @@ sema_expr_check_site_root: fn(type_delta: ^[InternerDelta], tables: ASTTables, n
 
 // A `#here` parameter default is E2428: it would name the declaration, and
 // the place of each call is `#caller`.
-sema_site_here_default_check: fn(tables: ASTTables, expr: ExprNode, diagnostics: ^[Diagnostic]) {
-    if ast_expr_kind(tables, expr) == .Ident && ast_expr_ident(tables, expr).name == "#here" {
+sema_site_here_default_check: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, diagnostics: ^[Diagnostic]) {
+    if ast_expr_kind(tables, expr) == .Ident && ast_name_is(ast_names, ast_expr_ident(tables, expr).name, "#here") {
         row: sema_diagnostic_row("E2428")
         diagnostics.push(sema_error("E2428", ast_expr_ident(tables, expr).span, row.what, row.why, row.fix))
     }
@@ -207,7 +212,8 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         return None
     }
     // copy: `name` is a read parameter this check reads again below; the identifier node owns this one
-    expr: ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
+    interned_name_197_0: sema_intern_name(program, ^check.context, name)
+    expr: ast_add_expr_ident(^check.tables_own, interned_name_197_0, span, AST_NODE_GENERATED)
     if unresolved_index == .Val(unresolved) {
         kind: check.scopes.bindings[unresolved].symbol.kind
         if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
@@ -217,7 +223,7 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             if !noted { return None }
         }
     }
-    use_checked: if check.context.suppress_partial_move_root_read { sema_ownership_check_root_base_use(program.registration_graph.interner, type_delta, tables, ^check, expr) } else { sema_ownership_check_use(program.registration_graph.interner, ^type_delta, tables, check.tables_own, ^check.state, expr, check.scopes, ^check.diagnostics) }
+    use_checked: if check.context.suppress_partial_move_root_read { sema_ownership_check_root_base_use(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, expr) } else { sema_ownership_check_use(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, expr, check.scopes, ^check.diagnostics) }
     if !use_checked { return None }
     sema_string_view_check_read(name, span, ^check)
     binding_index: unresolved_index ?? return Val(value)
@@ -331,11 +337,11 @@ sema_expr_marked_function_value: fn(type_delta: [InternerDelta], name: String, i
         if same { return false }
     }
     if param.script_variable {
-        diagnostics.push(sema_script_value_diagnostic(name, param.name, span))
+        diagnostics.push(sema_script_value_diagnostic(name, sema_program_name_text(program, param.name), span))
         return true
     }
     mark: access_sigil(param.convention)
-    diagnostics.push(sema_error("E0227", span, "`{name}` can't be used as a function value because its parameter `{param.name}` is `{mark}`", "a function type gives each parameter plain read access unless it marks a write (`fn(^T)`) or a take (`fn(^^T)`), so a value of `{name}` would drop the `{mark}` its parameter declares", "call `{name}` directly, mark the parameter in the function type (`fn({mark}T)`), or pass a lambda that makes that call"))
+    diagnostics.push(sema_error("E0227", span, "`{name}` can't be used as a function value because its parameter `{ast_name_text(program.registration_graph.interner.names, param.name)}` is `{mark}`", "a function type gives each parameter plain read access unless it marks a write (`fn(^T)`) or a take (`fn(^^T)`), so a value of `{name}` would drop the `{mark}` its parameter declares", "call `{name}` directly, mark the parameter in the function type (`fn({mark}T)`), or pass a lambda that makes that call"))
     true
 }
 

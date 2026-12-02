@@ -2,6 +2,8 @@
 // registered implementation or bound first, then the structural rule. Every
 // user of the decision reads it from here (I8).
 use jet_foundation.[
+    ast_name_text,
+    name_empty,
     BinOp,
     ImplDef,
     Diagnostic,
@@ -169,7 +171,7 @@ sema_comparability_implements: fn(type_delta: ^[InternerDelta], environment: Sem
     // `Equatable` block, and neither has any member of its recursive group
     // or any type built on it.
     if nominal.source == .SourceAST(item) {
-        if !sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, item, graph.modules[module_index].declared_trait_impls).equatable {
+        if !sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, item, graph.modules[module_index].declared_trait_impls).equatable {
             return false
         }
         ^visited: [[Bool]]{}
@@ -188,7 +190,7 @@ sema_comparability_implements: fn(type_delta: ^[InternerDelta], environment: Sem
 // resolves to no declared item leaves the decision to its registered
 // implementation.
 sema_comparability_auto_blocked: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, item: Item, trait_name: String, visited: ^[[Bool]]) -> Bool {
-    if sema_comparability_generated_block(item, trait_name) { return false }
+    if sema_comparability_generated_block(graph.interner.names, item, trait_name) { return false }
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
@@ -286,8 +288,8 @@ sema_comparability_auto_blocked_named: fn(type_delta: ^[InternerDelta], graph: S
                 return sema_comparability_auto_blocked_type(^type_delta, graph, resolved.target_module_identity, target_id, trait_name, ^visited)
             }
         }
-        if sema_comparability_generated_block(field_item, trait_name) { return false }
-        if !sema_comparability_auto_selected(sema_type_metadata_auto_derives(graph.interner, ^type_delta, field_item, graph.modules[row.module_index].declared_trait_impls), trait_name) {
+        if sema_comparability_generated_block(graph.interner.names, field_item, trait_name) { return false }
+        if !sema_comparability_auto_selected(sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, field_item, graph.modules[row.module_index].declared_trait_impls), trait_name) {
             // A distinct or unit type renders by its own rule
             // (sema_expression_displayable), not by a derive.
             if trait_name != "Equatable" && !sema_comparability_struct_or_enum(field_item) {
@@ -388,17 +390,17 @@ sema_comparability_core_handle_row: fn(name: String) -> Int? {
     None
 }
 
-sema_comparability_generated_block: fn(item: Item, trait_name: String) -> Bool {
+sema_comparability_generated_block: fn(ast_names: NameTable, item: Item, trait_name: String) -> Bool {
     if item == {
-        .Struct(definition) -> return sema_comparability_generated_in(definition.trait_impls, trait_name)
-        .Enum(definition) -> return sema_comparability_generated_in(definition.trait_impls, trait_name)
+        .Struct(definition) -> return sema_comparability_generated_in(ast_names, definition.trait_impls, trait_name)
+        .Enum(definition) -> return sema_comparability_generated_in(ast_names, definition.trait_impls, trait_name)
         .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return false
     }
 }
 
-sema_comparability_generated_in: fn(blocks: [TraitImplBlock], trait_name: String) -> Bool {
+sema_comparability_generated_in: fn(ast_names: NameTable, blocks: [TraitImplBlock], trait_name: String) -> Bool {
     loop block in blocks {
-        if block.trait_name == trait_name && block.compiler_generated { return true }
+        if ast_name_text(ast_names, block.trait_name) == trait_name && block.compiler_generated { return true }
     }
     false
 }
@@ -512,8 +514,8 @@ sema_comparability_ordering_selected: fn(type_delta: ^[InternerDelta], program: 
     if nominal.source == .SourceAST(item) {
         declared: graph.modules[row.module_index].declared_trait_impls
         if item == {
-            .Struct(value) -> return (owned_trait_requested(value.type_markers, "Comparable") ?? value.auto_derive_default) || sema_type_metadata_has_trait_block(value.trait_impls, "Comparable") || sema_type_metadata_has_explicit_impl(declared, value.name, "Comparable")
-            .Enum(value) -> return (owned_trait_requested(value.type_markers, "Comparable") ?? value.auto_derive_default) || sema_type_metadata_has_trait_block(value.trait_impls, "Comparable") || sema_type_metadata_has_explicit_impl(declared, value.name, "Comparable")
+            .Struct(value) -> return (owned_trait_requested(program.registration_graph.interner.names, value.type_markers, "Comparable") ?? value.auto_derive_default) || sema_type_metadata_has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || sema_type_metadata_has_explicit_impl(declared, sema_program_name_text(program, value.name), "Comparable")
+            .Enum(value) -> return (owned_trait_requested(program.registration_graph.interner.names, value.type_markers, "Comparable") ?? value.auto_derive_default) || sema_type_metadata_has_trait_block(program.registration_graph.interner.names, value.trait_impls, "Comparable") || sema_type_metadata_has_explicit_impl(declared, sema_program_name_text(program, value.name), "Comparable")
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> return true
         }
     }
@@ -919,13 +921,13 @@ sema_comparability_key_type: fn(type_delta: ^[InternerDelta], program: SemaProgr
 sema_comparability_nominal_key: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal) -> TypeID {
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            if graph.modules[module_index].impls[impl_index].declaration.trait_name != (Val("KeyBy")) {
+            if sema_graph_name_text(graph, graph.modules[module_index].impls[impl_index].declaration.trait_name) != (Val("KeyBy")) {
                 skip
             }
             target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
             if !target_matches { skip }
             loop associated in graph.modules[module_index].impls[impl_index].declaration.assoc_type_impls {
-                if associated.name == "Key" {
+                if sema_graph_name_is(graph, associated.name, "Key") {
                     ty_id: types_intern_syntax(graph.interner, ^type_delta, associated.ty)
                     return sema_type_resolve_declared(^type_delta, graph, ty_id, graph.modules[module_index].impls[impl_index].source_module_identity)
                 }
@@ -934,9 +936,9 @@ sema_comparability_nominal_key: fn(type_delta: ^[InternerDelta], graph: SemaRegi
     }
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != "KeyBy" { skip }
+            if !sema_graph_name_is(graph, block.trait_name, "KeyBy") { skip }
             loop associated in block.assoc_type_impls {
-                if associated.name == "Key" {
+                if sema_graph_name_is(graph, associated.name, "Key") {
                     ty_id2: types_intern_syntax(graph.interner, ^type_delta, associated.ty)
                     return sema_type_resolve_declared(^type_delta, graph, ty_id2, nominal.symbol.module_identity)
                 }
@@ -977,7 +979,7 @@ sema_comparability_nominal_written_order: fn(type_delta: ^[InternerDelta], graph
             if graph.modules[module_index].impls[impl_index].compiler_generated || sema_comparability_impl_generated(graph.modules[module_index].impls[impl_index].declaration) {
                 skip
             }
-            written: graph.modules[module_index].impls[impl_index].declaration.trait_name ?? skip
+            written: (if graph.modules[module_index].impls[impl_index].declaration.trait_name != name_empty() { sema_graph_name_text(graph, graph.modules[module_index].impls[impl_index].declaration.trait_name) } else { skip })
             if written == "KeyBy" || !owned_trait_implies("KeyBy", written) { skip }
             target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal) ?? skip
             if !target_matches { skip }
@@ -986,10 +988,10 @@ sema_comparability_nominal_written_order: fn(type_delta: ^[InternerDelta], graph
     }
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.compiler_generated || block.trait_name == "KeyBy" || !owned_trait_implies("KeyBy", block.trait_name) {
+            if block.compiler_generated || sema_graph_name_is(graph, block.trait_name, "KeyBy") || !owned_trait_implies("KeyBy", sema_graph_name_text(graph, block.trait_name)) {
                 skip
             }
-            return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(block.trait_name), module_index: row.module_index, row: row, impl_index: None, span: block.span})
+            return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(sema_graph_name_text(graph, block.trait_name)), module_index: row.module_index, row: row, impl_index: None, span: block.span})
         }
     }
     None

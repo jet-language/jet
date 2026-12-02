@@ -1,6 +1,11 @@
 // Core import members: the runtime unit row an import path names, the
 // member imports it expands to, and where a member is declared.
 use jet_foundation.[
+        NameTable,
+        ast_name_text,
+        name_empty,
+        name_intern,
+
     CORE_BUILTINS_MODULE,
     Diagnostic,
     ImportDecl,
@@ -37,21 +42,24 @@ jet_driver_core_runtime_row: fn(core_sources: [JetDriverCoreSource], path: Strin
 // In a Core source, `use core.a.runtime.u.f` or `use g: core.a.runtime.u.f` is
 // the one-member list `use core.a.runtime.u.[f]` (local name `g`), so the unit
 // resolves through the selective-import path like any member list.
-jet_driver_core_runtime_member_imports: fn(program: ^Program, core_sources: [JetDriverCoreSource]) {
+jet_driver_core_runtime_member_imports: fn(ast_names: ^NameTable, program: ^Program, core_sources: [JetDriverCoreSource]) {
     loop index in 0..<program.imports.len() {
         declaration: program.imports[index]
         if declaration.kind == .Module(name, span) {
-            if jet_driver_core_runtime_row(core_sources, name) == .Val(row_index) {
+            name_text: ast_name_text(ast_names, name)
+            if jet_driver_core_runtime_row(core_sources, name_text) == .Val(row_index) {
                 unit: core_sources[row_index].module_name
                 unit_parts: unit.split(".").to_list()
-                name_parts: name.split(".").to_list()
+                name_parts: name_text.split(".").to_list()
                 if name_parts.len() == unit_parts.len() + 1 {
                     item: name_parts[name_parts.len() - 1]
                     unit_span: Span{start: span.start, end: span.start + unit.count_bytes()}
                     member_span: Span{start: unit_span.end + 1, end: span.end}
                     local_span: declaration.alias_span
-                    local: if declaration.alias != item { String?{Val(declaration.alias)} } else { String?{None} }
-                    program.imports[index] = ImportDecl{kind: ImportKind.Unqualified{module_alias: unit, module_alias_span: unit_span, items: [ImportedItem]{ImportedItem{original: item, alias: local}}, items_span: member_span, span: declaration.span}, alias: declaration.alias, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span}
+                    local: if ast_name_text(ast_names, declaration.alias) != item { declaration.alias } else { name_empty() }
+                    unit_name: name_intern(^ast_names, unit)
+                    item_name: name_intern(^ast_names, item)
+                    program.imports[index] = ImportDecl{kind: ImportKind.Unqualified{module_alias: unit_name, module_alias_span: unit_span, items: [ImportedItem]{ImportedItem{original: item_name, alias: local}}, items_span: member_span, span: declaration.span}, alias: declaration.alias, alias_span: declaration.alias_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span}
                 }
             }
         }
@@ -65,14 +73,14 @@ jet_driver_core_runtime_member_imports: fn(program: ^Program, core_sources: [Jet
 // of this file declares, the alias of a file or module import of this scope,
 // or a package dependency. Any other path stays a module import and keeps its
 // own error.
-jet_driver_member_imports: fn(program: ^Program, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
-    jet_driver_member_rows_in_place(^program.imports, program.items, request, source_units, unit, packages, index)
+jet_driver_member_imports: fn(ast_names: ^NameTable, program: ^Program, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
+    jet_driver_member_rows_in_place(^ast_names, ^program.imports, program.items, request, source_units, unit, packages, index)
     loop item_index in 0..<program.items.len() {
         if program.items[item_index] == .CodeModule(code_module) && code_module.body == .Val(body) {
             ^indices: [Int]{}
             ^members: [ImportDecl]{}
             loop (row_index, declaration) in code_module.imports {
-                if jet_driver_member_import(declaration, code_module.imports, program.imports, body, program.items, request, source_units, unit, packages, index) == .Val(member) {
+                if jet_driver_member_import(^ast_names, declaration, code_module.imports, program.imports, body, program.items, request, source_units, unit, packages, index) == .Val(member) {
                     indices.push(row_index)
                     members.push(member)
                 }
@@ -89,11 +97,11 @@ jet_driver_member_imports: fn(program: ^Program, request: JetDriverCompileReques
     }
 }
 
-jet_driver_member_rows_in_place: fn(imports: ^[ImportDecl], items: [Item], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
+jet_driver_member_rows_in_place: fn(ast_names: ^NameTable, imports: ^[ImportDecl], items: [Item], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) {
     ^indices: [Int]{}
     ^members: [ImportDecl]{}
     loop (row_index, declaration) in imports {
-        if jet_driver_member_import(declaration, imports, imports, items, items, request, source_units, unit, packages, index) == .Val(member) {
+        if jet_driver_member_import(^ast_names, declaration, imports, imports, items, items, request, source_units, unit, packages, index) == .Val(member) {
             indices.push(row_index)
             members.push(member)
         }
@@ -105,27 +113,30 @@ jet_driver_member_rows_in_place: fn(imports: ^[ImportDecl], items: [Item], reque
     }
 }
 
-jet_driver_member_import: fn(declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], scope: [Item], outer: [Item], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> ImportDecl? {
+jet_driver_member_import: fn(ast_names: ^NameTable, declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], scope: [Item], outer: [Item], request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> ImportDecl? {
     if declaration.kind == .Module(name, span) {
-        parts: name.split(".").to_list()
+        name_text: ast_name_text(ast_names, name)
+        parts: name_text.split(".").to_list()
         if parts.len() < 2 { return None }
         member: parts[parts.len() - 1]
-        owner: name.slice(0, name.len() - member.len() - 1)
+        owner: name_text.slice(0, name_text.len() - member.len() - 1)
         ^names_member: false
         if parts[0] == "core" {
-            if parts.len() == 2 || jet_driver_core_module_named(request.core_sources, name) || jet_driver_core_private_unit(name, span) != None {
+            if parts.len() == 2 || jet_driver_core_module_named(request.core_sources, name_text) || jet_driver_core_private_unit(name_text, span) != None {
                 return None
             }
             names_member = core_module_has_member(owner, member) || core_module_has_type(owner, member)
         } else if parts.len() == 2 {
-            names_member = jet_driver_inline_module_declares(scope, owner, member) || jet_driver_inline_module_declares(outer, owner, member) || jet_driver_file_module_declares(outer, owner, member, request, source_units, unit) || jet_driver_imported_owner_declares(declaration, imports, outer_imports, owner, member, request, source_units, unit, packages, index)
+            names_member = jet_driver_inline_module_declares(ast_names, scope, owner, member) || jet_driver_inline_module_declares(ast_names, outer, owner, member) || jet_driver_file_module_declares(ast_names, outer, owner, member, request, source_units, unit) || jet_driver_imported_owner_declares(ast_names, declaration, imports, outer_imports, owner, member, request, source_units, unit, packages, index)
         }
         if !names_member { return None }
         owner_span: Span{start: span.start, end: span.start + owner.count_bytes()}
         member_span: Span{start: owner_span.end + 1, end: span.end}
-        local: if declaration.alias != member { String?{Val(declaration.alias)} } else { String?{None} }
+        local: if ast_name_text(ast_names, declaration.alias) != member { declaration.alias } else { name_empty() }
         local_span: declaration.alias_span
-        return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: owner, module_alias_span: owner_span, items: [ImportedItem]{ImportedItem{original: member, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner, alias_span: owner_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span})
+        owner_name: name_intern(^ast_names, owner)
+        member_name: name_intern(^ast_names, member)
+        return Val(ImportDecl{kind: ImportKind.Unqualified{module_alias: owner_name, module_alias_span: owner_span, items: [ImportedItem]{ImportedItem{original: member_name, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner_name, alias_span: owner_span, span: declaration.span, item_spans: [Span]{member_span}, local_spans: [Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: None, comptime_span: declaration.comptime_span})
     }
     None
 }
@@ -140,10 +151,10 @@ jet_driver_core_module_named: fn(core_sources: [JetDriverCoreSource], module_nam
 }
 
 // Whether `items` hold the inline module `owner` that declares `member`.
-jet_driver_inline_module_declares: fn(items: [Item], owner: String, member: String) -> Bool {
+jet_driver_inline_module_declares: fn(ast_names: NameTable, items: [Item], owner: String, member: String) -> Bool {
     loop item in items {
-        if item == .CodeModule(code_module) && code_module.name == owner && code_module.body == .Val(body) {
-            return jet_driver_items_declare(body, member)
+        if item == .CodeModule(code_module) && ast_name_text(ast_names, code_module.name) == owner && code_module.body == .Val(body) {
+            return jet_driver_items_declare(ast_names, body, member)
         }
     }
     false
@@ -151,23 +162,23 @@ jet_driver_inline_module_declares: fn(items: [Item], owner: String, member: Stri
 
 // Whether `items`, a module's top level, declare `member`: an item, a
 // nested module, a module template or a module alias.
-jet_driver_items_declare: fn(items: [Item], member: String) -> Bool {
-    loop named in jet_driver_namespace_item_names(items, 0) {
+jet_driver_items_declare: fn(ast_names: NameTable, items: [Item], member: String) -> Bool {
+    loop named in jet_driver_namespace_item_names(ast_names, items, 0) {
         if named.name == member { return true }
     }
     loop item in items {
-        if item == .CodeModule(code_module) && code_module.name == member { return true }
-        if item == .GenericModule(template) && template.name == member { return true }
-        if item == .ModuleAlias(alias) && alias.name == member { return true }
+        if item == .CodeModule(code_module) && ast_name_text(ast_names, code_module.name) == member { return true }
+        if item == .GenericModule(template) && ast_name_text(ast_names, template.name) == member { return true }
+        if item == .ModuleAlias(alias) && ast_name_text(ast_names, alias.name) == member { return true }
     }
     false
 }
 
 // Whether `items` hold a body-less `owner: module` whose file declares `member`
 // at its top level.
-jet_driver_file_module_declares: fn(items: [Item], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit) -> Bool {
+jet_driver_file_module_declares: fn(ast_names: NameTable, items: [Item], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit) -> Bool {
     loop item in items {
-        if item == .CodeModule(code_module) && code_module.name == owner && code_module.body == None {
+        if item == .CodeModule(code_module) && ast_name_text(ast_names, code_module.name) == owner && code_module.body == None {
             ^unresolved: [Diagnostic]{}
             target: jet_driver_code_module_file(source_units, unit, owner, code_module.name_span, ^unresolved) ?? return false
             return jet_driver_unit_text_declares(request, source_units[target], member)
@@ -180,30 +191,30 @@ jet_driver_file_module_declares: fn(items: [Item], owner: String, member: String
 // of the file, for an inline module's row), or else a dependency of this
 // package, whose target declares `member`, while the path `declaration`
 // names itself resolves to no module.
-jet_driver_imported_owner_declares: fn(declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> Bool {
+jet_driver_imported_owner_declares: fn(ast_names: NameTable, declaration: ImportDecl, imports: [ImportDecl], outer_imports: [ImportDecl], owner: String, member: String, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo], index: JetDriverSourceIndex) -> Bool {
     ^unresolved: [Diagnostic]{}
     ^target: Int?{None}
-    ^owner_row: jet_driver_owner_import(imports, owner)
-    if owner_row == None { owner_row = jet_driver_owner_import(outer_imports, owner) }
+    ^owner_row: jet_driver_owner_import(ast_names, imports, owner)
+    if owner_row == None { owner_row = jet_driver_owner_import(ast_names, outer_imports, owner) }
     if owner_row == .Val(row) {
         if row.kind == {
-            .File(path, path_span) -> target = jet_driver_lookup_file_target(source_units, unit, path, path_span, ^unresolved)
+            .File(path, path_span) -> target = jet_driver_lookup_file_target(source_units, unit, ast_name_text(ast_names, path), path_span, ^unresolved)
             .Module(module_name, module_span) -> {
-                if jet_driver_core_import_module(row) == .Val(core_name) {
+                if jet_driver_core_import_module(ast_names, row) == .Val(core_name) {
                     return core_module_has_member(core_name, member) || core_module_has_type(core_name, member)
                 }
-                target = jet_driver_find_module_import_target(unit, module_name, row.inline_version, packages, source_units, index, module_span, ^unresolved)
+                target = jet_driver_find_module_import_target(ast_names, unit, ast_name_text(ast_names, module_name), row.inline_version, packages, source_units, index, module_span, ^unresolved)
             }
             .Unqualified(_, _, _, _, _) -> return false
         }
     } else {
         package_index: jet_driver_find_package_by_root(packages, unit.root_index) ?? return false
         if jet_driver_find_dependency(packages[package_index], owner) == None { return false }
-        target = jet_driver_find_module_import_target(unit, owner, None, packages, source_units, index, declaration.span, ^unresolved)
+        target = jet_driver_find_module_import_target(ast_names, unit, owner, None, packages, source_units, index, declaration.span, ^unresolved)
     }
     target_index: target ?? return false
     if declaration.kind == .Module(name, span) {
-        if jet_driver_find_module_import_target(unit, name, declaration.inline_version, packages, source_units, index, span, ^unresolved) != None {
+        if jet_driver_find_module_import_target(ast_names, unit, ast_name_text(ast_names, name), declaration.inline_version, packages, source_units, index, span, ^unresolved) != None {
             return false
         }
     }
@@ -222,9 +233,9 @@ jet_driver_imported_owner_declares: fn(declaration: ImportDecl, imports: [Import
 }
 
 // The file or module import row of `imports` that `alias` names.
-jet_driver_owner_import: fn(imports: [ImportDecl], alias: String) -> ImportDecl? {
+jet_driver_owner_import: fn(ast_names: NameTable, imports: [ImportDecl], alias: String) -> ImportDecl? {
     loop row in imports {
-        if row.alias != alias || jet_driver_is_foreign_provider_import(row) { skip }
+        if ast_name_text(ast_names, row.alias) != alias || jet_driver_is_foreign_provider_import(ast_names, row) { skip }
         if row.kind == {
             .File(_, _) | .Module(_, _) -> return Val(row)
             .Unqualified(_, _, _, _, _) -> {}
@@ -239,7 +250,7 @@ jet_driver_owner_import: fn(imports: [ImportDecl], alias: String) -> ImportDecl?
 jet_driver_unit_text_declares: fn(request: JetDriverCompileRequest, unit: JetDriverSourceUnit, member: String) -> Bool {
     text: jet_driver_source_unit_text(request, unit) ?? return false
     parsed: jet_driver_parse_user_unit(text, false)
-    jet_driver_items_declare(parsed.parsed.program.items, member)
+    jet_driver_items_declare(parsed.parsed.names, parsed.parsed.program.items, member)
 }
 
 // The runtime unit row a source file is when it sits at that unit's

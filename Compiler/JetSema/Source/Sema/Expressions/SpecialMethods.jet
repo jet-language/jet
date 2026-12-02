@@ -1,6 +1,9 @@
 // Methods checked by their own rule: unit `.to` and rounding, and
 // `Reader.take_pattern`.
 use jet_foundation.[
+    ast_over_name_is,
+    NameTable,
+    name_empty,
     BodyHandleOp,
     AccessConvention,
     NodeKind,
@@ -42,18 +45,18 @@ use jet_foundation.[
     types_view,
 ]
 
-sema_expr_unit_rounding_mode: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> TUnitRoundingMode? {
+sema_expr_unit_rounding_mode: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> TUnitRoundingMode? {
     if ast_over_expr_kind(tables, own, value) == {
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
             type_name: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            if type_name != "" || args.len() != 0 { return None }
-            if variant == "TowardZero" { return Val(TUnitRoundingMode.TowardZero) }
-            if variant == "Floor" { return Val(TUnitRoundingMode.Floor) }
-            if variant == "Ceiling" { return Val(TUnitRoundingMode.Ceiling) }
-            if variant == "NearestEven" { return Val(TUnitRoundingMode.NearestEven) }
+            if type_name != name_empty() || args.len() != 0 { return None }
+            if ast_over_name_is(ast_names, own, variant, "TowardZero") { return Val(TUnitRoundingMode.TowardZero) }
+            if ast_over_name_is(ast_names, own, variant, "Floor") { return Val(TUnitRoundingMode.Floor) }
+            if ast_over_name_is(ast_names, own, variant, "Ceiling") { return Val(TUnitRoundingMode.Ceiling) }
+            if ast_over_name_is(ast_names, own, variant, "NearestEven") { return Val(TUnitRoundingMode.NearestEven) }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -84,7 +87,7 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
             name: ident_view.name
-            destination_name = name
+            destination_name = sema_name_text(program, check.context, name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return SemaMethodSpecialCheck{handled: false, value: None}
     }
@@ -94,9 +97,9 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
     if {
         rounded -> {
             if args.len() != 3 { return SemaMethodSpecialCheck{handled: false, value: None} }
-            ^_: sema_expr_unit_rounding_mode(tables, check.tables_own, args[1].expr) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+            ^_: sema_expr_unit_rounding_mode(program.registration_graph.interner.names, tables, check.tables_own, args[1].expr) ?? return SemaMethodSpecialCheck{handled: false, value: None}
             label: args[2].label ?? return SemaMethodSpecialCheck{handled: false, value: None}
-            if label.name != "digits" { return SemaMethodSpecialCheck{handled: false, value: None} }
+            if !sema_name_is(program, check.context, label.name, "digits") { return SemaMethodSpecialCheck{handled: false, value: None} }
         }
         else -> {
             if args.len() != 1 { return SemaMethodSpecialCheck{handled: false, value: None} }
@@ -105,7 +108,7 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
 
     ^rounding_mode: TUnitRoundingMode?{None}
     if rounded {
-        rounding_mode = Val(sema_expr_unit_rounding_mode(tables, check.tables_own, args[1].expr) ?? return SemaMethodSpecialCheck{handled: false, value: None})
+        rounding_mode = Val(sema_expr_unit_rounding_mode(program.registration_graph.interner.names, tables, check.tables_own, args[1].expr) ?? return SemaMethodSpecialCheck{handled: false, value: None})
     }
     probe_scope_mark: sema_scope_mark(^check.scopes)
     probe_context_mark: sema_check_context_mark(^check.context)
@@ -182,7 +185,7 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
     offset: sema_expr_unit_ratio_div(sema_expr_unit_ratio_sub(source_fact.offset, destination_fact.offset), destination_fact.scale) ?? return SemaMethodSpecialCheck{handled: true, value: None}
     converted: if measured_crossing { types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_MEASUREMENT, args: [TypeID]{TYPE_ID_FLOAT}}) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: destination_name}) }
     result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: converted, err: TYPE_ID_STRING})
-    relative_uncertainty: sema_expr_unit_relative_uncertainty(source_fact, destination_fact)
+    relative_uncertainty: sema_expr_unit_relative_uncertainty(program.registration_graph.interner.names, source_fact, destination_fact)
     line: sema_source_line_at(environment.source_segments, conversion_span) ?? 0
     scalar_ty: if measured_crossing { types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT, err: TYPE_ID_STRING}) } else { result_ty }
     ^value: sema_tree_node(program.registration_graph.interner, type_delta, scalar_ty, TExprKind.UnitConvert{argument: source_value, scale: sema_expr_unit_ratio_text(scale), offset: sema_expr_unit_ratio_text(offset), rounding: rounding, fallible: true, relative_uncertainty: None, file: environment.source_file, line: line}, conversion_span)
@@ -226,7 +229,7 @@ sema_expr_check_take_pattern_method: fn(type_delta: ^[InternerDelta], tables: AS
                 str_match_lit_view: ast_over_expr_str_match_lit(tables, check.tables_own, args[0].expr)
                 parts: str_match_lit_view.parts
                 lit_span: str_match_lit_view.span
-                validation: sema_pattern_text(program.registration_graph.interner, ^type_delta, TYPE_ID_STRING, parts, lit_span, ^check, false, false)
+                validation: sema_pattern_text(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, TYPE_ID_STRING, parts, lit_span, ^check, false, false)
                 if !validation.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
                 ^canonical: [TCanonicalField]{}
                 tuple_fields: [loop binding in validation.bindings {
@@ -252,7 +255,7 @@ sema_expr_check_take_pattern_method: fn(type_delta: ^[InternerDelta], tables: AS
             parts: bin_match_lit_view.parts
             lit_span: bin_match_lit_view.span
             byte_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_U8})
-            validation: sema_pattern_binary(program.registration_graph.interner, ^type_delta, byte_type, parts, lit_span, ^check, false, false)
+            validation: sema_pattern_binary(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, byte_type, parts, lit_span, ^check, false, false)
             if !validation.complete { return SemaMethodSpecialCheck{handled: true, value: None} }
             ^canonical: [TCanonicalField]{}
             tuple_fields: [loop binding in validation.bindings {

@@ -4,6 +4,7 @@
 // checked, and every native symbol of the guest surface is unique.
 use {
     jet_foundation.[
+        ast_name_text,
         ASTTables,
         AccessConvention,
         Diagnostic,
@@ -59,7 +60,7 @@ use {
 }
 
 // The ratified `#Import(c)` spelling.
-sema_marker_is_guest_import: fn(tables: ASTTables, marker: Marker) -> Bool {
+sema_marker_is_guest_import: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> Bool {
     !marker.negated && sema_marker_is_hook(marker, MarkerHook.Import) && sema_marker_c_argument(tables, marker)
 }
 
@@ -70,11 +71,11 @@ sema_marker_is_guest_import: fn(tables: ASTTables, marker: Marker) -> Bool {
 // declares a service import (sema_guest_check_surfaces), and only Core, build
 // and compile-time code call one (Calls/Direct.jet
 // sema_call_service_out_of_phase).
-sema_function_is_guest_import: fn(tables: ASTTables, function: Func) -> Bool {
+sema_function_is_guest_import: fn(ast_names: NameTable, tables: ASTTables, function: Func) -> Bool {
     loop marker in function.markers {
-        if sema_marker_is_guest_import(tables, marker) { return true }
+        if sema_marker_is_guest_import(ast_names, tables, marker) { return true }
     }
-    parser_service_import(tables, function) != None
+    parser_service_import(ast_names, tables, function) != None
 }
 
 // The ABI of a service import's foreign row: the host that runs build and
@@ -82,9 +83,9 @@ sema_function_is_guest_import: fn(tables: ASTTables, function: Func) -> Bool {
 SEMA_GUEST_SERVICE_ABI: "jet-service"
 
 // A function carrying `#Export(c)`.
-sema_function_is_guest_export: fn(tables: ASTTables, function: Func) -> Bool {
+sema_function_is_guest_export: fn(ast_names: NameTable, tables: ASTTables, function: Func) -> Bool {
     loop marker in function.markers {
-        if sema_marker_is_guest_export(tables, marker) { return true }
+        if sema_marker_is_guest_export(ast_names, tables, marker) { return true }
     }
     false
 }
@@ -195,8 +196,8 @@ sema_guest_import_bridge_value: fn(type_table: Interner, type_delta: [InternerDe
     ty == TYPE_ID_STRING || sema_checked_foreign_bridge_scalar_type(type_table, type_delta, ty)
 }
 
-sema_guest_import_bridge_compatible: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func) -> Bool {
-    if parser_guest_import_symbol(tables, function) == None { return false }
+sema_guest_import_bridge_compatible: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func) -> Bool {
+    if parser_guest_import_symbol(ast_names, tables, function) == None { return false }
     loop parameter_index in 0..<function.params.len() {
         if function.params[parameter_index].convention == {
             .Read | .Write -> {
@@ -350,10 +351,10 @@ SEMA_GUEST_RUNTIME_ABI: "jet-runtime"
 // an inline-module member of the runtime package naming a runtime export
 // (Compiler/JetRuntime/Source/Public), from which the interface is rendered.
 // A user module of any name, `jet.runtime.*` included, is neither.
-sema_guest_runtime_binding: fn(tables: ASTTables, package_identity: String, function: Func) -> Bool {
-    symbol: parser_guest_import_symbol(tables, function) ?? return false
+sema_guest_runtime_binding: fn(ast_names: NameTable, tables: ASTTables, package_identity: String, function: Func) -> Bool {
+    symbol: parser_guest_import_symbol(ast_names, tables, function) ?? return false
     if package_identity.starts_with(SEMA_GUEST_RUNTIME_INTERFACE_PACKAGE) { return true }
-    if !runtime_c_export(symbol) || sema_inline_member_module(function.name) == "" { return false }
+    if !runtime_c_export(symbol) || sema_inline_member_module(ast_name_text(ast_names, function.name)) == "" { return false }
     loop prefix in SEMA_GUEST_RUNTIME_PACKAGES {
         if package_identity.starts_with(prefix) { return true }
     }
@@ -363,9 +364,9 @@ sema_guest_runtime_binding: fn(tables: ASTTables, package_identity: String, func
 // What runtime binding `function` reads when its export is run-time only
 // (runtime_only_read), else None: a call of it is never computed while
 // compiling, whatever row the binding declares.
-sema_guest_runtime_only_read: fn(tables: ASTTables, package_identity: String, function: Func) -> String? {
-    if !sema_guest_runtime_binding(tables, package_identity, function) { return None }
-    runtime_only_read(parser_guest_import_symbol(tables, function) ?? return None)
+sema_guest_runtime_only_read: fn(ast_names: NameTable, tables: ASTTables, package_identity: String, function: Func) -> String? {
+    if !sema_guest_runtime_binding(ast_names, tables, package_identity, function) { return None }
+    runtime_only_read(parser_guest_import_symbol(ast_names, tables, function) ?? return None)
 }
 
 // A value a runtime route carries: Int and the machine integers as a Word,
@@ -538,20 +539,20 @@ sema_guest_runtime_tag: fn(type_table: Interner, type_delta: [InternerDelta], ty
 
 // E3203 for a runtime binding's parameter or result no runtime route carries;
 // true when every one is carried.
-sema_guest_check_runtime_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, diagnostics: ^[Diagnostic]) -> Bool {
+sema_guest_check_runtime_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: Func, diagnostics: ^[Diagnostic]) -> Bool {
     ^valid: true
     why: "a jet.runtime function crosses the runtime's route carriers"
     fix: "use Int, a machine integer, Float, Bool, String, a Core type the runtime holds as a handle, or a List of those or of such Lists, a View of a scalar, a payload-free Core enum or an Option of Int or of a handle (read only), a written (`^`) handle or List of scalars, a taken (`^^`) carried value, or a read or taken function whose parameters are read and that returns nothing; a result may also be an Option of one or of a tuple, a tuple of those and Options of them, a `Receiver<T>` or `Event<T>`, `Never`, or `T E!` with a carried, Option or Unit success and the default Err or a handle error"
     loop param in function.params {
         if !sema_guest_runtime_param(type_table, type_delta, param.convention, types_intern_syntax(type_table, ^type_delta, param.ty)) {
-            diagnostics.push(sema_error("E3203", param.ty_span, "`{type_name(param.ty)}` is not a runtime carrier for the parameter `{param.name}` of `{function.name}`", why, fix))
+            diagnostics.push(sema_error("E3203", param.ty_span, "`{type_name(param.ty)}` is not a runtime carrier for the parameter `{ast_name_text(ast_names, param.name)}` of `{ast_name_text(ast_names, function.name)}`", why, fix))
             valid = false
         }
     }
     returned: sema_guest_c_return_type(type_table, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() })
     if !type_is_none(returned) {
         if !sema_guest_runtime_result(type_table, ^type_delta, returned) {
-            diagnostics.push(sema_error("E3203", function.return_type_span ?? function.name_span, "`{type_name(types_syntax(type_table, type_delta, returned))}` is not a runtime carrier for the result of `{function.name}`", why, fix))
+            diagnostics.push(sema_error("E3203", function.return_type_span ?? function.name_span, "`{type_name(types_syntax(type_table, type_delta, returned))}` is not a runtime carrier for the result of `{ast_name_text(ast_names, function.name)}`", why, fix))
             valid = false
         }
     }
@@ -568,29 +569,29 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
         ^diagnostics: [Diagnostic]{}
         loop item in graph.modules[module_index].program.items {
             if item == .Func(function) {
-                if sema_guest_runtime_binding(graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
-                    if !sema_guest_check_runtime_binding(graph.interner, ^type_delta, function, ^diagnostics) { failed = true }
+                if sema_guest_runtime_binding(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
+                    if !sema_guest_check_runtime_binding(graph.interner, ^type_delta, graph.interner.names, function, ^diagnostics) { failed = true }
                     skip
                 }
-                if parser_guest_import_symbol(graph.modules[module_index].program.tables, function) == .Val(symbol) {
+                if parser_guest_import_symbol(graph.interner.names, graph.modules[module_index].program.tables, function) == .Val(symbol) {
                     if runtime_c_export(symbol) && !function.is_unsafe {
                         diagnostics.push(sema_guest_runtime_import_error(function, symbol))
                         failed = true
                     }
                     if !sema_guest_check_c_signature(^type_delta, graph, module_index, function, ^diagnostics) {
                         failed = true
-                    } else if !sema_guest_import_bridge_compatible(graph.interner, ^type_delta, graph.modules[module_index].program.tables, function) {
-                        diagnostics.push(sema_error("E1341", function.name_span, "guest import `{function.name}` cannot use the resident hidden C bridge", "per-callable imports have no direct C-module wrapper fallback", "use a read-only scalar or String bridge signature"))
+                    } else if !sema_guest_import_bridge_compatible(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, function) {
+                        diagnostics.push(sema_error("E1341", function.name_span, "guest import `{sema_graph_name_text(graph, function.name)}` cannot use the resident hidden C bridge", "per-callable imports have no direct C-module wrapper fallback", "use a read-only scalar or String bridge signature"))
                         failed = true
                     }
                 }
-                if parser_service_import(graph.modules[module_index].program.tables, function) == .Val(service) && !module_is_core(graph.modules[module_index].module_identity) {
-                    diagnostics.push(sema_service_import_outside_core(function, service.provider))
+                if parser_service_import(graph.interner.names, graph.modules[module_index].program.tables, function) == .Val(service) && !module_is_core(graph.modules[module_index].module_identity) {
+                    diagnostics.push(sema_service_import_outside_core(graph.interner.names, function, service.provider))
                     failed = true
                 }
-                if module_index == entry_index && sema_function_is_guest_export(graph.modules[module_index].program.tables, function) {
+                if module_index == entry_index && sema_function_is_guest_export(graph.interner.names, graph.modules[module_index].program.tables, function) {
                     if sema_guest_declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) == .Val(carrier) {
-                        diagnostics.push(sema_guest_export_carrier_error(function, "declares the carrier `{carrier}`"))
+                        diagnostics.push(sema_guest_export_carrier_error(graph.interner.names, function, "declares the carrier `{carrier}`"))
                         failed = true
                     } else if !sema_guest_library_component_signature(^type_delta, graph, graph.modules[module_index].module_identity, function) {
                         if !sema_guest_check_c_signature(^type_delta, graph, module_index, function, ^diagnostics) {
@@ -614,16 +615,16 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
                 .Func(function) -> {
                     // A runtime binding names the runtime's own export, not a
                     // second owner of its symbol.
-                    if parser_guest_import_symbol(graph.modules[module_index].program.tables, function) == .Val(symbol) && !sema_guest_runtime_binding(graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
-                        sema_guest_record_symbol(^symbols, symbol, owner, "guest imports", function.name, Val(function.name_span), ^diagnostics)
+                    if parser_guest_import_symbol(graph.interner.names, graph.modules[module_index].program.tables, function) == .Val(symbol) && !sema_guest_runtime_binding(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].package_identity, function) {
+                        sema_guest_record_symbol(^symbols, symbol, owner, "guest imports", sema_graph_name_text(graph, function.name), Val(function.name_span), ^diagnostics)
                     }
-                    if module_index == entry_index && sema_function_is_guest_export(graph.modules[module_index].program.tables, function) {
+                    if module_index == entry_index && sema_function_is_guest_export(graph.interner.names, graph.modules[module_index].program.tables, function) {
                         ret_id: if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
                         export_ret: sema_guest_export_return_type(graph.interner, type_delta, ret_id)
                         if sema_guest_scalar_shape(graph.interner, ^type_delta, function.params, export_ret) == (Val(JetLibScalar.Text)) {
                             has_text_export = true
                         }
-                        sema_guest_record_symbol(^symbols, sema_guest_export_native_symbol(function.name), owner, "Library exports", function.name, Val(function.name_span), ^diagnostics)
+                        sema_guest_record_symbol(^symbols, sema_guest_export_native_symbol(sema_graph_name_text(graph, function.name)), owner, "Library exports", sema_graph_name_text(graph, function.name), Val(function.name_span), ^diagnostics)
                     }
                 }
                 .CModule(c_module) -> {
@@ -631,7 +632,7 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
                         if foreign.generated && (foreign.callback_transport == Val("managed") || foreign.callback_transport == Val("managed-close") || foreign.callback_transport == Val("emit-task")) {
                             skip
                         }
-                        sema_guest_record_symbol(^symbols, foreign.rust_path, owner, "C module imports", foreign.name, Val(foreign.name_span), ^diagnostics)
+                        sema_guest_record_symbol(^symbols, sema_graph_name_text(graph, foreign.rust_path), owner, "C module imports", sema_graph_name_text(graph, foreign.name), Val(foreign.name_span), ^diagnostics)
                     }
                 }
                 .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -654,9 +655,9 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
 }
 
 // E1806: `function`, outside Core, imports a `provider` service.
-sema_service_import_outside_core: fn(function: Func, provider: String) -> Diagnostic {
+sema_service_import_outside_core: fn(ast_names: NameTable, function: Func, provider: String) -> Diagnostic {
     row: sema_diagnostic_row("E1806")
-    sema_error("E1806", function.name_span, row.what.replace("{{name}}", function.name).replace("{{provider}}", provider), row.why.replace("{{provider}}", provider), row.fix)
+    sema_error("E1806", function.name_span, row.what.replace("{{name}}", ast_name_text(ast_names, function.name)).replace("{{provider}}", provider), row.why.replace("{{provider}}", provider), row.fix)
 }
 
 // The failure carrier a written return declares (`T E!` with E not `Never`,
@@ -685,10 +686,10 @@ sema_guest_carrier_text: fn(type_table: Interner, type_delta: [InternerDelta], c
 // E3203 at an export's name: a C export is infallible, so an `#Export(c)`
 // that can fail (`reason`: the carrier it declares or infers) has no C
 // return, whatever its parameters.
-sema_guest_export_carrier_error: fn(function: Func, reason: String) -> Diagnostic {
-    what: "`#Export(c)` `{function.name}` {reason}, which is not a C-compatible return."
+sema_guest_export_carrier_error: fn(ast_names: NameTable, function: Func, reason: String) -> Diagnostic {
+    what: "`#Export(c)` `{ast_name_text(ast_names, function.name)}` {reason}, which is not a C-compatible return."
     why: "`#Import` / `#Export` functions must use types with a stable C ABI at the edge, and a C export is infallible: it returns no failure carrier."
-    fix: "Handle every failure inside `{function.name}` and declare it `Never!`."
+    fix: "Handle every failure inside `{ast_name_text(ast_names, function.name)}` and declare it `Never!`."
     sema_error("E3203", function.name_span, what, why, fix)
 }
 
@@ -703,13 +704,13 @@ sema_guest_check_export_failures: fn(type_delta: ^[InternerDelta], graph: SemaRe
     ^refused: false
     loop item in graph.modules[entry_index].program.items {
         if item == .Func(function) {
-            if !sema_function_is_guest_export(graph.modules[entry_index].program.tables, function) || sema_guest_declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) != None {
+            if !sema_function_is_guest_export(graph.interner.names, graph.modules[entry_index].program.tables, function) || sema_guest_declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) != None {
                 skip
             }
             loop body in modules[entry_index].functions {
-                if body.kind != TFuncKind.TopLevel || body.name != function.name { skip }
+                if body.kind != TFuncKind.TopLevel || body.name != sema_graph_name_text(graph, function.name) { skip }
                 if body.failure_carrier != TFailureCarrier.Infallible {
-                    diagnostics.push(sema_diagnostic_with_source_location(sema_guest_export_carrier_error(function, "can fail: its body infers the carrier `{sema_guest_carrier_text(graph.interner, type_delta, body.failure_carrier)}`"), graph.modules[entry_index].source_segments))
+                    diagnostics.push(sema_diagnostic_with_source_location(sema_guest_export_carrier_error(graph.interner.names, function, "can fail: its body infers the carrier `{sema_guest_carrier_text(graph.interner, type_delta, body.failure_carrier)}`"), graph.modules[entry_index].source_segments))
                     refused = true
                 }
                 break

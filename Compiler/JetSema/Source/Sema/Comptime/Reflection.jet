@@ -3,6 +3,9 @@
 // introduces a runtime dispatch request.
 use {
     jet_foundation.[
+        ast_name_text,
+        NameTable,
+        name_empty,
         COMPTIME_TYPE_ID_COMPILATION,
         Interner,
         InternerDelta,
@@ -580,12 +583,12 @@ sema_comptime_reflection_state_info: fn(owner: String, name: String, graph: Sema
 
 // The entries and moves the owner's own methods declare by their state
 // types, in declaration order.
-sema_comptime_reflection_state_transitions: fn(owner: String, state: StateDecl?, methods: [Func]) -> [TComptimeValue] {
+sema_comptime_reflection_state_transitions: fn(ast_names: NameTable, owner: String, state: StateDecl?, methods: [Func]) -> [TComptimeValue] {
     declaration: state ?? return [TComptimeValue]{}
     state_names: [loop member in declaration.states { member.name }]
     ^entries: [String]{}
     ^found: [SemaStateGraphTransition]{}
-    sema_state_graph_add_typed_transitions(methods, owner, state_names, ^entries, ^found)
+    sema_state_graph_add_typed_transitions(ast_names, methods, owner, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^found)
     ^values: [TComptimeValue]{}
     loop transition in found {
         from: transition.from ?? "_"
@@ -605,14 +608,14 @@ sema_comptime_reflection_state_transitions: fn(owner: String, state: StateDecl?,
 
 // The states keep declaration order; the checked graph supplies only the
 // terminal and reachability facts it owns.
-sema_comptime_reflection_state_view: fn(definition: StructDef, graph: SemaStateGraphFact?) -> SemaComptimeReflectionStateView {
+sema_comptime_reflection_state_view: fn(ast_names: NameTable, definition: StructDef, graph: SemaStateGraphFact?) -> SemaComptimeReflectionStateView {
     ^states: [TComptimeValue]{}
     if definition.state == .Val(declaration) {
         loop state in declaration.states {
-            states.push(sema_comptime_reflection_state_info(definition.name, state.name, graph))
+            states.push(sema_comptime_reflection_state_info(ast_name_text(ast_names, definition.name), ast_name_text(ast_names, state.name), graph))
         }
     }
-    transitions: sema_comptime_reflection_state_transitions(definition.name, definition.state, definition.methods)
+    transitions: sema_comptime_reflection_state_transitions(ast_names, ast_name_text(ast_names, definition.name), definition.state, definition.methods)
     SemaComptimeReflectionStateView{states: TComptimeValue.List{values: states}, transitions: TComptimeValue.List{values: transitions}}
 }
 
@@ -634,7 +637,7 @@ SemaComptimeReflectionMarkerViews: struct {
     expanded_markers: [TComptimeValue],
 }
 
-sema_comptime_reflection_marker_rule: fn(type_table: Interner, type_delta: ^[InternerDelta], registry: SemaScopeMembersMarkerRegistry, name: String) -> SemaComptimeReflectionMarkerRule? {
+sema_comptime_reflection_marker_rule: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, name: String) -> SemaComptimeReflectionMarkerRule? {
     loop rule in registry.applied_rules {
         if rule.name == name { return Val(sema_comptime_reflection_applied_rule(rule)) }
     }
@@ -643,13 +646,13 @@ sema_comptime_reflection_marker_rule: fn(type_table: Interner, type_delta: ^[Int
         ^params: [SemaComptimeReflectionMarkerParam]{}
         ^variadic_source_type: String?{None}
         loop parameter in rule.params {
-            if parameter.name.starts_with("$") { skip }
+            if ast_name_text(ast_names, parameter.name).starts_with("$") { skip }
             ty: if parameter.ty == .Val(written_ty) { types_intern_syntax(type_table, ^type_delta, written_ty) } else { types_make(type_table, ^type_delta, TypeView.Named{name: "Value"}) }
             if parameter.variadic {
                 variadic_source_type = Val(type_name(types_syntax(type_table, type_delta, ty)))
                 skip
             }
-            params.push(SemaComptimeReflectionMarkerParam{name: parameter.name, source_type: type_name(types_syntax(type_table, type_delta, ty))})
+            params.push(SemaComptimeReflectionMarkerParam{name: ast_name_text(ast_names, parameter.name), source_type: type_name(types_syntax(type_table, type_delta, ty))})
         }
         return Val(SemaComptimeReflectionMarkerRule{
             name: rule.name,
@@ -677,10 +680,10 @@ sema_comptime_reflection_applied_rule: fn(rule: TAppliedRule) -> SemaComptimeRef
     }
 }
 
-sema_comptime_reflection_marker_parameter: fn(rule: SemaComptimeReflectionMarkerRule, marker: Marker, source_index: Int) -> SemaComptimeReflectionMarkerParam? {
+sema_comptime_reflection_marker_parameter: fn(ast_names: NameTable, rule: SemaComptimeReflectionMarkerRule, marker: Marker, source_index: Int) -> SemaComptimeReflectionMarkerParam? {
     if source_index < marker.arg_labels.len() && marker.arg_labels[source_index] == .Val(label) {
         loop parameter in rule.params {
-            if parameter.name == label.name { return Val(parameter) }
+            if parameter.name == ast_name_text(ast_names, label.name) { return Val(parameter) }
         }
         if rule.variadic_source_type == .Val(source_type) {
             return Val(SemaComptimeReflectionMarkerParam{name: "value", source_type: source_type})
@@ -688,7 +691,7 @@ sema_comptime_reflection_marker_parameter: fn(rule: SemaComptimeReflectionMarker
         // A `#Rename` label beyond its parameters names a codec format and
         // carries that format's key.
         if sema_marker_is_hook(marker, MarkerHook.Rename) {
-            return Val(SemaComptimeReflectionMarkerParam{name: label.name, source_type: "String"})
+            return Val(SemaComptimeReflectionMarkerParam{name: ast_name_text(ast_names, label.name), source_type: "String"})
         }
         return None
     }
@@ -699,24 +702,24 @@ sema_comptime_reflection_marker_parameter: fn(rule: SemaComptimeReflectionMarker
     None
 }
 
-sema_comptime_reflection_marker_path: fn(tables: ASTTables, expression: ExprNode) -> String? {
+sema_comptime_reflection_marker_path: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode) -> String? {
     if ast_expr_kind(tables, expression) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expression)
             name: ident_view.name
-            Val(if name.starts_with(".") { name.slice(1, name.len()) } else { name })
+            Val(if ast_name_text(ast_names, name).starts_with(".") { ast_name_text(ast_names, name).slice(1, ast_name_text(ast_names, name).len()) } else { ast_name_text(ast_names, name) })
         }
         .Field -> {
             field_view: ast_expr_field(tables, expression)
             base: field_view.base
             member: field_view.member
-            prefix: sema_comptime_reflection_marker_path(tables, base) ?? return None
-            Val("{prefix}.{member}")
+            prefix: sema_comptime_reflection_marker_path(ast_names, tables, base) ?? return None
+            Val("{prefix}.{ast_name_text(ast_names, member)}")
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expression)
             variant: enum_lit_view.variant
-            Val(variant)
+            Val(ast_name_text(ast_names, variant))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -744,15 +747,15 @@ sema_comptime_reflection_marker_menu_value: fn(registry: SemaScopeMembersMarkerR
     None
 }
 
-sema_comptime_reflection_marker_string: fn(parts: [StrPart]) -> TComptimeValue {
+sema_comptime_reflection_marker_string: fn(ast_names: NameTable, parts: [StrPart]) -> TComptimeValue {
     ^output: ""
     loop part in parts {
-        if part == .Lit(text) { output = "{output}{text}" }
+        if part == .Lit(text) { output = "{output}{ast_name_text(ast_names, text)}" }
     }
     TComptimeValue.String{value: output}
 }
 
-sema_comptime_reflection_marker_argument_value: fn(tables: ASTTables, argument: MarkerCallArg, source_type: String, registry: SemaScopeMembersMarkerRegistry) -> TComptimeValue {
+sema_comptime_reflection_marker_argument_value: fn(ast_names: NameTable, tables: ASTTables, argument: MarkerCallArg, source_type: String, registry: SemaScopeMembersMarkerRegistry) -> TComptimeValue {
     if argument == {
         .EffectRow(effects, _) -> {
             values: [loop effect_row in effects { TComptimeValue.String{value: effect_row.name} }]
@@ -766,7 +769,7 @@ sema_comptime_reflection_marker_argument_value: fn(tables: ASTTables, argument: 
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                         values: list_lit_view.elements.copy()
                         rows: [loop value in values {
-                            path: sema_comptime_reflection_marker_path(tables, value) ?? return TComptimeValue.Unit
+                            path: sema_comptime_reflection_marker_path(ast_names, tables, value) ?? return TComptimeValue.Unit
                             TComptimeValue.String{value: path}
                         }]
                         return TComptimeValue.List{values: rows}
@@ -774,7 +777,7 @@ sema_comptime_reflection_marker_argument_value: fn(tables: ASTTables, argument: 
                     .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                 }
             }
-            if sema_comptime_reflection_marker_path(tables, expression) == .Val(path) {
+            if sema_comptime_reflection_marker_path(ast_names, tables, expression) == .Val(path) {
                 if sema_comptime_reflection_marker_menu_value(registry, source_type, path) == .Val(menu_value) {
                     return menu_value
                 }
@@ -784,7 +787,7 @@ sema_comptime_reflection_marker_argument_value: fn(tables: ASTTables, argument: 
                     str_view: ast_expr_str(tables, expression)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     parts: str_view.parts.copy()
-                    return sema_comptime_reflection_marker_string(parts)
+                    return sema_comptime_reflection_marker_string(ast_names, parts)
                 }
                 .Int -> {
                     int_view: ast_expr_int(tables, expression)
@@ -805,7 +808,7 @@ sema_comptime_reflection_marker_argument_value: fn(tables: ASTTables, argument: 
                 .Char -> {
                     char_view: ast_expr_char(tables, expression)
                     value: char_view.value.move()
-                    code: sema_checked_const_char(value) ?? return TComptimeValue.Unit
+                    code: sema_checked_const_char(ast_name_text(ast_names, value)) ?? return TComptimeValue.Unit
                     return TComptimeValue.Char{value: code}
                 }
                 .StrMatchLit | .BinMatchLit | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return TComptimeValue.Unit
@@ -818,12 +821,12 @@ sema_comptime_reflection_marker_argument_value: fn(tables: ASTTables, argument: 
 // the type its rule parameter is written with, named from module row
 // `caller`, where the marker is written.
 sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, marker: Marker, registry: SemaScopeMembersMarkerRegistry) -> TComptimeValue {
-    rule: sema_comptime_reflection_marker_rule(graph.interner, ^types, registry, marker.name)
+    rule: sema_comptime_reflection_marker_rule(graph.interner, ^types, graph.interner.names, registry, sema_graph_name_text(graph, marker.name))
     ^args: [TComptimeValue]{}
     loop (source_index, argument) in marker.args {
         ^parameter: SemaComptimeReflectionMarkerParam?{None}
         if rule == .Val(rule_value) {
-            parameter = sema_comptime_reflection_marker_parameter(rule_value, marker, source_index)
+            parameter = sema_comptime_reflection_marker_parameter(graph.interner.names, rule_value, marker, source_index)
         }
         argument_parameter: parameter
         argument_name: if argument_parameter == .Val(value) { value.name } else { "value" }
@@ -837,7 +840,7 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
                     SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: argument_name}},
                     // A parameter type that does not parse reads as an untyped parameter's `Value`.
                     SemaComptimeReflectionField{name: "type", value: arg_tid_val},
-                    SemaComptimeReflectionField{name: "value", value: sema_comptime_reflection_marker_argument_value(tables, argument, source_type, registry)},
+                    SemaComptimeReflectionField{name: "value", value: sema_comptime_reflection_marker_argument_value(graph.interner.names, tables, argument, source_type, registry)},
                 },
             ),
         )
@@ -851,7 +854,7 @@ sema_comptime_reflection_marker_info: fn(tables: ASTTables, graph: SemaRegistrat
     sema_comptime_reflection_struct(
         "MarkerInfo",
         [SemaComptimeReflectionField]{
-            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: marker.name}},
+            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: sema_graph_name_text(graph, marker.name)}},
             SemaComptimeReflectionField{name: "args", value: TComptimeValue.List{values: args}},
             SemaComptimeReflectionField{name: "sites", value: TComptimeValue.List{values: sites}},
             SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: repeatable}},
@@ -885,7 +888,7 @@ sema_comptime_reflection_marker_views: fn(tables: ASTTables, graph: SemaRegistra
                 break true
             }
         } ?? false
-        value: sema_comptime_reflection_derived_marker(derived.name)
+        value: sema_comptime_reflection_derived_marker(sema_graph_name_text(graph, derived.name))
         if written_at_span { expanded.push(value) } else { markers.push(value) }
     }
     SemaComptimeReflectionMarkerViews{markers: markers, expanded_markers: expanded}
@@ -939,9 +942,9 @@ sema_comptime_reflection_effect_open_world: fn(effects: [String]) -> Bool {
 
 // Whether `function` is repeatable: marked `#Repeatable` or only reading kept
 // data across its known effect row.
-sema_comptime_reflection_func_repeatable: fn(function: Func, inferred: [String]?) -> Bool {
+sema_comptime_reflection_func_repeatable: fn(ast_names: NameTable, function: Func, inferred: [String]?) -> Bool {
     loop marker in function.markers {
-        if !marker.negated && marker.name == MARKER_REPEATABLE { return true }
+        if !marker.negated && ast_name_text(ast_names, marker.name) == MARKER_REPEATABLE { return true }
     }
     if inferred == .Val(row) {
         return sema_comptime_reflection_effect_access(row) == EffectAccess.Reads
@@ -1006,18 +1009,18 @@ sema_comptime_reflection_callable_signature: fn(graph: SemaRegistrationGraph, ty
     ret_id_1004: if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^types, each_type) } else { type_none() }
     success_1004: sema_comptime_reflection_success_type(graph.interner, types, ret_id_1004)
     returned: if !type_is_none(success_1004) { sema_comptime_reflection_some(sema_comptime_reflection_type_id(graph, ^types, caller, success_1004)) } else { sema_comptime_reflection_none(types_make(graph.interner, ^types, TypeView.Named{name: "TypeId"})) }
-    sema_comptime_reflection_signature_of(graph.interner, ^types, function, made, returned, inferred, file)
+    sema_comptime_reflection_signature_of(graph.interner, ^types, graph.interner.names, function, made, returned, inferred, file)
 }
 
 // The CallableSignature of `function` given each parameter's TypeId `types`,
 // in order, and its `return_type` value `returned`.
-sema_comptime_reflection_signature_of: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, types: [TComptimeValue], returned: TComptimeValue, inferred: [String]?, file: String) -> TComptimeValue {
+sema_comptime_reflection_signature_of: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: Func, types: [TComptimeValue], returned: TComptimeValue, inferred: [String]?, file: String) -> TComptimeValue {
     convention: if {
         function.kernel != None -> "Kernel"
         function.inline_foreign != None -> "Foreign"
         else -> "Jet"
     }
-    params: [loop (index, parameter) in function.params { sema_comptime_reflection_param_info(type_table, ^type_delta, parameter, types[index], file) }]
+    params: [loop (index, parameter) in function.params { sema_comptime_reflection_param_info(type_table, ^type_delta, ast_names, parameter, types[index], file) }]
     sema_comptime_reflection_signature_record(type_table, ^type_delta, params, returned, sema_comptime_reflection_declared_effect_names(function), inferred, convention)
 }
 
@@ -1310,19 +1313,19 @@ sema_comptime_reflection_layout_optional: fn(value: Int?) -> TComptimeValue {
     if value == .Val(number) { sema_comptime_reflection_some(TComptimeValue.Int{value: number}) } else { sema_comptime_reflection_none(TYPE_ID_INT) }
 }
 
-sema_comptime_reflection_layout_item_name: fn(item: Item) -> String? {
+sema_comptime_reflection_layout_item_name: fn(ast_names: NameTable, item: Item) -> String? {
     if item == {
-        .Struct(value) -> Val(value.name)
-        .Enum(value) -> Val(value.name)
-        .Distinct(value) -> Val(value.name)
-        .TypeAlias(value) -> Val(value.name)
+        .Struct(value) -> Val(ast_name_text(ast_names, value.name))
+        .Enum(value) -> Val(ast_name_text(ast_names, value.name))
+        .Distinct(value) -> Val(ast_name_text(ast_names, value.name))
+        .TypeAlias(value) -> Val(ast_name_text(ast_names, value.name))
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
 sema_comptime_reflection_layout_type_resolution: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, owner: String, source_name: String, generic_params: [TypeParam], resolutions: ^[TargetLayoutNameResolution]) {
     loop parameter in generic_params {
-        if parameter.name == source_name {
+        if sema_graph_name_text(graph, parameter.name) == source_name {
             return
         }
     }
@@ -1404,13 +1407,13 @@ sema_comptime_reflection_layout_engine: fn(type_delta: ^[InternerDelta], graph: 
         module_identity: graph.modules[registration_module_index].module_identity
         module_name: module_text(graph.module_table, module_identity)
         loop item_index in 0..<graph.modules[registration_module_index].program.items.len() {
-            name: sema_comptime_reflection_layout_item_name(graph.modules[registration_module_index].program.items[item_index]) ?? skip
+            name: sema_comptime_reflection_layout_item_name(graph.interner.names, graph.modules[registration_module_index].program.items[item_index]) ?? skip
             qualified_name: if module_name == "" { name } else { "{module_name}.{name}" }
             qualified_items.push(TargetLayoutQualifiedItem{qualified_name: qualified_name, core: module_is_core(module_identity), item: graph.modules[registration_module_index].program.items[item_index]})
             sema_comptime_reflection_layout_item_resolutions(^type_delta, graph, module_identity, qualified_name, graph.modules[registration_module_index].program.items[item_index], ^resolutions)
         }
     }
-    jet_target_layout_engine_with_registry([Item]{}, qualified_items, resolutions, jet_target_layout_from_machine(graph.target_machine))
+    jet_target_layout_engine_with_registry(graph.interner.names, [Item]{}, qualified_items, resolutions, jet_target_layout_from_machine(graph.target_machine))
 }
 
 sema_comptime_reflection_layout_field: fn(facts: LayoutFacts, name: String) -> FieldLayoutFacts? {
@@ -1512,8 +1515,8 @@ sema_comptime_reflection_struct_layout: fn(tables: ASTTables, registration: Sema
     // stay keyed by the declared field.
     layout_fields: [loop field_index in 0..<definition.fields.len() {
         if definition.fields[field_index].computed != None { skip }
-        layout_fact: sema_comptime_reflection_layout_field(facts, definition.fields[field_index].name)
-        layout_name: sema_checked_field_shape_names(tables, tables, definition, definition.fields[field_index]).layout ?? definition.fields[field_index].name
+        layout_fact: sema_comptime_reflection_layout_field(facts, sema_graph_name_text(registration, definition.fields[field_index].name))
+        layout_name: sema_checked_field_shape_names(registration.interner.names, tables, tables, definition, definition.fields[field_index]).layout ?? sema_graph_name_text(registration, definition.fields[field_index].name)
         ty_id: types_intern_syntax(registration.interner, ^types, definition.fields[field_index].ty)
         sema_comptime_reflection_layout_field_info(layout_name, sema_comptime_reflection_type_id(registration, ^types, caller, ty_id), target, guarantee, "struct declaration", layout_fact)
     }]
@@ -1531,8 +1534,8 @@ sema_comptime_reflection_enum_layout: fn(registration: SemaRegistrationGraph, ty
     kind: if c_tag != None { "c" } else { "default" }
     guarantee: if c_tag != None { "repr(C) declaration" } else if facts.bytes != None { "none" } else { "enum physical layout unspecified" }
     layout_fields: [loop variant_index in 0..<definition.variants.len() {
-        index: sema_comptime_reflection_layout_field(facts, definition.variants[variant_index].name)
-        sema_comptime_reflection_layout_field_info(definition.variants[variant_index].name, sema_comptime_reflection_variant_type_id(registration, ^types, caller, definition.variants[variant_index].payload), target, guarantee, "enum declaration", index)
+        index: sema_comptime_reflection_layout_field(facts, sema_graph_name_text(registration, definition.variants[variant_index].name))
+        sema_comptime_reflection_layout_field_info(sema_graph_name_text(registration, definition.variants[variant_index].name), sema_comptime_reflection_variant_type_id(registration, ^types, caller, definition.variants[variant_index].payload), target, guarantee, "enum declaration", index)
     }]
     sema_comptime_reflection_layout_info(kind, guarantee, "enum declaration", target, facts, None, None, layout_fields)
 }
@@ -1588,7 +1591,7 @@ sema_comptime_reflection_package_function_markers: fn(graph: SemaRegistrationGra
         loop (marker_index, marker) in graph.build_facts.package_markers {
             ^allowed: false
             loop name in known.function_allowed_markers {
-                if name == marker.name { allowed = true }
+                if name == sema_graph_name_text(graph, marker.name) { allowed = true }
             }
             if allowed {
                 inherited.push(sema_comptime_reflection_marker_info(graph.build_facts.package_marker_tables[marker_index], graph, ^types, caller, marker, known))
@@ -1655,7 +1658,7 @@ sema_comptime_reflection_default_info: fn(type_table: Interner, type_delta: ^[In
 // that says whether the call labels it, its TypeId `ty`, how it takes the
 // argument, where its default is written (read, never run) and whether it is
 // variadic.
-sema_comptime_reflection_param_info: fn(type_table: Interner, type_delta: ^[InternerDelta], param: Param, ty: TComptimeValue, file: String) -> TComptimeValue {
+sema_comptime_reflection_param_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, param: Param, ty: TComptimeValue, file: String) -> TComptimeValue {
     label: if param.public_label == .Val(written) { written.name } else { param.name }
     zone: if param.zone == {
         .PositionalOnly -> "PositionalOnly"
@@ -1663,7 +1666,7 @@ sema_comptime_reflection_param_info: fn(type_table: Interner, type_delta: ^[Inte
         .LabelOnly -> "LabelOnly"
     }
     default: if param.default == .Val(expression) { Val(expr_source_span(expression)) } else { None }
-    sema_comptime_reflection_param_record(type_table, ^type_delta, param.name, label, zone, ty, sema_comptime_reflection_access_name(param.convention), default, file, variadic: param.variadic)
+    sema_comptime_reflection_param_record(type_table, ^type_delta, ast_name_text(ast_names, param.name), ast_name_text(ast_names, label), zone, ty, sema_comptime_reflection_access_name(param.convention), default, file, variadic: param.variadic)
 }
 
 // The ParamAccess variant of `convention`.
@@ -1894,7 +1897,7 @@ sema_comptime_reflection_type_head: fn(type_delta: ^[InternerDelta], graph: Sema
     declaring: graph.modules[row.module_index]
     nominal: declaring.nominals[row.row]
     if !sema_comptime_reflection_bare_module(declaring) {
-        head.identity = sema_comptime_reflection_declared_identity(declaring, nominal.symbol.name)
+        head.identity = sema_comptime_reflection_declared_identity(graph.interner.names, declaring, nominal.symbol.name)
         head.name = sema_comptime_reflection_root_name(^type_delta, graph, row, nominal.symbol.name)
     }
     head.params = [loop param in nominal.generic_params { param.name }]
@@ -2213,15 +2216,15 @@ sema_comptime_reflection_type_param: fn(type_table: Interner, type_delta: ^[Inte
 sema_comptime_reflection_qualified_name: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String) -> String {
     row: sema_comptime_reflection_module_declared_row(^type_delta, graph, caller, name) ?? return name
     declaring: graph.modules[row.module_index]
-    sema_comptime_reflection_declared_identity(declaring, declaring.nominals[row.row].symbol.name)
+    sema_comptime_reflection_declared_identity(graph.interner.names, declaring, declaring.nominals[row.row].symbol.name)
 }
 
 // The identity of the type `name` that module row `declaring` declares: its
 // module's name and the type's path inside it, so a type lifted from an
 // inline module reads by the path its source writes (`M3GeoPoint` is
 // `app.geo.Point`) wherever it is reflected.
-sema_comptime_reflection_declared_identity: fn(declaring: SemaRegistrationModule, name: String) -> String {
-    sema_name_type_path(declaring.module_name, declaring.program.items, name)
+sema_comptime_reflection_declared_identity: fn(ast_names: NameTable, declaring: SemaRegistrationModule, name: String) -> String {
+    sema_name_type_path(ast_names, declaring.module_name, declaring.program.items, name)
 }
 
 // The name a TypeId shows for the type `symbol` that row `row` declares:
@@ -2232,7 +2235,7 @@ sema_comptime_reflection_declared_identity: fn(declaring: SemaRegistrationModule
 // root module imports (`http.Request`, `geo.Point`). None for a type the root
 // module can't name, which shows its identity.
 sema_comptime_reflection_root_name: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, row: SemaRegistrationRowRef, symbol: String) -> String? {
-    path: sema_name_lifted_spelling(graph.modules[row.module_index].program.items, symbol) ?? "{symbol}"
+    path: sema_name_lifted_spelling(graph.interner.names, graph.modules[row.module_index].program.items, symbol) ?? "{symbol}"
     leaf: if path.cut_last(".") == .Val(parts) { "{parts.after}" } else { "{path}" }
     root: sema_registration_module_index(graph, graph.entry_module_identity) ?? return Val(path)
     if sema_comptime_reflection_names_row(^type_delta, graph, root, row, leaf) { return Val(leaf) }
@@ -2243,17 +2246,17 @@ sema_comptime_reflection_root_name: fn(type_delta: ^[InternerDelta], graph: Sema
         if sema_comptime_reflection_names_row(^type_delta, graph, root, row, path) { return Val(path) }
     }
     loop import in graph.modules[root].program.imports {
-        if import.alias == "" { skip }
-        aliased_leaf: "{import.alias}.{leaf}"
+        if import.alias == name_empty() { skip }
+        aliased_leaf: "{sema_graph_name_text(graph, import.alias)}.{leaf}"
         if sema_comptime_reflection_names_row(^type_delta, graph, root, row, aliased_leaf) {
             return Val(aliased_leaf)
         }
         if path != leaf {
-            aliased_symbol: "{import.alias}.{symbol}"
+            aliased_symbol: "{sema_graph_name_text(graph, import.alias)}.{symbol}"
             if sema_comptime_reflection_names_row(^type_delta, graph, root, row, aliased_symbol) {
-                return Val("{import.alias}.{path}")
+                return Val("{sema_graph_name_text(graph, import.alias)}.{path}")
             }
-            aliased_path: "{import.alias}.{path}"
+            aliased_path: "{sema_graph_name_text(graph, import.alias)}.{path}"
             if sema_comptime_reflection_names_row(^type_delta, graph, root, row, aliased_path) {
                 return Val(aliased_path)
             }
@@ -2421,18 +2424,18 @@ sema_comptime_reflection_unprepared: fn(type_table: Interner, type_delta: ^[Inte
     TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_make(type_table, ^type_delta, TypeView.Named{name: "PreparedValue"})}}
 }
 
-sema_comptime_reflection_type_param_info: fn(parameter: TypeParam) -> TComptimeValue {
+sema_comptime_reflection_type_param_info: fn(ast_names: NameTable, parameter: TypeParam) -> TComptimeValue {
     sema_comptime_reflection_struct(
         "TypeParamInfo",
         [SemaComptimeReflectionField]{
-            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: parameter.name}},
+            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: ast_name_text(ast_names, parameter.name)}},
             SemaComptimeReflectionField{name: "bounds", value: sema_comptime_reflection_string_list(parameter.bounds)},
             SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(parameter.name_span, "")},
         },
     )
 }
 
-sema_comptime_reflection_method_signature_type: fn(type_table: Interner, type_delta: ^[InternerDelta], method: Func) -> TypeID {
+sema_comptime_reflection_method_signature_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, method: Func) -> TypeID {
     ^params: [Type]{}
     ^contract: [CallContractRow]{}
     ^contract_required: false
@@ -2444,11 +2447,11 @@ sema_comptime_reflection_method_signature_type: fn(type_table: Interner, type_de
     loop parameter_index in 0..<method.params.len() {
         params.push(method.params[parameter_index].ty)
         label: if method.params[parameter_index].public_label == .Val(public_label) { public_label.name } else { method.params[parameter_index].name }
-        contract.push(CallContractRow{label: label, zone: method.params[parameter_index].zone})
+        contract.push(CallContractRow{label: ast_name_text(ast_names, label), zone: method.params[parameter_index].zone})
         if method.params[parameter_index].zone != ParamZone.Either || method.params[parameter_index].public_label != None {
             contract_required = true
         }
-        names.push(method.params[parameter_index].name)
+        names.push(ast_name_text(ast_names, method.params[parameter_index].name))
         defaults.push(None)
         variadic.push(method.params[parameter_index].variadic)
         conventions.push(method.params[parameter_index].convention)
@@ -2483,28 +2486,28 @@ sema_comptime_reflection_method_info: fn(tables: ASTTables, registration: SemaRe
         }
     }
     loop dimension in sema_comptime_reflection_type_dimensions(registration.interner, types, result) { dimensions.push(dimension) }
-    ^facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, method, method.name)
-    signature_type: sema_comptime_reflection_method_signature_type(registration.interner, ^types, method)
-    facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, method.name, signature_type))
+    ^facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, method, sema_graph_name_text(registration, method.name))
+    signature_type: sema_comptime_reflection_method_signature_type(registration.interner, ^types, registration.interner.names, method)
+    facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, sema_graph_name_text(registration, method.name), signature_type))
     declared: sema_comptime_reflection_callable_signature(registration, ^types, caller, method, None, "")
     signature: sema_comptime_reflection_bound_signature(registration, ^types, caller, declared, bindings)
     markers: sema_comptime_reflection_member_markers(tables, registration, ^types, caller, method.markers, registry)
     sema_comptime_reflection_struct(
         "MethodInfo",
         [SemaComptimeReflectionField]{
-            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: method.name}},
+            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: sema_graph_name_text(registration, method.name)}},
             SemaComptimeReflectionField{name: "signature", value: signature},
             SemaComptimeReflectionField{name: "failure_contract", value: sema_comptime_reflection_method_failure_type(registration.interner, ^types, method)},
             SemaComptimeReflectionField{name: "failure_source", value: TComptimeValue.String{value: sema_failure_contract_source(registration.interner, types, if method.return_type == .Val(each_type) { types_intern_syntax(registration.interner, ^types, each_type) } else { type_none() })}},
             SemaComptimeReflectionField{name: "dimensions", value: TComptimeValue.List{values: dimensions}},
             SemaComptimeReflectionField{name: "facts", value: TComptimeValue.List{values: facts}},
-            SemaComptimeReflectionField{name: "arithmetic", value: TComptimeValue.List{values: sema_comptime_reflection_arithmetic_facts(registration.interner, ^types, tables, method, "")}},
+            SemaComptimeReflectionField{name: "arithmetic", value: TComptimeValue.List{values: sema_comptime_reflection_arithmetic_facts(registration.interner, ^types, registration.interner.names, tables, method, "")}},
             SemaComptimeReflectionField{name: "markers", value: TComptimeValue.List{values: markers}},
             SemaComptimeReflectionField{name: "is_pub", value: TComptimeValue.Bool{value: method.is_pub}},
             SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(method.name_span, "")},
             SemaComptimeReflectionField{name: "module", value: TComptimeValue.String{value: module_path}},
-            SemaComptimeReflectionField{name: "identity", value: TComptimeValue.String{value: "{identity}.{method.name}"}},
-            SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(method, None)}},
+            SemaComptimeReflectionField{name: "identity", value: TComptimeValue.String{value: "{identity}.{sema_graph_name_text(registration, method.name)}"}},
+            SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, method, None)}},
         },
     )
 }
@@ -2561,10 +2564,10 @@ sema_arithmetic_binary_operation: fn(op: BinOp) -> ArithmeticOperation? {
 // marker scopes the whole function from the marker. The facts are lexical,
 // as the policy is: the checker lowers the fixed-width ones through the
 // mode's overflow route (Expressions.jet sema_expr_arithmetic_policy_value).
-sema_arithmetic_policy_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func) -> [ArithmeticPolicyFact] {
+sema_arithmetic_policy_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func) -> [ArithmeticPolicyFact] {
     ^scan: SemaArithmeticScan{sites: [SemaArithmeticSite]{}, scopes: [ArithmeticPolicyFact]{}}
     sema_comptime_reflection_append_arithmetic_stmts(type_table, ^type_delta, tables, function.body, ^scan)
-    function_policy: sema_function_arithmetic_policy(function.markers)
+    function_policy: sema_function_arithmetic_policy(ast_names, function.markers)
     function_start: if function_policy == .Val(policy) && policy.scope_span.start < function.span.start { policy.scope_span.start } else { function.span.start }
     ^facts: [ArithmeticPolicyFact]{}
     loop site in scan.sites {
@@ -3129,8 +3132,8 @@ sema_comptime_reflection_append_arithmetic_stmts: fn(type_table: Interner, type_
     }
 }
 
-sema_comptime_reflection_arithmetic_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func, file: String) -> [TComptimeValue] {
-    [loop fact in sema_arithmetic_policy_facts(type_table, ^type_delta, tables, function) { sema_comptime_reflection_arithmetic_fact(fact, file) }]
+sema_comptime_reflection_arithmetic_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, file: String) -> [TComptimeValue] {
+    [loop fact in sema_arithmetic_policy_facts(type_table, ^type_delta, ast_names, tables, function) { sema_comptime_reflection_arithmetic_fact(fact, file) }]
 }
 
 sema_comptime_reflection_maturity: fn(method: Func) -> TComptimeValue {
@@ -3241,7 +3244,7 @@ sema_comptime_reflection_function_info: fn(registration: SemaRegistrationGraph, 
     info: sema_comptime_reflection_struct(
         "FunctionInfo",
         [SemaComptimeReflectionField]{
-            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: function.name}},
+            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: sema_graph_name_text(registration, function.name)}},
             SemaComptimeReflectionField{name: "module", value: TComptimeValue.String{value: module_name}},
             SemaComptimeReflectionField{name: "identity", value: TComptimeValue.String{value: identity}},
             SemaComptimeReflectionField{name: "package", value: TComptimeValue.String{value: package}},
@@ -3250,12 +3253,12 @@ sema_comptime_reflection_function_info: fn(registration: SemaRegistrationGraph, 
             SemaComptimeReflectionField{name: "failure_source", value: TComptimeValue.String{value: sema_failure_contract_source(registration.interner, types, if function.return_type == .Val(each_type) { types_intern_syntax(registration.interner, ^types, each_type) } else { type_none() })}},
             SemaComptimeReflectionField{name: "span", value: sema_comptime_reflection_span(function.name_span, registered_module.source_file)},
             SemaComptimeReflectionField{name: "reaches_panic", value: TComptimeValue.Bool{value: false}},
-            SemaComptimeReflectionField{name: "arithmetic", value: TComptimeValue.List{values: sema_comptime_reflection_arithmetic_facts(registration.interner, ^types, registered_module.program.tables, function, registered_module.source_file)}},
-            SemaComptimeReflectionField{name: "facts", value: TComptimeValue.List{values: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, function.name)}},
+            SemaComptimeReflectionField{name: "arithmetic", value: TComptimeValue.List{values: sema_comptime_reflection_arithmetic_facts(registration.interner, ^types, registration.interner.names, registered_module.program.tables, function, registered_module.source_file)}},
+            SemaComptimeReflectionField{name: "facts", value: TComptimeValue.List{values: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, sema_graph_name_text(registration, function.name))}},
             SemaComptimeReflectionField{name: "markers", value: TComptimeValue.List{values: markers}},
             SemaComptimeReflectionField{name: "recorded", value: TComptimeValue.List{values: [TComptimeValue]{}}},
             SemaComptimeReflectionField{name: "returns", value: TComptimeValue.List{values: [TComptimeValue]{}}},
-            SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(function, None)}},
+            SemaComptimeReflectionField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, function, None)}},
         },
     )
     sema_comptime_reflection_located(registration.interner, ^types, info, registered_module.source_segments, sema_comptime_reflection_module_of(registered_module), sema_comptime_reflection_doc_source(registered_module.source, registered_module.source_file))
@@ -3278,9 +3281,9 @@ sema_comptime_reflection_append_inherent_methods: fn(tables: ASTTables, registra
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                if implementation.type_name == owner && implementation.trait_name == None {
+                if sema_graph_name_text(registration, implementation.type_name) == owner && implementation.trait_name == name_empty() {
                     own: implementation.type_params.len() == bindings.len()
-                    renamed: [loop (index, binding) in bindings { SemaInferenceBinding{name: if own { implementation.type_params[index].name } else { binding.name }, ty: binding.ty, source: binding.source} }]
+                    renamed: [loop (index, binding) in bindings { SemaInferenceBinding{name: if own { sema_graph_name_text(registration, implementation.type_params[index].name) } else { binding.name }, ty: binding.ty, source: binding.source} }]
                     sema_comptime_reflection_append_methods(tables, registration, ^types, caller, implementation.methods, module_path, identity, registry, renamed, ^values)
                 }
             }
@@ -3300,10 +3303,10 @@ sema_comptime_reflection_append_inherent_methods: fn(tables: ASTTables, registra
 // A specialization of a generic declaration's type parameters `params` by
 // `args`, in order: one binding per parameter, or none when `args` doesn't
 // give one type for each parameter (the declaration reflects unbound).
-sema_comptime_reflection_specialization: fn(params: [TypeParam], args: [TypeID]) -> [SemaInferenceBinding] {
+sema_comptime_reflection_specialization: fn(ast_names: NameTable, params: [TypeParam], args: [TypeID]) -> [SemaInferenceBinding] {
     if params.len() != args.len() { return [SemaInferenceBinding]{} }
     // copy: each binding owns its argument type; the caller keeps `args`.
-    [loop (index, param) in params { SemaInferenceBinding{name: param.name, ty: args[index].copy(), source: "specialization"} }]
+    [loop (index, param) in params { SemaInferenceBinding{name: ast_name_text(ast_names, param.name), ty: args[index].copy(), source: "specialization"} }]
 }
 
 // `function` as a specialization sees it: each bound type parameter
@@ -3419,7 +3422,7 @@ sema_comptime_reflection_bound_signature: fn(registration: SemaRegistrationGraph
 sema_comptime_reflection_case_payload_fields: fn(tables: ASTTables, registration: SemaRegistrationGraph, types: ^[InternerDelta], caller: Int, definition: EnumDef, variant: Variant, fields: [VariantField], registry: SemaScopeMembersMarkerRegistry) -> [TComptimeValue] {
     result: [loop (index, field) in fields { 
         _tid_3381: types_intern_syntax(registration.interner, ^types, field.ty)
-        sema_comptime_reflection_field_info(tables, registration, ^types, caller, field.name, _tid_3381, index, [Marker]{}, definition.is_pub, field.name_span, "{definition.name}.{variant.name}.{field.name}", registry, None, None)
+        sema_comptime_reflection_field_info(tables, registration, ^types, caller, sema_graph_name_text(registration, field.name), _tid_3381, index, [Marker]{}, definition.is_pub, field.name_span, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, variant.name)}.{sema_graph_name_text(registration, field.name)}", registry, None, None)
     }]
     result
 }
@@ -3441,15 +3444,15 @@ sema_comptime_reflection_enum_case_info: fn(tables: ASTTables, registration: Sem
         }
     }
     // A grouped case's name is its last path segment.
-    leaf: if variant.name.cut_last(".") == .Val(parts) { parts.after } else { variant.name }
+    leaf: if sema_graph_name_text(registration, variant.name).cut_last(".") == .Val(parts) { parts.after } else { sema_graph_name_text(registration, variant.name) }
     markers: sema_comptime_reflection_member_markers(tables, registration, ^types, caller, variant.serde_markers, registry)
     sema_comptime_reflection_struct(
         "CaseInfo",
         [SemaComptimeReflectionField]{
             {name: "name", value: TComptimeValue.String{value: leaf}},
-            {name: "path", value: TComptimeValue.String{value: "{type_path}.{variant.name}"}},
+            {name: "path", value: TComptimeValue.String{value: "{type_path}.{sema_graph_name_text(registration, variant.name)}"}},
             {name: "index", value: TComptimeValue.Int{value: index}},
-            {name: "wire_name", value: TComptimeValue.String{value: sema_checked_variant_wire_name(tables, tables, variant, style)}},
+            {name: "wire_name", value: TComptimeValue.String{value: sema_checked_variant_wire_name(registration.interner.names, tables, tables, variant, style)}},
             {name: "payload", value: payload},
             {name: "discriminant", value: sema_comptime_reflection_layout_optional(variant.discriminant)},
             {name: "markers", value: TComptimeValue.List{values: markers}},
@@ -3473,7 +3476,7 @@ sema_comptime_reflection_variant_type_id: fn(registration: SemaRegistrationGraph
             keyed_fields: [loop field in fields {
         field_id: types_intern_syntax(registration.interner, ^types, field.ty)
         resolved_field: sema_type_resolve_declared_recursive(^types, registration, field_id, caller, [TGenericParam]{})
-        TypeIDTupleField{name: field.name, ty: resolved_field}
+        TypeIDTupleField{name: sema_graph_name_text(registration, field.name), ty: resolved_field}
     }]
     keyed: types_make(registration.interner, ^types, TypeView.Tuple{fields: keyed_fields})
             sema_comptime_reflection_type_id_headed(sema_comptime_reflection_type_heads(^types, registration, caller, keyed), keyed, registration.interner, ^types)
@@ -3486,10 +3489,10 @@ sema_comptime_reflection_type_fact_range: fn(type_table: Interner, type_delta: ^
     sema_comptime_reflection_fact_info("Range", name, path, value)
 }
 
-sema_comptime_reflection_distinct_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: DistinctDef) -> [TComptimeValue] {
+sema_comptime_reflection_distinct_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, definition: DistinctDef) -> [TComptimeValue] {
     ^facts: [TComptimeValue]{}
     if definition.range == .Val(range) {
-        facts.push(sema_comptime_reflection_type_fact_range(type_table, ^type_delta, "range", "{definition.name}.reflect().range", range.lo, range.hi))
+        facts.push(sema_comptime_reflection_type_fact_range(type_table, ^type_delta, "range", "{ast_name_text(ast_names, definition.name)}.reflect().range", range.lo, range.hi))
     }
     if definition.quantity == .Val(quantity) {
         kind: if quantity.kind == {
@@ -3498,7 +3501,7 @@ sema_comptime_reflection_distinct_facts: fn(type_table: Interner, type_delta: ^[
             .Delta -> "Delta"
         }
         value: sema_comptime_reflection_fact_value(type_table, ^type_delta, "Dimension", "dimension", [String]{kind}, None, Val(sema_comptime_reflection_dimension(quantity.dimension)), "", None)
-        facts.push(sema_comptime_reflection_fact_info("Dimension", "dimension", "{definition.name}.reflect().dimension", value))
+        facts.push(sema_comptime_reflection_fact_info("Dimension", "dimension", "{ast_name_text(ast_names, definition.name)}.reflect().dimension", value))
     }
     facts
 }
@@ -3519,7 +3522,7 @@ sema_comptime_reflection_builtin_layout: fn(type_delta: ^[InternerDelta], graph:
     scalar_found: if name == "Bool" { TYPE_ID_BOOL } else { jet_target_layout_numeric_type(name) }
     if type_is_none(scalar_found) { return None }
     scalar: scalar_found
-    engine: jet_target_layout_engine_with_registry([Item]{}, [TargetLayoutQualifiedItem]{}, [TargetLayoutNameResolution]{}, jet_target_layout_from_machine(graph.target_machine))
+    engine: jet_target_layout_engine_with_registry(graph.interner.names, [Item]{}, [TargetLayoutQualifiedItem]{}, [TargetLayoutNameResolution]{}, jet_target_layout_from_machine(graph.target_machine))
     bytes: jet_target_layout_type_facts(graph.interner, ^type_delta, engine, scalar) ?? return None
     Val(sema_comptime_reflection_layout_info("default", "builtin scalar", "builtin type", jet_target_layout_engine_target(engine), LayoutFacts{bytes: Val(bytes), fields: [FieldLayoutFacts]{}}, None, None, [TComptimeValue]{}))
 }
@@ -3579,7 +3582,7 @@ sema_comptime_reflection_append_trait_contract: fn(
         sema_comptime_reflection_struct(
         "AssociatedTypeInfo",
         [SemaComptimeReflectionField]{
-            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: item.name}},
+            SemaComptimeReflectionField{name: "name", value: TComptimeValue.String{value: sema_graph_name_text(registration, item.name)}},
             SemaComptimeReflectionField{name: "type", value: sema_comptime_reflection_type_id(registration, ^types, caller, _tid_3526)},
         },
     ) }])
@@ -3620,11 +3623,11 @@ sema_comptime_reflection_declared_traits: fn(graph: SemaRegistrationGraph, types
                 registry = sema_scope_members_build_marker_registry(^types, graph, registered_module.module_identity, registered_module.program, catalog)
             }
             known: registry ?? return None
-            identity: sema_comptime_reflection_declared_identity(registered_module, definition.name)
+            identity: sema_comptime_reflection_declared_identity(graph.interner.names, registered_module, sema_graph_name_text(graph, definition.name))
             methods: [loop signature in definition.methods { sema_trait_impl_method(signature) }]
             ^method_values: [TComptimeValue]{}
             sema_comptime_reflection_append_methods(registered_module.program.tables, graph, ^types, index, methods, registered_module.module_path, identity, known, [SemaInferenceBinding]{}, ^method_values)
-            traits.push(sema_comptime_reflection_trait_info(definition.name, [TComptimeValue]{}, method_values, identity, registered_module.module_name))
+            traits.push(sema_comptime_reflection_trait_info(sema_graph_name_text(graph, definition.name), [TComptimeValue]{}, method_values, identity, registered_module.module_name))
         }
     }
     if traits.len() == 0 { return Val(traits) }
@@ -3648,8 +3651,8 @@ sema_comptime_reflection_trait_contracts_from_items: fn(
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                if implementation.type_name == owner && implementation.trait_name != None {
-                    trait_name: implementation.trait_name ?? skip
+                if sema_graph_name_text(registration, implementation.type_name) == owner && implementation.trait_name != name_empty() {
+                    trait_name: (if implementation.trait_name != name_empty() { sema_graph_name_text(registration, implementation.trait_name) } else { skip })
                     value: sema_comptime_reflection_append_trait_contract(tables, registration, ^types, caller, trait_name, implementation.assoc_type_impls, implementation.methods, module_path, identity, registry)
                     duplicate: loop current in contracts {
                         matched: if current == {
@@ -3696,7 +3699,7 @@ sema_comptime_reflection_trait_contracts: fn(
     tables: program.tables
     ^contracts: [TComptimeValue]{}
     loop implementation in trait_impls {
-        value: sema_comptime_reflection_append_trait_contract(tables, registration, ^types, caller, implementation.trait_name, implementation.assoc_type_impls, implementation.methods, module_path, identity, registry)
+        value: sema_comptime_reflection_append_trait_contract(tables, registration, ^types, caller, sema_graph_name_text(registration, implementation.trait_name), implementation.assoc_type_impls, implementation.methods, module_path, identity, registry)
         contracts.push(value)
     }
     sema_comptime_reflection_trait_contracts_from_items(tables, registration, ^types, caller, program.items, owner, module_path, identity, registry, ^contracts)
@@ -3712,7 +3715,7 @@ sema_comptime_reflection_constants: fn(graph: SemaRegistrationGraph, types: ^[In
     type_name_value: owner_module.nominals[row.row].symbol.name
     named_id: types_make(graph.interner, ^types, TypeView.Named{name: type_name_value.copy()})
     owner: sema_trait_constant_head(graph.interner, types, sema_checked_qualify_type(^types, graph, named_id, owner_module.module_identity)) ?? return [TComptimeValue]{}
-    scope: sema_comptime_reflection_declared_identity(owner_module, type_name_value)
+    scope: sema_comptime_reflection_declared_identity(graph.interner.names, owner_module, type_name_value)
     ([loop found in sema_trait_constants_of_type(^types, graph, row, owner) { sema_comptime_reflection_constant_info(
         found.name,
         found.trait_name,
@@ -3831,37 +3834,37 @@ sema_comptime_reflection_struct_type_info: fn(
         ^default: Span?{None}
         if field.default == .Val(expression) { default = Val(expr_source_span(expression)) }
         ^offset: Int?{None}
-        if sema_comptime_reflection_layout_field(layout_facts, field.name) == .Val(layout_field) {
+        if sema_comptime_reflection_layout_field(layout_facts, sema_graph_name_text(registration, field.name)) == .Val(layout_field) {
             offset = layout_field.offset
         }
         ty_id: types_intern_syntax(registration.interner, ^types, field.ty)
-        reflection_fields.push(sema_comptime_reflection_field_info(tables, registration, ^types, caller, field.name, ty_id, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{definition.name}.{field.name}", registry, default, offset))
+        reflection_fields.push(sema_comptime_reflection_field_info(tables, registration, ^types, caller, sema_graph_name_text(registration, field.name), ty_id, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, field.name)}", registry, default, offset))
         dimensions.extend(sema_comptime_reflection_type_dimensions(registration.interner, types, types_intern_syntax(registration.interner, ^types, field.ty)))
     }
     ^method_values: [TComptimeValue]{}
     sema_comptime_reflection_append_methods(tables, registration, ^types, caller, definition.methods, registered_module.module_path, identity, registry, bindings, ^method_values)
-    sema_comptime_reflection_append_inherent_methods(tables, registration, ^types, caller, registered_module.program.items, definition.name, registered_module.module_path, identity, registry, bindings, ^method_values)
-    type_params: ([loop parameter in definition.type_params { sema_comptime_reflection_type_param_info(parameter) }])
+    sema_comptime_reflection_append_inherent_methods(tables, registration, ^types, caller, registered_module.program.items, sema_graph_name_text(registration, definition.name), registered_module.module_path, identity, registry, bindings, ^method_values)
+    type_params: ([loop parameter in definition.type_params { sema_comptime_reflection_type_param_info(registration.interner.names, parameter) }])
     marker_views: sema_comptime_reflection_marker_views(tables, registration, ^types, caller, definition.type_markers, definition.serde_markers, definition.derives, registry)
-    state_view: sema_comptime_reflection_state_view(definition, graph)
+    state_view: sema_comptime_reflection_state_view(registration.interner.names, definition, graph)
     ^states: [TComptimeValue]{}
     if definition.state == .Val(state) {
         loop entry in state.states {
-            states.push(sema_comptime_reflection_state_info(definition.name, entry.name, graph))
-            facts.push(sema_comptime_reflection_state_fact(registration.interner, ^types, definition.name, entry.name))
+            states.push(sema_comptime_reflection_state_info(sema_graph_name_text(registration, definition.name), sema_graph_name_text(registration, entry.name), graph))
+            facts.push(sema_comptime_reflection_state_fact(registration.interner, ^types, sema_graph_name_text(registration, definition.name), sema_graph_name_text(registration, entry.name)))
         }
     }
     loop field in definition.fields {
         if field.computed != None { skip }
         field_ty_id: types_intern_syntax(registration.interner, ^types, field.ty)
-        facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{definition.name}.{field.name}", field_ty_id))
+        facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, field.name)}", field_ty_id))
     }
-    traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, definition.name, definition.trait_impls, registered_module.module_path, identity, registry)
-    type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, definition.name, bindings)
+    traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, sema_graph_name_text(registration, definition.name), definition.trait_impls, registered_module.module_path, identity, registry)
+    type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, sema_graph_name_text(registration, definition.name), bindings)
     layout: sema_comptime_reflection_struct_layout(tables, registration, ^types, caller, definition, engine, layout_facts)
     sema_comptime_reflection_type_info_fields(
-        sema_name_type_leaf(registered_module.program.items, definition.name),
-        sema_name_type_path(registered_module.module_path, registered_module.program.items, definition.name),
+        sema_name_type_leaf(registration.interner.names, registered_module.program.items, sema_graph_name_text(registration, definition.name)),
+        sema_name_type_path(registration.interner.names, registered_module.module_path, registered_module.program.items, sema_graph_name_text(registration, definition.name)),
         registered_module.module_path,
         type_id,
         layout,
@@ -3903,15 +3906,15 @@ sema_comptime_reflection_enum_type_info: fn(
     ^cases: [TComptimeValue]{}
     ^dimensions: [TComptimeValue]{}
     ^facts: [TComptimeValue]{}
-    style: sema_checked_rename_case(tables, tables, definition.serde_markers)
-    type_path: sema_name_type_path(registered_module.module_path, registered_module.program.items, definition.name)
+    style: sema_checked_rename_case(registration.interner.names, tables, tables, definition.serde_markers)
+    type_path: sema_name_type_path(registration.interner.names, registered_module.module_path, registered_module.program.items, sema_graph_name_text(registration, definition.name))
     loop field in definition.fields {
         ^default: Span?{None}
         if field.default == .Val(expression) { default = Val(expr_source_span(expression)) }
         ty_id: types_intern_syntax(registration.interner, ^types, field.ty)
-        reflection_fields.push(sema_comptime_reflection_field_info(tables, registration, ^types, caller, field.name, ty_id, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{definition.name}.{field.name}", registry, default, None))
+        reflection_fields.push(sema_comptime_reflection_field_info(tables, registration, ^types, caller, sema_graph_name_text(registration, field.name), ty_id, reflection_fields.len(), field.serde_markers, field.is_pub, field.name_span, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, field.name)}", registry, default, None))
         dimensions.extend(sema_comptime_reflection_type_dimensions(registration.interner, types, types_intern_syntax(registration.interner, ^types, field.ty)))
-        facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{definition.name}.{field.name}", ty_id))
+        facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, field.name)}", ty_id))
     }
     loop (index, variant) in definition.variants {
         cases.push(sema_comptime_reflection_enum_case_info(tables, registration, ^types, caller, definition, type_path, style, variant, index, registry))
@@ -3920,13 +3923,13 @@ sema_comptime_reflection_enum_type_info: fn(
             .Single(ty, _) -> {
                 payload_ty_id: types_intern_syntax(registration.interner, ^types, ty)
                 dimensions.extend(sema_comptime_reflection_type_dimensions(registration.interner, types, payload_ty_id))
-                facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{definition.name}.{variant.name}", payload_ty_id))
+                facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, variant.name)}", payload_ty_id))
             }
             .Named(fields) -> {
                 loop field in fields {
                     variant_field_ty_id: types_intern_syntax(registration.interner, ^types, field.ty)
                     dimensions.extend(sema_comptime_reflection_type_dimensions(registration.interner, types, variant_field_ty_id))
-                    facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{definition.name}.{variant.name}.{field.name}", variant_field_ty_id))
+                    facts.extend(sema_comptime_reflection_type_fact_rows(registration.interner, ^types, "{sema_graph_name_text(registration, definition.name)}.{sema_graph_name_text(registration, variant.name)}.{sema_graph_name_text(registration, field.name)}", variant_field_ty_id))
                 }
             }
         }
@@ -3936,15 +3939,15 @@ sema_comptime_reflection_enum_type_info: fn(
     loop implementation in definition.trait_impls {
         sema_comptime_reflection_append_methods(tables, registration, ^types, caller, implementation.methods, registered_module.module_path, identity, registry, bindings, ^methods)
     }
-    sema_comptime_reflection_append_inherent_methods(tables, registration, ^types, caller, registered_module.program.items, definition.name, registered_module.module_path, identity, registry, bindings, ^methods)
-    type_params: ([loop parameter in definition.type_params { sema_comptime_reflection_type_param_info(parameter) }])
+    sema_comptime_reflection_append_inherent_methods(tables, registration, ^types, caller, registered_module.program.items, sema_graph_name_text(registration, definition.name), registered_module.module_path, identity, registry, bindings, ^methods)
+    type_params: ([loop parameter in definition.type_params { sema_comptime_reflection_type_param_info(registration.interner.names, parameter) }])
     marker_views: sema_comptime_reflection_marker_views(tables, registration, ^types, caller, definition.type_markers, definition.serde_markers, definition.derives, registry)
-    traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, definition.name, definition.trait_impls, registered_module.module_path, identity, registry)
-    transitions: sema_comptime_reflection_state_transitions(definition.name, definition.state, definition.methods)
-    type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, definition.name, bindings)
+    traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, sema_graph_name_text(registration, definition.name), definition.trait_impls, registered_module.module_path, identity, registry)
+    transitions: sema_comptime_reflection_state_transitions(registration.interner.names, sema_graph_name_text(registration, definition.name), definition.state, definition.methods)
+    type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, sema_graph_name_text(registration, definition.name), bindings)
     layout: sema_comptime_reflection_enum_layout(registration, ^types, caller, definition, engine, module_text(registration.module_table, registered_module.module_identity))
     sema_comptime_reflection_type_info_fields(
-        sema_name_type_leaf(registered_module.program.items, definition.name),
+        sema_name_type_leaf(registration.interner.names, registered_module.program.items, sema_graph_name_text(registration, definition.name)),
         type_path,
         registered_module.module_path,
         type_id,
@@ -3981,11 +3984,11 @@ sema_comptime_reflection_distinct_type_info: fn(
     if definition.quantity == .Val(quantity) {
         dimensions.push(sema_comptime_reflection_dimension(quantity.dimension))
     }
-    traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, definition.name, [TraitImplBlock]{}, registered_module.module_path, identity, registry)
-    type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, definition.name, [SemaInferenceBinding]{})
+    traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, sema_graph_name_text(registration, definition.name), [TraitImplBlock]{}, registered_module.module_path, identity, registry)
+    type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, sema_graph_name_text(registration, definition.name), [SemaInferenceBinding]{})
     sema_comptime_reflection_type_info_fields(
-        sema_name_type_leaf(registered_module.program.items, definition.name),
-        sema_name_type_path(registered_module.module_path, registered_module.program.items, definition.name),
+        sema_name_type_leaf(registration.interner.names, registered_module.program.items, sema_graph_name_text(registration, definition.name)),
+        sema_name_type_path(registration.interner.names, registered_module.module_path, registered_module.program.items, sema_graph_name_text(registration, definition.name)),
         registered_module.module_path,
         type_id,
         sema_comptime_reflection_distinct_layout(registration.interner, ^types, engine, definition, module_text(registration.module_table, registered_module.module_identity)),
@@ -3997,7 +4000,7 @@ sema_comptime_reflection_distinct_type_info: fn(
         marker_views,
         TComptimeValue.List{values: [TComptimeValue]{}},
         TComptimeValue.List{values: [TComptimeValue]{}},
-        sema_comptime_reflection_distinct_facts(registration.interner, ^types, definition),
+        sema_comptime_reflection_distinct_facts(registration.interner, ^types, registration.interner.names, definition),
         dimensions,
         traits,
         constants,
@@ -4037,7 +4040,7 @@ sema_comptime_reflection_type_info: fn(
     } ?? return None
     ^item: Item?{None}
     loop declaration in registered_module.declarations {
-        if sema_comptime_reflection_layout_item_name(declaration) == (Val(type_name_value)) {
+        if sema_comptime_reflection_layout_item_name(graph.interner.names, declaration) == (Val(type_name_value)) {
             if item != None { return None }
             item = Val(declaration)
         }
@@ -4055,17 +4058,17 @@ sema_comptime_reflection_type_info: fn(
     registry: sema_scope_members_build_marker_registry(^types, graph, module_identity, registered_module.program, catalog) ?? return None
     engine: sema_comptime_reflection_layout_engine(^types, graph)
     // The public identity qualifies by module name, as FunctionInfo does; the internal module key is not user surface.
-    ^identity: sema_comptime_reflection_declared_identity(registered_module, type_name_value)
+    ^identity: sema_comptime_reflection_declared_identity(graph.interner.names, registered_module, type_name_value)
     // A specialization is its own instance: its identity names its arguments,
     // its fields, payloads and methods read them in place of the type
     // parameters, and its identity's `generic_bindings` pair each parameter
     // with one.
     ^bindings: [SemaInferenceBinding]{}
     if declaration == .Struct(definition) {
-        bindings = sema_comptime_reflection_specialization(definition.type_params, args)
+        bindings = sema_comptime_reflection_specialization(graph.interner.names, definition.type_params, args)
     }
     if declaration == .Enum(definition) {
-        bindings = sema_comptime_reflection_specialization(definition.type_params, args)
+        bindings = sema_comptime_reflection_specialization(graph.interner.names, definition.type_params, args)
     }
     if bindings.len() > 0 {
         identity = sema_comptime_reflection_specialized_identity(graph.interner, types, identity, bindings)
@@ -4077,8 +4080,8 @@ sema_comptime_reflection_type_info: fn(
     info: if declaration == {
         .Struct(definition) -> {
             ^state_graph: SemaStateGraphFact?{None}
-            loop fact in sema_state_graph_facts(registered_module.program.items) {
-                if fact.type_name == definition.name {
+            loop fact in sema_state_graph_facts(graph.interner.names, registered_module.program.items) {
+                if fact.type_name == sema_graph_name_text(graph, definition.name) {
                     state_graph = Val(fact)
                     break
                 }

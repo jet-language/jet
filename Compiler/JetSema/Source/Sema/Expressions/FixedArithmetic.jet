@@ -14,6 +14,8 @@
 // its `lanes` field, with another value of that lane type or one integer;
 // the result is `__with_lanes` of the slots. Its arithmetic is its own.
 use jet_foundation.[
+    name_empty,
+    NameTable,
     AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -206,12 +208,12 @@ sema_expr_fixed_bind_read: fn(type_delta: [InternerDelta], name: String, value: 
 // What a slot reads of one operand's local: its element at `slot` when the
 // operand is an array, its lane at `slot` when it is a lane type, else the
 // operand.
-sema_expr_fixed_slot: fn(name: String, slot: Int?, lanes: Bool, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expr_fixed_slot: fn(ast_names: NameTable, name: String, slot: Int?, lanes: Bool, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     // copy: every slot reads the operand's one local by its name.
-    read: ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
+    read: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, name), span, AST_NODE_GENERATED)
     at: slot ?? return read
-    base: if lanes { ast_add_expr_field(^check.tables_own, read, "lanes", span, AST_NODE_GENERATED) } else { read }
-    index: ast_add_expr_int(^check.tables_own, at, span, None, None, AST_NODE_GENERATED)
+    base: if lanes { ast_add_expr_field(^check.tables_own, read, sema_check_intern_name(ast_names, ^check.context, "lanes"), span, AST_NODE_GENERATED) } else { read }
+    index: ast_add_expr_int(^check.tables_own, at, span, None, name_empty(), AST_NODE_GENERATED)
     ast_add_expr_index(^check.tables_own, base, index, span, IndexKind.Unknown, AST_NODE_GENERATED)
 }
 
@@ -248,10 +250,13 @@ sema_expr_fixed_slots: fn(type_delta: ^[InternerDelta], tables: ASTTables, slots
         at: "{span.start}_{span.end}"
         slots_name: "__jet_slots_value_{at}"
         statements.push(sema_expr_fixed_bind(type_delta, slots_name, list, span, program, environment, ^check))
-        slots_read: ast_add_expr_ident(^check.tables_own, slots_name, span, AST_NODE_GENERATED)
+        interned_name_240_0: sema_intern_name(program, ^check.context, slots_name)
+        slots_read: ast_add_expr_ident(^check.tables_own, interned_name_240_0, span, AST_NODE_GENERATED)
         argument: CallArg{convention: AccessConvention.Read, expr: slots_read, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-        holder_read: ast_add_expr_ident(^check.tables_own, "{holder}", span, AST_NODE_GENERATED)
-        rebuild: ast_add_expr_method_call(^check.tables_own, holder_read, "__with_lanes", span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+        interned_name_242_0: sema_intern_name(program, ^check.context, "{holder}")
+        holder_read: ast_add_expr_ident(^check.tables_own, interned_name_242_0, span, AST_NODE_GENERATED)
+        interned_name_243_0: sema_intern_name(program, ^check.context, "__with_lanes")
+        rebuild: ast_add_expr_method_call(^check.tables_own, holder_read, interned_name_243_0, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
         list = sema_check_expression(^type_delta, tables, rebuild, type_none(), program, environment, ^check) ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             return None
@@ -293,8 +298,8 @@ sema_expr_check_fixed_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     body: [TStmt]{left_bound, right_bound}
     slots: [loop slot in 0..<shape.length {
-        left_slot: sema_expr_fixed_slot(left_name, if left_slots { Val(slot) } else { None }, left_lanes, span, ^check)
-        right_slot: sema_expr_fixed_slot(right_name, if right_slots { Val(slot) } else { None }, right_lanes, span, ^check)
+        left_slot: sema_expr_fixed_slot(program.registration_graph.interner.names, left_name, if left_slots { Val(slot) } else { None }, left_lanes, span, ^check)
+        right_slot: sema_expr_fixed_slot(program.registration_graph.interner.names, right_name, if right_slots { Val(slot) } else { None }, right_lanes, span, ^check)
         ast_add_expr_binary(^check.tables_own, op, left_slot, right_slot, span, AST_NODE_GENERATED)
     }]
     holder: if {
@@ -314,7 +319,7 @@ sema_expr_check_fixed_unary: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     name: "__jet_slots_operand_{at}"
     body: [TStmt]{sema_expr_fixed_bind(type_delta, name, value, span, program, environment, ^check)}
     slots: [loop slot in 0..<shape.length {
-        operand: sema_expr_fixed_slot(name, Val(slot), shape.lanes, span, ^check)
+        operand: sema_expr_fixed_slot(program.registration_graph.interner.names, name, Val(slot), shape.lanes, span, ^check)
         ast_add_expr_unary(^check.tables_own, op, operand, span, AST_NODE_GENERATED)
     }]
     holder: if shape.lanes { Val(name) } else { String?{None} }
@@ -408,7 +413,7 @@ sema_expr_swizzle_const_int: fn(tables: ASTTables, expr: ExprNode, program: Sema
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
             name: ident_view.name
-            index: sema_scope_resolve_index(check.scopes, name) ?? return None
+            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
             symbol: check.scopes.bindings[index].symbol
             if symbol.kind != SymbolKind.Constant { return None }
             if sema_scope_resolve_declaration(environment, program, symbol.id) == .Val(declaration) {
@@ -501,7 +506,7 @@ sema_expr_try_numeric_swizzle: fn(type_delta: ^[InternerDelta], tables: ASTTable
     sema_scope_enter(^check.scopes, ^check.state, "swizzle@{at}")
     ^body: [TStmt]{sema_expr_fixed_bind_read(type_delta, src_name, receiver_value, span, program, environment, ^check)}
     picked: [loop idx in indices {
-        slot_expr: sema_expr_fixed_slot(src_name, Val(idx), slots.lanes, span, ^check)
+        slot_expr: sema_expr_fixed_slot(program.registration_graph.interner.names, src_name, Val(idx), slots.lanes, span, ^check)
         checked_slot: sema_check_expression(^type_delta, tables, slot_expr, type_none(), program, environment, ^check) ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -513,10 +518,13 @@ sema_expr_try_numeric_swizzle: fn(type_delta: ^[InternerDelta], tables: ASTTable
     if target_lane == .Val(lane_name) {
         lanes_name: "__jet_swizzle_lanes_{at}"
         body.push(sema_expr_fixed_bind(type_delta, lanes_name, result_expr, span, program, environment, ^check))
-        lanes_read: ast_add_expr_ident(^check.tables_own, lanes_name, span, AST_NODE_GENERATED)
+        interned_name_505_0: sema_intern_name(program, ^check.context, lanes_name)
+        lanes_read: ast_add_expr_ident(^check.tables_own, interned_name_505_0, span, AST_NODE_GENERATED)
         argument: CallArg{convention: AccessConvention.Read, expr: lanes_read, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-        lane_type: ast_add_expr_ident(^check.tables_own, lane_name, span, AST_NODE_GENERATED)
-        construct: ast_add_expr_method_call(^check.tables_own, lane_type, "from_array", span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+        interned_name_507_0: sema_intern_name(program, ^check.context, lane_name)
+        lane_type: ast_add_expr_ident(^check.tables_own, interned_name_507_0, span, AST_NODE_GENERATED)
+        interned_name_508_0: sema_intern_name(program, ^check.context, "from_array")
+        construct: ast_add_expr_method_call(^check.tables_own, lane_type, interned_name_508_0, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
         result_expr = sema_check_expression(^type_delta, tables, construct, type_none(), program, environment, ^check) ?? {
             sema_scope_leave(^check.scopes, ^check.state)
             return SemaMethodSpecialCheck{handled: true, value: None}

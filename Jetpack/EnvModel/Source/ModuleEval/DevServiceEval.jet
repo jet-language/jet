@@ -24,7 +24,7 @@ use {
         GENERATED_NAME_PREFIX,
         SERVICE_FIELD_ENABLE,
     ]
-    jet_foundation.[Call, CtEnumArg, CtValue, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count, ASTTables, ExprNode, ast_expr_call, ast_expr_kind]
+    jet_foundation.[NameTable, ast_name_text, Call, CtEnumArg, CtValue, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count, ASTTables, ExprNode, ast_expr_call, ast_expr_kind]
     jet_pkg_model.[pkg_ascii_lower]
 }
 
@@ -105,8 +105,8 @@ ReadyProbeKind: enum {
 // every other field value whole.
 envmodel_plan_dev_service: fn(tables: ASTTables, plan: ^EnvValueProgram, entry: ServiceEntry, globals: [String:CtValue]) EnvModelEvalError! {
     loop field in entry.fields {
-        if DevServiceField.parse(field.name) == DevServiceField.Ready {
-            if envmodel_ready_probe_call(tables, field.value) == .Val(probe) {
+        if DevServiceField.parse(ast_name_text(plan.names, field.name)) == DevServiceField.Ready {
+            if envmodel_ready_probe_call(plan.names, tables, field.value) == .Val(probe) {
                 loop arg in probe.call.args {
                     envmodel_value_plan(tables, ^plan, arg.expr, [String:String]{}, globals)!
                 }
@@ -120,12 +120,14 @@ envmodel_plan_dev_service: fn(tables: ASTTables, plan: ^EnvValueProgram, entry: 
 // U12: evaluate one `name: { … }` entry from an `env.<name>` role-module's
 // `services:` map into a `DevServicePlan`.
 envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope: ModuleEvalScope) -> DevServicePlan EnvModelEvalError! {
-    ^plan: DevServicePlan{name: entry.name}
+    entry_name: ast_name_text(scope.names, entry.name)
+    ^plan: DevServicePlan{name: entry_name.copy()}
     ^enable: Bool?{None}
     loop field in entry.fields {
-        kind: DevServiceField.parse(field.name)
+        field_name: ast_name_text(scope.names, field.name)
+        kind: DevServiceField.parse(field_name)
         if kind == DevServiceField.Ready {
-            if envmodel_ready_probe_call(tables, field.value) == .Val(probe) {
+            if envmodel_ready_probe_call(scope.names, tables, field.value) == .Val(probe) {
                 plan.ready_probe = Val(envmodel_ready_probe_from(tables, probe.call, probe.kind, scope)!)
                 skip
             }
@@ -148,26 +150,26 @@ envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope:
             .Ports -> {
                 if envmodel_ports_from(value) == {
                     .Val(ports) -> { plan.ports = ports }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Run -> {
                 if envmodel_command_from(value) == {
                     .Val(command) -> { plan.run = Val(command) }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Shutdown -> {
                 if envmodel_shutdown_from(value) == {
                     .Val(shutdown) -> { plan.shutdown = Val(shutdown) }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .DataDir -> {
                 if value == {
                     .Str(text) -> plan.data_dir = Val(text)
                     .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                        envmodel_push_service_extra(^plan, field.name, value)
+                        envmodel_push_service_extra(^plan, field_name, value)
                     }
                 }
             }
@@ -175,48 +177,48 @@ envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope:
                 if value == {
                     .Str(text) -> plan.ready = Val(text)
                     .Int(_) | .Float(_) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Closure(_) -> {
-                        envmodel_push_service_extra(^plan, field.name, value)
+                        envmodel_push_service_extra(^plan, field_name, value)
                     }
                 }
             }
             .Restart -> {
                 if envmodel_restart_from(value) == {
                     .Val(restart) -> { plan.restart = Val(restart) }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Watch -> {
                 if envmodel_strings_from(value) == {
                     .Val(paths) -> { plan.watch = paths }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .After -> {
                 if envmodel_strings_from(value) == {
                     .Val(names) -> { plan.after = names }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .BeforeStart -> {
                 if envmodel_strings_from(value) == {
                     .Val(names) -> { plan.before_start = names }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
             .Sockets -> {
                 if envmodel_strings_from(value) == {
                     .Val(names) -> { plan.sockets = names }
-                    .None -> envmodel_push_service_extra(^plan, field.name, value)
+                    .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
-            .Other -> envmodel_push_service_extra(^plan, field.name, value)
+            .Other -> envmodel_push_service_extra(^plan, field_name, value)
         }
     }
     plan.enable = if enable == {
         .Val(flag) -> flag
         .None -> {
             if plan.run == None {
-                return Err(envmodel_service_missing_enable(entry.name, entry.span))
+                return Err(envmodel_service_missing_enable(entry_name, entry.span))
             }
             true
         }
@@ -235,11 +237,12 @@ envmodel_probe_error: fn(what: String, why: String, fix: String, span: Span) -> 
 // A typed readiness probe call (`exec`/`http`/`notify`/`tcp`) and its kind,
 // or None when `value` is not one and the ordinary `ready:` shell-command
 // path applies.
-envmodel_ready_probe_call: fn(tables: ASTTables, value: ExprNode) -> {call: Call, kind: ReadyProbeKind}? {
+envmodel_ready_probe_call: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> {call: Call, kind: ReadyProbeKind}? {
     if ast_expr_kind(tables, value) == .Call {
         call_view: ast_expr_call(tables, value)
         call: call_view.call
-        leaf: call.name.cut_last(".")?.after ?? call.name
+        call_name: ast_name_text(ast_names, call.name)
+        leaf: call_name.cut_last(".")?.after ?? call_name
         kind: ReadyProbeKind.parse(leaf) ?? return None
         // copy: `call` is a payload of read parameter `value`, which keeps the original
         return Val({call: call.copy(), kind: kind})

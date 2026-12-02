@@ -113,6 +113,8 @@ use {
         ast_stmt_while,
         ast_stmt_yield,
         ast_lvalue,
+        NameTable,
+        ast_name_text,
     ]
     jet_parser.[parse_source]
     jet_sema.[sema_effect_root]
@@ -2839,11 +2841,11 @@ jet_cli_replay_sites: fn(members: [JetCLIProveMember]) -> [JetCLIReplaySite] {
     loop member in members {
         parsed: parse_source(member.source.bytes())
         if jet_cli_errors(parsed.diagnostics).len() != 0 { skip }
-        aliases: jet_cli_replay_aliases(parsed.program.imports)
+        aliases: jet_cli_replay_aliases(parsed.names, parsed.program.imports)
         ^locals: [String]{}
-        jet_cli_replay_local_names(parsed.program.items, ^locals)
-        jet_cli_replay_items(parsed.program.tables, parsed.program.items, aliases, locals, ^sites)
-        jet_cli_replay_block(parsed.program.tables, parsed.program.script_body, aliases, locals, ^sites)
+        jet_cli_replay_local_names(parsed.names, parsed.program.items, ^locals)
+        jet_cli_replay_items(parsed.names, parsed.program.tables, parsed.program.items, aliases, locals, ^sites)
+        jet_cli_replay_block(parsed.names, parsed.program.tables, parsed.program.script_body, aliases, locals, ^sites)
     }
     input: if members.len() == 0 { "." } else { members[0].absolute }
     jet_cli_replay_resolve(^sites, input)
@@ -2899,7 +2901,7 @@ jet_cli_replay_core_authority: fn(core: ^JetCLIReplayCore, module_name: String, 
                 if function.declared_effects == .Val(row) {
                     if row.len() > 0 { root = sema_effect_root(row[0].name) }
                 }
-                core.roots["{module_name}.{function.name}"] = root
+                core.roots["{module_name}.{ast_name_text(parsed.names, function.name)}"] = root
             }
         }
     }
@@ -2911,23 +2913,25 @@ jet_cli_replay_core_authority: fn(core: ^JetCLIReplayCore, module_name: String, 
 }
 
 // Local name -> the Core module or member it imports.
-jet_cli_replay_aliases: fn(imports: [ImportDecl]) -> [String:String] {
+jet_cli_replay_aliases: fn(ast_names: NameTable, imports: [ImportDecl]) -> [String:String] {
     ^aliases: [String:String]{}
     loop declaration in imports {
         if declaration.kind == {
             .Module(name, _) -> {
-                if name == "core" || name == "app" || name.starts_with("core.") {
-                    aliases[import_alias(declaration)] = name.copy()
-                    parts: name.split(".").to_list()
+                name_text: ast_name_text(ast_names, name)
+                if name_text == "core" || name_text == "app" || name_text.starts_with("core.") {
+                    aliases[import_alias(ast_names, declaration)] = name_text.copy()
+                    parts: name_text.split(".").to_list()
                     short: parts[parts.len() - 1]
-                    if aliases.get(short) == None { aliases[short] = name.copy() }
+                    if aliases.get(short) == None { aliases[short] = name_text.copy() }
                 }
             }
             .Unqualified(module_alias, _, _, _, _) -> {
-                if module_alias == "core" || module_alias.starts_with("core.") {
-                    loop binding in import_walk_bindings(declaration) {
+                alias_text: ast_name_text(ast_names, module_alias)
+                if alias_text == "core" || alias_text.starts_with("core.") {
+                    loop binding in import_walk_bindings(ast_names, declaration) {
                         original: binding.original ?? skip
-                        aliases[binding.local] = "{module_alias}.{original}"
+                        aliases[binding.local] = "{alias_text}.{original}"
                     }
                 }
             }
@@ -2937,41 +2941,41 @@ jet_cli_replay_aliases: fn(imports: [ImportDecl]) -> [String:String] {
     aliases
 }
 
-jet_cli_replay_local_names: fn(items: [Item], names: ^[String]) {
+jet_cli_replay_local_names: fn(ast_names: NameTable, items: [Item], names: ^[String]) {
     loop item in items {
         if item == {
-            .Func(func) -> { names.push(func.name.copy()) }
+            .Func(func) -> { names.push(ast_name_text(ast_names, func.name)) }
             .CodeModule(unit) -> {
-                if unit.body == .Val(body) { jet_cli_replay_local_names(body, ^names) }
+                if unit.body == .Val(body) { jet_cli_replay_local_names(ast_names, body, ^names) }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
-jet_cli_replay_items: fn(tables: ASTTables, items: [Item], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+jet_cli_replay_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     loop item in items {
         if item == {
-            .Func(func) -> { jet_cli_replay_block(tables, func.body, aliases, locals, ^sites) }
+            .Func(func) -> { jet_cli_replay_block(ast_names, tables, func.body, aliases, locals, ^sites) }
             .Struct(def) -> {
                 loop method in def.methods {
-                    jet_cli_replay_block(tables, method.body, aliases, locals, ^sites)
+                    jet_cli_replay_block(ast_names, tables, method.body, aliases, locals, ^sites)
                 }
             }
             .Enum(def) -> {
                 loop method in def.methods {
-                    jet_cli_replay_block(tables, method.body, aliases, locals, ^sites)
+                    jet_cli_replay_block(ast_names, tables, method.body, aliases, locals, ^sites)
                 }
             }
             .Impl(def) -> {
                 loop method in def.methods {
-                    jet_cli_replay_block(tables, method.body, aliases, locals, ^sites)
+                    jet_cli_replay_block(ast_names, tables, method.body, aliases, locals, ^sites)
                 }
             }
-            .Test(def) -> { jet_cli_replay_block(tables, def.body, aliases, locals, ^sites) }
+            .Test(def) -> { jet_cli_replay_block(ast_names, tables, def.body, aliases, locals, ^sites) }
             .CodeModule(unit) -> {
                 if unit.body == .Val(body) {
-                    jet_cli_replay_items(tables, body, aliases, locals, ^sites)
+                    jet_cli_replay_items(ast_names, tables, body, aliases, locals, ^sites)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -2983,25 +2987,25 @@ jet_cli_replay_boundary: fn(operation: String, sites: ^[JetCLIReplaySite]) {
     sites.push(JetCLIReplaySite{operation: operation, authority: None, owner: ""})
 }
 
-jet_cli_replay_block: fn(tables: ASTTables, body: [StmtNode], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
-    loop statement in body { jet_cli_replay_stmt(tables, statement, aliases, locals, ^sites) }
+jet_cli_replay_block: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+    loop statement in body { jet_cli_replay_stmt(ast_names, tables, statement, aliases, locals, ^sites) }
 }
 
-jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+jet_cli_replay_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: StmtNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if ast_stmt_kind(tables, statement) == {
         .Expr -> {
             expr_view: ast_stmt_expr(tables, statement)
             value: expr_view.expr
-            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
         }
         .Val -> {
             val_view: ast_stmt_val(tables, statement)
             binding: val_view.binding
-            jet_cli_replay_expr(tables, binding.init, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, binding.init, aliases, locals, ^sites)
             if binding.pattern == .Val(bound) {
                 if bound == .Refutable(pattern, fallback, _, _) {
-                    jet_cli_replay_pattern(tables, pattern, aliases, locals, ^sites)
-                    jet_cli_replay_fallback(tables, fallback, aliases, locals, ^sites)
+                    jet_cli_replay_pattern(ast_names, tables, pattern, aliases, locals, ^sites)
+                    jet_cli_replay_fallback(ast_names, tables, fallback, aliases, locals, ^sites)
                 }
             }
         }
@@ -3012,26 +3016,26 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
             if target == {
                 .Local(_, _) -> {}
                 .Index(base, index, _, _) -> {
-                    jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
-                    jet_cli_replay_expr(tables, index, aliases, locals, ^sites)
+                    jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
+                    jet_cli_replay_expr(ast_names, tables, index, aliases, locals, ^sites)
                 }
-                .Field(base, _, _) -> jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+                .Field(base, _, _) -> jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
             }
-            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
         }
         .Return -> {
             return_view: ast_stmt_return(tables, statement)
             value: return_view.value
             if value == .Val(returned) {
-                jet_cli_replay_expr(tables, returned, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, returned, aliases, locals, ^sites)
             }
         }
         .While -> {
             while_view: ast_stmt_while(tables, statement)
             cond: while_view.cond
             body: while_view.body
-            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
@@ -3039,49 +3043,49 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
             body: for_view.body
             if kind == {
                 .Range(start, end, step, _) -> {
-                    jet_cli_replay_expr(tables, start, aliases, locals, ^sites)
-                    jet_cli_replay_expr(tables, end, aliases, locals, ^sites)
-                    if step == .Val(by) { jet_cli_replay_expr(tables, by, aliases, locals, ^sites) }
+                    jet_cli_replay_expr(ast_names, tables, start, aliases, locals, ^sites)
+                    jet_cli_replay_expr(ast_names, tables, end, aliases, locals, ^sites)
+                    if step == .Val(by) { jet_cli_replay_expr(ast_names, tables, by, aliases, locals, ^sites) }
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    jet_cli_replay_expr(tables, collection, aliases, locals, ^sites)
-                    if step == .Val(by) { jet_cli_replay_expr(tables, by, aliases, locals, ^sites) }
+                    jet_cli_replay_expr(ast_names, tables, collection, aliases, locals, ^sites)
+                    if step == .Val(by) { jet_cli_replay_expr(ast_names, tables, by, aliases, locals, ^sites) }
                 }
             }
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
-            jet_cli_replay_expr(tables, subject, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, subject, aliases, locals, ^sites)
             loop arm in arms {
-                jet_cli_replay_expr(tables, arm.cond, aliases, locals, ^sites)
-                jet_cli_replay_block(tables, arm.body, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, arm.cond, aliases, locals, ^sites)
+                jet_cli_replay_block(ast_names, tables, arm.body, aliases, locals, ^sites)
             }
             if else_body == .Val(otherwise) {
-                jet_cli_replay_block(tables, otherwise, aliases, locals, ^sites)
+                jet_cli_replay_block(ast_names, tables, otherwise, aliases, locals, ^sites)
             }
         }
         .Break -> {}
         .BreakValue -> {
             break_value_view: ast_stmt_break_value(tables, statement)
             value: break_value_view.value
-            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
         }
         .Continue -> {}
         .BreakLabel -> {}
         .BreakLabelValue -> {
             break_label_value_view: ast_stmt_break_label_value(tables, statement)
             value: break_label_value_view.value
-            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
         }
         .ContinueLabel -> {}
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             body: loop_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
@@ -3089,12 +3093,12 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
             cond: counted_loop_view.cond
             step: counted_loop_view.step
             body: counted_loop_view.body
-            jet_cli_replay_expr(tables, init.init, aliases, locals, ^sites)
-            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, init.init, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
             if step == .Val(next_step) {
-                jet_cli_replay_stmt(tables, next_step, aliases, locals, ^sites)
+                jet_cli_replay_stmt(ast_names, tables, next_step, aliases, locals, ^sites)
             }
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Unsafe -> { jet_cli_replay_boundary("#Unsafe raw boundary", ^sites) }
         .Impure -> { jet_cli_replay_boundary("comptime impure boundary", ^sites) }
@@ -3102,48 +3106,48 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
         .Shield -> {
             shield_view: ast_stmt_shield(tables, statement)
             body: shield_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             body: defer_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, statement)
             body: switched_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Region -> {
             region_view: ast_stmt_region(tables, statement)
             body: region_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Policy -> {
             policy_view: ast_stmt_policy(tables, statement)
             body: policy_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .TaskGroup -> { jet_cli_replay_boundary("task/concurrency boundary", ^sites) }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, statement)
             body: layout_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             body: authority_scope_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
             cond: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
-            jet_cli_replay_block(tables, then_body, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, then_body, aliases, locals, ^sites)
             if else_body == .Val(otherwise) {
-                jet_cli_replay_block(tables, otherwise, aliases, locals, ^sites)
+                jet_cli_replay_block(ast_names, tables, otherwise, aliases, locals, ^sites)
             }
         }
         .ComptimeSwitch -> {
@@ -3151,19 +3155,19 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
             subject: comptime_switch_view.subject
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
-            jet_cli_replay_expr(tables, subject, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, subject, aliases, locals, ^sites)
             loop arm in arms {
-                jet_cli_replay_expr(tables, arm.cond, aliases, locals, ^sites)
-                jet_cli_replay_block(tables, arm.body, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, arm.cond, aliases, locals, ^sites)
+                jet_cli_replay_block(ast_names, tables, arm.body, aliases, locals, ^sites)
             }
             if else_body == .Val(otherwise) {
-                jet_cli_replay_block(tables, otherwise, aliases, locals, ^sites)
+                jet_cli_replay_block(ast_names, tables, otherwise, aliases, locals, ^sites)
             }
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             body: comptime_block_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .ContextBlock -> { jet_cli_replay_boundary("context block boundary", ^sites) }
         .Live -> { jet_cli_replay_boundary("live terminal boundary", ^sites) }
@@ -3173,12 +3177,12 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
         .Transact -> {
             transact_view: ast_stmt_transact(tables, statement)
             body: transact_view.body
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
         }
         .Yield -> {
             yield_view: ast_stmt_yield(tables, statement)
             value: yield_view.value
-            jet_cli_replay_expr(tables, value, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
         }
         .ScopeMember -> {
             jet_cli_replay_boundary("scope member boundary", ^sites)
@@ -3186,25 +3190,25 @@ jet_cli_replay_stmt: fn(tables: ASTTables, statement: StmtNode, aliases: [String
         .DeferClose -> {
             defer_close_view: ast_stmt_defer_close(tables, statement)
             close: defer_close_view.close
-            jet_cli_replay_expr(tables, close, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, close, aliases, locals, ^sites)
         }
     }
 }
 
-jet_cli_replay_fallback: fn(tables: ASTTables, fallback: OrFallback, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+jet_cli_replay_fallback: fn(ast_names: NameTable, tables: ASTTables, fallback: OrFallback, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if fallback == {
-        .Value(value) -> { jet_cli_replay_expr(tables, value, aliases, locals, ^sites) }
+        .Value(value) -> { jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites) }
         .Block(body, value, _) -> {
-            jet_cli_replay_block(tables, body, aliases, locals, ^sites)
-            if value == .Val(result) { jet_cli_replay_expr(tables, result, aliases, locals, ^sites) }
+            jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
+            if value == .Val(result) { jet_cli_replay_expr(ast_names, tables, result, aliases, locals, ^sites) }
         }
         .Return(value, _) -> {
             if value == .Val(returned) {
-                jet_cli_replay_expr(tables, returned, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, returned, aliases, locals, ^sites)
             }
         }
         .Panic(_, args) -> {
-            loop arg in args { jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites) }
+            loop arg in args { jet_cli_replay_expr(ast_names, tables, arg.expr, aliases, locals, ^sites) }
         }
         .Break(_) -> {}
         .Continue(_) -> {}
@@ -3213,18 +3217,18 @@ jet_cli_replay_fallback: fn(tables: ASTTables, fallback: OrFallback, aliases: [S
     }
 }
 
-jet_cli_replay_exprs: fn(tables: ASTTables, values: [ExprNode], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
-    loop value in values { jet_cli_replay_expr(tables, value, aliases, locals, ^sites) }
+jet_cli_replay_exprs: fn(ast_names: NameTable, tables: ASTTables, values: [ExprNode], aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+    loop value in values { jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites) }
 }
 
-jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+jet_cli_replay_expr: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if ast_expr_kind(tables, value) == {
         .Str -> {
             str_view: ast_expr_str(tables, value)
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(inner, _) {
-                    jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+                    jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
                 }
             }
         }
@@ -3238,32 +3242,32 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, value)
             elements: list_lit_view.elements
-            jet_cli_replay_exprs(tables, elements, aliases, locals, ^sites)
+            jet_cli_replay_exprs(ast_names, tables, elements, aliases, locals, ^sites)
         }
         .MemberSpread -> {
             member_spread_view: ast_expr_member_spread(tables, value)
             base: member_spread_view.base
-            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
         }
         .Spread -> {
             spread_view: ast_expr_spread(tables, value)
             inner: spread_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, value)
             entries: map_lit_view.entries
             loop entry in entries {
-                jet_cli_replay_expr(tables, entry.key, aliases, locals, ^sites)
-                jet_cli_replay_expr(tables, entry.value, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, entry.key, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, entry.value, aliases, locals, ^sites)
             }
         }
         .Index -> {
             index_view: ast_expr_index(tables, value)
             base: index_view.base
             index: index_view.index
-            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
-            jet_cli_replay_expr(tables, index, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, index, aliases, locals, ^sites)
         }
         .Slice -> {
             slice_view: ast_expr_slice(tables, value)
@@ -3271,24 +3275,24 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
-            if range == .Val(bounds) { jet_cli_replay_expr(tables, bounds, aliases, locals, ^sites) }
+            jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
+            if range == .Val(bounds) { jet_cli_replay_expr(ast_names, tables, bounds, aliases, locals, ^sites) }
             if range == None {
-                jet_cli_replay_expr(tables, start, aliases, locals, ^sites)
-                jet_cli_replay_expr(tables, end, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, start, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, end, aliases, locals, ^sites)
             }
         }
         .Range -> {
             range_view: ast_expr_range(tables, value)
             start: range_view.start
             end: range_view.end
-            jet_cli_replay_expr(tables, start, aliases, locals, ^sites)
-            jet_cli_replay_expr(tables, end, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, start, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, end, aliases, locals, ^sites)
         }
         // The ambient `input` reads stdin (or the files its arguments name).
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
-            name: ident_view.name
+            name: ast_name_text(ast_names, ident_view.name)
             if name == "input" && !locals.contains(name) {
                 sites.push(JetCLIReplaySite{operation: name, authority: Val("IO"), owner: ""})
             }
@@ -3296,79 +3300,79 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
         .Call -> {
             call_view: ast_expr_call(tables, value)
             call: call_view.call
-            jet_cli_replay_call(call.name, aliases, locals, ^sites)
-            loop arg in call.args { jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites) }
+            jet_cli_replay_call(ast_name_text(ast_names, call.name), aliases, locals, ^sites)
+            loop arg in call.args { jet_cli_replay_expr(ast_names, tables, arg.expr, aliases, locals, ^sites) }
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, value)
             operand: unary_view.operand
-            jet_cli_replay_expr(tables, operand, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, operand, aliases, locals, ^sites)
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, value)
             left: binary_view.left
             right: binary_view.right
-            jet_cli_replay_expr(tables, left, aliases, locals, ^sites)
-            jet_cli_replay_expr(tables, right, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, left, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, right, aliases, locals, ^sites)
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, value)
             operands: compare_chain_view.operands
-            jet_cli_replay_exprs(tables, operands, aliases, locals, ^sites)
+            jet_cli_replay_exprs(ast_names, tables, operands, aliases, locals, ^sites)
         }
         .UnitLit -> {}
         .Deref -> {
             deref_view: ast_expr_deref(tables, value)
             inner: deref_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .RawOf -> {
             raw_of_view: ast_expr_raw_of(tables, value)
             inner: raw_of_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, value)
             inner: copy_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Place -> {
             place_view: ast_expr_place(tables, value)
             inner: place_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Field -> {
             field_view: ast_expr_field(tables, value)
             base: field_view.base
-            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, value)
             base: opt_field_view.base
-            jet_cli_replay_expr(tables, base, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, base, aliases, locals, ^sites)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, value)
             receiver: method_call_view.receiver
-            method: method_call_view.method
+            method: ast_name_text(ast_names, method_call_view.method)
             args: method_call_view.args
-            jet_cli_replay_method(tables, receiver, method, aliases, ^sites)
-            jet_cli_replay_expr(tables, receiver, aliases, locals, ^sites)
-            loop arg in args { jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites) }
+            jet_cli_replay_method(ast_names, tables, receiver, method, aliases, ^sites)
+            jet_cli_replay_expr(ast_names, tables, receiver, aliases, locals, ^sites)
+            loop arg in args { jet_cli_replay_expr(ast_names, tables, arg.expr, aliases, locals, ^sites) }
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, value)
             receiver: opt_method_call_view.receiver
-            method: opt_method_call_view.method
+            method: ast_name_text(ast_names, opt_method_call_view.method)
             args: opt_method_call_view.args
-            jet_cli_replay_method(tables, receiver, method, aliases, ^sites)
-            jet_cli_replay_expr(tables, receiver, aliases, locals, ^sites)
-            loop arg in args { jet_cli_replay_expr(tables, arg.expr, aliases, locals, ^sites) }
+            jet_cli_replay_method(ast_names, tables, receiver, method, aliases, ^sites)
+            jet_cli_replay_expr(ast_names, tables, receiver, aliases, locals, ^sites)
+            loop arg in args { jet_cli_replay_expr(ast_names, tables, arg.expr, aliases, locals, ^sites) }
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, value)
             fields: struct_lit_view.fields
-            loop field in fields { jet_cli_replay_expr(tables, field.value, aliases, locals, ^sites) }
+            loop field in fields { jet_cli_replay_expr(ast_names, tables, field.value, aliases, locals, ^sites) }
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, value)
@@ -3376,19 +3380,19 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        jet_cli_replay_expr(tables, field.value, aliases, locals, ^sites)
+                        jet_cli_replay_expr(ast_names, tables, field.value, aliases, locals, ^sites)
                     }
                 }
                 .Elements(elements) -> {
-                    jet_cli_replay_exprs(tables, elements, aliases, locals, ^sites)
+                    jet_cli_replay_exprs(ast_names, tables, elements, aliases, locals, ^sites)
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        jet_cli_replay_expr(tables, entry.key, aliases, locals, ^sites)
-                        jet_cli_replay_expr(tables, entry.value, aliases, locals, ^sites)
+                        jet_cli_replay_expr(ast_names, tables, entry.key, aliases, locals, ^sites)
+                        jet_cli_replay_expr(ast_names, tables, entry.value, aliases, locals, ^sites)
                     }
                 }
-                .Value(inner) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
+                .Value(inner) -> { jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites) }
                 .ByteText(_) -> {}
                 .Empty -> {}
             }
@@ -3399,21 +3403,21 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             loop arg in args {
                 if arg == {
                     .Positional(inner) -> {
-                        jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+                        jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
                     }
-                    .Named(_, inner) -> jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+                    .Named(_, inner) -> jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
                 }
             }
         }
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, value)
             inner: tainted_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Present -> {
             present_view: ast_expr_present(tables, value)
             inner: present_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Absent -> {}
         .Todo -> {}
@@ -3422,32 +3426,32 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             pattern_test_view: ast_expr_pattern_test(tables, value)
             subject: pattern_test_view.subject
             pattern: pattern_test_view.pattern
-            jet_cli_replay_expr(tables, subject, aliases, locals, ^sites)
-            jet_cli_replay_pattern(tables, pattern, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, subject, aliases, locals, ^sites)
+            jet_cli_replay_pattern(ast_names, tables, pattern, aliases, locals, ^sites)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, value)
             inner: ok_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Err -> {
             err_view: ast_expr_err(tables, value)
             inner: err_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Try -> {
             try_view: ast_expr_try(tables, value)
             inner: try_view.value
             context: try_view.context
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
-            if context == .Val(note) { jet_cli_replay_expr(tables, note, aliases, locals, ^sites) }
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
+            if context == .Val(note) { jet_cli_replay_expr(ast_names, tables, note, aliases, locals, ^sites) }
         }
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, value)
             inner: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
-            jet_cli_replay_fallback(tables, fallback, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_fallback(ast_names, tables, fallback, aliases, locals, ^sites)
         }
         .If -> {
             if_view: ast_expr_if(tables, value)
@@ -3456,23 +3460,23 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            jet_cli_replay_expr(tables, cond, aliases, locals, ^sites)
-            jet_cli_replay_block(tables, then_body, aliases, locals, ^sites)
-            jet_cli_replay_expr(tables, then_value, aliases, locals, ^sites)
-            jet_cli_replay_block(tables, else_body, aliases, locals, ^sites)
-            jet_cli_replay_expr(tables, else_value, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, cond, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, then_body, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, then_value, aliases, locals, ^sites)
+            jet_cli_replay_block(ast_names, tables, else_body, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, else_value, aliases, locals, ^sites)
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, value)
             fields: tuple_lit_view.fields
-            loop field in fields { jet_cli_replay_expr(tables, field.value, aliases, locals, ^sites) }
+            loop field in fields { jet_cli_replay_expr(ast_names, tables, field.value, aliases, locals, ^sites) }
         }
         .Lambda -> {
             lambda_view: ast_expr_lambda(tables, value)
             lambda: lambda_view.lambda
             if lambda.body == {
-                .Expr(inner) -> { jet_cli_replay_expr(tables, inner, aliases, locals, ^sites) }
-                .Block(body) -> jet_cli_replay_block(tables, body, aliases, locals, ^sites)
+                .Expr(inner) -> { jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites) }
+                .Block(body) -> jet_cli_replay_block(ast_names, tables, body, aliases, locals, ^sites)
             }
         }
         .CallValue -> { jet_cli_replay_boundary("opaque callable", ^sites) }
@@ -3480,36 +3484,36 @@ jet_cli_replay_expr: fn(tables: ASTTables, value: ExprNode, aliases: [String:Str
             ptr_from_addr_view: ast_expr_ptr_from_addr(tables, value)
             addr: ptr_from_addr_view.addr
             jet_cli_replay_boundary("native pointer boundary", ^sites)
-            jet_cli_replay_expr(tables, addr, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, addr, aliases, locals, ^sites)
         }
         .ComptimeName | .TypeValue -> {}
         .Paren -> {
             paren_view: ast_expr_paren(tables, value)
             inner: paren_view.value
-            jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+            jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
         }
         .Pipe -> {
             pipe_view: ast_expr_pipe(tables, value)
             head: pipe_view.head
             steps: pipe_view.steps
-            jet_cli_replay_expr(tables, head, aliases, locals, ^sites)
-            loop step in steps { jet_cli_replay_expr(tables, step.value, aliases, locals, ^sites) }
+            jet_cli_replay_expr(ast_names, tables, head, aliases, locals, ^sites)
+            loop step in steps { jet_cli_replay_expr(ast_names, tables, step.value, aliases, locals, ^sites) }
         }
     }
 }
 
-jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+jet_cli_replay_pattern: fn(ast_names: NameTable, tables: ASTTables, pattern: PatternNode, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if ast_pattern_kind(tables, pattern) == {
         .Variant -> {
             variant_view: ast_pattern_variant(tables, pattern)
             bindings: variant_view.bindings
-            loop slot in bindings { jet_cli_replay_slot(tables, slot, aliases, locals, ^sites) }
+            loop slot in bindings { jet_cli_replay_slot(ast_names, tables, slot, aliases, locals, ^sites) }
         }
         .Present -> {
             present_view: ast_pattern_present(tables, pattern)
             inner: present_view.inner
             if inner == .Val(nested) {
-                jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
+                jet_cli_replay_pattern(ast_names, tables, nested, aliases, locals, ^sites)
             }
         }
         .Absent -> {}
@@ -3517,14 +3521,14 @@ jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [St
             ok_view: ast_pattern_ok(tables, pattern)
             inner: ok_view.inner
             if inner == .Val(nested) {
-                jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
+                jet_cli_replay_pattern(ast_names, tables, nested, aliases, locals, ^sites)
             }
         }
         .Err -> {
             err_view: ast_pattern_err(tables, pattern)
             inner: err_view.inner
             if inner == .Val(nested) {
-                jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
+                jet_cli_replay_pattern(ast_names, tables, nested, aliases, locals, ^sites)
             }
         }
         .Range -> {}
@@ -3532,7 +3536,7 @@ jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [St
             or_view: ast_pattern_or(tables, pattern)
             alternatives: or_view.alternatives
             loop alternative in alternatives {
-                jet_cli_replay_pattern(tables, alternative, aliases, locals, ^sites)
+                jet_cli_replay_pattern(ast_names, tables, alternative, aliases, locals, ^sites)
             }
         }
         .Struct -> {
@@ -3542,10 +3546,10 @@ jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [St
                 if field == {
                     .Bind(_, _, _, _) -> {}
                     .Value(_, _, inner) -> {
-                        jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+                        jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
                     }
                     .Nested(_, _, nested) -> {
-                        jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites)
+                        jet_cli_replay_pattern(ast_names, tables, nested, aliases, locals, ^sites)
                     }
                 }
             }
@@ -3553,14 +3557,14 @@ jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [St
         .List -> {
             list_view: ast_pattern_list(tables, pattern)
             items: list_view.items
-            loop slot in items { jet_cli_replay_slot(tables, slot, aliases, locals, ^sites) }
+            loop slot in items { jet_cli_replay_slot(ast_names, tables, slot, aliases, locals, ^sites) }
         }
         .Map -> {
             map_view: ast_pattern_map(tables, pattern)
             entries: map_view.entries
             loop entry in entries {
-                jet_cli_replay_expr(tables, entry.key, aliases, locals, ^sites)
-                jet_cli_replay_slot(tables, entry.slot, aliases, locals, ^sites)
+                jet_cli_replay_expr(ast_names, tables, entry.key, aliases, locals, ^sites)
+                jet_cli_replay_slot(ast_names, tables, entry.slot, aliases, locals, ^sites)
             }
         }
         .StrMatch -> {}
@@ -3568,15 +3572,15 @@ jet_cli_replay_pattern: fn(tables: ASTTables, pattern: PatternNode, aliases: [St
     }
 }
 
-jet_cli_replay_slot: fn(tables: ASTTables, slot: PatSlot, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
+jet_cli_replay_slot: fn(ast_names: NameTable, tables: ASTTables, slot: PatSlot, aliases: [String:String], locals: [String], sites: ^[JetCLIReplaySite]) {
     if slot == {
         .Wildcard -> {}
         .Bind(_, _) -> {}
         .Range(_, _) -> {}
-        .Nested(nested) -> { jet_cli_replay_pattern(tables, nested, aliases, locals, ^sites) }
-        .Named(_, _, inner) -> { jet_cli_replay_slot(tables, inner, aliases, locals, ^sites) }
+        .Nested(nested) -> { jet_cli_replay_pattern(ast_names, tables, nested, aliases, locals, ^sites) }
+        .Named(_, _, inner) -> { jet_cli_replay_slot(ast_names, tables, inner, aliases, locals, ^sites) }
         .Rest(_) -> {}
-        .Value(inner) -> jet_cli_replay_expr(tables, inner, aliases, locals, ^sites)
+        .Value(inner) -> jet_cli_replay_expr(ast_names, tables, inner, aliases, locals, ^sites)
     }
 }
 
@@ -3608,8 +3612,8 @@ jet_cli_replay_call: fn(name: String, aliases: [String:String], locals: [String]
 
 // `receiver.method(…)`: a Core member through an import alias, else a
 // method of a value, which the replay authority cannot see into.
-jet_cli_replay_method: fn(tables: ASTTables, receiver: ExprNode, method: String, aliases: [String:String], sites: ^[JetCLIReplaySite]) {
-    path: jet_cli_replay_receiver_path(tables, receiver) ?? ""
+jet_cli_replay_method: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, method: String, aliases: [String:String], sites: ^[JetCLIReplaySite]) {
+    path: jet_cli_replay_receiver_path(ast_names, tables, receiver) ?? ""
     owner: jet_cli_replay_module(path, aliases) ?? ""
     if owner == "" {
         jet_cli_replay_boundary("method call {method}", ^sites)
@@ -3626,18 +3630,18 @@ jet_cli_replay_module: fn(path: String, aliases: [String:String]) -> String? {
     Val("{target}{foundation_byte_text(bytes, dot, bytes.len())}")
 }
 
-jet_cli_replay_receiver_path: fn(tables: ASTTables, receiver: ExprNode) -> String? {
+jet_cli_replay_receiver_path: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode) -> String? {
     if ast_expr_kind(tables, receiver) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, receiver)
-            name: ident_view.name
+            name: ast_name_text(ast_names, ident_view.name)
             Val(name)
         }
         .Field -> {
             field_view: ast_expr_field(tables, receiver)
             base: field_view.base
-            member: field_view.member
-            prefix: jet_cli_replay_receiver_path(tables, base) ?? return None
+            member: ast_name_text(ast_names, field_view.member)
+            prefix: jet_cli_replay_receiver_path(ast_names, tables, base) ?? return None
             Val("{prefix}.{member}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None

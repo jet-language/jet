@@ -5,7 +5,7 @@ use {
     textparse: core.text.parse
     jet_canvas.[is_space_byte, line_after, line_start, lvalue_span, pattern_arm_edit_span, snippet, stmt_execution_anchor, stmt_is_terminal, switch_was_classic_if]
     jet_driver.[JetDriverDocModule, JetDriverSourceDocument, jet_driver_apply_edits, jet_driver_has_errors]
-    jet_foundation.[NameLedger, ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr_call, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_pattern_test, ast_expr_span, ast_expr_try, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_visit_body, foundation_byte_text, type_name, ast_lvalue, ast_list_owned]
+    jet_foundation.[NameLedger, NameTable, ast_name_text, ASTTables, DIAGNOSTIC_ERROR, Diagnostic, ExprNode, Func, Item, Span, StmtNode, SwitchArm, TextEdit, ast_call_close_end, ast_expr_call, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_pattern_test, ast_expr_span, ast_expr_try, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_visit_body, foundation_byte_text, type_name, ast_lvalue, ast_list_owned]
     jet_lsp.[LSPChecker]
     jet_parser.[jet_format_source, jfmt_is_subjectless_guard, jfmt_stmt_span, jfmt_uses_classic_if_spelling]
     jet_semindex.[SemIndex]
@@ -156,7 +156,7 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
     name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
     checked: checked_source(checker, path, src)!
     doc: checked.modules[checked.at]
-    func: find_func_by_name_span(doc.tables, doc.items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
+    func: find_func_by_name_span(doc.ast_names, doc.tables, doc.items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
     target: find_expression_selection(func.tables, func.body, target_span, src) ?? return Err(edit_error("not_found", "Canvas convergence target source selection no longer exists"))
     if target.full.end > src.count_bytes() {
         return Err(edit_error("bad_request", "Canvas convergence target span is stale"))
@@ -184,13 +184,13 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
             return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
         }
         validate_ident(name)!
-        if (exact_body_helper_name(doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
+        if (exact_body_helper_name(doc.ast_names, doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
             return Err(edit_error("stale", "The selected helper body no longer matches the converged source"))
         }
         call_name = name
     }
     if strategy == "extract" {
-        if function_name_exists(doc.items, function) {
+        if function_name_exists(doc.ast_names, doc.items, function) {
             return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
         }
         signature_parts: [loop param in params { "{param.name}: {param.ty}" }]
@@ -450,31 +450,34 @@ stmt_is_structured: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
 }
 
 // The other function of this module whose body is exactly `target`.
-exact_body_helper_name: fn(tables: ASTTables, items: [Item], src: String, target: String, current: String) -> String? {
+exact_body_helper_name: fn(ast_names: NameTable, tables: ASTTables, items: [Item], src: String, target: String, current: String) -> String? {
     loop item in items {
         if {
             item == .Func(function) -> {
-                if function.name != current && body_matches_expression(tables, src, function.body, target) {
-                    return Val(function.name)
+                fname: ast_name_text(ast_names, function.name)
+                if fname != current && body_matches_expression(tables, src, function.body, target) {
+                    return Val(fname)
                 }
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
-                    if method.name != current && body_matches_expression(tables, src, method.body, target) {
-                        return Val(method.name)
+                    mname: ast_name_text(ast_names, method.name)
+                    if mname != current && body_matches_expression(tables, src, method.body, target) {
+                        return Val(mname)
                     }
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    if method.name != current && body_matches_expression(tables, src, method.body, target) {
-                        return Val(method.name)
+                    mname: ast_name_text(ast_names, method.name)
+                    if mname != current && body_matches_expression(tables, src, method.body, target) {
+                        return Val(mname)
                     }
                 }
             }
             item == .CodeModule(code) -> {
                 if code.body == .Val(body) {
-                    if exact_body_helper_name(tables, body, src, target, current) == .Val(found) {
+                    if exact_body_helper_name(ast_names, tables, body, src, target, current) == .Val(found) {
                         return Val(found)
                     }
                 }
@@ -555,25 +558,25 @@ normalized_source_shape: fn(source: String) -> String {
     parts.join("")
 }
 
-function_name_exists: fn(items: [Item], name: String) -> Bool {
+function_name_exists: fn(ast_names: NameTable, items: [Item], name: String) -> Bool {
     loop item in items {
         if {
             item == .Func(function) -> {
-                if function.name == name { return true }
+                if ast_name_text(ast_names, function.name) == name { return true }
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
-                    if method.name == name { return true }
+                    if ast_name_text(ast_names, method.name) == name { return true }
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    if method.name == name { return true }
+                    if ast_name_text(ast_names, method.name) == name { return true }
                 }
             }
             item == .CodeModule(code) -> {
                 if code.body == .Val(body) {
-                    if function_name_exists(body, name) { return true }
+                    if function_name_exists(ast_names, body, name) { return true }
                 }
             }
         }
@@ -873,7 +876,7 @@ statement_contains_span: fn(tables: ASTTables, stmts: [StmtNode], node_span: Spa
 
 apply_append_multi_input: fn(checker: LSPChecker, path: String, src: String, node_span: Span, element: String) -> String Err! {
     checked: checked_source(checker, path, src)!
-    func: find_func_containing_span(checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
+    func: find_func_containing_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
     list: find_list_literal(func.tables, func.body, node_span)
     if !list.found {
         return Err(edit_error("not_found", "Canvas multi-input node no longer exists"))
@@ -893,7 +896,7 @@ apply_append_multi_input: fn(checker: LSPChecker, path: String, src: String, nod
 
 apply_remove_multi_input_element: fn(checker: LSPChecker, path: String, src: String, node_span: Span, element_span: Span) -> String Err! {
     checked: checked_source(checker, path, src)!
-    func: find_func_containing_span(checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
+    func: find_func_containing_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, node_span) ?? return Err(edit_error("not_found", "Canvas source node no longer belongs to a function"))
     list: find_list_literal(func.tables, func.body, node_span)
     if !span_listed(list.items, element_span) {
         return Err(edit_error("not_found", "Canvas multi-input element no longer exists"))
@@ -1005,14 +1008,14 @@ error_diagnostics: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
 checked_func_for_graph: fn(checker: LSPChecker, path: String, src: String, graph_id: String) -> CanvasFunc Err! {
     name_span: graph_id_name_span(graph_id) ?? return Err(edit_error("bad_request", "Canvas graph id is not a function graph"))
     checked: checked_source(checker, path, src)!
-    found: find_func_by_name_span(checked.modules[checked.at].tables, checked.modules[checked.at].items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
+    found: find_func_by_name_span(checked.modules[checked.at].ast_names, checked.modules[checked.at].tables, checked.modules[checked.at].items, name_span) ?? return Err(edit_error("not_found", "Canvas graph no longer exists"))
     Ok(found)
 }
 
-canvas_func: fn(tables: ASTTables, function: Func) -> CanvasFunc {
+canvas_func: fn(ast_names: NameTable, tables: ASTTables, function: Func) -> CanvasFunc {
     ^return_type: String?{None}
     if function.return_type == .Val(ty) { return_type = Val(type_name(ty)) }
-    CanvasFunc{name: function.name, name_span: function.name_span, span: canvas_func_span(function), body: function.body, tables: tables, return_type: return_type}
+    CanvasFunc{name: ast_name_text(ast_names, function.name), name_span: function.name_span, span: canvas_func_span(function), body: function.body, tables: tables, return_type: return_type}
 }
 
 canvas_func_span: fn(function: Func) -> Span {
@@ -1020,31 +1023,31 @@ canvas_func_span: fn(function: Func) -> Span {
     Span{start: start, end: function.span.end}
 }
 
-find_func_by_name_span: fn(tables: ASTTables, items: [Item], name_span: Span) -> CanvasFunc? {
+find_func_by_name_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item], name_span: Span) -> CanvasFunc? {
     loop item in items {
         if {
             item == .Func(function) -> {
                 if same_span(function.name_span, name_span) {
-                    return Val(canvas_func(tables, function))
+                    return Val(canvas_func(ast_names, tables, function))
                 }
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
                     if same_span(method.name_span, name_span) {
-                        return Val(canvas_func(tables, method))
+                        return Val(canvas_func(ast_names, tables, method))
                     }
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
                     if same_span(method.name_span, name_span) {
-                        return Val(canvas_func(tables, method))
+                        return Val(canvas_func(ast_names, tables, method))
                     }
                 }
             }
             item == .CodeModule(code) -> {
                 if code.body == .Val(body) {
-                    if find_func_by_name_span(tables, body, name_span) == .Val(found) {
+                    if find_func_by_name_span(ast_names, tables, body, name_span) == .Val(found) {
                         return Val(found)
                     }
                 }
@@ -1054,31 +1057,31 @@ find_func_by_name_span: fn(tables: ASTTables, items: [Item], name_span: Span) ->
     None
 }
 
-find_func_containing_span: fn(tables: ASTTables, items: [Item], span: Span) -> CanvasFunc? {
+find_func_containing_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item], span: Span) -> CanvasFunc? {
     loop item in items {
         if {
             item == .Func(function) -> {
                 if span_within(span, canvas_func_span(function)) {
-                    return Val(canvas_func(tables, function))
+                    return Val(canvas_func(ast_names, tables, function))
                 }
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
                     if span_within(span, canvas_func_span(method)) {
-                        return Val(canvas_func(tables, method))
+                        return Val(canvas_func(ast_names, tables, method))
                     }
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
                     if span_within(span, canvas_func_span(method)) {
-                        return Val(canvas_func(tables, method))
+                        return Val(canvas_func(ast_names, tables, method))
                     }
                 }
             }
             item == .CodeModule(code) -> {
                 if code.body == .Val(body) {
-                    if find_func_containing_span(tables, body, span) == .Val(found) {
+                    if find_func_containing_span(ast_names, tables, body, span) == .Val(found) {
                         return Val(found)
                     }
                 }

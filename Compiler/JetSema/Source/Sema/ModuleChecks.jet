@@ -2,6 +2,9 @@
 // cannot use, its program, foreign and test items, and the check of each
 // top-level function and method it holds.
 use jet_foundation.[
+    ast_name_text,
+    Name,
+    name_empty,
     FnBody,
     CompilerTraceSink,
     Diagnostic,
@@ -181,10 +184,10 @@ sema_checked_unusable_bodies: fn(type_delta: ^[InternerDelta], graph: SemaRegist
             raw: module_row.source.bytes()
             loop item in module_row.program.items {
                 if item == .Func(func) {
-                    key: sema_check_top_level_key(module_text(graph.module_table, module_row.module_identity), func.name)
+                    key: sema_check_top_level_key(module_text(graph.module_table, module_row.module_identity), sema_graph_name_text(graph, func.name))
                     if name_find(bodies, key) == None && sema_check_span_names_any(raw, func.span, names) {
                         ^_: name_intern(^bodies, key)
-                        names.push(func.name)
+                        names.push(sema_graph_name_text(graph, func.name))
                         grown = true
                     }
                 }
@@ -230,17 +233,17 @@ sema_check_record_unusable_bodies: fn(type_delta: ^[InternerDelta], program: Sem
     ^recorded: name_table_sized(16)
     loop item in module_row.program.items {
         if item == .Func(func) {
-            key: sema_check_top_level_key(module_text(graph.module_table, module_row.module_identity), func.name)
+            key: sema_check_top_level_key(module_text(graph.module_table, module_row.module_identity), sema_program_name_text(program, func.name))
             if !sema_check_unusable_body(graph, key) || name_find(recorded, key) != None { skip }
             ^_: name_intern(^recorded, key)
             sema_type_func_unknown_names(^type_delta, graph, module_index_value, func, [String]{}, ^module_result.diagnostics)
-            sema_check_record_skipped_body("function `{func.name}`", ^module_result)
+            sema_check_record_skipped_body("function `{ast_name_text(program.registration_graph.interner.names, func.name)}`", ^module_result)
         }
         if item == .Test(test) {
-            if !sema_check_module_tests(graph, module_index_value) || test.name == None || !sema_check_unusable_body(graph, sema_check_test_key(module_text(graph.module_table, module_row.module_identity), test.span)) {
+            if !sema_check_module_tests(graph, module_index_value) || test.name == name_empty() || !sema_check_unusable_body(graph, sema_check_test_key(module_text(graph.module_table, module_row.module_identity), test.span)) {
                 skip
             }
-            sema_check_record_skipped_body("test `{test.name ?? ""}`", ^module_result)
+            sema_check_record_skipped_body("test `{sema_program_name_text(program, test.name)}`", ^module_result)
         }
     }
     loop nominal in module_row.nominals {
@@ -254,7 +257,7 @@ sema_check_record_unusable_bodies: fn(type_delta: ^[InternerDelta], program: Sem
             if !method.declaration.compiler_generated {
                 sema_type_func_unknown_names(^type_delta, graph, module_index_value, method.declaration, owner_names, ^module_result.diagnostics)
             }
-            sema_check_record_skipped_body("method `{nominal.symbol.name}.{method.declaration.name}`", ^module_result)
+            sema_check_record_skipped_body("method `{nominal.symbol.name}.{ast_name_text(program.registration_graph.interner.names, method.declaration.name)}`", ^module_result)
         }
     }
     loop implementation in module_row.impls {
@@ -273,7 +276,7 @@ sema_check_record_unusable_bodies: fn(type_delta: ^[InternerDelta], program: Sem
             if !implementation.compiler_generated {
                 sema_type_func_unknown_names(^type_delta, graph, module_index_value, method.declaration, owner_names, ^module_result.diagnostics)
             }
-            sema_check_record_skipped_body("method `{implementation.target_type_name}.{method.declaration.name}`", ^module_result)
+            sema_check_record_skipped_body("method `{implementation.target_type_name}.{ast_name_text(program.registration_graph.interner.names, method.declaration.name)}`", ^module_result)
         }
     }
 }
@@ -311,14 +314,14 @@ sema_check_registration_module_scopes: fn(program: SemaProgramTables, module_ind
 sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, module_result: ^SemaGraphModuleResult, count_work: Bool, items_scanned: ^Int) {
     graph: program.registration_graph
     ^test_names: name_table_sized(4)
-    unsupported_forms: sema_check_unsupported_program_forms(graph.modules[module_index_value].program)
+    unsupported_forms: sema_check_unsupported_program_forms(program.registration_graph.interner.names, graph.modules[module_index_value].program)
     if unsupported_forms.len() > 0 {
         module_result.complete = false
         loop form in unsupported_forms {
             module_result.incomplete_reasons.push("unsupported program form `{form}`")
         }
     }
-    ^job_diagnostics: sema_check_job_names(graph.modules[module_index_value].program.items)
+    ^job_diagnostics: sema_check_job_names(graph.interner.names, graph.modules[module_index_value].program.items)
     loop diagnostic in sema_check_job_schedules(tables, graph.modules[module_index_value].program.items, environment, program) {
         job_diagnostics.push(diagnostic)
     }
@@ -328,12 +331,12 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
         module_result.incomplete_reasons.push("invalid job names")
     }
     // `check`: structural `.member { … }` checks in every mode.
-    loop diagnostic in sema_scope_members_check(program.registration_graph.interner, ^type_delta, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, graph.modules[module_index_value].program.has_scope_member) {
+    loop diagnostic in sema_scope_members_check(program.registration_graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, graph.modules[module_index_value].program.has_scope_member) {
         module_result.diagnostics.push(diagnostic)
     }
     // `infer_module_footprints`: a stated receiver footprint names stored
     // fields and covers its body (E0231).
-    loop diagnostic in sema_footprint_check(program.registration_graph.interner, ^type_delta, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items) {
+    loop diagnostic in sema_footprint_check(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items) {
         module_result.diagnostics.push(diagnostic)
     }
     // Typestate declarations are bundle-wide; collect that view only for
@@ -345,7 +348,7 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
                 bundle_items.push(graph.modules[registered_module_index].program.items[item_index])
             }
         }
-        loop diagnostic in sema_state_validate_declarations(graph.modules[module_index_value].program.items, bundle_items) {
+        loop diagnostic in sema_state_validate_declarations(program.registration_graph.interner.names, graph.modules[module_index_value].program.items, bundle_items) {
             module_result.diagnostics.push(diagnostic)
         }
     }
@@ -371,7 +374,8 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
             // no namespace with functions or types (#6288), only with the
             // module's other test names.
             .Test(test) -> {
-                if test.name == .Val(test_name) {
+                if test.name != name_empty() {
+                    test_name: sema_program_name_text(program, test.name)
                     if name_find(test_names, test_name) != None {
                         module_result.diagnostics.push(sema_defined_twice(test_name, "every test needs a unique name so failures are easy to find", test.name_span))
                     } else { ^_: name_intern(^test_names, test_name) }
@@ -380,23 +384,23 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
             .CodeModule(definition) -> {
                 if definition.body != None && !sema_inline_module_lowered(definition) {
                     module_result.complete = false
-                    module_result.incomplete_reasons.push("inline module `{definition.name}` is not lowered")
+                    module_result.incomplete_reasons.push("inline module `{ast_name_text(program.registration_graph.interner.names, definition.name)}` is not lowered")
                 }
             }
             // A `fact` declaration has no checked body: its rows are
             // compile-time-only and lowering erases them. One fact identity
             // names one declaration in the loaded bundle.
             .FactDecl(definition) -> {
-                identity: sema_fact_identity(tables, definition)
+                identity: sema_fact_identity(program.registration_graph.interner.names, tables, definition)
                 if sema_fact_first_declaration(tables, graph, module_index_value, item_index, identity) == .Val(first) {
                     ^diagnostic: sema_error("E0105", definition.name_span, "fact `{identity}` is declared twice (spans {first.span.start}..{first.span.end} and {definition.name_span.start}..{definition.name_span.end})", "one fact name must resolve to one declaration in the loaded bundle", "rename or remove one of the fact declarations")
-                    diagnostic.detail = Val("first declaration `{first.name}`: module {first.module_index}, span {first.span.start}..{first.span.end}\nsecond declaration `{definition.name}`: module {module_index_value}, span {definition.name_span.start}..{definition.name_span.end}")
+                    diagnostic.detail = Val("first declaration `{first.name}`: module {first.module_index}, span {first.span.start}..{first.span.end}\nsecond declaration `{ast_name_text(program.registration_graph.interner.names, definition.name)}`: module {module_index_value}, span {definition.name_span.start}..{definition.name_span.end}")
                     module_result.diagnostics.push(diagnostic)
                 }
             }
             .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) -> {
                 module_result.complete = false
-                label: sema_check_item_kind_label(graph.modules[module_index_value].program.items[item_index])
+                label: sema_check_item_kind_label(program.registration_graph.interner.names, graph.modules[module_index_value].program.items[item_index])
                 module_result.incomplete_reasons.push("unsupported top-level item kind `{label}` (item {item_index})")
             }
         }
@@ -406,9 +410,9 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
 
 // `fact_identity`: `name` when it is a plain string, otherwise the
 // declaration's source name.
-sema_fact_identity: fn(tables: ASTTables, definition: FactDecl) -> String {
+sema_fact_identity: fn(ast_names: NameTable, tables: ASTTables, definition: FactDecl) -> String {
     loop parameter in definition.params {
-        if parameter.name != "name" { skip }
+        if parameter.name != Name{id: U32{239}} { skip }
         value: parameter.value ?? break
         if ast_expr_kind(tables, value) == .Str {
             str_view: ast_expr_str(tables, value)
@@ -416,15 +420,15 @@ sema_fact_identity: fn(tables: ASTTables, definition: FactDecl) -> String {
             parts: str_view.parts.copy()
             ^identity: ""
             loop part in parts {
-                if part == .Lit(text) { identity = "{identity}{text}" } else {
-                    return definition.name.copy()
+                if part == .Lit(text) { identity = "{identity}{ast_name_text(ast_names, text)}" } else {
+                    return ast_name_text(ast_names, definition.name.copy())
                 }
             }
             return identity
         }
         break
     }
-    definition.name.copy()
+    ast_name_text(ast_names, definition.name.copy())
 }
 
 SemaFactFirstDeclaration: struct {
@@ -439,8 +443,8 @@ sema_fact_first_declaration: fn(tables: ASTTables, graph: SemaRegistrationGraph,
     loop earlier_module in 0..module_index_value {
         end: if earlier_module == module_index_value { item_index } else { graph.modules[earlier_module].program.items.len() }
         loop earlier_item in 0..<end {
-            if graph.modules[earlier_module].program.items[earlier_item] == .FactDecl(other) && sema_fact_identity(tables, other) == identity {
-                return Val(SemaFactFirstDeclaration{module_index: earlier_module, span: other.name_span, name: other.name.copy()})
+            if graph.modules[earlier_module].program.items[earlier_item] == .FactDecl(other) && sema_fact_identity(graph.interner.names, tables, other) == identity {
+                return Val(SemaFactFirstDeclaration{module_index: earlier_module, span: other.name_span, name: sema_graph_name_text(graph, other.name.copy())})
             }
         }
     }
@@ -513,7 +517,7 @@ sema_check_registration_module_test: fn(type_delta: ^[InternerDelta], tables: AS
     graph: program.registration_graph
     if graph.modules[module_index_value].program.items[item_index] == .Test(test) {
         if sema_span_overlaps_any(test.span, graph.modules[module_index_value].load_error_spans) { return }
-        if sema_check_module_tests(graph, module_index_value) && test.name != None && !sema_check_unusable_body(graph, sema_check_test_key(module_text(graph.module_table, graph.modules[module_index_value].module_identity), test.span)) {
+        if sema_check_module_tests(graph, module_index_value) && test.name != name_empty() && !sema_check_unusable_body(graph, sema_check_test_key(module_text(graph.module_table, graph.modules[module_index_value].module_identity), test.span)) {
             loop diagnostic in sema_property_param_diagnostics(^type_delta, graph, module_index_value, test) {
                 module_result.diagnostics.push(diagnostic)
             }
@@ -554,16 +558,16 @@ sema_check_registration_module_test: fn(type_delta: ^[InternerDelta], tables: AS
             if !checked_test.complete {
                 module_result.complete = false
                 if checked_test.incomplete_reasons.len() == 0 {
-                    module_result.incomplete_reasons.push("test `{test.name ?? ""}`: body check is incomplete")
+                    module_result.incomplete_reasons.push("test `{sema_program_name_text(program, test.name)}`: body check is incomplete")
                 }
                 loop reason in checked_test.incomplete_reasons {
-                    module_result.incomplete_reasons.push("test `{test.name ?? ""}`: {reason}")
+                    module_result.incomplete_reasons.push("test `{sema_program_name_text(program, test.name)}`: {reason}")
                 }
             }
             if checked_test.function == .Val(function) {
                 module_result.injected_function_keys.push(function.key)
                 module_result.functions.push(function)
-                ^fact: checked_test_artifact_fact(program.registration_graph.interner, ^type_delta, tables, environment.module_identity, module_text(graph.module_table, environment.module_identity), test, graph.modules[module_index_value].source)
+                ^fact: checked_test_artifact_fact(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, environment.module_identity, module_text(graph.module_table, environment.module_identity), test, graph.modules[module_index_value].source)
                 // The fact outlives the borrowed graph, so it owns its copy of the fault.
                 if sema_trait_law_fault(graph.law_faults, fact.key) == .Val(row) {
                     fact.compiler_fault = Val(graph.law_faults[row].fault.copy())
@@ -597,7 +601,7 @@ sema_check_registered_item_is_jet_function: fn(environment: SemaScopeEnvironment
     // Both stay registered. A body that reaches an unusable declaration
     // (sema_checked_unusable_bodies) is not checked either.
     if graph.modules[module_index_value].program.items[item_index] == .Func(func) {
-        return func.inline_foreign == None && !sema_function_is_guest_import(graph.modules[module_index_value].program.tables, func) && sema_check_top_level_function_registered(graph, module_index_value, func.name) && !sema_check_unusable_body(graph, sema_check_top_level_key(module_text(graph.module_table, graph.modules[module_index_value].module_identity), func.name))
+        return func.inline_foreign == None && !sema_function_is_guest_import(program.registration_graph.interner.names, graph.modules[module_index_value].program.tables, func) && sema_check_top_level_function_registered(graph, module_index_value, sema_program_name_text(program, func.name)) && !sema_check_unusable_body(graph, sema_check_top_level_key(module_text(graph.module_table, graph.modules[module_index_value].module_identity), sema_program_name_text(program, func.name)))
     }
     false
 }
@@ -652,9 +656,9 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
                     if stub.in_place() == .Val(trapped) {
                         sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                     } else { scopes.type_delta = [InternerDelta]{} }
-                    sema_keep_going_push_stub(stub, "function `{function_name}`", "comptime-checked body is incomplete", ^result.functions, ^result.incomplete_reasons)
+                    sema_keep_going_push_stub(stub, "function `{ast_name_text(program.registration_graph.interner.names, function_name)}`", "comptime-checked body is incomplete", ^result.functions, ^result.incomplete_reasons)
                 } else {
-                    result.incomplete_reasons.push("function `{function_name}`: comptime-checked body is incomplete")
+                    result.incomplete_reasons.push("function `{ast_name_text(program.registration_graph.interner.names, function_name)}`: comptime-checked body is incomplete")
                 }
             }
             loop source in checked_function.comptime_body_sources {
@@ -681,17 +685,17 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
                     }
                     if !memory_plan.functions[position].complete {
                         result.complete = false
-                        result.incomplete_reasons.push("function `{function_name}`: memory plan is incomplete")
+                        result.incomplete_reasons.push("function `{ast_name_text(program.registration_graph.interner.names, function_name)}`: memory plan is incomplete")
                     }
                 }
                 .None -> {
                     result.complete = false
-                    result.incomplete_reasons.push("function `{function_name}`: no memory plan row")
+                    result.incomplete_reasons.push("function `{ast_name_text(program.registration_graph.interner.names, function_name)}`: no memory plan row")
                 }
             }
             if trace_functions {
                 if trace_sink == .Val(sink) {
-                    sink.begin("sema.function", function_name, item_index, item_count)
+                    sink.begin("sema.function", sema_program_name_text(program, function_name), item_index, item_count)
                 }
             }
             check_diagnostic_start: result.diagnostics.len()
@@ -731,10 +735,10 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
                         sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                     } else { scopes.type_delta = [InternerDelta]{} }
                     result.name_references.extend(function_name_references)
-                    sema_keep_going_push_stub(trap, "function `{function_name}`", cause, ^result.functions, ^result.incomplete_reasons)
+                    sema_keep_going_push_stub(trap, "function `{ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
                 } else {
                     result.name_references.extend(function_name_references)
-                    sema_check_push_function_reasons("function `{function_name}`", checked.incomplete_reasons, ^result.incomplete_reasons)
+                    sema_check_push_function_reasons("function `{ast_name_text(program.registration_graph.interner.names, function_name)}`", checked.incomplete_reasons, ^result.incomplete_reasons)
                 }
             } else if keep_going && sema_check_function_failed(result.diagnostics, function_diagnostic_start, pending_obligations) {
                 cause: sema_keep_going_cause([String]{}, result.diagnostics, function_diagnostic_start)
@@ -744,7 +748,7 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
                     sema_drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
                 } else { scopes.type_delta = [InternerDelta]{} }
                 result.name_references.extend(function_name_references)
-                sema_keep_going_push_stub(trap, "function `{function_name}`", cause, ^result.functions, ^result.incomplete_reasons)
+                sema_keep_going_push_stub(trap, "function `{ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
                 result.complete = false
             } else {
                 result.name_references.extend(function_name_references)
@@ -755,7 +759,7 @@ sema_check_registration_top_level_declared: fn(type_delta: ^[InternerDelta], tab
                     }
                 } else {
                     result.complete = false
-                    result.incomplete_reasons.push("function `{function_name}`: checked function could not be recorded")
+                    result.incomplete_reasons.push("function `{ast_name_text(program.registration_graph.interner.names, function_name)}`: checked function could not be recorded")
                 }
             }
             sema_check_push_failure(^result.failure_facts, checked.failure.move())
@@ -847,10 +851,10 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
     // copy: `previous_location` restores scopes.location_function after this method's check
     // overwrites it. Jet has no exchange on a field of the write-borrowed table.
     previous_location: scopes.location_function.copy()
-    sema_function_check_registered_location(declaration, memory_plan, owned_input.memory_position, ^scopes)
+    sema_function_check_registered_location(program.registration_graph.interner.names, declaration, memory_plan, owned_input.memory_position, ^scopes)
     checked_here: checked_result == None
     if !checked_here {
-        sema_function_check_registered_name(declaration, memory_plan, owned_input.memory_position, ^environment)
+        sema_function_check_registered_name(program.registration_graph.interner.names, declaration, memory_plan, owned_input.memory_position, ^environment)
     }
     ^checked: checked_result.move() ?? sema_function_check_registered(^type_delta, tables, job, declaration, module_index_value, memory_plan, owned_input.memory_position, owner_id, owned_input.function_kind, raw_protocol_return, ^environment, program, ^scopes, sema_host_services(host_hooks), ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
     // As a compiler thread's check of the method walks it (sema_check_prepare_method_body).
@@ -929,7 +933,7 @@ sema_check_registration_method: fn(tables: ASTTables, method: SemaMethodJob, dec
 
 sema_check_registered_tfunc_key: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, name: String) -> String? {
     loop function_index in 0..<module_row.functions.len() {
-        if module_row.functions[function_index].declaration.name == name {
+        if sema_graph_name_text(graph, module_row.functions[function_index].declaration.name) == name {
             return Val(symbol_table_key(graph.symbols, module_row.functions[function_index].symbol.id))
         }
     }
@@ -938,7 +942,7 @@ sema_check_registered_tfunc_key: fn(graph: SemaRegistrationGraph, module_row: Se
 
 sema_check_registered_foreign_key: fn(graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, name: String) -> String? {
     loop function_index in 0..<module_row.foreign_functions.len() {
-        if module_row.foreign_functions[function_index].declaration.name == name {
+        if sema_graph_name_text(graph, module_row.foreign_functions[function_index].declaration.name) == name {
             return Val(symbol_table_key(graph.symbols, module_row.foreign_functions[function_index].symbol.id))
         }
     }
@@ -962,16 +966,16 @@ sema_check_foreign_handle_adapter_key: fn(graph: SemaRegistrationGraph, module_r
 // which a native build has no use for. Nor is a web ceiling
 // (`#Target(Wasm|JS)`): the web partition (WebPartition.jet)
 // and the OS-axis check (OSTarget.jet) read it.
-sema_check_unsupported_program_forms: fn(program: Program) -> [String] {
+sema_check_unsupported_program_forms: fn(ast_names: NameTable, program: Program) -> [String] {
     ^forms: [String]{}
     if sema_function_memory_has_unsupported_policies(program.policy_declarations) {
         forms.push("memory policy")
     }
-    if sema_policy_has_unsupported_applications(program) { forms.push("applied rules") }
+    if sema_policy_has_unsupported_applications(ast_names, program) { forms.push("applied rules") }
     forms
 }
 
-sema_check_item_kind_label: fn(item: Item) -> String {
+sema_check_item_kind_label: fn(ast_names: NameTable, item: Item) -> String {
     if item == {
         .Func(_) -> "fn"
         .Struct(_) -> "struct"
@@ -986,9 +990,9 @@ sema_check_item_kind_label: fn(item: Item) -> String {
         .Const(_) -> "const"
         .Test(_) -> "test"
         .ExternRust(_) -> "extern rust"
-        .Module(value) -> "{value.name}: module"
+        .Module(value) -> "{ast_name_text(ast_names, value.name)}: module"
         .CModule(_) -> "c module"
-        .CodeModule(value) -> "{value.name}: module"
+        .CodeModule(value) -> "{ast_name_text(ast_names, value.name)}: module"
         .ErrorConv(_) -> "error conversion"
         .Migration(_) -> "migration"
         .ProtocolDecl(_) -> "protocol"

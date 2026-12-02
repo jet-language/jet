@@ -1,6 +1,13 @@
 // Operand hints: the expected form of a binary operand (decimal, machine
 // float, unit), and the fixes a mismatched operator names.
 use jet_foundation.[
+    ast_over_name_text,
+    NAME_ERR,
+    NAME_KW_NONE,
+    NAME_OK,
+    NAME_VAL,
+    NameTable,
+    name_empty,
     BinOp,
     NodeKind,
     Diagnostic,
@@ -38,17 +45,17 @@ use jet_foundation.[
 ]
 
 // The spelling of a decimal literal under any number of parentheses.
-sema_expr_paren_decimal_spelling: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_expr_paren_decimal_spelling: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Float -> {
             float_view: ast_over_expr_float(tables, own, expr)
             raw: float_view.raw
-            raw
+            if raw != name_empty() { Val(ast_over_name_text(ast_names, own, raw)) } else { None }
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_expr_paren_decimal_spelling(tables, own, inner)
+            sema_expr_paren_decimal_spelling(ast_names, tables, own, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -267,18 +274,18 @@ sema_expr_same_type_operator: fn(op: BinOp) -> Bool {
 // Beyond the decimal literal, an inferred struct literal, an untyped typed
 // literal, a contextual enum case (`.Red`, `Val(x)`), or a bare `None` needs
 // the surrounding type, which a same-type operator takes from its left operand.
-sema_expr_wants_expected_form: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+sema_expr_wants_expected_form: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_expr_wants_expected_form(type_table, ^type_delta, tables, own, inner)
+            sema_expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, inner)
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             inner: unary_view.operand
-            op == UnOp.Neg && sema_expr_wants_expected_form(type_table, ^type_delta, tables, own, inner)
+            op == UnOp.Neg && sema_expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, inner)
         }
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
@@ -293,13 +300,13 @@ sema_expr_wants_expected_form: fn(type_table: Interner, type_delta: ^[InternerDe
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
             type_name: enum_lit_view.type_name
-            type_name == ""
+            type_name == name_empty()
         }
         .Absent | .Present | .Ok | .Err -> true
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expr)
             call: call_view.call
-            (call.name == "Ok" || call.name == "Err") && call.args.len() <= 1
+            (call.name == NAME_OK || call.name == NAME_ERR) && call.args.len() <= 1
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .Tainted | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -309,20 +316,20 @@ sema_expr_wants_expected_form: fn(type_table: Interner, type_delta: ^[InternerDe
 // hint, then the plain side of `==`/`!=` is lifted. An optional builder
 // (`Val(x)`, `None`) compared with a plain left operand (a flow-refined `x`
 // after `if x == None { … }`) is built at the lifted `T?`.
-sema_expr_rhs_hint: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, op: BinOp, left: TypeID, right: ExprNode) -> TypeID {
+sema_expr_rhs_hint: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, op: BinOp, left: TypeID, right: ExprNode) -> TypeID {
     // copy: the right-hand hint is a new owned Type; `left` stays on the left operand's node.
-    if (op == BinOp.Eq || op == BinOp.Ne) && !(types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, left)) == .Option(_)) && sema_expr_optional_builder(tables, own, right) {
+    if (op == BinOp.Eq || op == BinOp.Ne) && !(types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, left)) == .Option(_)) && sema_expr_optional_builder(ast_names, tables, own, right) {
         return types_make(type_table, ^type_delta, TypeView.Option{inner: left.copy()})
     }
     left.copy()
 }
 
-sema_expr_optional_builder: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+sema_expr_optional_builder: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_expr_optional_builder(tables, own, inner)
+            sema_expr_optional_builder(ast_names, tables, own, inner)
         }
         .Absent | .Present -> true
         .EnumLit -> {
@@ -330,7 +337,7 @@ sema_expr_optional_builder: fn(tables: ASTTables, own: ASTTables, expr: ExprNode
             type_name: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            type_name == "" && ((variant == "Val" && args.len() == 1) || (variant == "None" && args.len() == 0))
+            type_name == name_empty() && ((variant == NAME_VAL && args.len() == 1) || (variant == NAME_KW_NONE && args.len() == 0))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }

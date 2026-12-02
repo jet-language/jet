@@ -29,6 +29,9 @@ use {
         build_option_list_value,
         build_option_row,
         diagnostic_from_registry,
+        NameTable,
+        ParseResult,
+        ast_name_text,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -713,20 +716,20 @@ jet_cli_offset_lines: fn(bytes: [U8], starts: [Int]) -> [Int] {
 }
 
 // A source that lexes and parses with no error.
-jet_cli_parsed_program: fn(source: String) -> Program? {
+jet_cli_parsed_program: fn(source: String) -> ParseResult? {
     parsed: jet_driver_parse_user_source(source)
     loop diagnostic in parsed.diagnostics {
         if diagnostic.severity == DIAGNOSTIC_ERROR { return None }
     }
-    Val(parsed.program)
+    Val(parsed)
 }
 
 // How many top-level functions named `wanted` a program declares.
-jet_cli_function_count: fn(program: Program, wanted: String) -> Int {
+jet_cli_function_count: fn(ast_names: NameTable, program: Program, wanted: String) -> Int {
     ^count: 0
     loop item in program.items {
         if item == .Func(function) {
-            if function.name == wanted { count += 1 }
+            if ast_name_text(ast_names, function.name) == wanted { count += 1 }
         }
     }
     count
@@ -810,7 +813,7 @@ jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> Jet
     }
     // `entry: file.callable` names the one member file whose stem is `file`,
     // declaring exactly one top-level `callable`. Every source must parse.
-    ^programs: [Program]{}
+    ^programs: [ParseResult]{}
     loop file in files {
         block: jet_driver_inline_package(file.source)
         if block.error != None { return None }
@@ -823,7 +826,7 @@ jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> Jet
         if selected >= 0 { return None }
         selected = index
     }
-    if selected < 0 || jet_cli_function_count(programs[selected], parts[1]) != 1 { return None }
+    if selected < 0 || jet_cli_function_count(programs[selected].names, programs[selected].program, parts[1]) != 1 { return None }
     Val(JetCLIEntry{path: files[selected].path, callable: Val(parts[1])})
 }
 
@@ -901,8 +904,8 @@ jet_cli_package_run_member: fn(root: String) -[FS]> String? {
     loop file in files {
         if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE { skip }
         if !jet_cli_source_may_declare_run(file.source) { skip }
-        program: jet_cli_parsed_program(file.source) ?? skip
-        if jet_cli_function_count(program, "run") > 0 { return Val(file.path) }
+        parsed: jet_cli_parsed_program(file.source) ?? skip
+        if jet_cli_function_count(parsed.names, parsed.program, "run") > 0 { return Val(file.path) }
     }
     None
 }
@@ -1681,8 +1684,8 @@ jet_cli_package_is_library_only: fn(entry: String, run_members: Int?) -[FS, Env]
 jet_cli_entry_lacks_callable: fn(source: String, callable: String) -> Bool {
     block: jet_driver_inline_package(source)
     if block.error != None { return false }
-    program: jet_cli_parsed_program(jet_driver_mask_inline_package(source, block)) ?? return false
-    jet_cli_function_count(program, callable) == 0
+    parsed: jet_cli_parsed_program(jet_driver_mask_inline_package(source, block)) ?? return false
+    jet_cli_function_count(parsed.names, parsed.program, callable) == 0
 }
 
 // The callable a project check of `file` starts at: the one a selected
@@ -1715,14 +1718,14 @@ jet_cli_missing_project_context: fn(file: String, source: String) -[FS, Env]> Di
     lexed: lex(masked.bytes())
     if lexed.diagnostics.len() > 0 { return None }
     ^span: Span?{None}
-    if jet_cli_parsed_program(masked) == .Val(program) {
-        loop declaration in program.imports {
+    if jet_cli_parsed_program(masked) == .Val(parsed) {
+        loop declaration in parsed.program.imports {
             if declaration.kind == {
                 .Module(name, import_span) -> {
-                    if name.starts_with("project.") { span = Val(import_span) }
+                    if ast_name_text(parsed.names, name).starts_with("project.") { span = Val(import_span) }
                 }
                 .Unqualified(module_alias, _, _, _, import_span) -> {
-                    if module_alias.starts_with("project.") { span = Val(import_span) }
+                    if ast_name_text(parsed.names, module_alias).starts_with("project.") { span = Val(import_span) }
                 }
                 .File(_, _) -> {}
             }

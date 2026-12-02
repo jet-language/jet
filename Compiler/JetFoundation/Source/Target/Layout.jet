@@ -132,6 +132,7 @@ TargetLayoutNameResolution: struct {
 // required explicitly so sema cannot infer a host default. The registry's name
 // indexes (first row per name) are built once with the engine, not per query.
 TargetLayoutEngine: struct {
+    names: NameTable,
     target: JetTargetLayout,
     items: [Item],
     qualified_items: [TargetLayoutQualifiedItem],
@@ -376,15 +377,15 @@ jet_target_layout_check_alignment: fn(target: JetTargetLayout, requested: Int, n
     }
 }
 
-jet_target_layout_engine: fn(items: [Item], target: JetTargetLayout) -> TargetLayoutEngine {
-    jet_target_layout_engine_with_registry(items, [TargetLayoutQualifiedItem]{}, [TargetLayoutNameResolution]{}, target)
+jet_target_layout_engine: fn(names: NameTable, items: [Item], target: JetTargetLayout) -> TargetLayoutEngine {
+    jet_target_layout_engine_with_registry(names, items, [TargetLayoutQualifiedItem]{}, [TargetLayoutNameResolution]{}, target)
 }
 
-jet_target_layout_engine_with_registry: fn(items: [Item], qualified_items: [TargetLayoutQualifiedItem], name_resolutions: [TargetLayoutNameResolution], target: JetTargetLayout) -> TargetLayoutEngine {
+jet_target_layout_engine_with_registry: fn(names: NameTable, items: [Item], qualified_items: [TargetLayoutQualifiedItem], name_resolutions: [TargetLayoutNameResolution], target: JetTargetLayout) -> TargetLayoutEngine {
     ^item_keys: name_column_table(items.len())
     ^item_positions: name_column(items.len())
     loop position in 0..<items.len() {
-        name_column_set_first(^item_keys, ^item_positions, jet_target_layout_item_name(items[position]), position)
+        name_column_set_first(^item_keys, ^item_positions, jet_target_layout_item_name(names, items[position]), position)
     }
     ^qualified_keys: name_column_table(qualified_items.len())
     ^qualified_positions: name_column(qualified_items.len())
@@ -397,7 +398,7 @@ jet_target_layout_engine_with_registry: fn(items: [Item], qualified_items: [Targ
         key: jet_target_layout_resolution_key(name_resolutions[position].owner_qualified_name, name_resolutions[position].source_name)
         name_column_set_first(^resolution_keys, ^resolution_positions, key, position)
     }
-    TargetLayoutEngine{target: target, items: items, qualified_items: qualified_items, name_resolutions: name_resolutions, item_keys: item_keys, item_positions: item_positions, qualified_keys: qualified_keys, qualified_positions: qualified_positions, resolution_keys: resolution_keys, resolution_positions: resolution_positions}
+    TargetLayoutEngine{names: names, target: target, items: items, qualified_items: qualified_items, name_resolutions: name_resolutions, item_keys: item_keys, item_positions: item_positions, qualified_keys: qualified_keys, qualified_positions: qualified_positions, resolution_keys: resolution_keys, resolution_positions: resolution_positions}
 }
 
 jet_target_layout_engine_target: fn(engine: TargetLayoutEngine) -> JetTargetLayout {
@@ -407,7 +408,8 @@ jet_target_layout_engine_target: fn(engine: TargetLayoutEngine) -> JetTargetLayo
 // `module_text` is the declaring module identity's text ("" for none).
 jet_target_layout_struct_facts_in_module: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: StructDef, module_text_value: String) -> LayoutFacts {
     ^query: jet_target_layout_query()
-    identity: if module_text_value == "" { definition.name } else { "{module_text_value}.{definition.name}" }
+    def_name: ast_name_text(engine.names, definition.name)
+    identity: if module_text_value == "" { def_name } else { "{module_text_value}.{def_name}" }
     ^facts: jet_target_layout_struct_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query)
     facts.stores = query.stores
     facts
@@ -435,21 +437,49 @@ jet_layout_integer_backing_tag: fn(name: String) -> CEnumTag? {
 
 // The C ABI tag of `#Layout(c)` / `#Layout(c, U8)`. An integer backing
 // `#Layout(U8)` is no C layout: see jet_target_layout_enum_backing.
+jet_layout_integer_backing_tag_of_name: fn(name: Name) -> CEnumTag? {
+    if {
+        name == NAME_U8 -> Val(CEnumTag.U8)
+        name == NAME_I8 -> Val(CEnumTag.I8)
+        name == NAME_U16 -> Val(CEnumTag.U16)
+        name == NAME_I16 -> Val(CEnumTag.I16)
+        name == NAME_U32 -> Val(CEnumTag.U32)
+        name == NAME_I32 -> Val(CEnumTag.I32)
+        name == NAME_U64 -> Val(CEnumTag.U64)
+        name == NAME_I64 -> Val(CEnumTag.I64)
+        else -> None
+    }
+}
+
+jet_layout_integer_backing_spelling_of_name: fn(name: Name) -> String? {
+    if {
+        name == NAME_U8 -> Val("U8")
+        name == NAME_I8 -> Val("I8")
+        name == NAME_U16 -> Val("U16")
+        name == NAME_I16 -> Val("I16")
+        name == NAME_U32 -> Val("U32")
+        name == NAME_I32 -> Val("I32")
+        name == NAME_U64 -> Val("U64")
+        name == NAME_I64 -> Val("I64")
+        else -> None
+    }
+}
+
 jet_target_layout_enum_c_tag: fn(definition: EnumDef) -> CEnumTag? {
     marker: loop candidate in definition.type_markers {
-        if candidate.name == "Layout" {
+        if candidate.name == NAME_LAYOUT {
             break candidate
         }
     } ?? return None
     layout_expr: jet_target_layout_marker_expression(marker, 0) ?? return None
     layout_name: if layout_expr == {
         .Ident(name, _, _) -> name
-        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> ""
+        .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> name_empty()
     }
-    if jet_target_layout_ascii_lower(layout_name) != "c" { return None }
+    if layout_name != NAME_C && layout_name != NAME_CAP_C { return None }
     enum_tag: jet_target_layout_marker_expression(marker, 1) ?? return Val(CEnumTag.CInt)
     if enum_tag == {
-        .Ident(name, _, _) -> jet_layout_integer_backing_tag(name)
+        .Ident(name, _, _) -> jet_layout_integer_backing_tag_of_name(name)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
 }
@@ -458,14 +488,14 @@ jet_target_layout_enum_c_tag: fn(definition: EnumDef) -> CEnumTag? {
 // every other enum.
 jet_target_layout_enum_backing: fn(definition: EnumDef) -> String? {
     marker: loop candidate in definition.type_markers {
-        if candidate.name == "Layout" {
+        if candidate.name == NAME_LAYOUT {
             break candidate
         }
     } ?? return None
     if marker.args.len() != 1 { return None }
     layout_expr: jet_target_layout_marker_expression(marker, 0) ?? return None
     if layout_expr == {
-        .Ident(name, _, _) -> if jet_layout_integer_backing_name(name) { Val(name) } else { None }
+        .Ident(name, _, _) -> jet_layout_integer_backing_spelling_of_name(name)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Place(_, _, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Paren(_, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
 }
@@ -504,7 +534,8 @@ jet_target_layout_marker_expression: fn(marker: Marker, index: Int) -> ExprNode?
 
 jet_target_layout_enum_facts_in_module: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: EnumDef, module_text_value: String) -> LayoutFacts {
     ^query: jet_target_layout_query()
-    identity: if module_text_value == "" { definition.name } else { "{module_text_value}.{definition.name}" }
+    def_name: ast_name_text(engine.names, definition.name)
+    identity: if module_text_value == "" { def_name } else { "{module_text_value}.{def_name}" }
     jet_target_layout_enum_facts_inner_named(type_table, ^type_delta, engine, definition, identity, identity, ^query)
 }
 
@@ -512,7 +543,8 @@ jet_target_layout_enum_facts_in_module: fn(type_table: Interner, type_delta: ^[I
 // laid out with.
 jet_target_layout_distinct_facts_in_module: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: DistinctDef, module_text_value: String) -[Mem.Alloc]> LayoutFacts {
     ^query: jet_target_layout_query()
-    identity: if module_text_value == "" { definition.name } else { "{module_text_value}.{definition.name}" }
+    def_name: ast_name_text(engine.names, definition.name)
+    identity: if module_text_value == "" { def_name } else { "{module_text_value}.{def_name}" }
     if !jet_target_layout_enter(^query, identity) {
         return LayoutFacts{bytes: None, fields: [FieldLayoutFacts]{}}
     }
@@ -526,7 +558,7 @@ jet_target_layout_type_facts: fn(type_table: Interner, type_delta: ^[InternerDel
 }
 
 jet_target_layout_struct_facts_inner_named: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: StructDef, identity: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    field_names: [loop field in definition.fields if field.computed == None { field.name }]
+    field_names: [loop field in definition.fields if field.computed == None { ast_name_text(engine.names, field.name) }]
     layout: definition.layout ?? return jet_target_layout_native_struct_facts(type_table, ^type_delta, engine, definition, identity, ^query)
     if !jet_target_layout_struct_layout_is_physical(layout) {
         return jet_target_layout_unknown(field_names)
@@ -536,7 +568,7 @@ jet_target_layout_struct_facts_inner_named: fn(type_table: Interner, type_delta:
     ^types: [Type]{}
     loop field in definition.fields {
         if field.computed != None { skip }
-        names.push(field.name)
+        names.push(ast_name_text(engine.names, field.name))
         types.push(field.ty)
     }
     types_id: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
@@ -611,7 +643,7 @@ jet_target_layout_native_struct_facts: fn(type_table: Interner, type_delta: ^[In
     ^types: [Type]{}
     loop field in definition.fields {
         if field.computed != None { skip }
-        names.push(field.name)
+        names.push(ast_name_text(engine.names, field.name))
         types.push(field.ty)
     }
     if !jet_target_layout_enter(^query, identity) { return jet_target_layout_unknown(names) }
@@ -749,7 +781,7 @@ jet_target_layout_native_item: fn(type_table: Interner, type_delta: ^[InternerDe
 }
 
 jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: EnumDef, identity: String, owner_qualified_name: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    variant_names: [loop variant in definition.variants { variant.name }]
+    variant_names: [loop variant in definition.variants { ast_name_text(engine.names, variant.name) }]
     enum_tag: jet_target_layout_enum_c_tag(definition) ?? return jet_target_layout_native_enum_facts(type_table, ^type_delta, engine, definition, identity, ^query)
     if !jet_target_layout_enter(^query, identity) { return jet_target_layout_unknown(variant_names) }
     tag_layout: jet_target_layout_scalar(jet_target_layout_enum_tag_size(enum_tag))
@@ -771,7 +803,7 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
                 ^names: [String]{}
                 ^types: [Type]{}
                 loop field in fields {
-                    names.push(field.name)
+                    names.push(ast_name_text(engine.names, field.name))
                     types.push(field.ty)
                 }
                 types_id: [loop each_type in types { types_intern_syntax(type_table, ^type_delta, each_type) }]
@@ -811,10 +843,10 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
         variant: definition.variants[index]
         if payloads[index] == {
             Val(payload) -> {
-                facts.push(FieldLayoutFacts{name: variant.name, offset: Val(payload_offset), size: Val(payload.size), alignment: Val(payload.alignment), stride: Val(payload.stride)})
+                facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(payload_offset), size: Val(payload.size), alignment: Val(payload.alignment), stride: Val(payload.stride)})
             }
             None -> {
-                facts.push(FieldLayoutFacts{name: variant.name, offset: Val(0), size: Val(tag_layout.size), alignment: Val(tag_layout.alignment), stride: Val(tag_layout.stride)})
+                facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(0), size: Val(tag_layout.size), alignment: Val(tag_layout.alignment), stride: Val(tag_layout.stride)})
             }
         }
         index += 1
@@ -833,7 +865,7 @@ jet_target_layout_enum_facts_inner_named: fn(type_table: Interner, type_delta: ^
 // case without a payload reports its tag word. A generic enum lays out per
 // instance and stays unknown.
 jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[InternerDelta], engine: TargetLayoutEngine, definition: EnumDef, identity: String, query: ^JetTargetLayoutQuery) -> LayoutFacts {
-    variant_names: [loop variant in definition.variants { variant.name }]
+    variant_names: [loop variant in definition.variants { ast_name_text(engine.names, variant.name) }]
     if definition.type_params.len() > 0 || !jet_target_layout_enter(^query, identity) {
         return jet_target_layout_unknown(variant_names)
     }
@@ -854,7 +886,7 @@ jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[Inte
             if variant.payload == {
                 .Unit -> {
                     if definition.fields.len() == 0 {
-                        facts.push(FieldLayoutFacts{name: variant.name, offset: Val(0), size: Val(word.size), alignment: Val(word.alignment), stride: Val(word.stride)})
+                        facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(0), size: Val(word.size), alignment: Val(word.alignment), stride: Val(word.stride)})
                         skip
                     }
                 }
@@ -876,7 +908,7 @@ jet_target_layout_native_enum_facts: fn(type_table: Interner, type_delta: ^[Inte
         if known {
             if jet_target_layout_place(sizes, aligns, 8, false) == .Val(placed) {
                 if jet_layout_align_up(placed.end - 8, placed.alignment) == .Val(stride) {
-                    facts.push(FieldLayoutFacts{name: variant.name, offset: Val(8), size: Val(placed.end - 8), alignment: Val(placed.alignment), stride: Val(stride)})
+                    facts.push(FieldLayoutFacts{name: ast_name_text(engine.names, variant.name), offset: Val(8), size: Val(placed.end - 8), alignment: Val(placed.alignment), stride: Val(stride)})
                     skip
                 }
             }
@@ -1133,12 +1165,12 @@ jet_target_layout_numeric_type: fn(name: String) -> TypeID {
     }
 }
 
-jet_target_layout_item_name: fn(item: Item) -> String {
+jet_target_layout_item_name: fn(names: NameTable, item: Item) -> String {
     if item == {
-        .Struct(definition) -> definition.name
-        .Enum(definition) -> definition.name
-        .Distinct(definition) -> definition.name
-        .TypeAlias(definition) -> definition.name
+        .Struct(definition) -> ast_name_text(names, definition.name)
+        .Enum(definition) -> ast_name_text(names, definition.name)
+        .Distinct(definition) -> ast_name_text(names, definition.name)
+        .TypeAlias(definition) -> ast_name_text(names, definition.name)
         .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> ""
     }
 }
@@ -1272,7 +1304,7 @@ jet_layout_align_up: fn(value: Int, alignment: Int) -> Int? {
     ^type_delta: [InternerDelta]{}
     loop triple in ([String]{"x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"}) {
         target: jet_target_layout_from_triple(triple, "0.0.1")
-        engine: jet_target_layout_engine([Item]{}, target)
+        engine: jet_target_layout_engine(name_table_compilation(), [Item]{}, target)
         pointer_size: if triple.starts_with("wasm32-") { 4 } else { 8 }
         loop pointee in ([Type]{Type.Int, Type.Named{name: "UnresolvedPointee"}}) {
             pointer: types_intern_syntax(type_table, ^type_delta, Type.Apply{name: "Ptr", args: [Type]{pointee}})

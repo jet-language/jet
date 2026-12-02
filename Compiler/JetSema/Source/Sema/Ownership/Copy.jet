@@ -581,7 +581,7 @@ sema_copy_nominal_has_impl: fn(type_delta: ^[InternerDelta],
 ) -> {known: Bool, value: Bool} {
     if nominal.source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name == trait_name || block.trait_name.ends_with(".{trait_name}") {
+            if sema_graph_name_text(graph, block.trait_name) == trait_name || sema_graph_name_text(graph, block.trait_name).ends_with(".{trait_name}") {
                 return {known: true, value: true}
             }
         }
@@ -914,7 +914,7 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
     resource: resource_impl.value
     if !resource_impl.known { complete = false }
     single_use: sema_copy_nominal_single_use(nominal)
-    move_only: sema_copy_nominal_declares(nominal, MarkerHook.MoveOnly)
+    move_only: sema_copy_nominal_declares(graph.interner.names, nominal, MarkerHook.MoveOnly)
     is_struct: nominal.kind == SemaRegistrationNominalKind.Struct
     distinct: nominal.kind == SemaRegistrationNominalKind.Distinct
     declared_types: sema_copy_nominal_declared_types(^type_delta, nominal, bindings, graph)
@@ -1444,14 +1444,14 @@ sema_copy_nominal_single_use: fn(nominal: SemaRegistrationNominal) -> Bool {
 // A struct or enum declared with the Prelude type marker that reaches `hook`
 // (`#SingleUse`, `#MoveOnly`, `#Local`). The marker is found by its declared
 // identity: a marker a module declares under the same name reaches no hook.
-sema_copy_nominal_declares: fn(nominal: SemaRegistrationNominal, hook: MarkerHook) -> Bool {
+sema_copy_nominal_declares: fn(ast_names: NameTable, nominal: SemaRegistrationNominal, hook: MarkerHook) -> Bool {
     if hook == MarkerHook.SingleUse { return sema_copy_nominal_single_use(nominal) }
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
-            return sema_marker_with_hook(definition.type_markers, hook) != None
+            return sema_marker_with_hook(ast_names, definition.type_markers, hook) != None
         }
         if item == .Enum(definition) {
-            return sema_marker_with_hook(definition.type_markers, hook) != None
+            return sema_marker_with_hook(ast_names, definition.type_markers, hook) != None
         }
     }
     false
@@ -1474,7 +1474,7 @@ sema_copy_holds_declared: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: Se
         .Named(_) | .Never | .Apply(_, _) -> {
             row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return sema_copy_carrier_declares(graph.interner, type_delta, ty, hook)
             nominal: graph.modules[row.module_index].nominals[row.row]
-            if sema_copy_nominal_declares(nominal, hook) { return true }
+            if sema_copy_nominal_declares(graph.interner.names, nominal, hook) { return true }
             shown: type_name(types_syntax(graph.interner, type_delta, ty))
             if seen.contains(shown) || seen.len() >= SEMA_COPY_DECLARED_WALK { return false }
             seen.push(shown)
@@ -1586,7 +1586,7 @@ sema_copy_move_only_field_why: fn(type_delta: ^[InternerDelta], holder: String, 
 sema_copy_declares_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int, hook: MarkerHook) -> Bool {
     if types_view(graph.interner, type_delta, ty) == .Tagged(_, inner) { return sema_copy_declares_at(^type_delta, inner, graph, caller, hook) }
     row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return sema_copy_carrier_declares(graph.interner, type_delta, ty, hook)
-    sema_copy_nominal_declares(graph.modules[row.module_index].nominals[row.row], hook)
+    sema_copy_nominal_declares(graph.interner.names, graph.modules[row.module_index].nominals[row.row], hook)
 }
 
 // Why a value holding a duty can't be copied out of its place: the duty is a

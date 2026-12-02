@@ -1,6 +1,8 @@
 // Facts a checked call records: its callee, its comptime target and
 // arguments, hole-header sites, and the foreign effects it reaches.
 use jet_foundation.[
+    ast_name_text,
+    NameTable,
     access_sigil,
     ModuleID,
     effect_scope_argument_valid,
@@ -47,11 +49,11 @@ SemaExprComptimeTarget: struct {
     kind: String,
 }
 
-sema_expr_comptime_method_target: fn(methods: [Func], owner_name: String, module_id: ModuleID, module_identity: String, symbol_key: String) -> SemaExprComptimeTarget? {
+sema_expr_comptime_method_target: fn(ast_names: NameTable, methods: [Func], owner_name: String, module_id: ModuleID, module_identity: String, symbol_key: String) -> SemaExprComptimeTarget? {
     owner: symbol_key_text(SymbolKind.Type, module_identity, "", owner_name)
     loop method in methods {
-        if symbol_key_text(SymbolKind.Function, module_identity, owner, method.name) == symbol_key {
-            return Val(SemaExprComptimeTarget{module_identity: module_id, declaration: method.copy(), path: "{owner_name}.{method.name}", kind: "method"})
+        if symbol_key_text(SymbolKind.Function, module_identity, owner, ast_name_text(ast_names, method.name)) == symbol_key {
+            return Val(SemaExprComptimeTarget{module_identity: module_id, declaration: method.copy(), path: "{owner_name}.{ast_name_text(ast_names, method.name)}", kind: "method"})
         }
     }
     None
@@ -64,8 +66,8 @@ sema_expr_comptime_local_method_target: fn(program: SemaProgramTables, environme
     module_text_value: sema_scope_environment_module_text(environment, program)
     loop row_index in 0..<environment.declarations.len() {
         target: if environment.declarations[row_index].item == {
-            .Struct(value) -> sema_expr_comptime_method_target(value.methods, value.name, environment.module_identity, module_text_value, symbol_key)
-            .Enum(value) -> sema_expr_comptime_method_target(value.methods, value.name, environment.module_identity, module_text_value, symbol_key)
+            .Struct(value) -> sema_expr_comptime_method_target(program.registration_graph.interner.names, value.methods, sema_name_text(program, check.context, value.name), environment.module_identity, module_text_value, symbol_key)
+            .Enum(value) -> sema_expr_comptime_method_target(program.registration_graph.interner.names, value.methods, sema_name_text(program, check.context, value.name), environment.module_identity, module_text_value, symbol_key)
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
         }
         if target != None { return target }
@@ -96,7 +98,7 @@ sema_expr_comptime_local_target: fn(program: SemaProgramTables, environment: Sem
         return Val(target)
     }
     if declaration == {
-        .Func(func) -> return Val(SemaExprComptimeTarget{module_identity: check.scopes.module_identity, declaration: func, path: func.name, kind: "function"})
+        .Func(func) -> return Val(SemaExprComptimeTarget{module_identity: check.scopes.module_identity, declaration: func, path: sema_name_text(program, check.context, func.name), kind: "function"})
         .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     None
@@ -343,7 +345,7 @@ sema_expr_call_replacement_hidden: fn(program: SemaProgramTables, environment: S
         if graph.modules[module_index].functions[index].declaration.markers.len() == 0 {
             return false
         }
-        payload: sema_lifecycle_marker(graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration.markers, "") ?? return false
+        payload: sema_lifecycle_marker(program.registration_graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration.markers, "") ?? return false
         parts: payload.replacement.split(".").to_list()
         leaf: parts[parts.len() - 1].trim()
         binding: sema_scope_resolve_index_at(check.scopes, leaf, span) ?? return true
@@ -361,7 +363,7 @@ sema_expr_call_unsafe_foreign_name: fn(program: SemaProgramTables, callee: Symbo
     symbol: callee ?? return None
     graph: program.registration_graph
     declaration: sema_registration_callable_declaration(graph, symbol) ?? return None
-    if declaration.inline_foreign != None && declaration.is_unsafe { return Val(declaration.name) }
+    if declaration.inline_foreign != None && declaration.is_unsafe { return Val(sema_program_name_text(program, declaration.name)) }
     None
 }
 
@@ -380,7 +382,7 @@ sema_expr_call_foreign_capability: fn(program: SemaProgramTables, callee: Symbol
         loop parameter in graph.modules[module_index].foreign_functions[index].declaration.params {
             sigil: access_sigil(parameter.convention)
             if sigil != "" {
-                return Val(SemaForeignCapability{name: graph.modules[module_index].foreign_functions[index].declaration.name.copy(), sigil: sigil})
+                return Val(SemaForeignCapability{name: sema_program_name_text(program, graph.modules[module_index].foreign_functions[index].declaration.name.copy()), sigil: sigil})
             }
         }
     }

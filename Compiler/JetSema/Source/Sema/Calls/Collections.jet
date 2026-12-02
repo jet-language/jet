@@ -1,6 +1,9 @@
 // Shared structural collection checker and checked-tree producer. Zip and para_* stay
 // in their dedicated paths so their input-shape and crossing proofs are not duplicated.
 use jet_foundation.[
+    ast_over_name_is,
+    NameTable,
+    NAME_VAL,
     AccessConvention,
     CallArg,
     CollectionLaw,
@@ -247,15 +250,15 @@ sema_call_collections_ownership_params: fn(contract: SemaCollectionMethodContrac
 // F: a literal `RemoveBy` selector of a two-argument `remove` fixes the removal
 // mode before argument inference, so `.Slot` takes an Int position and `.Val`
 // an element; any other selector stays a run-time choice.
-sema_call_collections_literal_remove_mode: fn(tables: ASTTables, own: ASTTables, method: String, args: [CallArg]) -> TListRemoveMode? {
+sema_call_collections_literal_remove_mode: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, method: String, args: [CallArg]) -> TListRemoveMode? {
     if method != "remove" || args.len() != 2 { return None }
     return if ast_over_expr_kind(tables, own, args[1].expr) == {
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, args[1].expr)
             variant: enum_lit_view.variant
             if {
-                variant == "Slot" -> Val(TListRemoveMode.Slot)
-                variant == "Val" -> Val(TListRemoveMode.Value)
+                ast_over_name_is(ast_names, own, variant, "Slot") -> Val(TListRemoveMode.Slot)
+                variant == NAME_VAL -> Val(TListRemoveMode.Value)
                 else -> None
             }
         }
@@ -302,10 +305,10 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    if contract.receiver_access == AccessConvention.Write && sema_expr_place_root_ident(tables, check.tables_own, receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
+    if contract.receiver_access == AccessConvention.Write && sema_expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
         check.diagnostics.push(sema_collection_changed_in_loop(root, "`{root}.{method}()`", ast_over_expr_span(tables, check.tables_own, receiver)))
     }
-    labels_valid: sema_value_method_check_labels(method, updated_args, ^check.diagnostics)
+    labels_valid: sema_value_method_check_labels(program.registration_graph.interner.names, method, updated_args, ^check.diagnostics)
     if updated_args.len() < contract.minimum_arity || updated_args.len() > contract.maximum_arity {
         loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         check.diagnostics.push(sema_call_builtin_method_arity(program.registration_graph.interner, ^type_delta, receiver_value.ty, method, updated_args.len(), span) ?? sema_call_collections_arity_error(method, contract, updated_args.len(), span))
@@ -338,7 +341,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     }
     ^typed: [TExpr]{}
     ^args_ok: true
-    literal_remove_mode: sema_call_collections_literal_remove_mode(tables, check.tables_own, method, updated_args)
+    literal_remove_mode: sema_call_collections_literal_remove_mode(program.registration_graph.interner.names, tables, check.tables_own, method, updated_args)
     ^required_types: [TypeID]{}
     ^seed: type_none()
     ^callback_return: type_none()
@@ -360,7 +363,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         if index == 0 && literal_remove_mode == (Val(TListRemoveMode.Slot)) { required = TYPE_ID_INT }
         // `place.move()` that a storing method receives is the call's take of
         // that place, as a take parameter's is (Calls/Checking.jet).
-        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.name != "remove" && sema_expr_argument_move_place(tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
+        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.name != "remove" && sema_expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
             updated_args[index].expr = taken
             updated_args[index].convention = AccessConvention.Move
         }
@@ -418,7 +421,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         ^noted_take: false
         value_is_copy: sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params)
         required_is_copy: sema_copy_is_copy(^type_delta, required, environment, program, check.context.generic_params)
-        if takes_argument && updated_args[index].convention == AccessConvention.Read && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(tables, check.tables_own, updated_args[index], check.scopes) {
+        if takes_argument && updated_args[index].convention == AccessConvention.Read && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) {
             if sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, updated_args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) != None {
                 noted_take = true
             } else { updated_args[index].convention = AccessConvention.Move }
@@ -439,10 +442,10 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         if unmarked_take && (!sema_copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) || !sema_copy_site_refuse_borrowed_copy(^type_delta, tables, updated_args[index].expr, "`.{method}()`", program, environment, ^check)) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && ((!walk_reports && sema_ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, tables, ^check, updated_args[index].expr)) || sema_ownership_reject_place_alias_move(tables, ^check, updated_args[index].expr, "`.{method}()`") || sema_copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, updated_args[index].expr, value)) {
+        if taken_place && ((!walk_reports && sema_ownership_reject_read_param_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, updated_args[index].expr)) || sema_ownership_reject_place_alias_move(program.registration_graph.interner.names, tables, ^check, updated_args[index].expr, "`.{method}()`") || sema_copy_site_refuse_lent_resource_move(^type_delta, tables, program, environment, ^check, updated_args[index].expr, value)) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if taken_place && sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
+        if taken_place && sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
             taken_place = !sema_ownership_binding_is_borrowed_param(root)
         }
         stored: sema_call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, updated_args[index].expr, value) ?? return SemaMethodSpecialCheck{handled: true, value: None}
@@ -511,7 +514,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
     }
     if method == "split_write" || method == "get_disjoint_write" {
-        sema_call_collections_record_disjoint_views(tables, receiver, method, updated_args, span, ^check)
+        sema_call_collections_record_disjoint_views(program.registration_graph.interner.names, tables, receiver, method, updated_args, span, ^check)
     }
 
     // A literal selector is fixed in the removal mode, so the route takes the item alone.
@@ -654,7 +657,7 @@ sema_call_collections_list_element: fn(type_table: Interner, type_delta: [Intern
 
 // A successful runtime proof gives each output slot a distinct Fresh projection
 // on the original owner.
-sema_call_collections_record_disjoint_views: fn(tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) {
+sema_call_collections_record_disjoint_views: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, check: ^SemaBodyCheck) {
     ^proof_spans: [Span]{}
     ^slots: [[String]]{}
     if method == "split_write" {
@@ -675,7 +678,7 @@ sema_call_collections_record_disjoint_views: fn(tables: ASTTables, receiver: Exp
             slots.push([String]{"[]"})
         }
     }
-    bases: sema_ownership_places_from_expr_in_state(tables, check.tables_own, receiver, check.scopes, check.state)
+    bases: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, receiver, check.scopes, check.state)
     facts: [loop index in 0..<proof_spans.len() {
         places: [loop base in bases {
             ^place: sema_ownership_place_snapshot(base)

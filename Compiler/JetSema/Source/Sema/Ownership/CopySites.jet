@@ -5,6 +5,13 @@
 // site. A field or payload that is not a copy site is an actual transfer and
 // records the move.
 use jet_foundation.[
+    ast_over_name_text,
+    NAME_ERR,
+    NAME_OK,
+    NAME_VAL,
+    NameTable,
+    NAME_UNDERSCORE,
+    name_empty,
     AccessConvention,
     Binding,
     Diagnostic,
@@ -54,12 +61,12 @@ SemaCopySite: struct {
 // `Val(x)`, `Ok(x)` and `Err(x)` are owning constructors: the field rule
 // applies to `x`, not to the carrier, whether the carrier is written in its
 // own expression form, as a bare variant or in call form.
-sema_copy_site_payload: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode {
-    sema_copy_site_carrier_payload(tables, own, value) ?? value
+sema_copy_site_payload: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode {
+    sema_copy_site_carrier_payload(ast_names, tables, own, value) ?? value
 }
 
 // The payload `x` of a carrier `value` (`Val(x)`, `Ok(x)`, `Err(x)`), or None.
-sema_copy_site_carrier_payload: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode? {
+sema_copy_site_carrier_payload: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> ExprNode? {
     if ast_over_expr_kind(tables, own, value) == {
         .Present -> {
             present_view: ast_over_expr_present(tables, own, value)
@@ -81,13 +88,13 @@ sema_copy_site_carrier_payload: fn(tables: ASTTables, own: ASTTables, value: Exp
             type_name: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            if type_name != "" || args.len() != 1 || (variant != "Val" && variant != "Ok" && variant != "Err") { None } else if args[0] == .Positional(inner) { Val(inner) } else { None }
+            if type_name != name_empty() || args.len() != 1 || (variant != NAME_VAL && variant != NAME_OK && variant != NAME_ERR) { None } else if args[0] == .Positional(inner) { Val(inner) } else { None }
         }
         // A `x.move()` argument is the mark's own move.
         .Call -> {
             call_view: ast_over_expr_call(tables, own, value)
             call: call_view.call
-            carrier: (call.name == "Ok" || call.name == "Err") && call.args.len() == 1 && call.args[0].convention != AccessConvention.Move
+            carrier: (call.name == NAME_OK || call.name == NAME_ERR) && call.args.len() == 1 && call.args[0].convention != AccessConvention.Move
             if carrier { Val(call.args[0].expr) } else { None }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
@@ -107,12 +114,12 @@ sema_copy_site_is_type_parameter: fn(type_delta: [InternerDelta], type_table: In
 // None when the site moves, copies a `Copy` value, or is not a copy site.
 sema_copy_site_find: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCopySite? {
     if !check.scopes.copies_explicit { return None }
-    payload: sema_copy_site_payload(tables, check.tables_own, value)
+    payload: sema_copy_site_payload(program.registration_graph.interner.names, tables, check.tables_own, value)
     if ast_over_expr_kind(tables, check.tables_own, payload) != .Ident { return None }
     ident_view: ast_over_expr_ident(tables, check.tables_own, payload)
     name: ident_view.name
     span: ident_view.span
-    index: sema_scope_resolve_index(check.scopes, name) ?? return None
+    index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
     binding: check.scopes.bindings[index]
     // A string view's read reports this E0120 itself, at every owning
     // destination (sema_string_view_check_read).
@@ -126,8 +133,8 @@ sema_copy_site_find: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: 
         return None
     }
     borrowed: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
-    if !borrowed && !sema_ownership_name_live_after(program.registration_graph.interner, ^type_delta, tables, name, ^check) { return None }
-    Val(SemaCopySite{name: name, span: span, ty: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), borrowed: borrowed})
+    if !borrowed && !sema_ownership_name_live_after(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, sema_name_text(program, check.context, name), ^check) { return None }
+    Val(SemaCopySite{name: sema_name_text(program, check.context, name), span: span, ty: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), borrowed: borrowed})
 }
 
 // The `.copy()` edit only for a proven cloneable, non-resource type.
@@ -316,7 +323,7 @@ sema_copy_site_check_arm_payload: fn(type_delta: ^[InternerDelta], tables: ASTTa
             check.diagnostics.push(sema_error("E0211", value.span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}` can't be copied out of the place it is read from", "`{local.name}` is a payload of storage this scope does not own; it holds a resource, which has one cleanup owner, and this position takes an owned value, so the copy and the place would both close the same resource", "use `{local.name}` inside its arm, where it reads the matched place, instead of carrying it out"))
             return false
         }
-        if walk.binds_view || !sema_copy_site_payload_of_named_subject(tables, check.tables_own, check.state, sema_ownership_payload_key(found.fact.name, found.fact.span)) {
+        if walk.binds_view || !sema_copy_site_payload_of_named_subject(program.registration_graph.interner.names, tables, check.tables_own, check.state, sema_ownership_payload_key(found.fact.name, found.fact.span)) {
             return true
         }
         check.diagnostics.push(sema_copy_site_move_mark_diagnostic(sema_copy_site_place_text(value), Span{start: root.span.start, end: value.span.end}, "its matched subject"))
@@ -368,7 +375,7 @@ sema_copy_site_pattern_binding: fn(condition: TIfCond, name: String) -> SemaCopy
 // edit; the written move then makes a later use of the original E0121.
 // True when `value` needs no mark.
 sema_copy_site_require_move_mark: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    root: sema_copy_site_owned_root(tables, value, check) ?? return true
+    root: sema_copy_site_owned_root(program.registration_graph.interner.names, tables, value, check) ?? return true
     if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, value.ty) || types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
     facts: sema_copy_classify(^type_delta, value.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || !facts.holds_resource { return true }
@@ -387,7 +394,7 @@ sema_copy_site_move_mark_diagnostic: fn(name: String, span: Span, owner: String)
 // The root name read of `value` when it is a field chain of an owned
 // variable or a match payload of a live owned subject; None for a
 // temporary, a compiler local, or storage this scope does not own.
-sema_copy_site_owned_root: fn(tables: ASTTables, value: TExpr, check: SemaBodyCheck) -> TExpr? {
+sema_copy_site_owned_root: fn(ast_names: NameTable, tables: ASTTables, value: TExpr, check: SemaBodyCheck) -> TExpr? {
     if value.kind == {
         .Field(receiver, _) -> {
             if receiver.kind == .Local(root) {
@@ -397,14 +404,14 @@ sema_copy_site_owned_root: fn(tables: ASTTables, value: TExpr, check: SemaBodyCh
                 if sema_ownership_binding_lends(binding) || binding.place_alias { return None }
                 return Val(receiver)
             }
-            sema_copy_site_owned_root(tables, receiver, check)
+            sema_copy_site_owned_root(ast_names, tables, receiver, check)
         }
         .Local(local) -> {
             if local.generated { return None }
             index: sema_scope_resolve_index(check.scopes, local.name) ?? return None
             binding: check.scopes.bindings[index]
             if sema_ownership_binding_lends(binding) || binding.place_alias { return None }
-            if !sema_copy_site_payload_of_named_subject(tables, check.tables_own, check.state, sema_ownership_payload_key(binding.symbol.name, binding.symbol.span)) {
+            if !sema_copy_site_payload_of_named_subject(ast_names, tables, check.tables_own, check.state, sema_ownership_payload_key(binding.symbol.name, binding.symbol.span)) {
                 return None
             }
             Val(value)
@@ -418,10 +425,10 @@ sema_copy_site_owned_root: fn(tables: ASTTables, value: TExpr, check: SemaBodyCh
 // still owns the payload, so taking it out is written with `.move()`. A payload of
 // a temporary subject (`if open(path) == { .Ok(file) -> file … }`) is the
 // only owner once the temporary ends, as a call result is (spec.md:1199).
-sema_copy_site_payload_of_named_subject: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, key: SemaPatternSourceKey) -> Bool {
+sema_copy_site_payload_of_named_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, key: SemaPatternSourceKey) -> Bool {
     sources: state.pattern_sources.get(key) ?? return false
     loop source in sources {
-        if sema_copy_site_source_is_named(tables, own, state, source) { return true }
+        if sema_copy_site_source_is_named(ast_names, tables, own, state, source) { return true }
     }
     false
 }
@@ -431,42 +438,42 @@ sema_copy_site_payload_of_named_subject: fn(tables: ASTTables, own: ASTTables, s
 // statement switch's `it` from sema_stmt_check_subject_switch) records that
 // subject (sema_copy_site_note_subject), and stands for it: it is named
 // exactly when that subject is.
-sema_copy_site_source_is_named: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, source: ExprNode) -> Bool {
+sema_copy_site_source_is_named: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, source: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, source) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, source)
             name: ident_view.name
             span: ident_view.span
-            subjects: state.pattern_sources.get(sema_copy_site_subject_key(name, span)) ?? return true
+            subjects: state.pattern_sources.get(sema_copy_site_subject_key(ast_over_name_text(ast_names, own, name), span)) ?? return true
             loop subject in subjects {
-                if sema_copy_site_source_is_named(tables, own, state, subject) { return true }
+                if sema_copy_site_source_is_named(ast_names, tables, own, state, subject) { return true }
             }
             false
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, source)
             base: field_view.base
-            sema_copy_site_source_is_named(tables, own, state, base)
+            sema_copy_site_source_is_named(ast_names, tables, own, state, base)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, source)
             base: index_view.base
-            sema_copy_site_source_is_named(tables, own, state, base)
+            sema_copy_site_source_is_named(ast_names, tables, own, state, base)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, source)
             base: slice_view.base
-            sema_copy_site_source_is_named(tables, own, state, base)
+            sema_copy_site_source_is_named(ast_names, tables, own, state, base)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, source)
             base: paren_view.value
-            sema_copy_site_source_is_named(tables, own, state, base)
+            sema_copy_site_source_is_named(ast_names, tables, own, state, base)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, source)
             base: copy_view.value
-            sema_copy_site_source_is_named(tables, own, state, base)
+            sema_copy_site_source_is_named(ast_names, tables, own, state, base)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -547,7 +554,7 @@ sema_copy_site_refuse_resource_copy: fn(type_delta: ^[InternerDelta], value: TEx
 // (sema_copy_site_refuse_resource_copy). True when refused.
 sema_copy_site_refuse_lent_resource_move: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, expr: ExprNode, value: TExpr) -> Bool {
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident { return false }
-    root: sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, expr, check.scopes) ?? return false
+    root: sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, expr, check.scopes) ?? return false
     if !sema_ownership_binding_lends(root) { return false }
     !sema_copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check)
 }
@@ -634,7 +641,7 @@ sema_copy_site_once_param_diagnostic: fn(type_table: Interner, type_delta: [Inte
 }
 
 sema_copy_site_refuse_borrowed_copy: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, consumer: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    site: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, tables, check.tables_own, sema_copy_site_payload(tables, check.tables_own, value), check.scopes) ?? return true
+    site: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, sema_copy_site_payload(program.registration_graph.interner.names, tables, check.tables_own, value), check.scopes) ?? return true
     if type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, site.ty)) {
         check.diagnostics.push(sema_copy_site_once_param_diagnostic(program.registration_graph.interner, type_delta, site, consumer))
         return false
@@ -656,17 +663,17 @@ sema_copy_site_borrowed_diagnostic: fn(type_table: Interner, type_delta: [Intern
 
 // A bare read or write parameter of a non-scalar type: the value an owning
 // binding or return would take from storage this function does not own.
-sema_copy_site_borrowed_param: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> SemaCopySite? {
+sema_copy_site_borrowed_param: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> SemaCopySite? {
     if ast_over_expr_kind(tables, own, value) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, value)
         name: ident_view.name
         span: ident_view.span
-        index: sema_scope_resolve_index(scopes, name) ?? return None
+        index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return None
         binding: scopes.bindings[index]
         if !sema_ownership_binding_is_borrowed_param(binding) { return None }
         ty: binding.symbol.ty ?? return None
         if sema_ownership_type_is_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)) { return None }
-        return Val(SemaCopySite{name: name, span: span, ty: types_intern_syntax(type_table, ^type_delta, ty), borrowed: true})
+        return Val(SemaCopySite{name: ast_over_name_text(ast_names, own, name), span: span, ty: types_intern_syntax(type_table, ^type_delta, ty), borrowed: true})
     }
     None
 }
@@ -674,26 +681,26 @@ sema_copy_site_borrowed_param: fn(type_table: Interner, type_delta: ^[InternerDe
 // An immutable binding initialized by a bare borrowed parameter is E0120 under
 // every copy policy, before the initializer is checked.
 sema_copy_site_check_borrowed_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, binding: Binding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if binding.mutable || binding.name == "_" {
+    if binding.mutable || binding.name == NAME_UNDERSCORE {
         return
     }
-    site: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, tables, check.tables_own, binding.init, check.scopes) ?? return
+    site: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, binding.init, check.scopes) ?? return
     if type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, site.ty)) {
-        check.diagnostics.push(sema_copy_site_once_param_diagnostic(program.registration_graph.interner, type_delta, site, "the binding `{binding.name}`"))
+        check.diagnostics.push(sema_copy_site_once_param_diagnostic(program.registration_graph.interner, type_delta, site, "the binding `{sema_name_text(program, check.context, binding.name)}`"))
         return
     }
-    sema_copy_site_push(^type_delta, sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `.move()`", "this function has read access only and does not own the value", "copy it instead: `{binding.name}: {site.name}.copy()`"), site, program, environment, ^check)
+    sema_copy_site_push(^type_delta, sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `.move()`", "this function has read access only and does not own the value", "copy it instead: `{sema_name_text(program, check.context, binding.name)}: {site.name}.copy()`"), site, program, environment, ^check)
 }
 
 // A bare borrowed parameter returned as-is is E0120 unless its type is one of
 // the function's generic parameters. A returned carrier owns its payload, so a
 // borrowed resource in it is refused as in any owning position (E0201).
 sema_copy_site_check_borrowed_return: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if sema_copy_site_carrier_payload(tables, check.tables_own, value) != None {
+    if sema_copy_site_carrier_payload(program.registration_graph.interner.names, tables, check.tables_own, value) != None {
         ^_: sema_copy_site_refuse_borrowed_copy(^type_delta, tables, value, "the returned value", program, environment, ^check)
         return
     }
-    site: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, check.scopes) ?? return
+    site: sema_copy_site_borrowed_param(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes) ?? return
     if sema_copy_site_is_type_parameter(type_delta, program.registration_graph.interner, site.ty, check.context) {
         return
     }
@@ -722,9 +729,9 @@ sema_copy_site_check_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 // (sema_copy_site_refuse_copy). `consumer` names the literal in the report.
 // False when the move is invalid.
 sema_copy_site_record_move: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, consumer: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    payload: sema_copy_site_payload(tables, check.tables_own, value)
+    payload: sema_copy_site_payload(program.registration_graph.interner.names, tables, check.tables_own, value)
     site: sema_copy_site_owned_ident(^type_delta, tables, payload, program, environment, check) ?? return true
-    if site.borrowed || sema_ownership_name_live_after(program.registration_graph.interner, ^type_delta, tables, site.name, ^check) {
+    if site.borrowed || sema_ownership_name_live_after(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, site.name, ^check) {
         // `copies: .Explicit` already reported this copy site (E0120).
         if check.scopes.copies_explicit { return true }
         return sema_copy_site_refuse_copy(^type_delta, tables, payload, site, consumer, program, environment, ^check)
@@ -751,7 +758,7 @@ sema_copy_site_record_move: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 // records no move for it and lowering shares the value, so a value a clone
 // refuses is refused here as in a literal. False when the move is invalid.
 sema_copy_site_record_stored: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, consumer: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    payload: sema_copy_site_payload(tables, check.tables_own, value)
+    payload: sema_copy_site_payload(program.registration_graph.interner.names, tables, check.tables_own, value)
     site: sema_copy_site_owned_ident(^type_delta, tables, payload, program, environment, check) ?? return true
     sema_copy_site_refuse_copy(^type_delta, tables, payload, site, consumer, program, environment, ^check)
 }
@@ -764,7 +771,7 @@ sema_copy_site_owned_ident: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         ident_view: ast_over_expr_ident(tables, check.tables_own, payload)
         name: ident_view.name
         span: ident_view.span
-        index: sema_scope_resolve_index(check.scopes, name) ?? return None
+        index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
         binding: check.scopes.bindings[index]
         if binding.string_view { return None }
         if binding.symbol.kind != SymbolKind.Local && binding.symbol.kind != SymbolKind.Parameter {
@@ -776,7 +783,7 @@ sema_copy_site_owned_ident: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             return None
         }
         borrowed: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
-        return Val(SemaCopySite{name: name, span: span, ty: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), borrowed: borrowed})
+        return Val(SemaCopySite{name: sema_name_text(program, check.context, name), span: span, ty: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), borrowed: borrowed})
     }
     None
 }
@@ -804,7 +811,7 @@ sema_copy_site_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTab
             ident_view: ast_over_expr_ident(tables, check.tables_own, value)
             name: ident_view.name
             span: ident_view.span
-            index: sema_scope_resolve_index(check.scopes, name) ?? return false
+            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return false
             binding: check.scopes.bindings[index]
             if binding.symbol.kind != SymbolKind.Parameter { return false }
             if binding.access != AccessConvention.Read && binding.access != AccessConvention.Write {
@@ -814,7 +821,7 @@ sema_copy_site_check_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTab
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
             if sema_copy_is_copy(^type_delta, ty_id, environment, program, check.context.generic_params) { return false }
             ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
-            sema_copy_site_report(^type_delta, SemaCopySite{name: name, span: span, ty: ty_id2, borrowed: true}, "`{name}` was not moved here, so it cannot replace an owned value", "this function has read access only and does not own the value", program, environment, ^check)
+            sema_copy_site_report(^type_delta, SemaCopySite{name: sema_name_text(program, check.context, name), span: span, ty: ty_id2, borrowed: true}, "`{sema_name_text(program, check.context, name)}` was not moved here, so it cannot replace an owned value", "this function has read access only and does not own the value", program, environment, ^check)
             true
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
@@ -863,13 +870,13 @@ sema_copy_site_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, va
             ident_view: ast_over_expr_ident(tables, check.tables_own, value)
             name: ident_view.name
             span: ident_view.span
-            index: sema_scope_resolve_index(check.scopes, name) ?? return
+            index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return
             ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
             if type_is_none(ty) { return }
             if sema_copy_is_copy(^type_delta, ty, environment, program, check.context.generic_params) {
                 return
             }
-            sema_copy_site_report(^type_delta, SemaCopySite{name: name, span: span, ty: ty, borrowed: false}, "`{name}` was not copied here, so it cannot fill an owned conditional value", "this arm supplies a non-Copy value to an owning conditional result under `copies: .Explicit`", program, environment, ^check)
+            sema_copy_site_report(^type_delta, SemaCopySite{name: sema_name_text(program, check.context, name), span: span, ty: ty, borrowed: false}, "`{sema_name_text(program, check.context, name)}` was not copied here, so it cannot fill an owned conditional value", "this arm supplies a non-Copy value to an owning conditional result under `copies: .Explicit`", program, environment, ^check)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }

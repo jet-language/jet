@@ -2,6 +2,9 @@
 // exact identity, so a body check finds its row without scanning the graph,
 // and a key that several functions share keeps the first one's declaration.
 use jet_foundation.[
+    ast_over_name_text,
+    ast_name_text,
+    NameTable,
     CompilerThreads,
     Diagnostic,
     Func,
@@ -129,39 +132,39 @@ sema_function_memory_walk_new: fn() -> SemaFunctionMemoryWalk {
 
 // One function of the walk, at the walk's next row. Fetching, a declaration
 // is copied only when the plan asked for it.
-sema_function_memory_visit: fn(walk: ^SemaFunctionMemoryWalk, module_identity: ModuleID, owner: String, function: Func, transfer_root: Bool) {
+sema_function_memory_visit: fn(ast_names: NameTable, walk: ^SemaFunctionMemoryWalk, module_identity: ModuleID, owner: String, function: Func, transfer_root: Bool) {
     row: walk.next_row
     walk.next_row = row + 1
     if walk.fetching {
         if walk.wanted.get(row) != None { walk.fetched[row] = function }
         return
     }
-    walk.sources.push(SemaFunctionMemorySource{module_identity: module_identity, owner: sema_serde_named_leaf(owner), name: function.name, span: function.span, transfer_root: transfer_root})
+    walk.sources.push(SemaFunctionMemorySource{module_identity: module_identity, owner: sema_serde_named_leaf(owner), name: ast_name_text(ast_names, function.name), span: function.span, transfer_root: transfer_root})
 }
 
-sema_function_memory_collect_items: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], module_identity: ModuleID, top_level: Bool, walk: ^SemaFunctionMemoryWalk) {
+sema_function_memory_collect_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], module_identity: ModuleID, top_level: Bool, walk: ^SemaFunctionMemoryWalk) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                sema_function_memory_visit(^walk, module_identity, "", function, top_level)
+                sema_function_memory_visit(ast_names, ^walk, module_identity, "", function, top_level)
             }
             .Struct(definition) -> {
                 loop function in definition.methods {
-                    sema_function_memory_visit(^walk, module_identity, definition.name, function, false)
+                    sema_function_memory_visit(ast_names, ^walk, module_identity, ast_name_text(ast_names, definition.name), function, false)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        sema_function_memory_visit(^walk, module_identity, definition.name, function, false)
+                        sema_function_memory_visit(ast_names, ^walk, module_identity, ast_name_text(ast_names, definition.name), function, false)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop function in definition.methods {
-                    sema_function_memory_visit(^walk, module_identity, definition.name, function, false)
+                    sema_function_memory_visit(ast_names, ^walk, module_identity, ast_name_text(ast_names, definition.name), function, false)
                 }
                 loop implementation in definition.trait_impls {
                     loop function in implementation.methods {
-                        sema_function_memory_visit(^walk, module_identity, definition.name, function, false)
+                        sema_function_memory_visit(ast_names, ^walk, module_identity, ast_name_text(ast_names, definition.name), function, false)
                     }
                 }
             }
@@ -170,15 +173,15 @@ sema_function_memory_collect_items: fn(type_table: Interner, type_delta: ^[Inter
                 // `impl I16.Roundable`) registers that scalar as its owner
                 // type, whose row is found under the scalar's own name
                 // (sema_function_memory_type_owner).
-                scalar: sema_registration_builtin_scalar(type_table, ^type_delta, implementation.type_name)
-    owner: if !type_is_none(scalar) { sema_function_memory_type_owner(type_table, type_delta, scalar) } else { implementation.type_name }
+                scalar: sema_registration_builtin_scalar(type_table, ^type_delta, ast_name_text(ast_names, implementation.type_name))
+                owner: if !type_is_none(scalar) { sema_function_memory_type_owner(type_table, type_delta, scalar) } else { ast_name_text(ast_names, implementation.type_name) }
                 loop function in implementation.methods {
-                    sema_function_memory_visit(^walk, module_identity, owner, function, false)
+                    sema_function_memory_visit(ast_names, ^walk, module_identity, owner, function, false)
                 }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    sema_function_memory_collect_items(type_table, ^type_delta, body, module_identity, false, ^walk)
+                    sema_function_memory_collect_items(type_table, ^type_delta, ast_names, body, module_identity, false, ^walk)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -210,9 +213,9 @@ sema_function_memory_module_keys_unique: fn(sources: [SemaFunctionMemorySource],
 }
 
 // Visits one module's functions in row order.
-sema_function_memory_walk_module: fn(type_table: Interner, type_delta: ^[InternerDelta], module_identity: ModuleID, items: [Item], walk: ^SemaFunctionMemoryWalk) {
+sema_function_memory_walk_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_identity: ModuleID, items: [Item], walk: ^SemaFunctionMemoryWalk) {
     start_row: walk.sources.len()
-    sema_function_memory_collect_items(type_table, ^type_delta, items, module_identity, true, ^walk)
+    sema_function_memory_collect_items(type_table, ^type_delta, ast_names, items, module_identity, true, ^walk)
     if walk.plain && !walk.fetching && !sema_function_memory_module_keys_unique(walk.sources, start_row) {
         walk.plain = false
     }
@@ -221,7 +224,7 @@ sema_function_memory_walk_module: fn(type_table: Interner, type_delta: ^[Interne
 // Walks the graph's modules `from..<to` in row order.
 sema_function_memory_walk_modules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, from: Int, to: Int, walk: ^SemaFunctionMemoryWalk) {
     loop module_row_index in from..<to {
-        sema_function_memory_walk_module(graph.interner, ^type_delta, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, ^walk)
+        sema_function_memory_walk_module(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, ^walk)
     }
 }
 
@@ -355,15 +358,15 @@ sema_function_memory_plan_from_graph: fn(type_delta: ^[InternerDelta], graph: Se
     plan
 }
 
-sema_function_memory_plan_for_program: fn(type_table: Interner, type_delta: ^[InternerDelta], program: Program, module_identity: ModuleID) -> SemaFunctionMemoryPlan {
+sema_function_memory_plan_for_program: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: Program, module_identity: ModuleID) -> SemaFunctionMemoryPlan {
     ^walk: sema_function_memory_walk_new()
-    sema_function_memory_walk_module(type_table, ^type_delta, module_identity, program.items, ^walk)
+    sema_function_memory_walk_module(type_table, ^type_delta, ast_names, module_identity, program.items, ^walk)
     ^plan: sema_function_memory_plan_new()
     walk.wanted = sema_function_memory_plan_rows(^plan, walk.sources)
     if walk.wanted.len() > 0 {
         walk.fetching = true
         walk.next_row = 0
-        sema_function_memory_walk_module(type_table, ^type_delta, module_identity, program.items, ^walk)
+        sema_function_memory_walk_module(type_table, ^type_delta, ast_names, module_identity, program.items, ^walk)
     }
     sema_function_memory_plan_finish(^plan, walk.fetched)
     plan
@@ -431,116 +434,116 @@ sema_function_memory_append_name_unique: fn(names: ^[String], name: String) {
     if !sema_function_memory_contains_name(names, name) { names.push(name.copy()) }
 }
 
-sema_function_memory_collect_expr_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expression: ExprNode, names: ^[String]) {
+sema_function_memory_collect_expr_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, names: ^[String]) {
     if ast_over_expr_kind(tables, own, expression) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
-            sema_function_memory_append_name_unique(^names, name)
+            sema_function_memory_append_name_unique(^names, ast_over_name_text(ast_names, own, name))
         }
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expression)
             call: call_view.call
             loop argument in call.args {
-                sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, argument.expr, ^names)
+                sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, argument.expr, ^names)
             }
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expression)
             receiver: method_call_view.receiver
             args: method_call_view.args
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, receiver, ^names)
-            loop argument in args { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, argument.expr, ^names) }
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, receiver, ^names)
+            loop argument in args { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, argument.expr, ^names) }
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expression)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, receiver, ^names)
-            loop argument in args { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, argument.expr, ^names) }
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, receiver, ^names)
+            loop argument in args { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, argument.expr, ^names) }
         }
         .CallValue -> {
             call_value_view: ast_over_expr_call_value(tables, own, expression)
             receiver: call_value_view.callee
             args: call_value_view.args
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, receiver, ^names)
-            loop argument in args { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, argument.expr, ^names) }
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, receiver, ^names)
+            loop argument in args { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, argument.expr, ^names) }
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expression)
             left: binary_view.left
             right: binary_view.right
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, left, ^names)
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, right, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, left, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, right, ^names)
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expression)
             inner: unary_view.operand
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expression)
             inner: field_view.base
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Deref -> {
             deref_view: ast_over_expr_deref(tables, own, expression)
             inner: deref_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .RawOf -> {
             raw_of_view: ast_over_expr_raw_of(tables, own, expression)
             inner: raw_of_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expression)
             inner: copy_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expression)
             inner: place_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expression)
             inner: tainted_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expression)
             inner: present_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Ok -> {
             ok_view: ast_over_expr_ok(tables, own, expression)
             inner: ok_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Err -> {
             err_view: ast_over_expr_err(tables, own, expression)
             inner: err_view.value
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expression)
             inner: try_view.value
             note: try_view.context
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, inner, ^names)
-            if note == .Val(value) { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names) }
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, inner, ^names)
+            if note == .Val(value) { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names) }
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expression)
             base: opt_field_view.base
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, base, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, base, ^names)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, expression)
             base: index_view.base
             index: index_view.index
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, base, ^names)
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, index, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, base, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, index, ^names)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expression)
@@ -548,50 +551,50 @@ sema_function_memory_collect_expr_idents: fn(type_table: Interner, type_delta: ^
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, base, ^names)
+            sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, base, ^names)
             if range == {
-                .Val(value) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names) }
+                .Val(value) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names) }
                 .None -> {
-                    sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, start, ^names)
-                    sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, end, ^names)
+                    sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, start, ^names)
+                    sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, end, ^names)
                 }
             }
         }
         .ListLit -> {
             list_lit_view: ast_over_expr_list_lit(tables, own, expression)
             items: list_lit_view.elements
-            loop item in items { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, item, ^names) }
+            loop item in items { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, item, ^names) }
         }
         .MapLit -> {
             map_lit_view: ast_over_expr_map_lit(tables, own, expression)
             entries: map_lit_view.entries
             loop entry in entries {
-                sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, entry.key, ^names)
-                sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, entry.value, ^names)
+                sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, entry.key, ^names)
+                sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, entry.value, ^names)
             }
         }
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, expression)
             fields: struct_lit_view.fields
-            loop field in fields { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, field.value, ^names) }
+            loop field in fields { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, field.value, ^names) }
         }
         .TypedLit -> {
             typed_lit_view: ast_over_expr_typed_lit(tables, own, expression)
             body: typed_lit_view.body
-            sema_function_memory_collect_typed_lit_idents(type_table, ^type_delta, tables, own, body, ^names)
+            sema_function_memory_collect_typed_lit_idents(type_table, ^type_delta, ast_names, tables, own, body, ^names)
         }
         .TupleLit -> {
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, expression)
             fields: tuple_lit_view.fields
-            loop field in fields { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, field.value, ^names) }
+            loop field in fields { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, field.value, ^names) }
         }
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, expression)
             args: enum_lit_view.args
             loop argument in args {
                 if argument == {
-                    .Positional(value) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names) }
-                    .Named(_, value) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names) }
+                    .Positional(value) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names) }
+                    .Named(_, value) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names) }
                 }
             }
         }
@@ -600,7 +603,7 @@ sema_function_memory_collect_expr_idents: fn(type_table: Interner, type_delta: ^
             parts: str_view.parts
             loop part in parts {
                 if part == {
-                    .Interp(value, _) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names) }
+                    .Interp(value, _) -> { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names) }
                     .Lit(_) | .Byte(_) -> {}
                 }
             }
@@ -609,21 +612,21 @@ sema_function_memory_collect_expr_idents: fn(type_table: Interner, type_delta: ^
     }
 }
 
-sema_function_memory_collect_typed_lit_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, body: TypedLitBody, names: ^[String]) {
+sema_function_memory_collect_typed_lit_idents: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, body: TypedLitBody, names: ^[String]) {
     if body == {
         .Fields(fields) -> {
-            loop field in fields { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, field.value, ^names) }
+            loop field in fields { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, field.value, ^names) }
         }
         .Elements(elements) -> {
-            loop value in elements { sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names) }
+            loop value in elements { sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names) }
         }
         .Entries(entries) -> {
             loop entry in entries {
-                sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, entry.key, ^names)
-                sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, entry.value, ^names)
+                sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, entry.key, ^names)
+                sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, entry.value, ^names)
             }
         }
-        .Value(value) -> sema_function_memory_collect_expr_idents(type_table, ^type_delta, tables, own, value, ^names)
+        .Value(value) -> sema_function_memory_collect_expr_idents(type_table, ^type_delta, ast_names, tables, own, value, ^names)
         .ByteText(_) | .Empty -> {}
     }
 }

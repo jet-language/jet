@@ -2,6 +2,13 @@
 // with one active scope. SymbolId remains the stable declaration identity;
 // vector positions are only local lookup accelerators.
 use jet_foundation.[
+    NAME_NEW,
+    NAME_BUILD,
+    Name,
+    ast_name_text,
+    ast_name_is,
+    delta_name_text,
+    delta_name_intern,
     effect_vocabulary_view_count,
     symbol_local_keys_find,
     AccessConvention,
@@ -106,10 +113,18 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_place,
     ast_over_expr_slice,
+    ast_over_name_text,
+    ast_over_name_is,
     types_make,
     type_is_none,
     types_intern_syntax,
     types_syntax,
+    InternerMarks,
+    interner_marks,
+    interner_fork_delta_from_marks,
+    name_intern_hashed,
+    name_empty,
+    name_text,
 ]
 
 SemaKnowledgePlane: enum {
@@ -1280,6 +1295,8 @@ SemaCheckContext: struct {
     // earliest one decides (Expressions/NumberNames.jet).
     number_retypes_known: [SemaNumberRetype]{[SemaNumberRetype]{}},
     number_retypes_found: [SemaNumberRetype]{[SemaNumberRetype]{}},
+    type_delta: [InternerDelta]{[InternerDelta]{}},
+    interner_marks: InternerMarks{InternerMarks{}},
     // True on a nested snapshot context (sema_check_context_snapshot): its
     // delta-local ids are not merged back, so only shared/well-known TypeIDs
     // escape onto TExprs.
@@ -1493,6 +1510,103 @@ sema_program_fork_delta: fn(program: SemaProgramTables) -> InternerDelta {
 
 // Looks up `ty` in the program's immutable shared `Interner` with zero heap
 // allocation, lazily forking a worker-local `InternerDelta` only on the first
+// Text of `name` in `(program, context.type_delta)`.
+sema_name_text: fn(program: SemaProgramTables, context: SemaCheckContext, name: Name) -> String {
+    graph: program.registration_graph
+    if context.type_delta.len() > 0 {
+        return delta_name_text(graph.interner, context.type_delta[0], name)
+    }
+    ast_name_text(graph.interner.names, name)
+}
+
+sema_name_is: fn(program: SemaProgramTables, context: SemaCheckContext, name: Name, literal: String) -> Bool {
+    sema_name_text(program, context, name) == literal
+}
+
+sema_check_intern_name: fn(ast_names: NameTable, context: ^SemaCheckContext, text: String) -> Name {
+    hash: name_text_hash(text)
+    if name_find_hashed(ast_names, text, hash) == .Val(found) { return found }
+    if context.type_delta.len() == 0 {
+        ^marks: context.interner_marks
+        if marks.names == 0 { marks.names = ast_names.texts.len() }
+        context.type_delta.push(interner_fork_delta_from_marks(marks))
+    }
+    own: name_intern_hashed(^context.type_delta[0].names, text, hash)
+    if own.id == 0 { return name_empty() }
+    Name{id: U32{context.type_delta[0].base.names + Int{own.id} - 1}}
+}
+
+sema_check_name_text: fn(ast_names: NameTable, context: SemaCheckContext, name: Name) -> String {
+    if context.type_delta.len() > 0 {
+        row: Int{name.id}
+        if row >= context.type_delta[0].base.names {
+            return name_text(context.type_delta[0].names, Name{id: U32{row - context.type_delta[0].base.names + 1}})
+        }
+    }
+    ast_name_text(ast_names, name)
+}
+
+sema_intern_name: fn(program: SemaProgramTables, context: ^SemaCheckContext, text: String) -> Name {
+    graph: program.registration_graph
+    if name_find(graph.interner.names, text) == .Val(id) { return id }
+    if context.type_delta.len() == 0 { context.type_delta.push(sema_program_fork_delta(program)) }
+    delta_name_intern(graph.interner, ^context.type_delta[0], text)
+}
+
+sema_sync_own_names_from_context: fn(own: ^ASTTables, context: SemaCheckContext) {
+    if context.type_delta.len() == 0 { return }
+    want: context.type_delta[0].names.texts.len()
+    if want <= 1 { return }
+    if own.delta_names.len() == 0 || own.delta_name_base != context.type_delta[0].base.names {
+        own.delta_name_base = context.type_delta[0].base.names
+        own.delta_names = [NameTable]{name_table_sized(16)}
+    }
+    have: own.delta_names[0].texts.len()
+    ^prefix_matches: have <= want
+    if prefix_matches {
+        loop idx in 1..<have {
+            if own.delta_names[0].texts[idx] != context.type_delta[0].names.texts[idx] {
+                prefix_matches = false
+                break
+            }
+        }
+    }
+    if !prefix_matches {
+        own.delta_names[0] = name_table_sized(16)
+        loop idx in 1..<want {
+            own.delta_names[0].texts.push("{context.type_delta[0].names.texts[idx]}")
+        }
+        return
+    }
+    if want <= have { return }
+    loop idx in have..<want {
+        own.delta_names[0].texts.push("{context.type_delta[0].names.texts[idx]}")
+    }
+}
+
+sema_sync_own_names: fn(check: ^SemaBodyCheck) {
+    sema_sync_own_names_from_context(^check.tables_own, check.context)
+}
+
+sema_graph_name_text: fn(graph: SemaRegistrationGraph, name: Name) -> String {
+    ast_name_text(graph.interner.names, name)
+}
+
+sema_graph_name_is: fn(graph: SemaRegistrationGraph, name: Name, literal: String) -> Bool {
+    ast_name_is(graph.interner.names, name, literal)
+}
+
+sema_graph_intern_name: fn(graph: ^SemaRegistrationGraph, text: String) -> Name {
+    name_intern(^graph.interner.names, text)
+}
+
+sema_program_name_text: fn(program: SemaProgramTables, name: Name) -> String {
+    ast_name_text(program.registration_graph.interner.names, name)
+}
+
+sema_program_name_is: fn(program: SemaProgramTables, name: Name, literal: String) -> Bool {
+    ast_name_is(program.registration_graph.interner.names, name, literal)
+}
 // The run-wide id of `key`, if a registration holds it.
 sema_symbol_find: fn(program: SemaProgramTables, key: String) -> SymbolID? {
     symbol_find(program.registration_graph.symbols, key)
@@ -1756,7 +1870,7 @@ sema_scope_environment_boxed_edge: fn(type_delta: ^[InternerDelta], environment:
         // The declaration's own name resolves to this nominal in its own
         // module, so its edges are the ones keyed by the owner (what
         // sema_checked_boxed_edges looks up after resolving that name).
-        if sema_registration_root_name(definition) == nominal.symbol.name {
+        if sema_registration_root_name(program.registration_graph.interner.names, definition) == nominal.symbol.name {
             edges: program.boxed_edges.get(owner.id) ?? return false
             return edges.contains(edge)
         }
@@ -1840,6 +1954,10 @@ sema_check_context_init: fn() -> SemaCheckContext {
 
 // A body check of a function in the file whose tables are `tables`: its
 // delta (`tables_own`) extends them.
+sema_body_check_set_program_marks: fn(check: ^SemaBodyCheck, program: SemaProgramTables) {
+    check.context.interner_marks = interner_marks(program.registration_graph.interner)
+}
+
 sema_body_check_init: fn(tables: ASTTables) -> SemaBodyCheck {
     SemaBodyCheck{state: sema_ownership_state_init(), tail_store: sema_statement_tail_store_init(), context: sema_check_context_init(), diagnostics: [Diagnostic]{}, scopes: sema_scope_init(module_none()), tables_own: ast_tables_over(tables)}
 }
@@ -1895,6 +2013,15 @@ sema_body_check_swap_tail_store: fn(check: ^SemaBodyCheck, tail_store: ^SemaStat
     held: check.tail_store
     check.tail_store = tail_store
     tail_store = held
+}
+
+sema_name_delta_clone: fn(source: [InternerDelta]) -> [InternerDelta] {
+    if source.len() == 0 { return [InternerDelta]{} }
+    ^d: interner_fork_delta_from_marks(source[0].base)
+    loop idx in 1..<source[0].names.texts.len() {
+        ^_: name_intern(^d.names, source[0].names.texts[idx])
+    }
+    [InternerDelta]{d}
 }
 
 sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
@@ -2004,6 +2131,8 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         arena: BodyFlat{tree: BodyTree{nodes: [BodyNode]{}, stmts: [StmtKind]{}, expr_types: [TExprType]{}, node_base: source.arena.tree.node_base + source.arena.tree.nodes.len(), stmt_base: source.arena.tree.stmt_base + source.arena.tree.stmts.len(), symbols: source.arena.tree.symbols.copy()}, arena: BodyTree{nodes: [BodyNode]{}, stmts: [StmtKind]{}, expr_types: [TExprType]{}}, into_arena: true},
         next_expr_id: source.next_expr_id,
         fresh_expr_ids: source.fresh_expr_ids,
+        type_delta: sema_name_delta_clone(source.type_delta),
+        interner_marks: InternerMarks{names: source.interner_marks.names, types: source.interner_marks.types, key_spans: source.interner_marks.key_spans, ranges: source.interner_marks.ranges, nodes: source.interner_marks.nodes},
         is_snapshot: true,
     }
     sema_comptime_body_sources_index(^snapshot)
@@ -2904,8 +3033,8 @@ sema_scope_build_time: fn(table: SemaScopeTable, environment: SemaScopeEnvironme
     graph: program.registration_graph
     module_index: sema_scope_caller_index(environment, graph) ?? return false
     loop item in graph.modules[module_index].program.items {
-        if item == .Func(function) && function.name == "build" {
-            return sema_function_is_build_entry(function)
+        if item == .Func(function) && function.name == NAME_BUILD {
+            return sema_function_is_build_entry(program.registration_graph.interner.names, function)
         }
     }
     false
@@ -2913,8 +3042,8 @@ sema_scope_build_time: fn(table: SemaScopeTable, environment: SemaScopeEnvironme
 
 // Whether `function` is the build entry `build: fn(b: Build)`, read as
 // written, as the Driver's build query selects it.
-sema_function_is_build_entry: fn(function: Func) -> Bool {
-    if function.name != "build" || function.params.len() != 1 { return false }
+sema_function_is_build_entry: fn(ast_names: NameTable, function: Func) -> Bool {
+    if function.name != NAME_BUILD || function.params.len() != 1 { return false }
     if function.params[0].ty == .Named(name) { return name == "Build" }
     false
 }
@@ -3489,7 +3618,7 @@ sema_scope_record_module_storage_write: fn(type_delta: ^[InternerDelta], symbol:
 }
 
 sema_scope_record_module_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    name: sema_scope_place_root(tables, check.tables_own, place) ?? return
+    name: sema_scope_place_root(program.registration_graph.interner.names, tables, check.tables_own, place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
     kind: binding.symbol.kind
@@ -3513,7 +3642,7 @@ sema_scope_record_module_write: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 // recorded (sema_scope_record_module_write), so the caller records a module
 // root as its own write. A local or parameter it lends is its own to lend.
 sema_scope_record_lent_write: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    name: sema_scope_place_root(tables, check.tables_own, place) ?? return
+    name: sema_scope_place_root(program.registration_graph.interner.names, tables, check.tables_own, place) ?? return
     index: sema_scope_resolve_index(check.scopes, name) ?? return
     binding: check.scopes.bindings[index]
     kind: binding.symbol.kind
@@ -3581,8 +3710,8 @@ sema_scope_record_module_constant_read: fn(type_delta: [InternerDelta], environm
 
 // An initializer that builds a new cell: `Shared{…}` (optionally in `Val`)
 // or `Cell.new(…)`.
-sema_scope_own_cell_init: fn(tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
-    if sema_shared_cycle_cell_init(tables, own, init) { return true }
+sema_scope_own_cell_init: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, init: ExprNode) -> Bool {
+    if sema_shared_cycle_cell_init(ast_names, tables, own, init) { return true }
     if ast_over_expr_kind(tables, own, init) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, own, init)
         receiver: method_call_view.receiver
@@ -3591,43 +3720,43 @@ sema_scope_own_cell_init: fn(tables: ASTTables, own: ASTTables, init: ExprNode) 
         if ast_over_expr_kind(tables, own, receiver) == .Ident {
             ident_view: ast_over_expr_ident(tables, own, receiver)
             name: ident_view.name.move()
-            return name == "Cell" && method == "new" && args.len() == 1
+            return ast_over_name_is(ast_names, own, name, "Cell") && method == NAME_NEW && args.len() == 1
         }
     }
     false
 }
 
-sema_scope_place_root: fn(tables: ASTTables, own: ASTTables, place: ExprNode) -> String? {
+sema_scope_place_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, place: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, place) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, place)
             name: ident_view.name
-            Val(name)
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, place)
             base: field_view.base
-            sema_scope_place_root(tables, own, base)
+            sema_scope_place_root(ast_names, tables, own, base)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, place)
             base: index_view.base
-            sema_scope_place_root(tables, own, base)
+            sema_scope_place_root(ast_names, tables, own, base)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, place)
             base: slice_view.base
-            sema_scope_place_root(tables, own, base)
+            sema_scope_place_root(ast_names, tables, own, base)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, place)
             inner: paren_view.value
-            sema_scope_place_root(tables, own, inner)
+            sema_scope_place_root(ast_names, tables, own, inner)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, place)
             inner: place_view.value
-            sema_scope_place_root(tables, own, inner)
+            sema_scope_place_root(ast_names, tables, own, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -3719,11 +3848,11 @@ sema_scope_mark_lambda_binding: fn(table: ^SemaScopeTable, name: String, stateme
 // The effect facts of the lambda that `callee`, the name a call goes
 // through, runs, when it names a `:` local bound to a lambda written in this
 // body.
-sema_scope_local_lambda_effects: fn(tables: ASTTables, own: ASTTables, table: SemaScopeTable, callee: ExprNode) -> TEffectFacts? {
+sema_scope_local_lambda_effects: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, table: SemaScopeTable, callee: ExprNode) -> TEffectFacts? {
     if ast_over_expr_kind(tables, own, callee) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, callee)
         name: ident_view.name
-        index: sema_scope_resolve_index(table, name) ?? return None
+        index: sema_scope_resolve_index(table, ast_over_name_text(ast_names, own, name)) ?? return None
         binding: table.bindings[index]
         if binding.mutable { return None }
         // copy: the binding keeps its facts for every later call.
@@ -3940,22 +4069,22 @@ sema_scope_declaration_struct_c_layout: fn(environment: SemaScopeEnvironment, pr
 sema_scope_declaration_struct_states: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID) -> [String]? {
     site: sema_scope_declaration_site(environment, program, id) ?? return None
     if site == .Local(index) {
-        return sema_scope_item_struct_states(environment.declarations[index].item)
+        return sema_scope_item_struct_states(program.registration_graph.interner.names, environment.declarations[index].item)
     }
     if site == .Nominal(module_index, row) {
         graph: program.registration_graph
         if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
-            return sema_scope_item_struct_states(item)
+            return sema_scope_item_struct_states(program.registration_graph.interner.names, item)
         }
     }
     None
 }
 
-sema_scope_item_struct_states: fn(item: Item) -> [String]? {
+sema_scope_item_struct_states: fn(ast_names: NameTable, item: Item) -> [String]? {
     if item == .Struct(definition) {
         declared: definition.state ?? return Val([String]{})
         labels: [loop member in declared.states { member.name }]
-        return Val(labels)
+        return Val([loop _n in labels { ast_name_text(ast_names, _n) }])
     }
     None
 }
@@ -4000,10 +4129,10 @@ sema_scope_nominal_enum: fn(graph: SemaRegistrationGraph, module_index: Int, row
     None
 }
 
-sema_scope_item_enum_declares: fn(item: Item, variant: String) -> Bool {
+sema_scope_item_enum_declares: fn(ast_names: NameTable, item: Item, variant: String) -> Bool {
     if item == .Enum(definition) {
         loop candidate in definition.variants {
-            if candidate.name == variant { return true }
+            if ast_name_text(ast_names, candidate.name) == variant { return true }
         }
     }
     false
@@ -4013,7 +4142,7 @@ sema_scope_item_enum_declares: fn(item: Item, variant: String) -> Bool {
 sema_scope_declaration_enum_declares: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, id: SymbolID, variant: String) -> Bool {
     site: sema_scope_declaration_site(environment, program, id) ?? return false
     if site == .Local(index) {
-        return sema_scope_item_enum_declares(environment.declarations[index].item, variant)
+        return sema_scope_item_enum_declares(program.registration_graph.interner.names, environment.declarations[index].item, variant)
     }
     if site == .Nominal(module_index, row) {
         graph: program.registration_graph
@@ -4024,7 +4153,7 @@ sema_scope_declaration_enum_declares: fn(program: SemaProgramTables, environment
 
 sema_scope_nominal_enum_declares: fn(graph: SemaRegistrationGraph, module_index: Int, row: Int, variant: String) -> Bool {
     if graph.modules[module_index].nominals[row].source == .SourceAST(item) {
-        return sema_scope_item_enum_declares(item, variant)
+        return sema_scope_item_enum_declares(graph.interner.names, item, variant)
     }
     false
 }

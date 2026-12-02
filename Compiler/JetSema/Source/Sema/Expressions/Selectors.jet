@@ -1,6 +1,11 @@
 // Interpolation format selectors: `{value:Selector(args)}` and its Debug,
 // Pad, Unit, and format-trait forms.
 use jet_foundation.[
+    name_empty,
+    ast_name_is,
+    NameTable,
+    NAME_DEBUG,
+    NAME_UNIT,
     AST_NODE_GENERATED,
     CallArg,
     Diagnostic,
@@ -35,6 +40,7 @@ use jet_foundation.[
     type_is_none,
     types_syntax,
     types_view,
+    ast_name_text,
 ]
 
 // The checked parts of `{value:Selector(args)}`. Debug and Pretty show the
@@ -44,9 +50,9 @@ use jet_foundation.[
 // hold the expressions of the selector's Computed arguments, in order, then
 // the note or fallback of its failure suffix.
 sema_expr_check_selected: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
-    core_selector: selector.name == "Debug" || selector.name == "Pretty" || selector.name == "Pad" || selector.name == "PadLeft" || selector.name == "Unit"
+    core_selector: selector.name == NAME_DEBUG || sema_name_is(program, check.context, selector.name, "Pretty") || sema_name_is(program, check.context, selector.name, "Pad") || sema_name_text(program, check.context, selector.name) == "PadLeft" || selector.name == NAME_UNIT
     if core_selector && !sema_expr_check_infallible_selector(type_delta, selector, program, environment, ^check) { return None }
-    if selector.name == {
+    if sema_name_text(program, check.context, selector.name) == {
         "Debug" -> sema_expr_check_debug_selector(^type_delta, checked, selector, program, environment, ^check)
         "Pretty" -> sema_expr_check_debug_selector(^type_delta, checked, selector, program, environment, ^check)
         "Pad" -> sema_expr_check_padded(^type_delta, tables, checked, selector, parts, first, program, environment, ^check)
@@ -80,11 +86,11 @@ sema_expr_check_infallible_selector: fn(type_delta: [InternerDelta], selector: S
 // indented by core.text.fmt's `pretty`.
 sema_expr_check_debug_selector: fn(type_delta: ^[InternerDelta], checked: ^^TExpr, selector: StrSelector, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
     if selector.args.len() > 0 {
-        sema_expr_selector_shape_error(selector, "no arguments", ":{selector.name}", ^check.diagnostics)
+        sema_expr_selector_shape_error(program.registration_graph.interner.names, selector, "no arguments", ":{sema_name_text(program, check.context, selector.name)}", ^check.diagnostics)
         return None
     }
-    if !sema_expr_check_debuggable(^type_delta, checked, selector.name, program, environment, ^check) { return None }
-    if selector.name == "Debug" {
+    if !sema_expr_check_debuggable(^type_delta, checked, sema_name_text(program, check.context, selector.name), program, environment, ^check) { return None }
+    if selector.name == NAME_DEBUG {
         return Val([TStrPart]{TStrPart.Interpolation{value: checked.move(), debug: true}})
     }
     span: checked.span
@@ -121,16 +127,16 @@ sema_expr_check_debuggable: fn(type_delta: ^[InternerDelta], checked: TExpr, sel
 // literal or computed after the value (the part at `first`); the fill is
 // quoted text, the formatter's space when left out.
 sema_expr_check_padded: fn(type_delta: ^[InternerDelta], tables: ASTTables, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
-    head: ":{selector.name}"
+    head: ":{sema_name_text(program, check.context, selector.name)}"
     shape: "a width, then an optional quoted fill"
     example: "{head}(8, \"0\")"
     if selector.args.len() == 0 || selector.args.len() > 2 {
-        sema_expr_selector_shape_error(selector, shape, example, ^check.diagnostics)
+        sema_expr_selector_shape_error(program.registration_graph.interner.names, selector, shape, example, ^check.diagnostics)
         return None
     }
     ty: checked.ty
     if ty != TYPE_ID_STRING && ty != TYPE_ID_FLOAT && !sema_expr_is_integer(program.registration_graph.interner, type_delta, ty) {
-        check.diagnostics.push(sema_error("E0112", checked.span, "{sema_type_show(program.registration_graph.interner, type_delta, ty)} can't use `{sema_expr_selector_label(selector)}`", "padding interpolation formats String, integer, or Float values", "pass a `String`, an integer, or a `Float`, or use bare interpolation for this value"))
+        check.diagnostics.push(sema_error("E0112", checked.span, "{sema_type_show(program.registration_graph.interner, type_delta, ty)} can't use `{sema_expr_selector_label(program.registration_graph.interner.names, selector)}`", "padding interpolation formats String, integer, or Float values", "pass a `String`, an integer, or a `Float`, or use bare interpolation for this value"))
         return None
     }
     span: checked.span
@@ -142,27 +148,27 @@ sema_expr_check_padded: fn(type_delta: ^[InternerDelta], tables: ASTTables, chec
                 checked_width = sema_check_expression(^type_delta, tables, written, type_none(), program, environment, ^check)
             }
             counted: checked_width ?? return None
-            if !sema_expr_check_selector_count(program.registration_graph.interner, type_delta, counted.ty, counted.span, selector, ^check.diagnostics) {
+            if !sema_expr_check_selector_count(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, counted.ty, counted.span, selector, ^check.diagnostics) {
                 return None
             }
             counted
         }
         .Text(_) | .Word(_) -> {
-            sema_expr_selector_shape_error(selector, shape, example, ^check.diagnostics)
+            sema_expr_selector_shape_error(program.registration_graph.interner.names, selector, shape, example, ^check.diagnostics)
             return None
         }
     }
     ^fill: ""
     if selector.args.len() == 2 {
         if selector.args[1] == {
-            .Text(written) -> fill = written
+            .Text(written) -> fill = sema_name_text(program, check.context, written)
             .Number(_) | .Word(_) | .Computed -> {
-                sema_expr_selector_shape_error(selector, shape, example, ^check.diagnostics)
+                sema_expr_selector_shape_error(program.registration_graph.interner.names, selector, shape, example, ^check.diagnostics)
                 return None
             }
         }
     }
-    function: if selector.name == "Pad" { "pad" } else { "pad_left" }
+    function: if sema_name_is(program, check.context, selector.name, "Pad") { "pad" } else { "pad_left" }
     text: if ty == TYPE_ID_STRING { checked.move() } else { sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Interpolation{value: checked.move(), debug: false}}}, span) }
     filler: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: fill}}}, span)
     call: sema_expression_core_source_call(type_delta, "core.text.fmt", function, [TExpr]{text, width, filler}, TYPE_ID_STRING, [TypeID]{}, span, program, environment, check) ?? return None
@@ -175,10 +181,10 @@ sema_expr_check_padded: fn(type_delta: ^[InternerDelta], tables: ASTTables, chec
 sema_expr_check_unit_selector: fn(type_delta: [InternerDelta], checked: ^^TExpr, selector: StrSelector, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
     ^style: ""
     if selector.args.len() == 1 {
-        if selector.args[0] == .Word(word) { style = word }
+        if selector.args[0] == .Word(word) { style = sema_name_text(program, check.context, word) }
     }
     if style == "" {
-        sema_expr_selector_shape_error(selector, "a style, `name` or `bare`", ":Unit(name)", ^check.diagnostics)
+        sema_expr_selector_shape_error(program.registration_graph.interner.names, selector, "a style, `name` or `bare`", ":Unit(name)", ^check.diagnostics)
         return None
     }
     ty: checked.ty
@@ -204,23 +210,23 @@ sema_expr_check_unit_selector: fn(type_delta: [InternerDelta], checked: ^^TExpr,
 }
 
 // E0112 at the selector: its arguments don't have the shape it takes.
-sema_expr_selector_shape_error: fn(selector: StrSelector, shape: String, example: String, diagnostics: ^[Diagnostic]) {
-    diagnostics.push(sema_error("E0112", selector.span, "`:{selector.name}` doesn't take these arguments", "`:{selector.name}` takes {shape}", "write it as `{example}`"))
+sema_expr_selector_shape_error: fn(ast_names: NameTable, selector: StrSelector, shape: String, example: String, diagnostics: ^[Diagnostic]) {
+    diagnostics.push(sema_error("E0112", selector.span, "`:{ast_name_text(ast_names, selector.name)}` doesn't take these arguments", "`:{ast_name_text(ast_names, selector.name)}` takes {shape}", "write it as `{example}`"))
 }
 
 // A selector as a message writes it: `:Bin`, `:Hex(n)`, `:Unit(…)`.
-sema_expr_selector_label: fn(selector: StrSelector) -> String {
-    if selector.name == "Unit" { return ":Unit(…)" }
-    if selector.args.len() == 0 { return ":{selector.name}" }
+sema_expr_selector_label: fn(ast_names: NameTable, selector: StrSelector) -> String {
+    if selector.name == NAME_UNIT { return ":Unit(…)" }
+    if selector.args.len() == 0 { return ":{ast_name_text(ast_names, selector.name)}" }
     if selector.args[0] == {
         .Number(_) | .Computed -> {
-            if selector.name == "Pad" || selector.name == "PadLeft" || selector.args.len() == 1 {
-                return ":{selector.name}(n)"
+            if ast_name_is(ast_names, selector.name, "Pad") || ast_name_is(ast_names, selector.name, "PadLeft") || selector.args.len() == 1 {
+                return ":{ast_name_text(ast_names, selector.name)}(n)"
             }
         }
         .Text(_) | .Word(_) -> {}
     }
-    ":{selector.name}(…)"
+    ":{ast_name_text(ast_names, selector.name)}(…)"
 }
 
 // How many of the parts after an interpolated value are its selector's
@@ -232,9 +238,9 @@ sema_expr_selector_taken: fn(format: StrSelector?) -> Int {
 
 // A computed selector number (`{x:Pad(width)}`) is an Int, else E0112 at
 // the number. The formatters treat a negative number as zero.
-sema_expr_check_selector_count: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, span: Span, selector: StrSelector, diagnostics: ^[Diagnostic]) -> Bool {
+sema_expr_check_selector_count: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, ty: TypeID, span: Span, selector: StrSelector, diagnostics: ^[Diagnostic]) -> Bool {
     if ty == TYPE_ID_INT { return true }
-    diagnostics.push(sema_error("E0112", span, "the number of `{sema_expr_selector_label(selector)}` is {sema_type_show(type_table, type_delta, ty)}, not Int", "a selector number is an Int, written as a literal or computed at run time", "pass an Int, such as `:Pad(width)` with `width: Int`"))
+    diagnostics.push(sema_error("E0112", span, "the number of `{sema_expr_selector_label(ast_names, selector)}` is {sema_type_show(type_table, type_delta, ty)}, not Int", "a selector number is an Int, written as a literal or computed at run time", "pass an Int, such as `:Pad(width)` with `width: Int`"))
     false
 }
 
@@ -245,7 +251,7 @@ sema_expr_selector_int_parameters: fn(graph: SemaRegistrationGraph, trait_id: Sy
     ^ints: [Bool]{}
     row: sema_call_trait_row_for_symbol(graph, trait_id) ?? return ints
     loop trait_method in graph.modules[row.module_index].nominals[row.row].trait_methods {
-        if trait_method.declaration.name != method { skip }
+        if sema_graph_name_text(graph, trait_method.declaration.name) != method { skip }
         loop parameter in trait_method.parameters {
             if parameter.name != "self" { ints.push(parameter.ty == TYPE_ID_INT) }
         }
@@ -260,7 +266,7 @@ sema_expr_selector_signature: fn(graph: SemaRegistrationGraph, trait_id: SymbolI
     ^written: [String]{"self"}
     row: sema_call_trait_row_for_symbol(graph, trait_id) ?? return "self"
     loop trait_method in graph.modules[row.module_index].nominals[row.row].trait_methods {
-        if trait_method.declaration.name != method { skip }
+        if sema_graph_name_text(graph, trait_method.declaration.name) != method { skip }
         loop parameter in trait_method.parameters {
             if parameter.name != "self" {
                 written.push("{parameter.name}: {type_name(type_syntax(graph.interner, parameter.ty))}")
@@ -282,8 +288,8 @@ sema_expr_selector_signature: fn(graph: SemaRegistrationGraph, trait_id: SymbolI
 // parts from `first` on); one the method takes as an Int is checked as a
 // selector number.
 sema_expr_check_format_style: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, checked: TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    style: str_selector_style(selector.name)
-    label: sema_expr_selector_label(selector)
+    style: str_selector_style(sema_name_text(program, check.context, selector.name))
+    label: sema_expr_selector_label(program.registration_graph.interner.names, selector)
     base: sema_expr_numeric_base(program.registration_graph.interner, type_delta, checked.ty)
     ^ints: [Bool]{}
     graph: program.registration_graph
@@ -293,7 +299,7 @@ sema_expr_check_format_style: fn(type_delta: ^[InternerDelta], tables: ASTTables
         trait_id: if sema_type_trait_identity(^type_delta, graph, caller, style.trait_name) == {
             .Val(found) -> found
             .None -> {
-                check.diagnostics.push(sema_error("E0914", selector.span, "unknown interpolation selector `:{selector.name}`", "`:{selector.name}` calls `{style.method}` of trait `{style.trait_name}`, and no trait of that name is in scope here", "use a Core selector such as `:Debug`, `:Pretty`, `:Fixed(n)`, `:Hex(n)`, `:Pad(n)` or `:Unit(name)`, import or declare `{style.trait_name}`, or write `{{value}}`"))
+                check.diagnostics.push(sema_error("E0914", selector.span, "unknown interpolation selector `:{sema_name_text(program, check.context, selector.name)}`", "`:{sema_name_text(program, check.context, selector.name)}` calls `{style.method}` of trait `{style.trait_name}`, and no trait of that name is in scope here", "use a Core selector such as `:Debug`, `:Pretty`, `:Fixed(n)`, `:Hex(n)`, `:Pad(n)` or `:Unit(name)`, import or declare `{style.trait_name}`, or write `{{value}}`"))
                 return None
             }
         }
@@ -310,7 +316,7 @@ sema_expr_check_format_style: fn(type_delta: ^[InternerDelta], tables: ASTTables
     loop (index, arg) in selector.args {
         takes_int: index < ints.len() && ints[index]
         argument: if arg == {
-            .Number(number) -> ast_add_expr_int(^check.tables_own, number, checked.span, None, None, AST_NODE_GENERATED)
+            .Number(number) -> ast_add_expr_int(^check.tables_own, number, checked.span, None, name_empty(), AST_NODE_GENERATED)
             .Text(text) -> ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: text}}, checked.span, AST_NODE_GENERATED)
             .Word(word) -> ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: word}}, checked.span, AST_NODE_GENERATED)
             .Computed -> {
@@ -322,7 +328,7 @@ sema_expr_check_format_style: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 if takes_int {
                     ^probe_diagnostics: [Diagnostic]{}
                     if sema_probe_expression(^type_delta, tables, expression, type_none(), program, environment, ^check, ^probe_diagnostics) == .Val(probed) {
-                        if !sema_expr_check_selector_count(program.registration_graph.interner, type_delta, probed.ty, probed.span, selector, ^check.diagnostics) {
+                        if !sema_expr_check_selector_count(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, probed.ty, probed.span, selector, ^check.diagnostics) {
                             return None
                         }
                     }
@@ -360,7 +366,7 @@ sema_expr_check_format_style: fn(type_delta: ^[InternerDelta], tables: ASTTables
     ^note: TExpr?{None}
     if selector.failure == {
         .None -> {
-            if conversion != .Never { sema_failure_marks_require_selector(selector, method_callee, check.scopes, check.context, ^check.diagnostics) }
+            if conversion != .Never { sema_failure_marks_require_selector(program.registration_graph.interner.names, selector, method_callee, check.scopes, check.context, ^check.diagnostics) }
         }
         .Val(failure) -> {
             mark: failure.mark

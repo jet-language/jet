@@ -8,19 +8,26 @@ use {
         Diagnostic,
         Item,
         Marker,
+        Name,
         NameResolve,
         NameTable,
         ParseResult,
         Program,
         Span,
+        ast_name_text,
         ast_program,
         compiler_take_rows,
         core_module_has_member,
+        foundation_byte_text,
+        name_intern,
         owned_trait,
         name_table,
         name_table_compilation,
         name_table_merge_resolved,
         name_table_resolve,
+        ast_merge_late_names_with_items,
+        NAME_WELL_KNOWN_COUNT,
+        name_table_slice_texts,
     ]
     jet_lexer.[
         Lexed,
@@ -119,6 +126,8 @@ JET_DRIVER_LEXED_CORE: 2
 
 JET_DRIVER_LEXED_PRELUDE: 3
 
+JET_DRIVER_LEXED_CORE_HEADS: 4
+
 // Output of step 1 (parallel lex + optional read-only resolve against the
 // frozen compilation NameTable) before deterministic serial merge (step 2)
 // and parallel sweep + parse (steps 3-4). `lexed` and `resolve` hold 0 or 1
@@ -147,6 +156,8 @@ JetDriverLexedUnit: struct {
     lazy: Bool{false},
     keep_dropped: Bool{false},
     no_hold: Bool{false},
+    core_names: [Name]{[Name]{}},
+    prelude_names: NameTable?{None},
 }
 
 jet_driver_generated_module_path: fn(package_identity: String, relative_path: String) -> String {
@@ -334,9 +345,8 @@ jet_driver_lex_core_source: fn(text: String, module_name: String, owned_members:
     source: text.bytes()
     rows: interface.move() ?? jet_driver_core_interface_none()
     lazy: !entry && jet_driver_core_interface_matches(rows, module_name, source)
-    decoded: if lazy && rows.heads.len() > 0 { jet_driver_core_heads_program(rows.heads) } else { None }
-    if decoded == .Val(program) {
-        return JetDriverLexedUnit{kind: JET_DRIVER_LEXED_READY, ready: Val(jet_driver_core_heads_unit(program, rows.move(), source))}
+    if lazy && rows.heads.len() > 0 {
+        return JetDriverLexedUnit{kind: JET_DRIVER_LEXED_CORE_HEADS, source: source.move(), rows: Val(rows.move()), runtime: runtime, entry: entry, lazy: true, keep_dropped: keep_dropped}
     }
     jet_driver_lex_core_text(text, source.move(), module_name, owned_members, rows.move(), threads, compilation_names, do_resolve: do_resolve, runtime: runtime, entry: entry, lazy: lazy, keep_dropped: keep_dropped, no_hold: false, is_prelude: is_prelude)!
 }
@@ -403,11 +413,23 @@ jet_driver_lex_core_text: fn(text: String, text_bytes: ^^[U8], module_name: Stri
 // Step 2 (deterministic serial, in `pending` order): merges one lexed unit's
 // new spellings into `compilation_names`, completing `unit.resolve[0].remap`.
 jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedUnit) {
+    if unit.kind == JET_DRIVER_LEXED_CORE_HEADS {
+        if unit.rows == .Val(rows) {
+            unit.core_names = [loop spelling in rows.strings { name_intern(^compilation_names, spelling) }]
+        }
+        return
+    }
     if unit.kind == JET_DRIVER_LEXED_READY || unit.lexed.len() == 0 { return }
     if unit.resolve.len() == 0 {
         unit.resolve.push(name_table_resolve(compilation_names, unit.lexed[0].tables.names))
     }
     name_table_merge_resolved(^compilation_names, unit.lexed[0].tables.names, ^unit.resolve[0])
+    if unit.lazy && unit.rows == .Val(rows) && rows.strings.len() > 0 {
+        unit.core_names = [loop spelling in rows.strings { name_intern(^compilation_names, spelling) }]
+    }
+    if unit.kind == JET_DRIVER_LEXED_PRELUDE || (unit.kind == JET_DRIVER_LEXED_CORE && !unit.lazy) {
+        unit.prelude_names = Val(compilation_names.copy())
+    }
 }
 
 // Steps 3 and 4 (parallel): sweeps the unit's token/literal `Name` ids through
@@ -418,6 +440,15 @@ jet_driver_finish_lexed: fn(input: ^^JetDriverLexedUnit, threads: CompilerThread
     if unit.kind == JET_DRIVER_LEXED_READY {
         return unit.ready.move() ?? JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
     }
+    if unit.kind == JET_DRIVER_LEXED_CORE_HEADS {
+        ^rows: unit.rows.move() ?? jet_driver_core_interface_none()
+        decoded: jet_driver_core_heads_program(rows.heads, unit.core_names.move(), rows.strings.move())
+        rows.strings = decoded.strings.move()
+        if decoded.program == .Val(program) {
+            return jet_driver_core_heads_unit(program, rows.move(), unit.source, decoded.names.move())
+        }
+        return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
+    }
     ^lexed: unit.lexed.pop() ?? return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
     if unit.resolve.pop() == .Val(resolved) {
         lexed_sweep_names(^lexed, resolved.remap)
@@ -426,7 +457,7 @@ jet_driver_finish_lexed: fn(input: ^^JetDriverLexedUnit, threads: CompilerThread
         spellings: unit.spellings.move() ?? JetDriverSpellings{table: name_table(), starts: [Int]{}, keys: [Int]{}}
         demand: unit.demand.move() ?? jet_driver_empty_core_identifier_demand()
         parsed: parse_lexed_with_source_threads(lexed.move(), unit.source, unit.line_starts, unit.runs, threads)!
-        words: jet_driver_unit_words(parsed.program.tables, spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
+        words: jet_driver_unit_words(parsed.names, parsed.program.tables, spellings.move(), [Item]{}, [JetDriverReachDeclaration]{}, [Span]{}, false, [String]{}, jet_driver_core_routes(""))
         return JetDriverParsedUnit{parsed: parsed.move(), demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move())}
     }
     is_prelude: unit.kind == JET_DRIVER_LEXED_PRELUDE
@@ -453,7 +484,7 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
     // program keeps: reach takes what an import selects from the import.
     // copy: each span stays in the parsed import or item it is read from.
     ^quiet: [Span]{}
-    loop declaration in parsed.program.imports { quiet.push(declaration.span.copy()) }
+    loop declaration in parsed.program.imports { quiet.push(Span{start: declaration.span.start, end: declaration.span.end}) }
     loop span in held.dropped { quiet.push(span) }
     ^next_held: 0
     ^dropped: [Item]{}
@@ -473,14 +504,15 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
             // A runtime unit keeps every item; `#Test` controls run only
             // when the unit is the entry a `jet test` runs.
             .Func(value) -> {
-                if !unit.runtime && core_module_has_member(module_name, value.name) && !owned_members.contains(value.name) {
-                    quiet.push(value.span.copy())
+                func_name: foundation_byte_text(unit.source, value.name_span.start, value.name_span.end)
+                if !unit.runtime && core_module_has_member(module_name, func_name) && !owned_members.contains(func_name) {
+                    quiet.push(Span{start: value.span.start, end: value.span.end})
                     left_out = true
                 }
             }
             .Test(value) -> {
                 if !unit.entry {
-                    quiet.push(value.span.copy())
+                    quiet.push(Span{start: value.span.start, end: value.span.end})
                     left_out = true
                 }
             }
@@ -500,17 +532,44 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
         jet_driver_merge_lexed(^fallback_names, ^relexed)
         ^relexed_tokens: relexed.lexed.pop() ?? return JetDriverParsedUnit{parsed: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}, demand: jet_driver_empty_core_identifier_demand()}
         if relexed.resolve.pop() == .Val(resolved) { lexed_sweep_names(^relexed_tokens, resolved.remap) }
-        return jet_driver_finish_core_lexed(relexed.move(), relexed_tokens.move(), text, module_name, owned_members, threads, is_prelude: is_prelude)!
+        ^fb_unit: jet_driver_finish_core_lexed(relexed.move(), relexed_tokens.move(), text, module_name, owned_members, threads, is_prelude: is_prelude)!
+        fb_unit.parsed = ast_merge_late_names_with_items(^fallback_names, fb_unit.parsed.move(), ^fb_unit.dropped)
+        fb_unit.parsed.late_name_base = NAME_WELL_KNOWN_COUNT
+        fb_unit.parsed.late_names = name_table_slice_texts(fallback_names, NAME_WELL_KNOWN_COUNT)
+        return fb_unit.move()
     }
     // A lazy declaration of a Core module (public module, private part or
     // runtime unit) counts once the program reaches it; an entry is reached
     // whole (CoreReach.jet).
     ^words: rows.words.move()
+    ^local_core_names: unit.prelude_names.move()
+    if (!unit.lazy || is_prelude) && parsed.late_names.len() > 0 {
+        if local_core_names.move() == .Val(cn) {
+            ^merged_core: cn
+            core_names_base: merged_core.texts.len()
+            parsed.program.items = kept.move()
+            parsed = ast_merge_late_names_with_items(^merged_core, parsed.move(), ^dropped)
+            kept = parsed.program.items.move()
+            if merged_core.texts.len() > core_names_base {
+                parsed.late_name_base = core_names_base
+                parsed.late_names = name_table_slice_texts(merged_core, core_names_base)
+            }
+            local_core_names = Val(merged_core.move())
+        } else {
+            local_core_names = None
+        }
+    }
     if {
-        !unit.lazy -> words = jet_driver_unit_words(parsed.program.tables, spellings.move(), kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+        !unit.lazy -> {
+            word_names: if local_core_names == .Val(cn) { cn } else { parsed.names }
+            words = jet_driver_unit_words(word_names, parsed.program.tables, spellings.move(), kept, held.declarations, quiet, !unit.entry, unit.part_members, routes)
+        }
         !jet_driver_core_interface_same_held(words.held, held.declarations) -> {
             ^fallback_names: name_table_compilation()
-            return jet_driver_parse_core_source(text, module_name, owned_members, unit.runtime, unit.entry, None, threads, ^fallback_names, keep_dropped: unit.keep_dropped)!
+            ^fb_unit: jet_driver_parse_core_source(text, module_name, owned_members, unit.runtime, unit.entry, None, threads, ^fallback_names, keep_dropped: unit.keep_dropped)!
+            fb_unit.parsed.late_name_base = NAME_WELL_KNOWN_COUNT
+            fb_unit.parsed.late_names = name_table_slice_texts(fallback_names, NAME_WELL_KNOWN_COUNT)
+            return fb_unit.move()
         }
     }
     item_ends: if unit.lazy { jet_driver_core_item_ends(kept) } else { [Int]{} }
@@ -526,14 +585,16 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
     if unit.lazy {
         bodies = rows.bodies.move()
         parsed.program.used_import_names = rows.used_import_names.move()
-        ready_regions = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.regions.move()})
-        ready_held = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.held_parses.move()})
+        pool: JetDriverCoreReadyPool{names: unit.core_names.move(), strings: rows.strings.move()}
+        ready_regions = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.regions.move(), pool: pool.copy()})
+        ready_held = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.held_parses.move(), pool: pool.move()})
         mentions = rows.mentions.move()
     }
     if is_prelude {
-        parsed.program.items = jet_driver_prelude_checked_items(parsed.program.tables, compiler_take_rows<Item>(^parsed.program.items), "", text, ^diagnostics)
+        prelude_names: local_core_names.move() ?? name_table_compilation()
+        parsed.program.items = jet_driver_prelude_checked_items(prelude_names, parsed.program.tables, compiler_take_rows<Item>(^parsed.program.items), "", text, ^diagnostics)
     }
-    JetDriverParsedUnit{parsed: ParseResult{program: parsed.program.move(), diagnostics: diagnostics.move()}, demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move()), lazy: bodies.move(), item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ready_regions.move(), ready_held: ready_held.move(), mentions: mentions.move(), dropped: dropped.move(), dropped_at: dropped_at.move()}
+    JetDriverParsedUnit{parsed: ParseResult{program: parsed.program.move(), diagnostics: diagnostics.move(), late_name_base: parsed.late_name_base, late_names: parsed.late_names.move()}, demand: demand.move(), lines: unit.lines, tokens: unit.tokens, line_starts: unit.line_starts.move(), words: Val(words.move()), lazy: bodies.move(), item_ends: item_ends, holds: held.declarations.len() > 0 || held.dropped.len() > 0, from_heads: unit.lazy, ready_regions: ready_regions.move(), ready_held: ready_held.move(), mentions: mentions.move(), dropped: dropped.move(), dropped_at: dropped_at.move()}
 }
 
 // Parse one embedded Core module against `compilation_names` (lex -> merge ->
@@ -548,17 +609,20 @@ jet_driver_parse_core_source: fn(text: String, module_name: String, owned_member
     if lexed.resolve.pop() == .Val(resolved) {
         lexed_sweep_names(^lexed_tokens, resolved.remap)
     }
-    jet_driver_finish_core_lexed(lexed.move(), lexed_tokens.move(), text, module_name, owned_members, threads, is_prelude: false)!
+    ^done: jet_driver_finish_core_lexed(lexed.move(), lexed_tokens.move(), text, module_name, owned_members, threads, is_prelude: false)!
+    done.parsed = ast_merge_late_names_with_items(^compilation_names, done.parsed.move(), ^done.dropped)
+    done.move()
 }
 
 // A lazy unit whose interface `rows` hold its heads' `program`: what its
 // heads parse gives, but that it lexed no token.
-jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceUnit, source: [U8]) -> JetDriverParsedUnit {
+jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceUnit, source: [U8], core_names: ^^[Name]) -> JetDriverParsedUnit {
     item_ends: jet_driver_core_item_ends(program.items)
+    pool: JetDriverCoreReadyPool{names: core_names.move(), strings: rows.strings.move()}
     ^unit: JetDriverParsedUnit{parsed: ParseResult{program: program, diagnostics: [Diagnostic]{}}, demand: rows.demand.move(), lines: rows.lines, line_starts: parser_line_starts(source), words: Val(rows.words.move()), lazy: rows.bodies.move(), item_ends: item_ends, holds: rows.holds, from_heads: true, decoded: true}
     unit.parsed.program.used_import_names = rows.used_import_names.move()
-    unit.ready_regions = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.regions.move()})
-    unit.ready_held = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.held_parses.move()})
+    unit.ready_regions = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.regions.move(), pool: pool.copy()})
+    unit.ready_held = Val(JetDriverCoreReady{at: rows.fragments_at, fragments: rows.held_parses.move(), pool: pool.move()})
     unit.mentions = rows.mentions.move()
     unit
 }
@@ -567,7 +631,7 @@ jet_driver_core_heads_unit: fn(program: Program, rows: ^^JetDriverCoreInterfaceU
 // error for each marker declaration that builds no rule. `prefix` qualifies
 // a nested module's trait names (`Literal.Int`); `tables` are the unit's AST
 // tables.
-jet_driver_prelude_checked_items: fn(tables: ASTTables, items: ^^[Item], prefix: String, text: String, diagnostics: ^[Diagnostic]) -> [Item] {
+jet_driver_prelude_checked_items: fn(ast_names: NameTable, tables: ASTTables, items: ^^[Item], prefix: String, text: String, diagnostics: ^[Diagnostic]) -> [Item] {
     ^kept: [Item]{}
     ^pending: items.move()
     pending.reverse()
@@ -576,35 +640,37 @@ jet_driver_prelude_checked_items: fn(tables: ASTTables, items: ^^[Item], prefix:
         if item == {
             .MarkerDecl(declaration) -> {
                 ^td: [InternerDelta]{}
-                if sema_marker_rules_applied_row(interner(), ^td, tables, declaration, text) == .Val(_) { skip }
-                diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{declaration.name}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
+                if sema_marker_rules_applied_row(interner(), ^td, ast_names, tables, declaration, text) == .Val(_) { skip }
+                diagnostics.push(jet_driver_diagnostic("E0003", declaration.name_span, "marker `#{ast_name_text(ast_names, declaration.name)}` builds no marker rule", "the compiler embeds each Prelude marker declaration as a marker rule row and drops one whose `impl Marker` settings it cannot read", "write the declaration's sites, scopes and settings in the spelling the other Prelude markers use"))
                 skip
             }
             .EffectDecl(_) -> { skip }
             .Struct(definition) -> {
-                if definition.marker == .Val(_) || definition.effect_impl == .Val(_) || definition.trait_impls.any(fn(block) { block.trait_name == "Diagnostic" }) {
+                if definition.marker == .Val(_) || definition.effect_impl == .Val(_) || definition.trait_impls.any(fn(block) { ast_name_text(ast_names, block.trait_name) == "Diagnostic" }) {
                     skip
                 }
-                if prefix == "" && definition.name == "Err" { skip }
+                if prefix == "" && ast_name_text(ast_names, definition.name) == "Err" { skip }
             }
             .ErrorConv(definition) -> {
-                if definition.to_ty == "Err" && sema_core_error_family_member(definition.from_ty) {
+                from_ty: ast_name_text(ast_names, definition.from_ty)
+                to_ty: ast_name_text(ast_names, definition.to_ty)
+                if to_ty == "Err" && sema_core_error_family_member(from_ty) {
                     skip
                 }
-                diagnostics.push(jet_driver_diagnostic("E0003", definition.from_span, "`impl {definition.from_ty} -> {definition.to_ty}` is no Core error family conversion", "the compiler injects each Prelude conversion as the `return Err(\"{{self}}\")` routine of a JET_CORE_ERROR_FAMILY member (FailureLaw.jet) into the default `Err`", "convert a family member into `Err`, or add the type to JET_CORE_ERROR_FAMILY"))
+                diagnostics.push(jet_driver_diagnostic("E0003", definition.from_span, "`impl {from_ty} -> {to_ty}` is no Core error family conversion", "the compiler injects each Prelude conversion as the `return Err(\"{{self}}\")` routine of a JET_CORE_ERROR_FAMILY member (FailureLaw.jet) into the default `Err`", "convert a family member into `Err`, or add the type to JET_CORE_ERROR_FAMILY"))
                 skip
             }
             .Enum(definition) -> {
                 if definition.effect_impl == .Val(_) { skip }
             }
             .Trait(definition) -> {
-                if owned_trait("{prefix}{definition.name}") != None { skip }
+                if owned_trait("{prefix}{ast_name_text(ast_names, definition.name)}") != None { skip }
             }
             .CodeModule(code_module) -> {
                 if code_module.body != None {
                     ^rebuilt: code_module.copy()
                     body: rebuilt.body.move() ?? skip
-                    nested: jet_driver_prelude_checked_items(tables, body, "{prefix}{rebuilt.name}.", text, ^diagnostics)
+                    nested: jet_driver_prelude_checked_items(ast_names, tables, body, "{prefix}{ast_name_text(ast_names, rebuilt.name)}.", text, ^diagnostics)
                     if nested.len() == 0 { skip }
                     rebuilt.body = Val(nested)
                     kept.push(Item.CodeModule{value: rebuilt.move()})

@@ -65,6 +65,7 @@ use jet_foundation.[
     Diagnostic,
     InternerDelta,
     ModuleID,
+    Name,
     NameTable,
     NamedCtValue,
     SymbolID,
@@ -255,6 +256,21 @@ sema_core_body_capture_open: fn(program: SemaProgramTables) -> SemaDemandCapture
 // sema_core_body_capture_open. The packet is drained back
 // (sema_check_drain_body), so every row ends where it was and none is
 // copied.
+sema_core_body_has_pattern_names: fn(packet: SemaParallelBody) -> Bool {
+    if packet.comptime_requests.len() > 0 { return true }
+    if packet.checked == .Val(checked) {
+        if checked.comptime_body_sources.len() > 0 { return true }
+        if checked.value == .Val(func) {
+            loop node in func.tree.nodes {
+                if node.kind == .HandleMethod(_, op, _) {
+                    if op == .CursorTakePattern(_, _) || op == .ReaderTakePattern(_, _) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
 sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, checked: ^^SemaFunctionResult, type_delta: [InternerDelta], diagnostics: ^[Diagnostic], diagnostic_start: Int, call_facts: ^[SemaCallSiteFact], comptime_requests: ^[SemaComptimeRequest], name_references: ^[SemaNameReferenceFact], prior: ^^SemaDemandCapture, bodies: ^[SemaCoreBody]) -> SemaFunctionResult {
     ^own: [Diagnostic]{}
     loop diagnostics.len() > diagnostic_start {
@@ -269,6 +285,14 @@ sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, check
     packet.derive_demand = compiler_take_rows<String>(^demand.derived)
     ^out: body_codec_out()
     out.indexed = true
+    if sema_core_body_has_pattern_names(packet) {
+        out.names = graph.interner.names
+        if type_delta.len() > 0 {
+            loop idx in 1..<type_delta[0].names.texts.len() {
+                out.names.texts.push("{type_delta[0].names.texts[idx]}")
+            }
+        }
+    }
     body_codec_put_semaparallelbody(^out, packet)
     entry: module_text(graph.module_table, graph.entry_module_identity)
     symbols: [loop id in out.symbols { sema_core_body_capture_key(graph, symbol_table_key(graph.symbols, id), entry) }]
@@ -339,7 +363,7 @@ sema_core_bodies_bytes: fn(type_table: Interner, type_delta: [InternerDelta], bo
         sema_core_bodies_put_keys(^out, sorted[index].strings)
         body_codec_put_list_type(^out, [loop each_type in sorted[index].types { types_syntax(type_table, type_delta, each_type) }])
         body_codec_put_count(^out, sorted[index].bytes.len())
-        out.bytes.extend(sorted[index].bytes)
+        out.bytes.extend(sorted[index].bytes.move())
     }
     out.bytes.move()
 }
@@ -699,11 +723,16 @@ sema_core_body_decode: fn(bytes: [U8], at: Int, graph: SemaRegistrationGraph, po
             resolved_types.push(delta_type_intern_syntax(graph.interner, ^local_delta[0], ty))
         }
     }
+    ^resolved_names: [Name]{}
+    loop text in strings {
+        resolved_names.push(name_find(graph.interner.names, text) ?? Name{id: U32{2147483647}})
+    }
     input.end = input.at + size
     input.symbols = symbols.move()
     input.decls = decls.move()
     input.modules = modules.move()
     input.strings = strings.move()
+    input.names = resolved_names.move()
     input.types = resolved_types.move()
     input.indexed = true
     ^tables: ast_tables()

@@ -8,6 +8,8 @@
 // cover the body (E0231).
 use {
     jet_foundation.[
+        ast_name_text,
+        NAME_SELF,
         ASTTables,
         AccessConvention,
         BodyCallArg,
@@ -86,7 +88,7 @@ SemaFootprintUses: struct {
     // the walk visits a node before its children.
     settled: [Int:Bool],
 
-    visit: fn(^self, tables: ASTTables, expression: ExprNode) {
+    visit: fn(^self, ast_names: NameTable, tables: ASTTables, expression: ExprNode) {
         if ast_expr_kind(tables, expression) == {
             .Field -> {
                 field_view: ast_expr_field(tables, expression)
@@ -94,7 +96,7 @@ SemaFootprintUses: struct {
                 member: field_view.member
                 span: field_view.span
                 if sema_footprint_self_span(base) == .Val(self_span) {
-                    sema_footprint_note_field(^self, member, span)
+                    sema_footprint_note_field(^self, ast_name_text(ast_names, member), span)
                     self.settled[self_span.start] = true
                 }
             }
@@ -104,7 +106,7 @@ SemaFootprintUses: struct {
                 members: member_spread_view.members
                 if sema_footprint_self_span(base) == .Val(self_span) {
                     loop member in members {
-                        sema_footprint_note_field(^self, member.name, member.span)
+                        sema_footprint_note_field(^self, ast_name_text(ast_names, member.name), member.span)
                     }
                     self.settled[self_span.start] = true
                 }
@@ -116,8 +118,9 @@ SemaFootprintUses: struct {
                 method_span: method_call_view.method_span
                 if sema_footprint_self_span(receiver) == .Val(self_span) {
                     // A stored function value called through its field.
-                    if self.known.contains(method) {
-                        sema_footprint_note_field(^self, method, method_span)
+                    method_text: ast_name_text(ast_names, method)
+                    if self.known.contains(method_text) {
+                        sema_footprint_note_field(^self, method_text, method_span)
                     } else { self.calls.push(NamedSpan{name: method, span: method_span}) }
                     self.settled[self_span.start] = true
                 }
@@ -126,7 +129,7 @@ SemaFootprintUses: struct {
                 ident_view: ast_expr_ident(tables, expression)
                 name: ident_view.name
                 span: ident_view.span
-                if name == "self" && self.settled.get(span.start) == None && self.whole == None {
+                if name == NAME_SELF && self.settled.get(span.start) == None && self.whole == None {
                     self.whole = Val(span)
                 }
             }
@@ -146,7 +149,7 @@ SemaFootprint: struct {
 // The span of `self`, or of a marked `^self` / `^^self` place.
 sema_footprint_self_span: fn(expression: ExprNode) -> Span? {
     if expression == {
-        .Ident(name, span, _) -> if name == "self" { Val(span) } else { None }
+        .Ident(name, span, _) -> if name == NAME_SELF { Val(span) } else { None }
         .Place(inner, _, _, _) | .Paren(inner, _, _) -> sema_footprint_self_span(inner)
         .Str(_, _, _) | .StrMatchLit(_, _, _) | .BinMatchLit(_, _, _) | .Int(_, _, _, _, _) | .Float(_, _, _, _, _) | .Bool(_, _, _) | .Unit(_, _) | .Char(_, _, _) | .ListLit(_, _, _) | .MemberSpread(_, _, _, _) | .Spread(_, _, _) | .MapLit(_, _, _) | .Index(_, _, _, _, _) | .Slice(_, _, _, _, _, _) | .Range(_, _, _, _, _) | .Call(_, _) | .Unary(_, _, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _, _, _) | .UnitLit(_, _, _, _, _, _, _) | .Deref(_, _, _) | .RawOf(_, _, _) | .Copy(_, _, _) | .Field(_, _, _, _) | .OptField(_, _, _, _, _, _) | .MethodCall(_, _, _, _, _, _, _) | .OptMethodCall(_, _, _, _, _, _, _) | .StructLit(_, _, _, _, _, _, _, _) | .TypedLit(_, _, _, _) | .EnumLit(_, _, _, _, _, _, _) | .Tainted(_, _, _, _) | .Present(_, _, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .PatternTest(_, _, _, _) | .Ok(_, _, _) | .Err(_, _, _) | .Try(_, _, _, _, _, _) | .OrFallback(_, _, _, _, _) | .If(_, _, _, _, _, _, _) | .TupleLit(_, _, _, _) | .Lambda(_, _) | .CallValue(_, _, _, _) | .PtrFromAddr(_, _, _, _, _, _) | .ComptimeName(_, _, _, _) | .Pipe(_, _, _, _) | .TypeValue(_, _, _) -> None
     }
@@ -173,13 +176,13 @@ sema_footprint_note_field: fn(uses: ^SemaFootprintUses, name: String, span: Span
 // first parameter, not a consuming `^^self`.
 sema_footprint_has_receiver: fn(method: Func) -> Bool {
     if method.params.len() == 0 { return false }
-    method.params[0].name == "self" && method.params[0].convention != AccessConvention.Move
+    method.params[0].name == NAME_SELF && method.params[0].convention != AccessConvention.Move
 }
 
-sema_footprint_body_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, method: Func, known: [String]) -> SemaFootprintUses {
+sema_footprint_body_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, method: Func, known: [String]) -> SemaFootprintUses {
     ^uses: SemaFootprintUses{known: known, fields: [Int]{}, spans: [Span]{}, calls: [NamedSpan]{}, whole: None, settled: [Int:Bool]{}}
     loop statement in method.body {
-        ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { uses.visit(tables, expression) }, true)
+        ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { uses.visit(ast_names, tables, expression) }, true)
     }
     uses
 }
@@ -217,14 +220,14 @@ sema_footprint_format: fn(fields: [String]) -> String { "self.[{fields.join(", "
 
 // Check every stated footprint of the methods declared in `items` against its
 // solved body footprint, owner by owner in name order.
-sema_footprint_check: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item]) -> [Diagnostic] {
-    sema_footprint_solve_module(type_table, ^type_delta, tables, items).diagnostics
+sema_footprint_check: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item]) -> [Diagnostic] {
+    sema_footprint_solve_module(type_table, ^type_delta, ast_names, tables, items).diagnostics
 }
 
 // Solve every receiver method's footprint in `items` (stated when declared and
 // valid, else inferred to a fixpoint over sibling `self` calls), and check
 // every stated footprint against its body (E0231).
-sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item]) -> SemaFootprintModuleResult {
+sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item]) -> SemaFootprintModuleResult {
     ^diagnostics: [Diagnostic]{}
     ^footprints: [SemaSolvedMethodFootprint]{}
     ^has_methods: false
@@ -257,8 +260,8 @@ sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop (item_index, item) in items {
         if item == {
             .Struct(definition) -> {
-                stored: [loop field in definition.fields if field.computed == None { field.name }]
-                name_column_set(^field_owners, ^field_rows, definition.name, stored_fields.len())
+                stored: [loop field in definition.fields if field.computed == None { ast_name_text(ast_names, field.name) }]
+                name_column_set(^field_owners, ^field_rows, ast_name_text(ast_names, definition.name), stored_fields.len())
                 stored_fields.push(stored)
                 ^methods: [SemaFootprintMethodRef]{}
                 loop method_index in 0..<definition.methods.len() {
@@ -270,13 +273,13 @@ sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelt
                     }
                 }
                 if methods.len() > 0 {
-                    sema_footprint_add_owner(^owners, definition.name, methods.move())
+                    sema_footprint_add_owner(^owners, ast_name_text(ast_names, definition.name), methods.move())
                 }
             }
             .Impl(definition) -> {
                 if definition.methods.len() > 0 {
                     methods: [loop method_index in 0..<definition.methods.len() { SemaFootprintMethodRef{item_index: item_index, block_index: -1, method_index: method_index} }]
-                    sema_footprint_add_owner(^owners, definition.type_name, methods.move())
+                    sema_footprint_add_owner(^owners, ast_name_text(ast_names, definition.type_name), methods.move())
                 }
             }
             .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -286,15 +289,15 @@ sema_footprint_solve_module: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop owner in owners {
         known_row: name_column_get(field_owners, field_rows, owner.name) ?? skip
         known: stored_fields[known_row]
-        sema_footprint_solve_owner(type_table, ^type_delta, tables, items, owner, known, ^diagnostics, ^footprints)
+        sema_footprint_solve_owner(type_table, ^type_delta, ast_names, tables, items, owner, known, ^diagnostics, ^footprints)
     }
     SemaFootprintModuleResult{diagnostics: diagnostics, footprints: footprints}
 }
 
 // Attach solved method footprints onto the matching registered struct and impl
 // methods in `module_row`.
-sema_footprint_populate_module: fn(type_table: Interner, type_delta: ^[InternerDelta], module_row: ^SemaRegistrationModule) {
-    result: sema_footprint_solve_module(type_table, ^type_delta, module_row.program.tables, module_row.program.items)
+sema_footprint_populate_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, module_row: ^SemaRegistrationModule) {
+    result: sema_footprint_solve_module(type_table, ^type_delta, ast_names, module_row.program.tables, module_row.program.items)
     if result.footprints.len() == 0 {
         return
     }
@@ -377,7 +380,7 @@ sema_footprint_sorted_unique: fn(names: [String]) -> [String] {
 // each receiver method's effective footprint (stated when valid, else inferred).
 // A name declared twice (an inherent and a trait method) resolves to the whole
 // record at its call sites, as does a consuming, static or unknown callee.
-sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item], owner: SemaFootprintOwner, known: [String], diagnostics: ^[Diagnostic], footprints: ^[SemaSolvedMethodFootprint]) {
+sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], owner: SemaFootprintOwner, known: [String], diagnostics: ^[Diagnostic], footprints: ^[SemaSolvedMethodFootprint]) {
     // The method position each name calls, or -1 when it has no footprint
     // receiver or is declared more than once.
     ^index_names: name_column_table()
@@ -386,14 +389,14 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
         if items[method_ref.item_index] == {
             .Struct(definition) -> {
                 method: if method_ref.block_index < 0 { definition.methods[method_ref.method_index] } else { definition.trait_impls[method_ref.block_index].methods[method_ref.method_index] }
-                if name_find(index_names, method.name) != None { name_column_set(^index_names, ^index, method.name, -1) } else {
-                    name_column_set(^index_names, ^index, method.name, if sema_footprint_has_receiver(method) { position } else { -1 })
+                if name_find(index_names, ast_name_text(ast_names, method.name)) != None { name_column_set(^index_names, ^index, ast_name_text(ast_names, method.name), -1) } else {
+                    name_column_set(^index_names, ^index, ast_name_text(ast_names, method.name), if sema_footprint_has_receiver(method) { position } else { -1 })
                 }
             }
             .Impl(definition) -> {
                 method: definition.methods[method_ref.method_index]
-                if name_find(index_names, method.name) != None { name_column_set(^index_names, ^index, method.name, -1) } else {
-                    name_column_set(^index_names, ^index, method.name, if sema_footprint_has_receiver(method) { position } else { -1 })
+                if name_find(index_names, ast_name_text(ast_names, method.name)) != None { name_column_set(^index_names, ^index, ast_name_text(ast_names, method.name), -1) } else {
+                    name_column_set(^index_names, ^index, ast_name_text(ast_names, method.name), if sema_footprint_has_receiver(method) { position } else { -1 })
                 }
             }
             .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -408,7 +411,7 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
                 solved.push(None)
                 return
             }
-            body: sema_footprint_body_uses(type_table, ^type_delta, tables, method, known)
+            body: sema_footprint_body_uses(type_table, ^type_delta, ast_names, tables, method, known)
             solved.push(Val(SemaFootprint{fields: body.fields, spans: body.spans, whole: body.whole}))
             uses.push(Val(body))
         })
@@ -421,7 +424,7 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
             loop call in body.calls {
                 already_whole: if solved[position] == .Val(own) { own.whole != None } else { true }
                 if already_whole { skip }
-                target: name_column_get(index_names, index, call.name) ?? -1
+                target: name_column_get(index_names, index, ast_name_text(ast_names, call.name)) ?? -1
                 if target == position { skip }
                 ^becomes_whole: false
                 ^missing: [Int]{}
@@ -460,13 +463,13 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
                 effective = Val(sema_footprint_sorted_unique(footprint_names))
             }
             if method.params[0].declared_footprint == .Val(declared) {
-                stated_names: ([loop entry in declared { entry.name }])
+                stated_names: ([loop entry in declared { ast_name_text(ast_names, entry.name) }])
                 shown: if stated_names.len() == 1 { "self.{stated_names[0]}" } else { "self.[{stated_names.join(", ")}]" }
                 ^named_fields: true
                 loop entry in declared {
-                    if !known.contains(entry.name) {
+                    if !known.contains(ast_name_text(ast_names, entry.name)) {
                         named_fields = false
-                        diagnostics.push(sema_error("E0231", entry.span, "`self.{entry.name}` in the receiver of `{method.name}` names no field of `{owner.name}`", "a stated footprint lists the stored fields the method may read or change", "name fields of `{owner.name}` only, or remove `.{entry.name}` from the receiver"))
+                        diagnostics.push(sema_error("E0231", entry.span, "`self.{ast_name_text(ast_names, entry.name)}` in the receiver of `{ast_name_text(ast_names, method.name)}` names no field of `{owner.name}`", "a stated footprint lists the stored fields the method may read or change", "name fields of `{owner.name}` only, or remove `.{ast_name_text(ast_names, entry.name)}` from the receiver"))
                     }
                 }
                 if named_fields {
@@ -490,11 +493,11 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
                         }
                     }
                     if found {
-                        diagnostics.push(sema_error("E0231", outside.span, "`{method.name}` uses {outside.what} outside its stated footprint `{shown}`", "callers and the published API see the stated footprint, so the body must stay inside it", "add the field to the receiver's footprint, or change `{method.name}` to stay inside `{shown}`"))
+                        diagnostics.push(sema_error("E0231", outside.span, "`{ast_name_text(ast_names, method.name)}` uses {outside.what} outside its stated footprint `{shown}`", "callers and the published API see the stated footprint, so the body must stay inside it", "add the field to the receiver's footprint, or change `{ast_name_text(ast_names, method.name)}` to stay inside `{shown}`"))
                     }
                 }
             }
-            footprints.push(SemaSolvedMethodFootprint{owner: owner.name, method: method.name, span: method.span, fields: effective})
+            footprints.push(SemaSolvedMethodFootprint{owner: owner.name, method: ast_name_text(ast_names, method.name), span: method.span, fields: effective})
         })
     }
 }
@@ -515,7 +518,7 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
     ^type_delta: [InternerDelta]{}
     parsed: parse_generated_source(source.bytes())
     assert(parsed.diagnostics.is_empty())
-    solved: sema_footprint_solve_module(type_table, ^type_delta, parsed.program.tables, parsed.program.items)
+    solved: sema_footprint_solve_module(type_table, ^type_delta, parsed.names, parsed.program.tables, parsed.program.items)
     assert_eq(solved.diagnostics.len(), 2)
     assert_eq(solved.diagnostics[0].code, "E0231")
     assert_eq(solved.diagnostics[1].code, "E0231")
@@ -528,7 +531,7 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
     assert_eq(bump_fields, Val([String]{"hits"}))
     assert_eq(record_fields, Val([String]{"hits", "log"}))
     ^rows: [PublicAPIItem]{}
-    sema_public_api_items(type_table, ^type_delta, parsed.program.tables, parsed.program.items, [FnBody]{}, "", ^rows)
+    sema_public_api_items(type_table, ^type_delta, parsed.names, parsed.program.tables, parsed.program.items, [FnBody]{}, "", ^rows)
     ^record_sig: ""
     loop row in rows {
         if row.name == "Counter.record" { record_sig = row.signature }
@@ -568,7 +571,7 @@ demo: fn() -> Int {
 `
     parsed_ok: parse_generated_source(ok_source.bytes())
     assert(parsed_ok.diagnostics.is_empty())
-    checked_ok: check_program(parsed_ok.program, "test", "test.jet", [SemaSourceSegment]{})
+    checked_ok: check_program(parsed_ok.names, parsed_ok.program, "test", "test.jet", [SemaSourceSegment]{})
     if !checked_ok.diagnostics.is_empty() {
         panic("disjoint footprint check failed: {checked_ok.diagnostics[0].code}: {checked_ok.diagnostics[0].what}")
     }
@@ -589,7 +592,7 @@ demo: fn() -> Int {
 `
     parsed_bad: parse_generated_source(bad_source.bytes())
     assert(parsed_bad.diagnostics.is_empty())
-    checked_bad: check_program(parsed_bad.program, "test", "test.jet", [SemaSourceSegment]{})
+    checked_bad: check_program(parsed_bad.names, parsed_bad.program, "test", "test.jet", [SemaSourceSegment]{})
     ^has_e0212: false
     loop diag in checked_bad.diagnostics {
         if diag.code == "E0212" { has_e0212 = true }
@@ -1590,7 +1593,7 @@ sema_footprint_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta],
 // Collect method receiver conventions, solved `^self.[a, b]` field footprints,
 // and solved capability effects across all checked modules and caller-supplied
 // cross-module rows.
-sema_footprint_index_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaBlockFootprintModule], extra_methods: [SemaBlockFootprintMethodRow], walk: ^SemaFootprintWalk) {
+sema_footprint_index_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaBlockFootprintModule], extra_methods: [SemaBlockFootprintMethodRow], walk: ^SemaFootprintWalk) {
     // Each struct's field types: at the struct name's id in `owners`,
     // `owner_rows` holds its row in `struct_fields`.
     ^owners: name_column_table()
@@ -1601,10 +1604,10 @@ sema_footprint_index_methods: fn(type_table: Interner, type_delta: ^[InternerDel
             if item == .Struct(definition) {
                 ^fields: SemaFootprintFieldTypes{}
                 loop field in definition.fields {
-                    fields.names.push("{field.name}")
+                    fields.names.push("{ast_name_text(ast_names, field.name)}")
                     fields.types.push(types_intern_syntax(type_table, ^type_delta, field.ty))
                 }
-                name_column_set(^owners, ^owner_rows, definition.name, struct_fields.len())
+                name_column_set(^owners, ^owner_rows, ast_name_text(ast_names, definition.name), struct_fields.len())
                 struct_fields.push(fields)
             }
         }
@@ -1785,7 +1788,7 @@ sema_footprint_collect_effects: fn(
 // block-scoped capability effects) of the checked statements covered by `range`
 // in `target_path`. Returns `None` when `target_path` has no enclosing checked
 // function or no checked statements overlap `range`.
-sema_block_footprint: fn(type_table: Interner, type_delta: ^[InternerDelta],
+sema_block_footprint: fn(type_table: Interner, type_delta: ^[InternerDelta],ast_names: NameTable, 
     modules: [SemaBlockFootprintModule],
     extra_methods: [SemaBlockFootprintMethodRow],
     extra_effects: [SemaBlockFootprintCallableEffect],
@@ -1811,7 +1814,7 @@ sema_block_footprint: fn(type_table: Interner, type_delta: ^[InternerDelta],
     loop param in fn_body.params {
         name_column_set(^walk.keys, ^walk.param_keys, sema_footprint_local_key(param.local), 1)
     }
-    sema_footprint_index_methods(type_table, ^type_delta, modules, extra_methods, ^walk)
+    sema_footprint_index_methods(type_table, ^type_delta, ast_names, modules, extra_methods, ^walk)
     loop stmt_idx in selected {
         sema_footprint_walk_stmt(type_table, ^type_delta, fn_body.tree, stmt_idx, target_mod.symbols, ^walk)
     }

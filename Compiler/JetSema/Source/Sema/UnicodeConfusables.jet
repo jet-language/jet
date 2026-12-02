@@ -8,6 +8,9 @@
 // or East Asian + Latin combinations pass cleanly.
 use {
     jet_foundation.[
+        ast_name_text,
+        NameTable,
+        name_empty,
         ASTTables,
         BindPattern,
         Diagnostic,
@@ -426,55 +429,55 @@ sema_confusable_push_decl: fn(out: ^[SemaConfusableDecl], name: String, span: Sp
     out.push(SemaConfusableDecl{name: name, span: span, module_index: module_index, source_file: source_file})
 }
 
-sema_confusable_collect_bind_pattern: fn(pattern: BindPattern, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+sema_confusable_collect_bind_pattern: fn(ast_names: NameTable, pattern: BindPattern, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
     loop entry in sema_casing_bind_names(pattern) {
         if entry.rename == .Val(rename) {
-            sema_confusable_push_decl(^out, rename.name, rename.span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, rename.name), rename.span, module_index, source_file)
         } else {
-            sema_confusable_push_decl(^out, entry.name, entry.span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, entry.name), entry.span, module_index, source_file)
         }
     }
 }
 
-sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+sema_confusable_collect_stmts: fn(ast_names: NameTable, tables: ASTTables, stmts: [StmtNode], out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
     loop stmt in stmts {
         if ast_stmt_kind(tables, stmt) == {
             .Val -> {
                 val_view: ast_stmt_val(tables, stmt)
                 binding: val_view.binding.move()
                 if binding.pattern == {
-                    .Val(pattern) -> sema_confusable_collect_bind_pattern(pattern, ^out, module_index, source_file)
-                    .None -> sema_confusable_push_decl(^out, binding.name, binding.name_span, module_index, source_file)
+                    .Val(pattern) -> sema_confusable_collect_bind_pattern(ast_names, pattern, ^out, module_index, source_file)
+                    .None -> sema_confusable_push_decl(^out, ast_name_text(ast_names, binding.name), binding.name_span, module_index, source_file)
                 }
-                sema_confusable_collect_expr(tables, binding.init, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, binding.init, ^out, module_index, source_file)
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, stmt)
                 expr: expr_view.expr.move()
-                sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
             }
             .Yield -> {
                 yield_view: ast_stmt_yield(tables, stmt)
                 expr: yield_view.value.move()
-                sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
             }
             .DeferClose -> {
                 defer_close_view: ast_stmt_defer_close(tables, stmt)
                 expr: defer_close_view.close.move()
-                sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
             }
             .Return -> {
                 return_view: ast_stmt_return(tables, stmt)
                 value: return_view.value.move()
-                if value == .Val(expr) { sema_confusable_collect_expr(tables, expr, ^out, module_index, source_file) }
+                if value == .Val(expr) { sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file) }
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: loop_view.body.copy()
                 label: loop_view.label.move()
-                if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .While -> {
                 while_view: ast_stmt_while(tables, stmt)
@@ -482,9 +485,9 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: while_view.body.copy()
                 label: while_view.label.move()
-                if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
-                sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, stmt)
@@ -494,10 +497,10 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: for_view.body.copy()
                 label: for_view.label.move()
-                sema_confusable_push_decl(^out, variable, variable_span, module_index, source_file)
-                if var2 == .Val(second) { sema_confusable_push_decl(^out, second.name, second.span, module_index, source_file) }
-                if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, variable), variable_span, module_index, source_file)
+                if var2 == .Val(second) { sema_confusable_push_decl(^out, ast_name_text(ast_names, second.name), second.span, module_index, source_file) }
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, stmt)
@@ -506,53 +509,53 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: counted_loop_view.body.copy()
                 label: counted_loop_view.label.move()
-                sema_confusable_push_decl(^out, init.name, init.name_span, module_index, source_file)
-                sema_confusable_collect_expr(tables, init.init, ^out, module_index, source_file)
-                sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
-                if label == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, init.name), init.name_span, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, init.init, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+                if label == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: defer_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: reactive_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: shield_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: live_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: unsafe_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: impure_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: assume_det_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, stmt)
@@ -560,10 +563,11 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 handle_span: transact_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: transact_view.body.copy()
-                if handle == .Val(name) {
+                if handle != name_empty() {
+                    name: ast_name_text(ast_names, handle)
                     if handle_span == .Val(site) { sema_confusable_push_decl(^out, name, site, module_index, source_file) }
                 }
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
@@ -571,12 +575,12 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
-                sema_confusable_collect_expr(tables, subject, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, subject, ^out, module_index, source_file)
                 loop arm in arms {
-                    sema_confusable_collect_expr(tables, arm.cond, ^out, module_index, source_file)
-                    sema_confusable_collect_stmts(tables, arm.body, ^out, module_index, source_file)
+                    sema_confusable_collect_expr(ast_names, tables, arm.cond, ^out, module_index, source_file)
+                    sema_confusable_collect_stmts(ast_names, tables, arm.body, ^out, module_index, source_file)
                 }
-                if else_body == .Val(body) { sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file) }
+                if else_body == .Val(body) { sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file) }
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
@@ -584,12 +588,12 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: comptime_switch_view.arms.copy()
                 else_body: comptime_switch_view.else_body.move()
-                sema_confusable_collect_expr(tables, subject, ^out, module_index, source_file)
+                sema_confusable_collect_expr(ast_names, tables, subject, ^out, module_index, source_file)
                 loop arm in arms {
-                    sema_confusable_collect_expr(tables, arm.cond, ^out, module_index, source_file)
-                    sema_confusable_collect_stmts(tables, arm.body, ^out, module_index, source_file)
+                    sema_confusable_collect_expr(ast_names, tables, arm.cond, ^out, module_index, source_file)
+                    sema_confusable_collect_stmts(ast_names, tables, arm.body, ^out, module_index, source_file)
                 }
-                if else_body == .Val(body) { sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file) }
+                if else_body == .Val(body) { sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file) }
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, stmt)
@@ -597,9 +601,9 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 then_body: comptime_if_view.then_body.copy()
                 else_body: comptime_if_view.else_body.move()
-                sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
-                sema_confusable_collect_stmts(tables, then_body, ^out, module_index, source_file)
-                if else_body == .Val(body) { sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file) }
+                sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, then_body, ^out, module_index, source_file)
+                if else_body == .Val(body) { sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file) }
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, stmt)
@@ -607,8 +611,8 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 name_span: region_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: region_view.body.copy()
-                sema_confusable_push_decl(^out, name, name_span, module_index, source_file)
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, name), name_span, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, stmt)
@@ -616,8 +620,8 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 name_span: layout_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: layout_view.body.copy()
-                sema_confusable_push_decl(^out, name, name_span, module_index, source_file)
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, name), name_span, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, stmt)
@@ -625,57 +629,57 @@ sema_confusable_collect_stmts: fn(tables: ASTTables, stmts: [StmtNode], out: ^[S
                 name_span: task_group_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: task_group_view.body.copy()
-                if name != "" { sema_confusable_push_decl(^out, name, name_span, module_index, source_file) }
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                if name != name_empty() { sema_confusable_push_decl(^out, ast_name_text(ast_names, name), name_span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: context_block_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: switched_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: policy_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: comptime_block_view.body.copy()
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, stmt)
                 handle: authority_scope_view.binding.move()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: authority_scope_view.body.copy()
-                if handle == .Val(named) { sema_confusable_push_decl(^out, named.name, named.span, module_index, source_file) }
-                sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
+                if handle == .Val(named) { sema_confusable_push_decl(^out, ast_name_text(ast_names, named.name), named.span, module_index, source_file) }
+                sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
             }
             .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .ScopeMember -> {}
         }
     }
 }
 
-sema_confusable_collect_expr: fn(tables: ASTTables, expr: ExprNode, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+sema_confusable_collect_expr: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
     if ast_expr_kind(tables, expr) == {
         .Lambda -> {
             lambda_view: ast_expr_lambda(tables, expr)
             lambda: lambda_view.lambda
             loop param in lambda.params {
-                sema_confusable_push_decl(^out, param.name, param.name_span, module_index, source_file)
+                sema_confusable_push_decl(^out, ast_name_text(ast_names, param.name), param.name_span, module_index, source_file)
             }
             if lambda.body == {
-                .Block(body) -> sema_confusable_collect_stmts(tables, body, ^out, module_index, source_file)
-                .Expr(v) -> sema_confusable_collect_expr(tables, v, ^out, module_index, source_file)
+                .Block(body) -> sema_confusable_collect_stmts(ast_names, tables, body, ^out, module_index, source_file)
+                .Expr(v) -> sema_confusable_collect_expr(ast_names, tables, v, ^out, module_index, source_file)
             }
         }
         .If -> {
@@ -685,106 +689,106 @@ sema_confusable_collect_expr: fn(tables: ASTTables, expr: ExprNode, out: ^[SemaC
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            sema_confusable_collect_expr(tables, cond, ^out, module_index, source_file)
-            sema_confusable_collect_stmts(tables, then_body, ^out, module_index, source_file)
-            sema_confusable_collect_expr(tables, then_value, ^out, module_index, source_file)
-            sema_confusable_collect_stmts(tables, else_body, ^out, module_index, source_file)
-            sema_confusable_collect_expr(tables, else_value, ^out, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, cond, ^out, module_index, source_file)
+            sema_confusable_collect_stmts(ast_names, tables, then_body, ^out, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, then_value, ^out, module_index, source_file)
+            sema_confusable_collect_stmts(ast_names, tables, else_body, ^out, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, else_value, ^out, module_index, source_file)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
     }
 }
 
-sema_confusable_collect_func: fn(tables: ASTTables, func: Func, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
-    sema_confusable_push_decl(^out, func.name, func.name_span, module_index, source_file)
+sema_confusable_collect_func: fn(ast_names: NameTable, tables: ASTTables, func: Func, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+    sema_confusable_push_decl(^out, ast_name_text(ast_names, func.name), func.name_span, module_index, source_file)
     loop tp in func.type_params {
-        sema_confusable_push_decl(^out, tp.name, tp.name_span, module_index, source_file)
+        sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file)
     }
     loop param in func.params {
-        sema_confusable_push_decl(^out, param.name, param.name_span, module_index, source_file)
+        sema_confusable_push_decl(^out, ast_name_text(ast_names, param.name), param.name_span, module_index, source_file)
     }
-    sema_confusable_collect_stmts(tables, func.body, ^out, module_index, source_file)
+    sema_confusable_collect_stmts(ast_names, tables, func.body, ^out, module_index, source_file)
 }
 
-sema_confusable_collect_item: fn(tables: ASTTables, item: Item, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+sema_confusable_collect_item: fn(ast_names: NameTable, tables: ASTTables, item: Item, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
     if item == {
-        .Func(func) -> sema_confusable_collect_func(tables, func, ^out, module_index, source_file)
+        .Func(func) -> sema_confusable_collect_func(ast_names, tables, func, ^out, module_index, source_file)
         .Const(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            sema_confusable_collect_expr(tables, definition.value, ^out, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            sema_confusable_collect_expr(ast_names, tables, definition.value, ^out, module_index, source_file)
         }
         .Struct(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            loop tp in definition.type_params { sema_confusable_push_decl(^out, tp.name, tp.name_span, module_index, source_file) }
-            loop field in definition.fields { sema_confusable_push_decl(^out, field.name, field.name_span, module_index, source_file) }
-            loop method in definition.methods { sema_confusable_collect_func(tables, method, ^out, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop tp in definition.type_params { sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file) }
+            loop field in definition.fields { sema_confusable_push_decl(^out, ast_name_text(ast_names, field.name), field.name_span, module_index, source_file) }
+            loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
             loop block in definition.trait_impls {
-                loop method in block.methods { sema_confusable_collect_func(tables, method, ^out, module_index, source_file) }
+                loop method in block.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
             }
         }
         .Enum(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            loop tp in definition.type_params { sema_confusable_push_decl(^out, tp.name, tp.name_span, module_index, source_file) }
-            loop variant in definition.variants { sema_confusable_push_decl(^out, variant.name, variant.name_span, module_index, source_file) }
-            loop method in definition.methods { sema_confusable_collect_func(tables, method, ^out, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop tp in definition.type_params { sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file) }
+            loop variant in definition.variants { sema_confusable_push_decl(^out, ast_name_text(ast_names, variant.name), variant.name_span, module_index, source_file) }
+            loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
             loop block in definition.trait_impls {
-                loop method in block.methods { sema_confusable_collect_func(tables, method, ^out, module_index, source_file) }
+                loop method in block.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
             }
         }
         .Trait(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            loop method in definition.methods { sema_confusable_push_decl(^out, method.name, method.name_span, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop method in definition.methods { sema_confusable_push_decl(^out, ast_name_text(ast_names, method.name), method.name_span, module_index, source_file) }
         }
         .Distinct(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
         }
         .TypeAlias(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            loop tp in definition.type_params { sema_confusable_push_decl(^out, tp.name, tp.name_span, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop tp in definition.type_params { sema_confusable_push_decl(^out, ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file) }
         }
         .UnitFamily(definition) -> {
-            sema_confusable_push_decl(^out, definition.family, definition.family_span, module_index, source_file)
-            loop member in definition.members { sema_confusable_push_decl(^out, member.name, member.name_span, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.family), definition.family_span, module_index, source_file)
+            loop member in definition.members { sema_confusable_push_decl(^out, ast_name_text(ast_names, member.name), member.name_span, module_index, source_file) }
         }
         .Tag(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
         }
         .Impl(definition) -> {
-            loop method in definition.methods { sema_confusable_collect_func(tables, method, ^out, module_index, source_file) }
+            loop method in definition.methods { sema_confusable_collect_func(ast_names, tables, method, ^out, module_index, source_file) }
         }
         .Module(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
         }
         .CodeModule(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
             if definition.body == .Val(body) {
-                loop child in body { sema_confusable_collect_item(tables, child, ^out, module_index, source_file) }
+                loop child in body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
             }
         }
         .GenericModule(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            loop child in definition.body { sema_confusable_collect_item(tables, child, ^out, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop child in definition.body { sema_confusable_collect_item(ast_names, tables, child, ^out, module_index, source_file) }
         }
         .ModuleAlias(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
         }
         .ProtocolDecl(definition) -> {
-            sema_confusable_push_decl(^out, definition.name, definition.name_span, module_index, source_file)
-            loop message in definition.messages { sema_confusable_push_decl(^out, message.name, message.name_span, module_index, source_file) }
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, definition.name), definition.name_span, module_index, source_file)
+            loop message in definition.messages { sema_confusable_push_decl(^out, ast_name_text(ast_names, message.name), message.name_span, module_index, source_file) }
         }
-        .Test(definition) -> sema_confusable_collect_stmts(tables, definition.body, ^out, module_index, source_file)
+        .Test(definition) -> sema_confusable_collect_stmts(ast_names, tables, definition.body, ^out, module_index, source_file)
         .EffectDecl(_) | .ExternRust(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
 }
 
-sema_confusable_collect_program: fn(program: Program, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
+sema_confusable_collect_program: fn(ast_names: NameTable, program: Program, out: ^[SemaConfusableDecl], module_index: Int, source_file: String) {
     loop decl in program.imports {
-        if decl.alias != "" {
-            sema_confusable_push_decl(^out, decl.alias, decl.alias_span, module_index, source_file)
+        if decl.alias != name_empty() {
+            sema_confusable_push_decl(^out, ast_name_text(ast_names, decl.alias), decl.alias_span, module_index, source_file)
         }
     }
     loop item in program.items {
-        sema_confusable_collect_item(program.tables, item, ^out, module_index, source_file)
+        sema_confusable_collect_item(ast_names, program.tables, item, ^out, module_index, source_file)
     }
 }
 
@@ -883,14 +887,14 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
 
 // Run UTS #39 confusable and mixed-script checks across every user package in
 // `inputs`, attaching exact file locations for each `L0307` tidy error.
-sema_confusable_check_inputs: fn(inputs: [SemaRegistrationModuleInput], diagnostics: ^[Diagnostic]) {
+sema_confusable_check_inputs: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], diagnostics: ^[Diagnostic]) {
     ^pkg_table: name_table_sized(16)
     ^pkg_decls: [[SemaConfusableDecl]]{}
     loop (index, input) in inputs {
         if !input.check_casing || module_is_core(input.module_identity) { skip }
         pkg_id: name_index(name_intern(^pkg_table, input.package_identity))
         loop pkg_decls.len() <= pkg_id { pkg_decls.push([SemaConfusableDecl]{}) }
-        sema_confusable_collect_program(input.program, ^pkg_decls[pkg_id], index, input.source_file)
+        sema_confusable_collect_program(ast_names, input.program, ^pkg_decls[pkg_id], index, input.source_file)
     }
     loop decls in pkg_decls {
         if decls.len() == 0 { skip }

@@ -11,6 +11,9 @@
 // moment it reaches (jet_driver_moment_plan).
 use {
     jet_foundation.[
+        NameTable,
+        ast_name_text,
+
         COMPILER_EVENTS,
         COMPILER_EVENT_PAYLOADS,
         CompilerEventRecord,
@@ -131,7 +134,7 @@ jet_driver_tool_stage_snapshot_markers: fn(snapshot: JetDriverAuthorizedSourceSn
             loop item in parsed.program.items {
                 if item == .Func(func) {
                     loop marker in func.markers {
-                        hook: stage_hook(marker) ?? skip
+                        hook: stage_hook(parsed.names, marker) ?? skip
                         if hook.stage == stage && !markers.contains(hook.marker) {
                             markers.push(hook.marker)
                         }
@@ -199,16 +202,16 @@ jet_driver_tool_stage_plan: fn(modules: [JetDriverDocModule], document: Int, sta
     ^values: [String]{}
     loop (index, module_ref) in modules {
         if index == document || blocks.len() == 0 { skip }
-        imported: jet_driver_tool_stage_import(imports, module_ref.module_name) ?? skip
+        imported: jet_driver_tool_stage_import(modules[document].ast_names, imports, module_ref.module_name) ?? skip
         ^slot: -1
         loop item in module_ref.items {
             if item == .Func(func) {
                 loop marker in func.markers {
-                    hook: stage_hook(marker) ?? skip
+                    hook: stage_hook(module_ref.ast_names, marker) ?? skip
                     if hook.stage != stage { skip }
                     loop block in blocks {
                         if at >= 0 && (at < block.body.start || at > block.body.end) { skip }
-                        if !jet_driver_tool_stage_reaches(block.marker, hook.marker, imports[imported].alias) {
+                        if !jet_driver_tool_stage_reaches(block.marker, hook.marker, ast_name_text(modules[document].ast_names, imports[imported].alias)) {
                             skip
                         }
                         if slot < 0 {
@@ -218,7 +221,7 @@ jet_driver_tool_stage_plan: fn(modules: [JetDriverDocModule], document: Int, sta
                         start: jet_driver_tool_stage_position(bytes, block.body.start)
                         text: jet_config_string_escape(foundation_byte_text(bytes, block.body.start, block.body.end))
                         argument: "jet_tool_stage_compiler.MarkerBlock{{marker: \"{jet_config_string_escape(block.marker)}\", text: \"{text}\", line: {start.line}, column: {start.column}}}"
-                        values.push("\n{JET_DRIVER_TOOL_STAGE_VALUE}_{bodies.len()}: #run {{ jet_tool_stage_{slot}.{func.name}({argument}) }}\n")
+                        values.push("\n{JET_DRIVER_TOOL_STAGE_VALUE}_{bodies.len()}: #run {{ jet_tool_stage_{slot}.{ast_name_text(module_ref.ast_names, func.name)}({argument}) }}\n")
                         bodies.push(block.body)
                     }
                 }
@@ -258,12 +261,12 @@ jet_driver_tool_stage_position: fn(bytes: [U8], offset: Int) -> JetDriverToolSta
 
 // The document's import that reaches the package of the module
 // `module_name`, by its index in `imports`.
-jet_driver_tool_stage_import: fn(imports: [ImportDecl], module_name: String) -> Int? {
+jet_driver_tool_stage_import: fn(ast_names: NameTable, imports: [ImportDecl], module_name: String) -> Int? {
     package: module_name.partition(".").head
     loop (index, declaration) in imports {
         imported: if declaration.kind == {
-            .Module(name, _) -> name
-            .Unqualified(module_alias, _, _, _, _) -> module_alias
+            .Module(name, _) -> ast_name_text(ast_names, name)
+            .Unqualified(module_alias, _, _, _, _) -> ast_name_text(ast_names, module_alias)
             .File(_, _) -> ""
         }
         if imported != "" && imported.partition(".").head == package { return Val(index) }
@@ -409,9 +412,9 @@ jet_driver_link_stage_declared: fn(snapshot: JetDriverAuthorizedSourceSnapshot, 
             }
             parsed: parse_source(file.source.bytes())
             loop item in parsed.program.items {
-                if item == .Func(func) && func.name == path.tail {
+                if item == .Func(func) && ast_name_text(parsed.names, func.name) == path.tail {
                     loop marker in func.markers {
-                        stage: stage_hook(marker) ?? skip
+                        stage: stage_hook(parsed.names, marker) ?? skip
                         if stage.stage == moment { return true }
                     }
                 }
@@ -555,9 +558,9 @@ jet_driver_moment_hooks: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [Jet
         loop item in parsed.program.items {
             if item == .Func(func) {
                 loop marker in func.markers {
-                    hook: stage_hook(marker) ?? skip
+                    hook: stage_hook(parsed.names, marker) ?? skip
                     if hook.marker == "" && jet_driver_moment_told(hook.stage) {
-                        hooks.push(JetDriverMomentHook{moment: hook.stage, hook: "{home}.{func.name}"})
+                        hooks.push(JetDriverMomentHook{moment: hook.stage, hook: "{home}.{ast_name_text(parsed.names, func.name)}"})
                     }
                 }
             }

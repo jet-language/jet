@@ -2,7 +2,7 @@
 // compiler-owned `build: fn` shape, and the in-project import graph that output
 // references follow. Paths are `/`-separated strings.
 use {
-    jet_foundation.[Func, ImportDecl, ImportKind, Program, Type]
+    jet_foundation.[NameTable, ast_name_text, name_table_compilation, Func, ImportDecl, ImportKind, Program, Type]
     jetpack_foundation.[BUILD_ENTRY_FN, PACKAGE_FILE, TYPE_BUILD_CONTEXT]
     jet_lexer.[lex]
     jet_parser.[parse_lexed]
@@ -12,6 +12,7 @@ use {
 ParsedSource: struct {
     path: String,
     program: Program,
+    names: NameTable{name_table_compilation()},
 }
 
 // Parse every checked source file with the compiler front end (inline
@@ -27,17 +28,17 @@ pkg_parse_sources: fn(source_files: [CheckedFile]) -> [ParsedSource]? {
         if lexed.diagnostics.len() > 0 { return None }
         parsed: parse_lexed(lexed)
         if parsed.diagnostics.len() > 0 { return None }
-        out.push(ParsedSource{path: file.path, program: parsed.program})
+        out.push(ParsedSource{path: file.path, program: parsed.program, names: parsed.names})
     }
     Val(out)
 }
 
 // The one top-level function named `wanted`, or None when absent or repeated.
-pkg_unique_top_level_function: fn(program: Program, wanted: String) -> Func? {
+pkg_unique_top_level_function: fn(ast_names: NameTable, program: Program, wanted: String) -> Func? {
     ^found: Func?{None}
     loop item in program.items {
         if item == .Func(function) {
-            if function.name != wanted { skip }
+            if ast_name_text(ast_names, function.name) != wanted { skip }
             if found != None { return None }
             found = Val(function)
         }
@@ -47,12 +48,16 @@ pkg_unique_top_level_function: fn(program: Program, wanted: String) -> Func? {
 
 // `ImportDecl::import_alias`: the written alias, else the default derived
 // from the import kind.
-pkg_import_alias: fn(import: ImportDecl) -> String {
-    if import.alias != "" { return import.alias }
+pkg_import_alias: fn(ast_names: NameTable, import: ImportDecl) -> String {
+    alias_text: ast_name_text(ast_names, import.alias)
+    if alias_text != "" { return alias_text }
     if import.kind == {
-        .File(path, _) -> path.cut_last("/")?.after ?? path
-        .Module(name, _) -> name
-        .Unqualified(module_alias, _, _, _, _) -> module_alias
+        .File(path, _) -> {
+            path_text: ast_name_text(ast_names, path)
+            path_text.cut_last("/")?.after ?? path_text
+        }
+        .Module(name, _) -> ast_name_text(ast_names, name)
+        .Unqualified(module_alias, _, _, _, _) -> ast_name_text(ast_names, module_alias)
     }
 }
 
@@ -116,10 +121,10 @@ pkg_normalize_safe_import_path: fn(root: String, path: String) -> String? {
 
 // Candidate files for one import: the base path, `<base>.jet` when it has no
 // `.jet` extension, and `<base>/module.jet`, sorted and deduplicated.
-pkg_import_target_paths: fn(root: String, importer: String, kind: ImportKind) -> [String] {
+pkg_import_target_paths: fn(ast_names: NameTable, root: String, importer: String, kind: ImportKind) -> [String] {
     base: if kind == {
-        .File(path, _) -> pkg_path_join(pkg_path_parent(importer), path)
-        .Module(name, _) -> pkg_path_join(root, name.split(".").to_list().join("/"))
+        .File(path, _) -> pkg_path_join(pkg_path_parent(importer), ast_name_text(ast_names, path))
+        .Module(name, _) -> pkg_path_join(root, ast_name_text(ast_names, name).split(".").to_list().join("/"))
         .Unqualified(_, _, _, _, _) -> {
             return [String]{}
         }
@@ -147,7 +152,7 @@ pkg_path_without_extension: fn(path: String) -> String {
 
 pkg_resolved_import_targets: fn(root: String, source: ParsedSource, kind: ImportKind, sources: [ParsedSource]) -> [String] {
     ^out: [String]{}
-    loop candidate in pkg_import_target_paths(root, source.path, kind) {
+    loop candidate in pkg_import_target_paths(source.names, root, source.path, kind) {
         safe: pkg_normalize_safe_import_path(root, candidate) ?? skip
         loop other in sources {
             if pkg_normalize_discovery_path(other.path) == safe {
@@ -178,7 +183,7 @@ pkg_reachable_import_module_targets: fn(root: String, wanted: String, sources: [
         loop import in source.program.imports {
             if pkg_import_is_unqualified(import) { skip }
             resolved: pkg_resolved_import_targets(root, source, import.kind, sources)
-            if pkg_import_alias(import) == wanted {
+            if pkg_import_alias(source.names, import) == wanted {
                 loop target in resolved { targets.push(target) }
             }
             loop target in resolved { pending.push(target) }
@@ -327,8 +332,8 @@ pkg_scalar_width: fn(raw: [U8], at: Int) -> Int {
 }
 
 // `Sema::is_build_entry`: `build: fn(b: Build)`.
-pkg_is_build_entry: fn(function: Func) -> Bool {
-    function.name == BUILD_ENTRY_FN && function.params.len() == 1 && function.params[0].ty == Type.Named{name: TYPE_BUILD_CONTEXT}
+pkg_is_build_entry: fn(ast_names: NameTable, function: Func) -> Bool {
+    ast_name_text(ast_names, function.name) == BUILD_ENTRY_FN && function.params.len() == 1 && function.params[0].ty == Type.Named{name: TYPE_BUILD_CONTEXT}
 }
 
 // Narrow structural `build` candidates to the compiler-owned build-entry shape;
@@ -343,7 +348,7 @@ pkg_real_build_entry_lines: fn(source: String, candidates: [Int]) -> [Int]? {
     ^real: [Int]{}
     loop item in parsed.program.items {
         if item == .Func(function) {
-            if pkg_is_build_entry(function) {
+            if pkg_is_build_entry(parsed.names, function) {
                 real.push(pkg_source_line_at(text, function.span.start))
             }
         }

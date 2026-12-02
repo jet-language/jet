@@ -463,8 +463,19 @@ view_field: fn(ty: String) -> String {
     vt
 }
 
+scalar_value_expr: fn(ty: String, bind: String) -> String {
+    if ty == "Name" { return "Name{LBRACE}id: {bind}.id{RBRACE}" }
+    if ty == "NamedSpan?" {
+        return "if {bind} == .Val(v) {LBRACE} Val(NamedSpan{LBRACE}name: Name{LBRACE}id: v.name.id{RBRACE}, span: Span{LBRACE}start: v.span.start, end: v.span.end{RBRACE}{RBRACE}) {RBRACE} else {LBRACE} None {RBRACE}"
+    }
+    if ty == "Span?" {
+        return "if {bind} == .Val(v) {LBRACE} Val(Span{LBRACE}start: v.start, end: v.end{RBRACE}) {RBRACE} else {LBRACE} None {RBRACE}"
+    }
+    bind.copy()
+}
+
 view_value: fn(ty: String, bind: String, scalars: [String:Bool]) -> String {
-    if is_scalar(ty, scalars) { return bind.copy() }
+    if is_scalar(ty, scalars) { return scalar_value_expr(ty, bind) }
     if match_list_type(view_type(ty)) == .Val(list) {
         if list.optional {
             return "if {bind} == .Val(items) {LBRACE} Val(items[0..<items.len()]) {RBRACE} else {LBRACE} None {RBRACE}"
@@ -563,10 +574,15 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
                     vt: view_type(f.ty)
                     param: if functions.has_key(f.name) { "{f.name}_value" } else { f.name }
                     if {
-                        is_scalar(f.ty, scalars) -> params.push("{param}: {vt}")
-                        else -> params.push("{param}: ^^{vt}")
+                        is_scalar(f.ty, scalars) -> {
+                            params.push("{param}: {vt}")
+                            inits.push("{f.name}: {scalar_value_expr(f.ty, param)}")
+                        }
+                        else -> {
+                            params.push("{param}: ^^{vt}")
+                            inits.push("{f.name}: {param}")
+                        }
                     }
-                    inits.push("{f.name}: {param}")
                 }
             }
             value: if {

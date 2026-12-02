@@ -1,5 +1,10 @@
 // Checked collection, scalar, indexing, slicing, and range expressions.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    NAME_PANIC,
+    NAME_TIME,
+    name_empty,
     BodyHandleOp,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -119,14 +124,14 @@ sema_expression_unit_literal_time_fact: fn(suffix: String, graph: SemaRegistrati
             if graph.modules[module_row_index].program.items[item_index] == {
                 .UnitFamily(definition) -> {
                     owner: definition.resolved_owner ?? ""
-                    if definition.family != "Time" || owner != "core.units" { skip }
+                    if definition.family != NAME_TIME || owner != "core.units" { skip }
                     loop member in definition.members {
-                        if member.name == suffix {
+                        if sema_graph_name_text(graph, member.name) == suffix {
                             return Val(SemaRegistrationUnitFact{
                                 name: "Duration",
                                 package: definition.resolved_owner ?? "core.units",
                                 family: "Time",
-                                member: member.name,
+                                member: sema_graph_name_text(graph, member.name),
                                 dimension: definition.resolved_dimension,
                                 scale: member.scale,
                                 scale_provenance: member.scale_provenance,
@@ -179,7 +184,7 @@ sema_expression_unit_literal_fact: fn(type_delta: ^[InternerDelta], suffix: Stri
 // member.
 sema_expression_unit_literal_member_fact: fn(suffix: String, graph: SemaRegistrationGraph, module_row_index: Int, definition: UnitFamilyDef) -> SemaRegistrationUnitFact? {
     owner: definition.resolved_owner ?? ""
-    if definition.family == "Time" && owner == "core.units" { return None }
+    if definition.family == NAME_TIME && owner == "core.units" { return None }
     has_offset_member: loop member in definition.members {
         if member.offset.numerator != 0 {
             break true
@@ -187,12 +192,12 @@ sema_expression_unit_literal_member_fact: fn(suffix: String, graph: SemaRegistra
     } ?? false
     if definition.base != None && has_offset_member { return None }
     loop member in definition.members {
-        if member.name == suffix {
+        if sema_graph_name_text(graph, member.name) == suffix {
             return Val(SemaRegistrationUnitFact{
-                name: sema_expression_unit_literal_type_name(member.name),
+                name: sema_expression_unit_literal_type_name(sema_graph_name_text(graph, member.name)),
                 package: definition.resolved_owner ?? graph.modules[module_row_index].package_identity,
-                family: definition.family,
-                member: member.name,
+                family: sema_graph_name_text(graph, definition.family),
+                member: sema_graph_name_text(graph, member.name),
                 dimension: definition.resolved_dimension,
                 scale: member.scale,
                 scale_provenance: member.scale_provenance,
@@ -337,7 +342,7 @@ sema_expression_list_element_is_record: fn(type_delta: ^[InternerDelta], tables:
         as_trait: struct_lit_view.as_trait
         fields: struct_lit_view.fields
         inferred: struct_lit_view.inferred
-        return inferred && as_trait == None && sema_expression_brace_record(^type_delta, tables, fields, type_none(), program, environment, check)
+        return inferred && as_trait == name_empty() && sema_expression_brace_record(^type_delta, tables, fields, type_none(), program, environment, check)
     }
     false
 }
@@ -365,17 +370,17 @@ sema_expression_list_mark_owned_value: fn(type_delta: ^[InternerDelta], tables: 
             ident_view: ast_over_expr_ident(tables, check.tables_own, value)
             name: ident_view.name
             span: ident_view.span
-            binding_index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return true
+            binding_index: sema_scope_resolve_index_at(check.scopes, sema_name_text(program, check.context, name), span) ?? return true
             binding: check.scopes.bindings[binding_index]
             if binding.symbol.kind != SymbolKind.Local { return true }
             // A share site copies; the source stays usable.
             if sema_ownership_is_share_site(check.state, span) { return true }
-            if sema_ownership_report_invalidated_view(tables, check.tables_own, check.state, value, check.scopes, span, ^check.diagnostics) {
+            if sema_ownership_report_invalidated_view(program.registration_graph.interner.names, tables, check.tables_own, check.state, value, check.scopes, span, ^check.diagnostics) {
                 return false
             }
-            places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, value, check.scopes, check.state)
+            places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.state)
             if places.len() == 0 { return true }
-            if sema_ownership_report_own_place_moved(program.registration_graph.interner, type_delta, tables, check.tables_own, ^check.state, value, check.scopes, ^check.diagnostics) {
+            if sema_ownership_report_own_place_moved(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, value, check.scopes, ^check.diagnostics) {
                 return false
             }
             loop place in places {
@@ -383,14 +388,14 @@ sema_expression_list_mark_owned_value: fn(type_delta: ^[InternerDelta], tables: 
                     sema_ownership_report_moved(program.registration_graph.interner, type_delta, ^check.state, origin, place, span, ^check.diagnostics)
                     return false
                 }
-                if sema_ownership_active_view_conflict_for_expr(tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) {
+                if sema_ownership_active_view_conflict_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) {
                     check.diagnostics.push(sema_ownership_diag_live_reference(sema_ownership_place_name(place), span))
                     return false
                 }
                 // A view binding carries its own loan into the list
                 // (sema_ownership_carrier_loan_exempt), so `[first, second]`
                 // over disjoint windows moves both views.
-                if sema_ownership_active_loan_conflict_for_expr(tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) != None {
+                if sema_ownership_active_loan_conflict_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, AccessConvention.Move, value, check.scopes) != None {
                     check.diagnostics.push(sema_ownership_diag_live_reference(sema_ownership_place_name(place), span))
                     return false
                 }
@@ -399,9 +404,9 @@ sema_expression_list_mark_owned_value: fn(type_delta: ^[InternerDelta], tables: 
             if !sema_copy_is_copy(^type_delta, type_or(ty_id, TYPE_ID_UNIT), environment, program, check.context.generic_params) {
                 ty_id2: if binding.symbol.ty == .Val(written2) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written2) } else { type_none() }
                 origin: sema_ownership_move_origin(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, type_or(ty_id2, TYPE_ID_UNIT), "the list literal", true, check.scopes.copies_explicit)
-                sema_ownership_record_moved_places(tables, check.tables_own, ^check.state, value, places, check.scopes, true, origin)
+                sema_ownership_record_moved_places(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, value, places, check.scopes, true, origin)
                 loop place in places {
-                    if !sema_ownership_note_place_reference(tables, check.tables_own, ^check.state, value, place, span, check.scopes, AccessConvention.Move) {
+                    if !sema_ownership_note_place_reference(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, value, place, span, check.scopes, AccessConvention.Move) {
                         return false
                     }
                 }
@@ -787,7 +792,7 @@ sema_expression_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, elemen
     if !has_spread {
         expected_element_id2: if expected_element == .Val(written) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { type_none() }
         alias_element_id: if !type_is_none(expected_element_id2) { expected_element_id2 } else if checked.element_types.len() > 0 { checked.element_types[0] } else { TYPE_ID_UNIT }
-        sema_ownership_check_list_view_element_aliases(program.registration_graph.interner, type_delta, tables, ^check, elements, alias_element_id)
+        sema_ownership_check_list_view_element_aliases(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, elements, alias_element_id)
     }
     ty: if result_ty == .Val(written_ty) { types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty) } else { types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_UNIT}) }
     if has_spread {
@@ -926,7 +931,7 @@ sema_expression_map: fn(type_delta: ^[InternerDelta], tables: ASTTables, entries
             if id == first_at.len() { first_at.push(None) }
             if first_at[id] == {
                 .Val(first) -> {
-                    check.diagnostics.push(sema_map_duplicate_key(tables, check.tables_own, entries[first].key, entry.key, same))
+                    check.diagnostics.push(sema_map_duplicate_key(program.registration_graph.interner.names, tables, check.tables_own, entries[first].key, entry.key, same))
                 }
                 .None -> first_at[id] = Val(position)
             }
@@ -1019,8 +1024,8 @@ sema_map_written_value: fn(value: TComptimeValue) -> String? {
 
 // E0508: entry `second` of a map literal writes the key entry `first` wrote.
 // Both spans cover the key as written, so `Level.Low` spans its owner too.
-sema_map_duplicate_key: fn(tables: ASTTables, own: ASTTables, first: ExprNode, second: ExprNode, same: String) -> Diagnostic {
-    written: sema_map_key_text(tables, own, second)
+sema_map_duplicate_key: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, first: ExprNode, second: ExprNode, same: String) -> Diagnostic {
+    written: sema_map_key_text(ast_names, tables, own, second)
     key: if written == "" { same } else { written }
     ^diagnostic: sema_error("E0508", ast_over_expr_source_span(tables, own, second), "This map literal writes the key `{key}` twice", "A map holds one value per key, so one of the two values would be lost without a word.", "Delete one of the two entries; to replace a value on purpose, assign it after the literal, as in `stats[\"level\"] = 99`.")
     diagnostic.labels.push(DiagnosticLabel{span: ast_over_expr_source_span(tables, own, first), message: "first written here"})
@@ -1028,27 +1033,27 @@ sema_map_duplicate_key: fn(tables: ASTTables, own: ASTTables, first: ExprNode, s
 }
 
 // A key as the source writes it, or "" for a form it doesn't spell back.
-sema_map_key_text: fn(tables: ASTTables, own: ASTTables, key: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, key) == .Paren { return sema_map_key_text(tables, own, ast_over_expr_paren(tables, own, key).value) }
-    if ast_over_expr_kind(tables, own, key) == .Int { return ast_over_expr_int(tables, own, key).raw ?? "{ast_over_expr_int(tables, own, key).value}" }
+sema_map_key_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, key: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, key) == .Paren { return sema_map_key_text(ast_names, tables, own, ast_over_expr_paren(tables, own, key).value) }
+    if ast_over_expr_kind(tables, own, key) == .Int { return (if ast_over_expr_int(tables, own, key).raw != name_empty() { ast_over_name_text(ast_names, own, ast_over_expr_int(tables, own, key).raw) } else { "{ast_over_expr_int(tables, own, key).value}" }) }
     if ast_over_expr_kind(tables, own, key) == .Bool { return "{ast_over_expr_bool(tables, own, key).value}" }
-    if ast_over_expr_kind(tables, own, key) == .Char { return "'{ast_over_expr_char(tables, own, key).value}'" }
-    if ast_over_expr_kind(tables, own, key) == .Ident { return ast_over_expr_ident(tables, own, key).name }
+    if ast_over_expr_kind(tables, own, key) == .Char { return "'{ast_over_name_text(ast_names, own, ast_over_expr_char(tables, own, key).value)}'" }
+    if ast_over_expr_kind(tables, own, key) == .Ident { return ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, key).name) }
     if ast_over_expr_kind(tables, own, key) == .EnumLit {
         enum_lit_view: ast_over_expr_enum_lit(tables, own, key)
         owner: enum_lit_view.type_name
         variant: enum_lit_view.variant
         leading_dot: enum_lit_view.leading_dot
-        if leading_dot { return ".{variant}" }
-        return "{owner}.{variant}"
+        if leading_dot { return ".{ast_over_name_text(ast_names, own, variant)}" }
+        return "{ast_over_name_text(ast_names, own, owner)}.{ast_over_name_text(ast_names, own, variant)}"
     }
     if ast_over_expr_kind(tables, own, key) == .Field {
         field_view: ast_over_expr_field(tables, own, key)
         base: field_view.base
         member: field_view.member
-        owner: sema_map_key_text(tables, own, base)
+        owner: sema_map_key_text(ast_names, tables, own, base)
         if owner == "" { return "" }
-        return "{owner}.{member}"
+        return "{owner}.{ast_over_name_text(ast_names, own, member)}"
     }
     if ast_over_expr_kind(tables, own, key) == .Str {
         str_view: ast_over_expr_str(tables, own, key)
@@ -1056,7 +1061,7 @@ sema_map_key_text: fn(tables: ASTTables, own: ASTTables, key: ExprNode) -> Strin
         ^text: ""
         loop part in parts {
             if part == {
-                .Lit(piece) -> text = "{text}{piece}"
+                .Lit(piece) -> text = "{text}{ast_over_name_text(ast_names, own, piece)}"
                 .Interp(_, _) | .Byte(_) -> return ""
             }
         }
@@ -1081,19 +1086,20 @@ sema_expression_tuple: fn(type_delta: ^[InternerDelta], tables: ASTTables, field
     ^types: [TypeIDTupleField]{}
     loop field in fields {
         duplicate: loop previous in types {
-            if previous.name == field.name {
+            interned_name_1032_0: sema_intern_name(program, ^check.context, previous.name)
+            if sema_name_text(program, check.context, interned_name_1032_0) == sema_name_text(program, check.context, field.name) {
                 break true
             }
         } ?? false
         if duplicate {
-            check.diagnostics.push(sema_error("E0105", span, "tuple field `{field.name}` is supplied more than once", "tuple field names must be unique", "remove the duplicate tuple field"))
+            check.diagnostics.push(sema_error("E0105", span, "tuple field `{sema_name_text(program, check.context, field.name)}` is supplied more than once", "tuple field names must be unique", "remove the duplicate tuple field"))
             return None
         }
         // Members match the expected record by name, written in any order.
         ^field_expected: type_none()
         if expected_fields == .Val(rows) {
             loop row in rows {
-                if row.name == field.name {
+                if row.name == sema_name_text(program, check.context, field.name) {
                     field_expected = row.ty
                     break
                 }
@@ -1112,7 +1118,7 @@ sema_expression_tuple: fn(type_delta: ^[InternerDelta], tables: ASTTables, field
         }
         value_ty: value.ty
         values.push(value)
-        types.push(TypeIDTupleField{name: field.name, ty: value_ty})
+        types.push(TypeIDTupleField{name: sema_name_text(program, check.context, field.name), ty: value_ty})
     }
     if expected_fields != None && fields.len() != (expected_fields ?? [TypeIDTupleField]{}).len() {
         check.diagnostics.push(sema_error("E0108", span, "tuple fields do not match the expected tuple type", "tuple arity is part of the tuple type", "provide every tuple field exactly once"))
@@ -1321,7 +1327,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // position as a checked Dyn.
     exp_base_1319: sema_expr_expected_type(^type_delta, base_ty, environment, program)
     if sema_dyn_is_type(program.registration_graph.interner, type_delta, exp_base_1319) {
-        site: "{sema_dyn_site(tables, check.tables_own, base)}[{sema_dyn_site(tables, check.tables_own, index)}]"
+        site: "{sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, base)}[{sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, index)}]"
         operation: sema_dyn_index_operation(^type_delta, checked_index.ty, site, span, ast_over_expr_span(tables, check.tables_own, index), program, environment, ^check) ?? return None
         _df_1318_3: sema_dyn_type(program.registration_graph.interner, ^type_delta)
         value: sema_tree_node(program.registration_graph.interner, type_delta, _df_1318_3, TExprKind.HandleMethod{receiver: checked_base, operation: operation, args: [TExpr]{checked_index}}, span)
@@ -1482,9 +1488,10 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // key it has no value for stops the program like a missing map key.
     if result_ty == None && sema_expression_index_hook(^type_delta, program, environment, check, base_ty, OWNED_ROLE_INDEX) {
         // copy: the index read keeps its base; the hook call owns its receiver.
-        hook_read: sema_expression_index_hook_call(tables, base.copy(), sema_expression_index_hook_method(OWNED_ROLE_INDEX), [Expr]{index}, span, ^check)
-        miss_text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: "index miss"}}, span, AST_NODE_GENERATED)
-        panic_call: ast_add_expr_call(^check.tables_own, Call{name: "panic", name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expression_index_hook_arg(tables, check.tables_own, miss_text)}}, AST_NODE_GENERATED)
+        hook_read: sema_expression_index_hook_call(program.registration_graph.interner.names, tables, base.copy(), sema_expression_index_hook_method(OWNED_ROLE_INDEX), [Expr]{index}, span, ^check)
+        interned_name_1424_0: sema_intern_name(program, ^check.context, "index miss")
+        miss_text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_1424_0}}, span, AST_NODE_GENERATED)
+        panic_call: ast_add_expr_call(^check.tables_own, Call{name: NAME_PANIC, name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expression_index_hook_arg(tables, check.tables_own, miss_text)}}, AST_NODE_GENERATED)
         read: ast_add_expr_or_fallback(^check.tables_own, hook_read, OrFallback.Value{value: panic_call}, false, span, AST_NODE_GENERATED)
         return sema_check_expression(^type_delta, tables, read, expected, program, environment, ^check)
     }
@@ -1604,7 +1611,7 @@ sema_expression_index_hook: fn(type_delta: ^[InternerDelta], program: SemaProgra
     // same way, unless the name is a user trait of the type's module.
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         loop block in sema_registration_item_trait_blocks(item) {
-            if block.trait_name != trait_name { skip }
+            if sema_name_text(program, check.context, block.trait_name) != trait_name { skip }
             if sema_type_graph_trait_symbol(^type_delta, graph, graph.modules[row.module_index].module_identity, trait_name) != None {
                 skip
             }
@@ -1621,9 +1628,9 @@ sema_expression_index_hook_method: fn(role: String) -> String {
 }
 
 // `receiver.method(args…)`, a generated hook call.
-sema_expression_index_hook_call: fn(tables: ASTTables, receiver: ^^ExprNode, method: ^^String, args: [ExprNode], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_index_hook_call: fn(ast_names: NameTable, tables: ASTTables, receiver: ^^ExprNode, method: ^^String, args: [ExprNode], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     call_args: [loop value in args { sema_expression_index_hook_arg(tables, check.tables_own, value) }]
-    ast_add_expr_method_call(^check.tables_own, receiver, method, span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
+    ast_add_expr_method_call(^check.tables_own, receiver, sema_check_intern_name(ast_names, ^check.context, method), span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
 }
 
 sema_expression_index_hook_arg: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> CallArg {
@@ -1654,7 +1661,8 @@ sema_expression_rows_type: fn(type_delta: ^[InternerDelta], name: String, kind: 
     symbol: owner ?? return false
     declared: sema_scope_declaration_struct(environment, program, symbol.id) ?? return false
     fields: [loop field in declared.fields { field.name }]
-    fields.contains(if kind == "Rows" { "__rows" } else { "__slot" })
+    interned_name_1594_0: sema_intern_name(program, ^check.context, "__slot")
+    fields.contains(if kind == "Rows" { sema_intern_name(program, ^check.context, "__rows") } else { interned_name_1594_0 })
 }
 
 // `table[row]` on a `Rows<T>` (`element` is T): the table's row list indexed
@@ -1785,7 +1793,7 @@ sema_expression_interpolation_derived: fn(type_delta: ^[InternerDelta], ty: Type
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
-        return sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, item, graph.modules[module_index].declared_trait_impls).printable && !sema_comparability_rendering_blocked(^type_delta, graph, resolved.target_module_identity, item, "Printable")
+        return sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, item, graph.modules[module_index].declared_trait_impls).printable && !sema_comparability_rendering_blocked(^type_delta, graph, resolved.target_module_identity, item, "Printable")
     }
     false
 }
@@ -1871,8 +1879,8 @@ sema_expression_distinct_bundles: fn(type_delta: ^[InternerDelta], name: String,
     loop derived in definition.derives {
         ^marker: ""
         if {
-            owned_trait_bundle(derived.name) -> marker = "#{derived.name}"
-            owned_trait_codec(derived.name) -> marker = "#{MARKER_CODABLE}"
+            owned_trait_bundle(sema_name_text(program, check.context, derived.name)) -> marker = "#{sema_name_text(program, check.context, derived.name)}"
+            owned_trait_codec(sema_name_text(program, check.context, derived.name)) -> marker = "#{MARKER_CODABLE}"
             else -> skip
         }
         if !granted.contains(marker) { granted.push(marker) }

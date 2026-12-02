@@ -1,5 +1,13 @@
 use {
     jet_foundation.[
+        ast_over_name_text,
+        ast_name_text,
+        NAME_C,
+        NAME_JET,
+        NAME_SELF,
+        NAME_WASM,
+        Name,
+        name_empty,
         AppliedRuleApplication,
         CallArg,
         Call,
@@ -171,6 +179,8 @@ use {
         types_intern_syntax,
         types_syntax,
         types_view,
+        name_table_compilation,
+        NAME_WELL_KNOWN_COUNT,
     ]
     jet_parser.[parser_marker_spells_service_import, parser_service_import]
 }
@@ -218,15 +228,15 @@ sema_marker_rules_append_name: fn(values: ^[String], name: String) {
     values.push(name.copy())
 }
 
-sema_marker_rules_expr_name: fn(tables: ASTTables, value: ExprNode) -> String? {
+sema_marker_rules_expr_name: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
     kind: ast_expr_kind(tables, value)
     if kind == .Ident {
         name: ast_expr_ident(tables, value).name
-        if name.starts_with(".") { return Val(name.slice(1, name.len())) }
-        return Val(name)
+        if ast_name_text(ast_names, name).starts_with(".") { return Val(ast_name_text(ast_names, name).slice(1, ast_name_text(ast_names, name).len())) }
+        return Val(ast_name_text(ast_names, name))
     }
-    if kind == .Field { return Val(ast_expr_field(tables, value).member) }
-    if kind == .EnumLit { return Val(ast_expr_enum_lit(tables, value).variant) }
+    if kind == .Field { return Val(ast_name_text(ast_names, ast_expr_field(tables, value).member)) }
+    if kind == .EnumLit { return Val(ast_name_text(ast_names, ast_expr_enum_lit(tables, value).variant)) }
     None
 }
 
@@ -270,8 +280,8 @@ sema_marker_rules_site_name: fn(site: RuleSite) -> String {
     ""
 }
 
-sema_marker_rules_site_value: fn(tables: ASTTables, value: ExprNode) -> String? {
-    name: sema_marker_rules_expr_name(tables, value) ?? return None
+sema_marker_rules_site_value: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    name: sema_marker_rules_expr_name(ast_names, tables, value) ?? return None
     loop row in MARKER_RULE_SITES {
         if row.name == name { return Val(name) }
     }
@@ -328,19 +338,19 @@ sema_marker_rules_parameter_kind: fn(type_table: Interner, type_delta: ^[Interne
     sema_marker_rules_type_kind(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty))
 }
 
-sema_marker_rules_metadata_expr: fn(declaration: MarkerDecl, name: String) -> ExprNode? {
+sema_marker_rules_metadata_expr: fn(ast_names: NameTable, declaration: MarkerDecl, name: String) -> ExprNode? {
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name == name {
+        if ast_name_text(ast_names, declaration.params[parameter_index].name) == name {
             return declaration.params[parameter_index].value
         }
     }
     None
 }
 
-sema_marker_rules_bool_fact: fn(tables: ASTTables, declaration: MarkerDecl, name: String) -> Bool? {
+sema_marker_rules_bool_fact: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl, name: String) -> Bool? {
     ^found: false
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name != name { skip }
+        if ast_name_text(ast_names, declaration.params[parameter_index].name) != name { skip }
         found = true
         value: declaration.params[parameter_index].value ?? return None
         if ast_expr_kind(tables, value) == .Bool { return Val(ast_expr_bool(tables, value).value) }
@@ -350,16 +360,16 @@ sema_marker_rules_bool_fact: fn(tables: ASTTables, declaration: MarkerDecl, name
     Val(false)
 }
 
-sema_marker_rules_metadata_names: fn(tables: ASTTables, declaration: MarkerDecl, name: String, sites: Bool) -> [String]? {
+sema_marker_rules_metadata_names: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl, name: String, sites: Bool) -> [String]? {
     ^found: false
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name != name { skip }
+        if ast_name_text(ast_names, declaration.params[parameter_index].name) != name { skip }
         found = true
         value: declaration.params[parameter_index].value ?? return None
         if ast_expr_kind(tables, value) == .ListLit {
             ^names: [String]{}
             loop item in ast_expr_list_lit(tables, value).elements {
-                name_value: if sites { sema_marker_rules_site_value(tables, item) } else { sema_marker_rules_expr_name(tables, item) }
+                name_value: if sites { sema_marker_rules_site_value(ast_names, tables, item) } else { sema_marker_rules_expr_name(ast_names, tables, item) }
                 value_name: name_value ?? return None
                 sema_marker_rules_append_name(^names, value_name)
             }
@@ -377,31 +387,31 @@ SemaMarkerRulesCompanion: struct {
     site: TAppliedRuleCompanionSite?,
 }
 
-sema_marker_rules_companion: fn(tables: ASTTables, declaration: MarkerDecl) -> SemaMarkerRulesCompanion? {
-    value: sema_marker_rules_metadata_expr(declaration, "$companion") ?? return Val(SemaMarkerRulesCompanion{site: None})
+sema_marker_rules_companion: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl) -> SemaMarkerRulesCompanion? {
+    value: sema_marker_rules_metadata_expr(ast_names, declaration, "$companion") ?? return Val(SemaMarkerRulesCompanion{site: None})
     if ast_expr_kind(tables, value) == .ListLit {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         values: ast_expr_list_lit(tables, value).elements.copy()
         if values.len() != 2 { return None }
-        companion_name: sema_marker_rules_expr_name(tables, values[0]) ?? return None
-        site: sema_marker_rules_site_value(tables, values[1]) ?? return None
+        companion_name: sema_marker_rules_expr_name(ast_names, tables, values[0]) ?? return None
+        site: sema_marker_rules_site_value(ast_names, tables, values[1]) ?? return None
         return Val(SemaMarkerRulesCompanion{site: Val(TAppliedRuleCompanionSite{rule: companion_name, site: site})})
     }
     None
 }
 
-sema_marker_rules_resolution: fn(tables: ASTTables, declaration: MarkerDecl) -> String? {
-    value: sema_marker_rules_metadata_expr(declaration, "$resolution") ?? return Val("SiteBound")
-    name: sema_marker_rules_expr_name(tables, value) ?? return None
+sema_marker_rules_resolution: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl) -> String? {
+    value: sema_marker_rules_metadata_expr(ast_names, declaration, "$resolution") ?? return Val("SiteBound")
+    name: sema_marker_rules_expr_name(ast_names, tables, value) ?? return None
     if name == "SiteBound" || name == "Override" || name == "Merge" || name == "Tighten" {
         return Val(name)
     }
     None
 }
 
-sema_marker_rules_jumps: fn(tables: ASTTables, declaration: MarkerDecl) -> String? {
-    value: sema_marker_rules_metadata_expr(declaration, "$jumps") ?? return Val("Transparent")
-    name: sema_marker_rules_expr_name(tables, value) ?? return None
+sema_marker_rules_jumps: fn(ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl) -> String? {
+    value: sema_marker_rules_metadata_expr(ast_names, declaration, "$jumps") ?? return Val("Transparent")
+    name: sema_marker_rules_expr_name(ast_names, tables, value) ?? return None
     if MARKER_SOURCE_JUMPS.contains(name) { return Val(name) }
     None
 }
@@ -414,7 +424,7 @@ sema_marker_rules_source_slice: fn(source: String, span: Span) -> String? {
     Val(text)
 }
 
-sema_marker_rules_applied_parameter: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, parameter: MarkerDeclParam, source: String) -> TAppliedRuleParameter? {
+sema_marker_rules_applied_parameter: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, parameter: MarkerDeclParam, source: String) -> TAppliedRuleParameter? {
     ty: parameter.ty ?? return None
     ^default_source: String?{None}
     if parameter.value != None {
@@ -422,7 +432,7 @@ sema_marker_rules_applied_parameter: fn(type_table: Interner, type_delta: ^[Inte
         default_source = Val(sema_marker_rules_source_slice(source, ast_expr_span(tables, default_expr)) ?? return None)
     }
     Val(TAppliedRuleParameter{
-        name: parameter.name,
+        name: ast_name_text(ast_names, parameter.name),
         kind: sema_marker_rules_type_kind(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)),
         source_type: type_name(ty),
         default_source: default_source,
@@ -431,34 +441,34 @@ sema_marker_rules_applied_parameter: fn(type_table: Interner, type_delta: ^[Inte
 
 // The applied-rule row of `declaration`; `tables` are the AST tables of the
 // module (or Prelude text) that declares it, and `source` is its text.
-sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, declaration: MarkerDecl, source: String) -> TAppliedRule? {
-    sites: sema_marker_rules_metadata_names(tables, declaration, "$sites", true) ?? return None
-    scopes: sema_marker_rules_metadata_names(tables, declaration, "$scopes", false) ?? return None
-    repeatable: sema_marker_rules_bool_fact(tables, declaration, "$repeatable") ?? return None
-    owns_menu: sema_marker_rules_bool_fact(tables, declaration, "$owns_menu") ?? return None
-    inherits: sema_marker_rules_bool_fact(tables, declaration, "$inherits") ?? return None
-    resolution: sema_marker_rules_resolution(tables, declaration) ?? return None
-    jumps: sema_marker_rules_jumps(tables, declaration) ?? return None
-    companion: sema_marker_rules_companion(tables, declaration) ?? return None
+sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, declaration: MarkerDecl, source: String) -> TAppliedRule? {
+    sites: sema_marker_rules_metadata_names(ast_names, tables, declaration, "$sites", true) ?? return None
+    scopes: sema_marker_rules_metadata_names(ast_names, tables, declaration, "$scopes", false) ?? return None
+    repeatable: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$repeatable") ?? return None
+    owns_menu: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$owns_menu") ?? return None
+    inherits: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$inherits") ?? return None
+    resolution: sema_marker_rules_resolution(ast_names, tables, declaration) ?? return None
+    jumps: sema_marker_rules_jumps(ast_names, tables, declaration) ?? return None
+    companion: sema_marker_rules_companion(ast_names, tables, declaration) ?? return None
     ^params: [TAppliedRuleParameter]{}
     ^variadic: TAppliedRuleArgKind?{None}
     ^variadic_source_type: String?{None}
     ^variadic_name: String?{None}
     loop parameter_index in 0..<declaration.params.len() {
-        if declaration.params[parameter_index].name.starts_with("$") { skip }
+        if ast_name_text(ast_names, declaration.params[parameter_index].name).starts_with("$") { skip }
         ty: declaration.params[parameter_index].ty ?? return None
         if declaration.params[parameter_index].variadic {
             if variadic != None { return None }
             variadic = Val(sema_marker_rules_type_kind(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)))
             variadic_source_type = Val(type_name(ty))
-            variadic_name = Val(declaration.params[parameter_index].name)
+            variadic_name = Val(ast_name_text(ast_names, declaration.params[parameter_index].name))
             skip
         }
-        applied_parameter: sema_marker_rules_applied_parameter(type_table, ^type_delta, tables, declaration.params[parameter_index], source) ?? return None
+        applied_parameter: sema_marker_rules_applied_parameter(type_table, ^type_delta, ast_names, tables, declaration.params[parameter_index], source) ?? return None
         params.push(applied_parameter)
     }
     Val(TAppliedRule{
-        name: declaration.name,
+        name: ast_name_text(ast_names, declaration.name),
         signature: TAppliedRuleSignature{params: params, variadic: variadic, variadic_source_type: variadic_source_type, variadic_name: variadic_name},
         policy_scopes: scopes,
         sites: sites,
@@ -548,20 +558,20 @@ sema_marker_rules_type_header: fn(program: SemaProgramTables, name: String) -[]>
     false
 }
 
-sema_marker_rules_user_rule_index: fn(registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Int? {
+sema_marker_rules_user_rule_index: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Int? {
     loop (index, rule) in registry.marker_rules {
         if marker.declaration_module != None {
             if rule.declaration_module == marker.declaration_module && rule.declaration_span == marker.declaration_span {
                 return Val(index)
             }
-        } else if rule.name == marker.name && rule.declaration_module == None { return Val(index) }
+        } else if rule.name == ast_name_text(ast_names, marker.name) && rule.declaration_module == None { return Val(index) }
     }
     None
 }
 
-sema_marker_rules_builtin_index: fn(registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Int? {
+sema_marker_rules_builtin_index: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Int? {
     if marker.declaration_module != None { return None }
-    sema_marker_rules_catalog_rule_index(registry.applied_rules, marker.name)
+    sema_marker_rules_catalog_rule_index(registry.applied_rules, ast_name_text(ast_names, marker.name))
 }
 
 sema_marker_rules_menu_index: fn(menus: [TAppliedRuleArgumentMenu], name: String) -> Int? {
@@ -577,16 +587,16 @@ sema_marker_rules_marker_expression: fn(marker: Marker, index: Int) -> ExprNode?
     None
 }
 
-sema_marker_rules_label: fn(marker: Marker, index: Int) -> String? {
+sema_marker_rules_label: fn(ast_names: NameTable, marker: Marker, index: Int) -> String? {
     if index < 0 || index >= marker.arg_labels.len() { return None }
-    if marker.arg_labels[index] == .Val(label) { return Val(label.name) }
+    if marker.arg_labels[index] == .Val(label) { return Val(ast_name_text(ast_names, label.name)) }
     None
 }
 
 // `formats` holds the codec format names a `#Rename` takes a label for
 // beyond its parameters (SemaScopeMembersMarkerRegistry.format_names); None
 // takes any such label, for a caller that reads only the bound parameters.
-sema_marker_rules_marker_signature_bindings: fn(tables: ASTTables, own: ASTTables, marker: Marker, signature: TAppliedRuleSignature, formats: [String]?) -> [SemaMarkerRuleArgumentBinding]? {
+sema_marker_rules_marker_signature_bindings: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, signature: TAppliedRuleSignature, formats: [String]?) -> [SemaMarkerRuleArgumentBinding]? {
     if marker.args.len() != marker.arg_labels.len() { return None }
     ^bindings: [SemaMarkerRuleArgumentBinding]{}
     // A bare `#Unsafe` binds nothing; its missing reason is E3112's, not
@@ -604,7 +614,7 @@ sema_marker_rules_marker_signature_bindings: fn(tables: ASTTables, own: ASTTable
         }
         if all_named {
             loop source_index in 0..<marker.args.len() {
-                label: sema_marker_rules_label(marker, source_index) ?? return None
+                label: sema_marker_rules_label(ast_names, marker, source_index) ?? return None
                 ^selected: Int?{None}
                 loop (index, parameter) in signature.params {
                     if parameter.name == label { selected = Val(index) }
@@ -618,7 +628,7 @@ sema_marker_rules_marker_signature_bindings: fn(tables: ASTTables, own: ASTTable
     if sema_marker_is_hook(marker, MarkerHook.Policy) {
         kind: signature.variadic ?? return None
         loop source_index in 0..<marker.args.len() {
-            label: sema_marker_rules_label(marker, source_index)
+            label: sema_marker_rules_label(ast_names, marker, source_index)
             if label != None {
                 name: label
                 if name != "copies" && name != "writes" && name != "failures" && name != "sentries" {
@@ -634,8 +644,8 @@ sema_marker_rules_marker_signature_bindings: fn(tables: ASTTables, own: ASTTable
     ^next_positional: 0
     ^saw_named: false
     loop source_index in 0..<marker.args.len() {
-        ^label: sema_marker_rules_label(marker, source_index)
-        if label == None { label = sema_marker_rules_flag_label(tables, own, marker, source_index, signature) }
+        ^label: sema_marker_rules_label(ast_names, marker, source_index)
+        if label == None { label = sema_marker_rules_flag_label(ast_names, tables, own, marker, source_index, signature) }
         ^parameter_index: Int?{None}
         if {
             label != None -> {
@@ -688,22 +698,22 @@ sema_marker_rules_marker_signature_bindings: fn(tables: ASTTables, own: ASTTable
 
 // A bare word naming a Bool parameter is that flag set: `#Meta(tunable)`,
 // `#Codable(published)`.
-sema_marker_rules_flag_label: fn(tables: ASTTables, own: ASTTables, marker: Marker, source_index: Int, signature: TAppliedRuleSignature) -> String? {
+sema_marker_rules_flag_label: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, source_index: Int, signature: TAppliedRuleSignature) -> String? {
     expression: sema_marker_rules_marker_expression(marker, source_index) ?? return None
     if ast_over_expr_kind(tables, own, expression) == .Ident {
         name: ast_over_expr_ident(tables, own, expression).name
         loop parameter in signature.params {
-            if parameter.name == name && parameter.kind == TAppliedRuleArgKind.Bool {
-                return Val(name)
+            if parameter.name == ast_over_name_text(ast_names, own, name) && parameter.kind == TAppliedRuleArgKind.Bool {
+                return Val(ast_over_name_text(ast_names, own, name))
             }
         }
     }
     None
 }
 
-sema_marker_rules_bare_flag: fn(tables: ASTTables, own: ASTTables, argument: ExprNode, parameter_index: Int?, signature: TAppliedRuleSignature) -> Bool {
+sema_marker_rules_bare_flag: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode, parameter_index: Int?, signature: TAppliedRuleSignature) -> Bool {
     index: parameter_index ?? return false
-    if ast_over_expr_kind(tables, own, argument) == .Ident { return ast_over_expr_ident(tables, own, argument).name == signature.params[index].name }
+    if ast_over_expr_kind(tables, own, argument) == .Ident { return ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, argument).name) == signature.params[index].name }
     false
 }
 
@@ -730,50 +740,50 @@ sema_marker_rules_signature_text: fn(name: String, signature: TAppliedRuleSignat
 // declared-signature form for a source-declared one. The span is the marker
 // span: the name through the closing `)`, without `#`. A `#X: true` line
 // missing its Bool argument is the parentheses code.
-sema_marker_rules_signature_error: fn(marker: Marker, signature: TAppliedRuleSignature, declared: Bool) -> Diagnostic {
+sema_marker_rules_signature_error: fn(ast_names: NameTable, marker: Marker, signature: TAppliedRuleSignature, declared: Bool) -> Diagnostic {
     if sema_marker_rules_line_needs_bool(marker, signature) {
-        diagnostic: sema_error("E0943", marker.span, "`#{marker.name}: true` gives `#{marker.name}` no arguments, but it needs a Bool", "`true` alone on a marker line applies the marker with its defaults, so a Bool argument is written in parentheses", "write `#{marker.name}: (true)`")
+        diagnostic: sema_error("E0943", marker.span, "`#{ast_name_text(ast_names, marker.name)}: true` gives `#{ast_name_text(ast_names, marker.name)}` no arguments, but it needs a Bool", "`true` alone on a marker line applies the marker with its defaults, so a Bool argument is written in parentheses", "write `#{ast_name_text(ast_names, marker.name)}: (true)`")
         return diagnostic_with_edit(diagnostic, TextEdit{span: Span{start: marker.span.end - 4, end: marker.span.end}, new_text: "(true)"})
     }
-    expected: sema_marker_rules_signature_text(marker.name, signature)
+    expected: sema_marker_rules_signature_text(ast_name_text(ast_names, marker.name), signature)
     fix: if declared { "match the declared signature `{expected}`" } else { "match the registered signature `{expected}`" }
-    sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{marker.name}` arguments do not match `{expected}`", "marker arguments use the same call grammar and typed signature as function arguments", fix)
+    sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{ast_name_text(ast_names, marker.name)}` arguments do not match `{expected}`", "marker arguments use the same call grammar and typed signature as function arguments", fix)
 }
 
 // E0930 for a `#Rename` whose labels match neither its parameters nor a
 // codec format's name, or repeat one: the message lists the formats.
-sema_marker_rules_rename_error: fn(marker: Marker, signature: TAppliedRuleSignature, formats: [String]) -> Diagnostic {
-    expected: sema_marker_rules_signature_text(marker.name, signature)
-    sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{marker.name}` arguments do not match `{expected}` or a format label", "beside its parameters, `#{marker.name}` takes one label per codec format, the `name` of a `Format` impl: {formats.join(", ")}", "match `{expected}`, label a format once, or import the package that implements the format")
+sema_marker_rules_rename_error: fn(ast_names: NameTable, marker: Marker, signature: TAppliedRuleSignature, formats: [String]) -> Diagnostic {
+    expected: sema_marker_rules_signature_text(ast_name_text(ast_names, marker.name), signature)
+    sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{ast_name_text(ast_names, marker.name)}` arguments do not match `{expected}` or a format label", "beside its parameters, `#{ast_name_text(ast_names, marker.name)}` takes one label per codec format, the `name` of a `Format` impl: {formats.join(", ")}", "match `{expected}`, label a format once, or import the package that implements the format")
 }
 
 // The path an argument names; an `Effect` argument may name it denied, as
 // `#FX(!Net, !FS)` does (`!Net` names `Net`), or scoped, as
 // `#FX(FS.Read("data/"))` does (it names `FS.Read`).
-sema_marker_rules_effect_path: fn(tables: ASTTables, own: ASTTables, argument: ExprNode, source_type: String) -> String? {
+sema_marker_rules_effect_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode, source_type: String) -> String? {
     if source_type == "Effect" && ast_over_expr_kind(tables, own, argument) == .Unary {
         unary_view: ast_over_expr_unary(tables, own, argument)
         if unary_view.op == UnOp.Not {
-            if sema_marker_rules_scoped_effect_path(tables, own, unary_view.operand) == .Val(scoped) { return Val(scoped) }
-            return sema_marker_rules_argument_path(tables, own, unary_view.operand)
+            if sema_marker_rules_scoped_effect_path(ast_names, tables, own, unary_view.operand) == .Val(scoped) { return Val(scoped) }
+            return sema_marker_rules_argument_path(ast_names, tables, own, unary_view.operand)
         }
     }
-    if source_type == "Effect" && sema_marker_rules_scoped_effect_path(tables, own, argument) == .Val(scoped) {
+    if source_type == "Effect" && sema_marker_rules_scoped_effect_path(ast_names, tables, own, argument) == .Val(scoped) {
         return Val(scoped)
     }
-    sema_marker_rules_argument_path(tables, own, argument)
+    sema_marker_rules_argument_path(ast_names, tables, own, argument)
 }
 
 // The effect a scoped entry names: `FS.Read` in `FS.Read("data/")`, `Net` in
 // `Net("api.example.com")`; None for any other argument. The parser checks
 // the scope itself (parser_authority_effect_entry).
-sema_marker_rules_scoped_effect_path: fn(tables: ASTTables, own: ASTTables, argument: ExprNode) -> String? {
+sema_marker_rules_scoped_effect_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode) -> String? {
     // copy: the path outlives the argument.
-    if ast_over_expr_kind(tables, own, argument) == .Call { return Val(ast_over_expr_call(tables, own, argument).call.name.copy()) }
+    if ast_over_expr_kind(tables, own, argument) == .Call { return Val(ast_over_name_text(ast_names, own, ast_over_expr_call(tables, own, argument).call.name.copy())) }
     if ast_over_expr_kind(tables, own, argument) == .MethodCall {
         method_call_view: ast_over_expr_method_call(tables, own, argument)
-        receiver_path: sema_marker_rules_argument_path(tables, own, method_call_view.receiver) ?? return None
-        return Val("{receiver_path}.{method_call_view.method}")
+        receiver_path: sema_marker_rules_argument_path(ast_names, tables, own, method_call_view.receiver) ?? return None
+        return Val("{receiver_path}.{ast_over_name_text(ast_names, own, method_call_view.method)}")
     }
     None
 }
@@ -794,14 +804,14 @@ sema_marker_rules_root_span: fn(tables: ASTTables, own: ASTTables, argument: Exp
 
 // Whether an argument names an item; an `Effect` argument may name it denied
 // or scoped.
-sema_marker_rules_names_item: fn(tables: ASTTables, own: ASTTables, argument: ExprNode, source_type: String) -> Bool {
+sema_marker_rules_names_item: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: ExprNode, source_type: String) -> Bool {
     if source_type == "Effect" && ast_over_expr_kind(tables, own, argument) == .Unary {
         unary_view: ast_over_expr_unary(tables, own, argument)
         if unary_view.op == UnOp.Not {
-            return sema_marker_rules_names_item(tables, own, unary_view.operand, "") || sema_marker_rules_scoped_effect_path(tables, own, unary_view.operand) != None
+            return sema_marker_rules_names_item(ast_names, tables, own, unary_view.operand, "") || sema_marker_rules_scoped_effect_path(ast_names, tables, own, unary_view.operand) != None
         }
     }
-    if source_type == "Effect" && sema_marker_rules_scoped_effect_path(tables, own, argument) != None {
+    if source_type == "Effect" && sema_marker_rules_scoped_effect_path(ast_names, tables, own, argument) != None {
         return true
     }
     if source_type == "Type" && ast_over_expr_kind(tables, own, argument) == .TypeValue {
@@ -816,19 +826,19 @@ sema_marker_rules_names_menu_word: fn(tables: ASTTables, own: ASTTables, argumen
     ast_over_expr_kind(tables, own, argument) == .EnumLit
 }
 
-sema_marker_rules_argument_path: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
-    if ast_over_expr_kind(tables, own, expression) == .Ident { return Val(ast_over_expr_ident(tables, own, expression).name) }
+sema_marker_rules_argument_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    if ast_over_expr_kind(tables, own, expression) == .Ident { return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expression).name)) }
     if ast_over_expr_kind(tables, own, expression) == .Field {
         field_view: ast_over_expr_field(tables, own, expression)
-        path: sema_marker_rules_argument_path(tables, own, field_view.base) ?? return None
-        return Val("{path}.{field_view.member}")
+        path: sema_marker_rules_argument_path(ast_names, tables, own, field_view.base) ?? return None
+        return Val("{path}.{ast_over_name_text(ast_names, own, field_view.member)}")
     }
-    if ast_over_expr_kind(tables, own, expression) == .EnumLit { return Val(ast_over_expr_enum_lit(tables, own, expression).variant) }
+    if ast_over_expr_kind(tables, own, expression) == .EnumLit { return Val(ast_over_name_text(ast_names, own, ast_over_expr_enum_lit(tables, own, expression).variant)) }
     None
 }
 
 sema_marker_rules_staged_argument_value: fn(values: [SemaComptimeItemValue], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, marker: Marker, source_index: Int) -> TComptimeValue? {
-    destination_suffix: if source_index == 0 { ".marker.{marker.name}.{marker.name_span.start}" } else { ".marker.{marker.name}.{marker.name_span.start}.arg.{source_index}" }
+    destination_suffix: if source_index == 0 { ".marker.{sema_name_text(program, check.context, marker.name)}.{marker.name_span.start}" } else { ".marker.{sema_name_text(program, check.context, marker.name)}.{marker.name_span.start}.arg.{source_index}" }
     loop value in values {
         if value.kind == SemaComptimeItemKind.MarkerArgument && value.module_identity == environment.module_identity && value.destination_key.ends_with(destination_suffix) {
             return Val(value.value)
@@ -889,12 +899,12 @@ sema_marker_rules_comptime_source: fn(tables: ASTTables, marker: Marker, source_
     // Snapshot: a marker argument is staged only for a registered module.
     if program.registration_graph.mode == .Snapshot { return None }
     graph: program.registration_graph
-    destination_key: "{marker.name}.marker.{marker.name_span.start}.arg.{source_index}"
+    destination_key: "{sema_name_text(program, check.context, marker.name)}.marker.{marker.name_span.start}.arg.{source_index}"
     ^source: SemaComptimeItemSource{
         module_identity: environment.module_identity,
         key: "{module_text(graph.module_table, environment.module_identity)}.{destination_key}",
         destination_key: destination_key,
-        name: "#{marker.name} argument {source_index + 1}",
+        name: "#{sema_name_text(program, check.context, marker.name)} argument {source_index + 1}",
         source_file: environment.source_file,
         kind: SemaComptimeItemKind.MarkerArgument,
         expression: expression,
@@ -950,7 +960,7 @@ sema_marker_rules_observe_argument: fn(type_delta: ^[InternerDelta], environment
             observed_type = Val(types_syntax(program.registration_graph.interner, type_delta, value.ty))
             if capture_constant {
                 constant = sema_marker_rules_constant_value(^type_delta, value, marker, source_index, reference_start, program, environment, check, values)
-                if constant == None && sema_marker_rules_explicit_constant(program.registration_graph.interner, ^type_delta, environment_tables, check.tables_own, argument, check.scopes) {
+                if constant == None && sema_marker_rules_explicit_constant(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, check.tables_own, argument, check.scopes) {
                     staged_source = sema_marker_rules_comptime_source(environment_tables, marker, source_index, argument, checked_expected, reference_start, program, environment, check, values)
                 }
             }
@@ -974,7 +984,7 @@ sema_marker_rules_observe_argument: fn(type_delta: ^[InternerDelta], environment
 // type-, enum- or module-qualified members, module constants, prepared
 // values, and negation or arithmetic over those. A local binding or a
 // function call never counts as a constant here.
-sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expression: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, expression) == {
         .Int | .Float | .Bool | .Unit | .Char | .Absent -> true
         .UnitLit | .ComptimeName -> true
@@ -983,7 +993,7 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(inner, _) {
-                    if !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, inner, scopes) { return false }
+                    if !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, inner, scopes) { return false }
                 }
             }
             true
@@ -991,29 +1001,29 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expression)
             inner: paren_view.value
-            sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, inner, scopes)
+            sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, inner, scopes)
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expression)
             inner: unary_view.operand
-            sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, inner, scopes)
+            sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, inner, scopes)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expression)
             inner: present_view.value
-            sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, inner, scopes)
+            sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, inner, scopes)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expression)
             left: binary_view.left
             right: binary_view.right
-            sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, left, scopes) && sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, right, scopes)
+            sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, left, scopes) && sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, right, scopes)
         }
         .CompareChain -> {
             compare_chain_view: ast_over_expr_compare_chain(tables, own, expression)
             operands: compare_chain_view.operands
             loop operand in operands {
-                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, operand, scopes) { return false }
+                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, operand, scopes) { return false }
             }
             true
         }
@@ -1021,7 +1031,7 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
             list_lit_view: ast_over_expr_list_lit(tables, own, expression)
             operands: list_lit_view.elements
             loop operand in operands {
-                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, operand, scopes) { return false }
+                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, operand, scopes) { return false }
             }
             true
         }
@@ -1029,7 +1039,7 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, expression)
             fields: tuple_lit_view.fields
             loop field in fields {
-                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, field.value, scopes) { return false }
+                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, field.value, scopes) { return false }
             }
             true
         }
@@ -1037,7 +1047,7 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
             map_lit_view: ast_over_expr_map_lit(tables, own, expression)
             entries: map_lit_view.entries
             loop entry in entries {
-                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, entry.key, scopes) || !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, entry.value, scopes) {
+                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, entry.key, scopes) || !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, entry.value, scopes) {
                     return false
                 }
             }
@@ -1051,20 +1061,20 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
                     .Positional(inner) -> inner
                     .Named(_, inner) -> inner
                 }
-                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, value, scopes) { return false }
+                if !sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, value, scopes) { return false }
             }
             true
         }
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
-            index: sema_scope_resolve_index(scopes, name) ?? return false
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
             scopes.bindings[index].symbol.kind == SymbolKind.Constant
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expression)
             base: field_view.base
-            sema_marker_rules_constant_qualifier(type_table, ^type_delta, tables, own, base, scopes)
+            sema_marker_rules_constant_qualifier(type_table, ^type_delta, ast_names, tables, own, base, scopes)
         }
         .StrMatchLit | .BinMatchLit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Call | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .Pipe | .TypeValue -> false
     }
@@ -1073,21 +1083,21 @@ sema_marker_rules_explicit_constant: fn(type_table: Interner, type_delta: ^[Inte
 // The base of a member read `base.member` that keeps it constant: a type,
 // enum, module or constant name (`Method.Get`, `math.PI`), or a value that
 // is itself an explicit constant.
-sema_marker_rules_constant_qualifier: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, base: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_marker_rules_constant_qualifier: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, base: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, base) == {
         .Field -> {
             field_view: ast_over_expr_field(tables, own, base)
             inner: field_view.base
-            sema_marker_rules_constant_qualifier(type_table, ^type_delta, tables, own, inner, scopes)
+            sema_marker_rules_constant_qualifier(type_table, ^type_delta, ast_names, tables, own, inner, scopes)
         }
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, base)
             name: ident_view.name
-            index: sema_scope_resolve_index(scopes, name) ?? return true
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return true
             kind: scopes.bindings[index].symbol.kind
             kind != SymbolKind.Local && kind != SymbolKind.Parameter
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_marker_rules_explicit_constant(type_table, ^type_delta, tables, own, base, scopes)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_marker_rules_explicit_constant(type_table, ^type_delta, ast_names, tables, own, base, scopes)
     }
 }
 
@@ -1118,19 +1128,19 @@ sema_marker_rules_menu_candidate: fn(path: String, menu: TAppliedRuleArgumentMen
 
 // A `.Variant` argument is underlined from the rule name; a bare or labeled
 // argument from the `#`.
-sema_marker_rules_unknown_variant_error: fn(tables: ASTTables, own: ASTTables, marker: Marker, menu: TAppliedRuleArgumentMenu, written: String, argument: ExprNode) -> Diagnostic {
+sema_marker_rules_unknown_variant_error: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, menu: TAppliedRuleArgumentMenu, written: String, argument: ExprNode) -> Diagnostic {
     variants: ([loop variant in menu.variants { "`{variant}`" }])
     choices: variants.join(", ")
     start: if ast_over_expr_kind(tables, own, argument) == .EnumLit { marker.name_span.start } else { marker.span.start }
-    sema_error("E0930", Span{start: start, end: marker.span.end}, "`#{marker.name}` has no `{menu.name}` called `{written}`", "`{menu.name}` is a closed menu: {choices}", "pick one of {choices}")
+    sema_error("E0930", Span{start: start, end: marker.span.end}, "`#{ast_over_name_text(ast_names, own, marker.name)}` has no `{menu.name}` called `{written}`", "`{menu.name}` is a closed menu: {choices}", "pick one of {choices}")
 }
 
-priv sema_marker_rules_check_menu_element: fn(tables: ASTTables, marker: Marker, menu: TAppliedRuleArgumentMenu, menu_type: String, element: Expr, check: ^SemaBodyCheck) -> Bool {
-    path: sema_marker_rules_effect_path(tables, check.tables_own, element, menu_type) ?? return true
+priv sema_marker_rules_check_menu_element: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, menu: TAppliedRuleArgumentMenu, menu_type: String, element: Expr, check: ^SemaBodyCheck) -> Bool {
+    path: sema_marker_rules_effect_path(ast_names, tables, check.tables_own, element, menu_type) ?? return true
     candidate: sema_marker_rules_menu_candidate(path, menu)
     if candidate != "" && !menu.variants.contains(candidate) {
         // An unknown effect root is the effect vocabulary's own E0119, reported once.
-        unknown: if menu.name == "Effect" { sema_effect_unknown(candidate, sema_marker_rules_root_span(tables, check.tables_own, element)) } else { sema_marker_rules_unknown_variant_error(tables, check.tables_own, marker, menu, candidate, element) }
+        unknown: if menu.name == "Effect" { sema_effect_unknown(candidate, sema_marker_rules_root_span(tables, check.tables_own, element)) } else { sema_marker_rules_unknown_variant_error(ast_names, tables, check.tables_own, marker, menu, candidate, element) }
         check.diagnostics.push(unknown)
         return false
     }
@@ -1138,8 +1148,8 @@ priv sema_marker_rules_check_menu_element: fn(tables: ASTTables, marker: Marker,
 }
 
 sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID, declared: Bool, owns_menu: Bool, registry: SemaScopeMembersMarkerRegistry, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, values: [SemaComptimeItemValue], facts: ^[SemaMarkerRuleArgumentFact], comptime_sources: ^[SemaComptimeItemSource], comptime_requests: ^[SemaComptimeRequest]) -> Bool {
-    bindings: sema_marker_rules_marker_signature_bindings(tables, check.tables_own, marker, signature, Val(registry.format_names)) ?? {
-        failure: if sema_marker_is_hook(marker, MarkerHook.Rename) { sema_marker_rules_rename_error(marker, signature, registry.format_names) } else { sema_marker_rules_signature_error(marker, signature, declared) }
+    bindings: sema_marker_rules_marker_signature_bindings(program.registration_graph.interner.names, tables, check.tables_own, marker, signature, Val(registry.format_names)) ?? {
+        failure: if sema_marker_is_hook(marker, MarkerHook.Rename) { sema_marker_rules_rename_error(program.registration_graph.interner.names, marker, signature, registry.format_names) } else { sema_marker_rules_signature_error(program.registration_graph.interner.names, marker, signature, declared) }
         check.diagnostics.push(failure)
         return false
     }
@@ -1153,7 +1163,7 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
                 pending_facts.push(SemaMarkerRuleArgumentFact{marker_span: marker.name_span, source_index: binding.source_index, parameter_index: binding.parameter_index, kind: binding.kind, ty: type_none(), constant: None, checked: false, comptime_requests: [SemaComptimeRequest]{}})
                 skip
             }
-            check.diagnostics.push(sema_marker_rules_signature_error(marker, signature, declared))
+            check.diagnostics.push(sema_marker_rules_signature_error(program.registration_graph.interner.names, marker, signature, declared))
             return false
         }
         argument: expression
@@ -1179,10 +1189,10 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
                             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                             items: list_lit_view.elements.copy()
                             loop element in items {
-                                if !sema_marker_rules_check_menu_element(tables, marker, menu, menu_type, element, ^check) { return false }
+                                if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, element, ^check) { return false }
                             }
                         }
-                    } else if !sema_marker_rules_check_menu_element(tables, marker, menu, menu_type, argument, ^check) {
+                    } else if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, argument, ^check) {
                         return false
                     }
                 }
@@ -1198,7 +1208,7 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
             !declared && (binding.kind == TAppliedRuleArgKind.Ident || binding.kind == TAppliedRuleArgKind.Any || (binding.kind == TAppliedRuleArgKind.DurationOrString && unit_argument) || (binding.kind == TAppliedRuleArgKind.StringOrMenu && sema_marker_rules_names_menu_word(tables, check.tables_own, argument)) || binding.kind == TAppliedRuleArgKind.EffectRoots) -> {
                 observe = false
             }
-            !declared && binding.kind == TAppliedRuleArgKind.Bool && sema_marker_rules_bare_flag(tables, check.tables_own, argument, binding.parameter_index, signature) -> {
+            !declared && binding.kind == TAppliedRuleArgKind.Bool && sema_marker_rules_bare_flag(program.registration_graph.interner.names, tables, check.tables_own, argument, binding.parameter_index, signature) -> {
                 observation_ty = Val(type_syntax(program.registration_graph.interner, TYPE_ID_BOOL))
                 observe = false
             }
@@ -1227,7 +1237,7 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
                 .Any -> true
                 .String -> observation_ty == (Val(type_syntax(program.registration_graph.interner, TYPE_ID_STRING)))
                 .Path -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_PATH}))))
-                .Ident -> sema_marker_rules_names_item(tables, check.tables_own, argument, source_type)
+                .Ident -> sema_marker_rules_names_item(program.registration_graph.interner.names, tables, check.tables_own, argument, source_type)
                 .Bool -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, TYPE_ID_BOOL)))
                 .Int -> observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, TYPE_ID_INT)))
                 .DurationOrString -> unit_argument || observation_ty == (Val(Type.String)) || observation_ty == (Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_DURATION}))))
@@ -1252,7 +1262,7 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
     }
     if !valid {
         if !had_declared_expression_error {
-            check.diagnostics.push(sema_marker_rules_signature_error(marker, signature, declared))
+            check.diagnostics.push(sema_marker_rules_signature_error(program.registration_graph.interner.names, marker, signature, declared))
         }
         return false
     }
@@ -1271,7 +1281,7 @@ sema_marker_rules_check_rule_signature: fn(type_delta: ^[InternerDelta], tables:
     if marker.declaration_module != None { return true }
     graph: program.registration_graph
     if graph.marker_catalog == .Val(registry) {
-        rule_index: sema_marker_rules_builtin_index(registry, marker) ?? return true
+        rule_index: sema_marker_rules_builtin_index(program.registration_graph.interner.names, registry, marker) ?? return true
         expected_types: ([loop _ in registry.applied_rules[rule_index].signature.params { Type?{None} }])
         ^facts: [SemaMarkerRuleArgumentFact]{}
         ^sources: [SemaComptimeItemSource]{}
@@ -1311,7 +1321,7 @@ sema_marker_rules_check_rule_signatures: fn(type_delta: ^[InternerDelta], tables
 sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop marker in func.markers {
-        bound: if marker.name == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
+        bound: if sema_name_text(program, check.context, marker.name) == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
         if !bound { valid = false }
     }
     valid
@@ -1319,13 +1329,13 @@ sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], table
 
 // A function's `#On` names a moment of COMPILER_EVENTS, or a stage of
 // TOOL_STAGES and the marker whose blocks it reads (E0930).
-sema_marker_rules_check_stage_hook: fn(func: Func, marker: Marker, diagnostics: ^[Diagnostic]) -> Bool {
-    hook: stage_hook(marker) ?? {
+sema_marker_rules_check_stage_hook: fn(ast_names: NameTable, func: Func, marker: Marker, diagnostics: ^[Diagnostic]) -> Bool {
+    hook: stage_hook(ast_names, marker) ?? {
         diagnostics.push(sema_error("E0930", marker.span, "`#On` on a function names a moment, or a tool stage and a marker", "a function hooks a compiler or build moment with `#On(moment)` and joins a tool stage with `#On(stage, Marker)`", "write a moment, such as `#On(compiler.settled)`, or a tool stage and the marker whose blocks the function reads, such as `#On(fmt.block, SQL)`"))
         return false
     }
     if hook.marker == "" {
-        return sema_marker_rules_check_moment_hook(func, marker, hook.stage, ^diagnostics)
+        return sema_marker_rules_check_moment_hook(ast_names, func, marker, hook.stage, ^diagnostics)
     }
     stages: ([loop row in TOOL_STAGES { "`{row.name}`" }]).join(", ")
     ^known: -1
@@ -1337,7 +1347,7 @@ sema_marker_rules_check_stage_hook: fn(func: Func, marker: Marker, diagnostics: 
         return false
     }
     answer: TOOL_STAGES[known].answer
-    shape: "`{func.name}: fn(block: compiler.MarkerBlock) -> {answer}`"
+    shape: "`{ast_name_text(ast_names, func.name)}: fn(block: compiler.MarkerBlock) -> {answer}`"
     takes_block: func.params.len() == 1 && func.type_params.len() == 0 && sema_marker_rules_unqualified_type(type_name(func.params[0].ty)) == "MarkerBlock"
     returned: if func.return_type == .Val(ty) { sema_marker_rules_unqualified_type(type_name(ty)) } else { "" }
     if !takes_block || returned != sema_marker_rules_unqualified_type(answer) {
@@ -1351,7 +1361,7 @@ sema_marker_rules_check_stage_hook: fn(func: Func, marker: Marker, diagnostics: 
 // the one payload that row's `compiler.Event` variant carries, and returns
 // the row's answer when it has one: a `build.link` or `build.before_write`
 // hook returns the `BuildAction` Jet runs at that moment (E0930).
-sema_marker_rules_check_moment_hook: fn(func: Func, marker: Marker, moment: String, diagnostics: ^[Diagnostic]) -> Bool {
+sema_marker_rules_check_moment_hook: fn(ast_names: NameTable, func: Func, marker: Marker, moment: String, diagnostics: ^[Diagnostic]) -> Bool {
     ^payload: ""
     ^answer: ""
     loop row in COMPILER_EVENTS {
@@ -1368,13 +1378,13 @@ sema_marker_rules_check_moment_hook: fn(func: Func, marker: Marker, moment: Stri
     takes_payload: func.params.len() == 1 && func.type_params.len() == 0 && sema_marker_rules_unqualified_type(type_name(func.params[0].ty)) == payload
     if !takes_payload {
         shape: if answer == "" { "" } else { " -> build.{answer}" }
-        diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook takes one `compiler.{payload}`", "the compiler calls the function with the payload of the moment's `compiler.Event` variant", "declare `{func.name}: fn(value: compiler.{payload}){shape}`"))
+        diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook takes one `compiler.{payload}`", "the compiler calls the function with the payload of the moment's `compiler.Event` variant", "declare `{ast_name_text(ast_names, func.name)}: fn(value: compiler.{payload}){shape}`"))
         return false
     }
     if answer == "" { return true }
     returned: if func.return_type == .Val(ty) { sema_marker_rules_unqualified_type(type_name(ty)) } else { "" }
     if returned != answer {
-        diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook returns a `build.{answer}`", "Jet runs the step the hook returns at that moment", "declare `{func.name}: fn(value: compiler.{payload}) -> build.{answer}`"))
+        diagnostics.push(sema_error("E0930", func.name_span, "a `{moment}` hook returns a `build.{answer}`", "Jet runs the step the hook returns at that moment", "declare `{ast_name_text(ast_names, func.name)}: fn(value: compiler.{payload}) -> build.{answer}`"))
         return false
     }
     true
@@ -1429,7 +1439,7 @@ sema_marker_rules_check_statement_facts: fn(type_delta: ^[InternerDelta], tables
             if sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Meta) || sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Context) || sema_marker_is_hook(graph.modules[row].program.rule_facts[index].marker, MarkerHook.Deadline) {
                 skip
             }
-            if graph.modules[row].program.rule_facts[index].site == (Val(RuleSite.Block)) && sema_marker_rules_block_form_is_bare(registry, graph.modules[row].program.rule_facts[index].marker) {
+            if graph.modules[row].program.rule_facts[index].site == (Val(RuleSite.Block)) && sema_marker_rules_block_form_is_bare(program.registration_graph.interner.names, registry, graph.modules[row].program.rule_facts[index].marker) {
                 skip
             }
             ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[row].program.rule_facts[index].marker, program, environment, ^check)
@@ -1439,8 +1449,8 @@ sema_marker_rules_check_statement_facts: fn(type_delta: ^[InternerDelta], tables
 
 // A builtin rule registered at both the file and the block site takes its
 // signature at the file site, so its block form is bare.
-sema_marker_rules_block_form_is_bare: fn(registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Bool {
-    rule_index: sema_marker_rules_builtin_index(registry, marker) ?? return false
+sema_marker_rules_block_form_is_bare: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Bool {
+    rule_index: sema_marker_rules_builtin_index(ast_names, registry, marker) ?? return false
     registry.applied_rules[rule_index].sites.contains(sema_marker_rules_site_name(RuleSite.File)) && registry.applied_rules[rule_index].sites.contains(sema_marker_rules_site_name(RuleSite.Block))
 }
 
@@ -1462,7 +1472,7 @@ sema_marker_rules_check_context_fact: fn(type_delta: ^[InternerDelta], tables: A
         if deadline {
             return sema_marker_rules_check_rule_signature(^type_delta, tables, graph.modules[row].program.rule_facts[index].marker, program, environment, ^check)
         }
-        return sema_marker_rules_check_rule_signature(^type_delta, tables, sema_context_marker_fields(graph.modules[row].program.rule_facts[index].marker), program, environment, ^check)
+        return sema_marker_rules_check_rule_signature(^type_delta, tables, sema_context_marker_fields(program.registration_graph.interner.names, graph.modules[row].program.rule_facts[index].marker), program, environment, ^check)
     }
     true
 }
@@ -1477,6 +1487,7 @@ sema_marker_rules_check_static_sites: fn(type_delta: ^[InternerDelta], tables: A
         return
     }
     ^check: sema_body_check_init(tables)
+    sema_body_check_set_program_marks(^check, program)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap_scopes(^check, ^scopes)
     loop index in 0..<graph.modules[module_index].program.rule_facts.len() {
@@ -1513,7 +1524,7 @@ sema_marker_rules_check_static_item: fn(type_delta: ^[InternerDelta], tables: AS
         }
         .Const(definition) -> {
             ^_: sema_marker_rules_check_rule_signatures(^type_delta, tables, definition.markers, program, environment, ^check)
-            sema_context_key_check_declaration(definition, environment.module_name, ^check.diagnostics)
+            sema_context_key_check_declaration(program.registration_graph.interner.names, definition, environment.module_name, ^check.diagnostics)
         }
         .Test(test) -> {
             ^args: [MarkerCallArg]{}
@@ -1524,16 +1535,16 @@ sema_marker_rules_check_static_item: fn(type_delta: ^[InternerDelta], tables: AS
             }
             if test.faults_expr == .Val(expression) {
                 args.push(MarkerCallArg.Expr{value: expression})
-                labels.push(Val(CallLabel{name: "faults", span: ast_over_expr_span(tables, check.tables_own, expression)}))
+                labels.push(Val(CallLabel{name: Name{id: U32{301}}, span: ast_over_expr_span(tables, check.tables_own, expression)}))
             }
             if test.expected_fail_expr == .Val(expression) {
                 args.push(MarkerCallArg.Expr{value: expression})
-                labels.push(Val(CallLabel{name: "expected_fail", span: ast_over_expr_span(tables, check.tables_own, expression)}))
+                labels.push(Val(CallLabel{name: Name{id: U32{302}}, span: ast_over_expr_span(tables, check.tables_own, expression)}))
             }
             if args.len() == 0 {
                 return
             }
-            marker: Marker{name: "Test", negated: false, name_span: test.span, args: args, arg_labels: labels, span: test.span, ct: None}
+            marker: Marker{name: Name{id: U32{299}}, negated: false, name_span: test.span, args: args, arg_labels: labels, span: test.span, ct: None}
             ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
         }
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -1545,7 +1556,7 @@ sema_marker_rules_check_static_item: fn(type_delta: ^[InternerDelta], tables: AS
 // the signature. Only a written literal decides: a non-literal category that
 // may name a comptime constant is left alone, and only an interpolated string
 // is certainly not plain text.
-sema_marker_rules_check_local_meta: fn(tables: ASTTables, own: ASTTables, marker: Marker, diagnostics: ^[Diagnostic]) {
+sema_marker_rules_check_local_meta: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, marker: Marker, diagnostics: ^[Diagnostic]) {
     ^seen: name_table_sized(2)
     loop index in 0..<marker.args.len() {
         expression: sema_marker_rules_marker_expression(marker, index) ?? skip
@@ -1553,23 +1564,23 @@ sema_marker_rules_check_local_meta: fn(tables: ASTTables, own: ASTTables, marker
         ^name: ""
         ^field_span: value_span
         if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) {
-            name = label.name
+            name = ast_over_name_text(ast_names, own, label.name)
             field_span = Span{start: label.span.start, end: value_span.end}
-        } else if ast_over_expr_kind(tables, own, expression) == .Ident && ast_over_expr_ident(tables, own, expression).name == "tunable" { name = "tunable" }
+        } else if ast_over_expr_kind(tables, own, expression) == .Ident && ast_over_expr_ident(tables, own, expression).name == Name{id: U32{278}} { name = "tunable" }
         if name != "category" && name != "tunable" && name != "maturity" { skip }
         if name == "tunable" && ast_over_expr_kind(tables, own, expression) == .Bool && !ast_over_expr_bool(tables, own, expression).value { skip }
-        category: if name == "category" { sema_marker_rules_meta_literal_text(tables, own, expression) } else { None }
+        category: if name == "category" { sema_marker_rules_meta_literal_text(ast_names, tables, own, expression) } else { None }
         sema_marker_rules_note_meta_field(tables, own, name, expression, field_span, category, ast_over_expr_kind(tables, own, expression) == .Str, ^seen, ^diagnostics)
     }
 }
 
 // The text of a plain quoted literal (`""` included), or None.
-sema_marker_rules_meta_literal_text: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+sema_marker_rules_meta_literal_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expression) == .Str {
         str_view: ast_over_expr_str(tables, own, expression)
         parts: str_view.parts
         if parts.len() == 0 { return Val("") }
-        if parts.len() == 1 && parts[0] == .Lit(text) { return Val(text) }
+        if parts.len() == 1 && parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
     }
     None
 }
@@ -1609,14 +1620,14 @@ sema_marker_rules_note_meta_field: fn(tables: ASTTables, own: ASTTables, name: S
     diagnostics.push(sema_error("E0347", value_span, "`#Meta` category needs plain quoted text", why, "write a string literal, e.g. `category: \"Movement\"`"))
 }
 
-sema_marker_rules_declared_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], rule: SemaScopeMembersMarkerRule) -> {signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID} {
+sema_marker_rules_declared_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, rule: SemaScopeMembersMarkerRule) -> {signature: TAppliedRuleSignature, expected_types: [TypeID], variadic_expected_type: TypeID} {
     ^params: [TAppliedRuleParameter]{}
     ^expected_types: [Type?]{}
     ^variadic: TAppliedRuleArgKind?{None}
     ^variadic_source_type: String?{None}
     ^variadic_expected_type: Type?{None}
     loop parameter in rule.params {
-        if parameter.name.starts_with("$") { skip }
+        if ast_name_text(ast_names, parameter.name).starts_with("$") { skip }
         source_type: sema_marker_rules_type_name_for_parameter(parameter) ?? "Value"
         kind: sema_marker_rules_parameter_kind(type_table, ^type_delta, parameter)
         default_source: if parameter.value != None { Val("…") } else { None }
@@ -1626,29 +1637,29 @@ sema_marker_rules_declared_signature: fn(type_table: Interner, type_delta: ^[Int
             variadic_expected_type = parameter.ty
             skip
         }
-        params.push(TAppliedRuleParameter{name: parameter.name, kind: kind, source_type: source_type, default_source: default_source})
+        params.push(TAppliedRuleParameter{name: ast_name_text(ast_names, parameter.name), kind: kind, source_type: source_type, default_source: default_source})
         expected_types.push(parameter.ty)
     }
     {expected_types: [loop each_type in expected_types { if each_type == .Val(written) { types_intern_syntax(type_table, ^type_delta, written) } else { type_none() } }], signature: TAppliedRuleSignature{params: params, variadic: variadic, variadic_source_type: variadic_source_type}, variadic_expected_type: if variadic_expected_type == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }}
 }
 
-sema_marker_rules_declared_site_error: fn(marker: Marker, rule: SemaScopeMembersMarkerRule) -> Diagnostic {
+sema_marker_rules_declared_site_error: fn(ast_names: NameTable, marker: Marker, rule: SemaScopeMembersMarkerRule) -> Diagnostic {
     sites: ([loop site in rule.sites { ".{site}" }])
     allowed: if sites.len() == 0 { "no sites" } else { sites.join(", ") }
-    sema_error("E0355", marker.name_span, "`#{marker.name}` cannot attach at this site", "the declared rule allows only these sites: {allowed}", "remove the marker or move it to one of its declared sites")
+    sema_error("E0355", marker.name_span, "`#{ast_name_text(ast_names, marker.name)}` cannot attach at this site", "the declared rule allows only these sites: {allowed}", "remove the marker or move it to one of its declared sites")
 }
 
-sema_marker_rules_applied_site_error: fn(marker: Marker, rule: TAppliedRule, site: RuleSite) -> Diagnostic {
+sema_marker_rules_applied_site_error: fn(ast_names: NameTable, marker: Marker, rule: TAppliedRule, site: RuleSite) -> Diagnostic {
     ^legal: ([loop allowed_site in rule.sites { "`{allowed_site}`" }])
     if rule.companion_site == .Val(companion) {
         legal.push("{companion.site} with companion `#{companion.rule}`")
     }
     allowed: if legal.len() == 0 { "no active attachment sites" } else { legal.join(", ") }
-    fix: if rule.companion_site == None && rule.sites.len() == 1 && rule.sites[0] == "Constant" { "write `#{marker.name} NAME: #run value` — a storage marker precedes a module constant" } else { "move `#{marker.name}` to one of its registered sites" }
-    sema_error("E0355", marker.span, "`#{marker.name}` cannot attach at the {sema_marker_rules_site_name(site)} site", "the registry allows `#{marker.name}` only at: {allowed}", fix)
+    fix: if rule.companion_site == None && rule.sites.len() == 1 && rule.sites[0] == "Constant" { "write `#{ast_name_text(ast_names, marker.name)} NAME: #run value` — a storage marker precedes a module constant" } else { "move `#{ast_name_text(ast_names, marker.name)}` to one of its registered sites" }
+    sema_error("E0355", marker.span, "`#{ast_name_text(ast_names, marker.name)}` cannot attach at the {sema_marker_rules_site_name(site)} site", "the registry allows `#{ast_name_text(ast_names, marker.name)}` only at: {allowed}", fix)
 }
 
-sema_marker_rules_fact_allows: fn(rule: TAppliedRule, application: AppliedRuleApplication, facts: [AppliedRuleApplication]) -> Bool {
+sema_marker_rules_fact_allows: fn(ast_names: NameTable, rule: TAppliedRule, application: AppliedRuleApplication, facts: [AppliedRuleApplication]) -> Bool {
     site: application.site ?? return true
     if rule.sites.contains(sema_marker_rules_site_name(site)) { return true }
     companion: rule.companion_site ?? return false
@@ -1659,7 +1670,7 @@ sema_marker_rules_fact_allows: fn(rule: TAppliedRule, application: AppliedRuleAp
     // The companion is a rule its declaring module also declares, so a fact
     // meets it only when it binds that module's declaration of that name.
     loop other in facts {
-        if other.target == (Val(target)) && other.marker.declaration_module == application.marker.declaration_module && companion.rule == other.marker.name {
+        if other.target == (Val(target)) && other.marker.declaration_module == application.marker.declaration_module && companion.rule == ast_name_text(ast_names, other.marker.name) {
             return true
         }
     }
@@ -1670,38 +1681,38 @@ sema_marker_rules_fact_allows: fn(rule: TAppliedRule, application: AppliedRuleAp
 // declared rule (a marker with a declaration module matches only that module
 // and span), else its name. Equal rows exactly when two markers name the
 // same declaration, so dedupes probe a map instead of rescanning the list.
-sema_marker_rules_declaration_key: fn(keys: ^SemaKeyRows, marker: Marker) -> Int {
+sema_marker_rules_declaration_key: fn(ast_names: NameTable, keys: ^SemaKeyRows, marker: Marker) -> Int {
     if marker.declaration_module == .Val(owner_module) {
         declared_at: sema_key_span(^keys, marker.declaration_span)
         return sema_key_pair(^keys, Int{owner_module.id}, declared_at)
     }
-    name: sema_key_text(^keys, marker.name)
+    name: sema_key_text(^keys, ast_name_text(ast_names, marker.name))
     sema_key_pair(^keys, SEMA_KEY_NONE, name)
 }
 
 // Identity of a marker occurrence: its name span and its declaration.
-sema_marker_rules_occurrence_key: fn(keys: ^SemaKeyRows, marker: Marker) -> Int {
+sema_marker_rules_occurrence_key: fn(ast_names: NameTable, keys: ^SemaKeyRows, marker: Marker) -> Int {
     at: sema_key_span(^keys, Val(marker.name_span))
-    declaration: sema_marker_rules_declaration_key(^keys, marker)
+    declaration: sema_marker_rules_declaration_key(ast_names, ^keys, marker)
     sema_key_pair(^keys, at, declaration)
 }
 
 // Same occurrence on the same target.
-sema_marker_rules_application_key: fn(keys: ^SemaKeyRows, application: AppliedRuleApplication) -> Int {
-    occurrence: sema_marker_rules_occurrence_key(^keys, application.marker)
+sema_marker_rules_application_key: fn(ast_names: NameTable, keys: ^SemaKeyRows, application: AppliedRuleApplication) -> Int {
+    occurrence: sema_marker_rules_occurrence_key(ast_names, ^keys, application.marker)
     target: sema_key_span(^keys, application.target)
     sema_key_pair(^keys, occurrence, target)
 }
 
 // Whether `marker`'s occurrence is new to `keys`; it is seen from now on.
-sema_marker_rules_first_occurrence: fn(keys: ^SemaKeyRows, marker: Marker) -> Bool {
-    key: sema_marker_rules_occurrence_key(^keys, marker)
+sema_marker_rules_first_occurrence: fn(ast_names: NameTable, keys: ^SemaKeyRows, marker: Marker) -> Bool {
+    key: sema_marker_rules_occurrence_key(ast_names, ^keys, marker)
     sema_key_first(^keys, key)
 }
 
 // Whether `application` is new to `keys`; it is seen from now on.
-sema_marker_rules_first_application: fn(keys: ^SemaKeyRows, application: AppliedRuleApplication) -> Bool {
-    key: sema_marker_rules_application_key(^keys, application)
+sema_marker_rules_first_application: fn(ast_names: NameTable, keys: ^SemaKeyRows, application: AppliedRuleApplication) -> Bool {
+    key: sema_marker_rules_application_key(ast_names, ^keys, application)
     sema_key_first(^keys, key)
 }
 
@@ -1711,7 +1722,7 @@ sema_marker_rules_attach: fn(markers: [Marker], target: Span, site: RuleSite, ap
     }
 }
 
-sema_marker_rules_function_applications: fn(function: Func, site: RuleSite, applications: ^[AppliedRuleApplication]) {
+sema_marker_rules_function_applications: fn(ast_names: NameTable, function: Func, site: RuleSite, applications: ^[AppliedRuleApplication]) {
     sema_marker_rules_attach(function.markers, function.name_span, site, ^applications)
 }
 
@@ -1733,10 +1744,10 @@ priv sema_marker_rules_attach_without_cap: fn(markers: [Marker], target: Span, s
     }
 }
 
-sema_marker_rules_item_applications: fn(item: Item, applications: ^[AppliedRuleApplication]) {
+sema_marker_rules_item_applications: fn(ast_names: NameTable, item: Item, applications: ^[AppliedRuleApplication]) {
     if item == {
         .Func(function) -> {
-            sema_marker_rules_function_applications(function, RuleSite.Function, ^applications)
+            sema_marker_rules_function_applications(ast_names, function, RuleSite.Function, ^applications)
         }
         .Struct(definition) -> {
             sema_marker_rules_attach_without_cap(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
@@ -1744,12 +1755,12 @@ sema_marker_rules_item_applications: fn(item: Item, applications: ^[AppliedRuleA
                 sema_marker_rules_attach(field.serde_markers, field.name_span, RuleSite.Field, ^applications)
             }
             loop method in definition.methods {
-                sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
+                sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
             loop implementation in definition.trait_impls {
-                sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.trait_span, RuleSite.Impl, ^applications)
+                sema_marker_rules_attach_impl_markers(implementation.markers, (if implementation.os_target != name_empty() { Val(ast_name_text(ast_names, implementation.os_target)) } else { None }), implementation.trait_span, RuleSite.Impl, ^applications)
                 loop method in implementation.methods {
-                    sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
+                    sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
                 }
             }
         }
@@ -1759,12 +1770,12 @@ sema_marker_rules_item_applications: fn(item: Item, applications: ^[AppliedRuleA
                 sema_marker_rules_attach(variant.serde_markers, variant.name_span, RuleSite.Variant, ^applications)
             }
             loop method in definition.methods {
-                sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
+                sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
             loop implementation in definition.trait_impls {
-                sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.trait_span, RuleSite.Impl, ^applications)
+                sema_marker_rules_attach_impl_markers(implementation.markers, (if implementation.os_target != name_empty() { Val(ast_name_text(ast_names, implementation.os_target)) } else { None }), implementation.trait_span, RuleSite.Impl, ^applications)
                 loop method in implementation.methods {
-                    sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
+                    sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
                 }
             }
         }
@@ -1772,9 +1783,9 @@ sema_marker_rules_item_applications: fn(item: Item, applications: ^[AppliedRuleA
             sema_marker_rules_attach(definition.type_markers, definition.name_span, RuleSite.Type, ^applications)
         }
         .Impl(implementation) -> {
-            sema_marker_rules_attach_impl_markers(implementation.markers, implementation.os_target, implementation.type_span, RuleSite.Impl, ^applications)
+            sema_marker_rules_attach_impl_markers(implementation.markers, (if implementation.os_target != name_empty() { Val(ast_name_text(ast_names, implementation.os_target)) } else { None }), implementation.type_span, RuleSite.Impl, ^applications)
             loop method in implementation.methods {
-                sema_marker_rules_function_applications(method, RuleSite.Method, ^applications)
+                sema_marker_rules_function_applications(ast_names, method, RuleSite.Method, ^applications)
             }
         }
         .Trait(definition) -> {
@@ -1789,7 +1800,7 @@ sema_marker_rules_item_applications: fn(item: Item, applications: ^[AppliedRuleA
         .CodeModule(code_module) -> {
             sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
             if code_module.body == .Val(body) {
-                loop nested in body { sema_marker_rules_item_applications(nested, ^applications) }
+                loop nested in body { sema_marker_rules_item_applications(ast_names, nested, ^applications) }
             }
         }
         .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -1801,7 +1812,7 @@ priv SemaOwnedRuleApplications: struct {
     owners: [Int],
 }
 
-priv sema_marker_rules_owned_item_applications: fn(item: Item, next_owner: ^Int, applications: ^[AppliedRuleApplication], owners: ^[Int]) {
+priv sema_marker_rules_owned_item_applications: fn(ast_names: NameTable, item: Item, next_owner: ^Int, applications: ^[AppliedRuleApplication], owners: ^[Int]) {
     owner: next_owner
     next_owner += 1
     if item == .CodeModule(code_module) {
@@ -1809,32 +1820,32 @@ priv sema_marker_rules_owned_item_applications: fn(item: Item, next_owner: ^Int,
         sema_marker_rules_attach_without_cap(code_module.markers, code_module.name_span, RuleSite.Module, ^applications)
         loop _ in before..<applications.len() { owners.push(owner) }
         if code_module.body == .Val(body) {
-            loop nested in body { sema_marker_rules_owned_item_applications(nested, ^next_owner, ^applications, ^owners) }
+            loop nested in body { sema_marker_rules_owned_item_applications(ast_names, nested, ^next_owner, ^applications, ^owners) }
         }
         return
     }
     before: applications.len()
-    sema_marker_rules_item_applications(item, ^applications)
+    sema_marker_rules_item_applications(ast_names, item, ^applications)
     loop _ in before..<applications.len() { owners.push(owner) }
 }
 
-sema_marker_rules_owned_applications: fn(program: Program) -> SemaOwnedRuleApplications {
+sema_marker_rules_owned_applications: fn(ast_names: NameTable, program: Program) -> SemaOwnedRuleApplications {
     ^applications: program.rule_facts
     ^owners: [loop _ in 0..<applications.len() { 0 }]
     ^keys: SemaKeyRows{}
     ^recorded: [Int:Bool]{}
     loop fact in program.rule_facts {
-        key: sema_marker_rules_application_key(^keys, fact)
+        key: sema_marker_rules_application_key(ast_names, ^keys, fact)
         recorded[key] = true
     }
     ^collected: [AppliedRuleApplication]{}
     ^collected_owners: [Int]{}
     ^next_owner: 1
     loop item in program.items {
-        sema_marker_rules_owned_item_applications(item, ^next_owner, ^collected, ^collected_owners)
+        sema_marker_rules_owned_item_applications(ast_names, item, ^next_owner, ^collected, ^collected_owners)
     }
     loop (index, application) in collected {
-        key: sema_marker_rules_application_key(^keys, application)
+        key: sema_marker_rules_application_key(ast_names, ^keys, application)
         if !recorded.has_key(key) {
             applications.push(application)
             owners.push(collected_owners[index])
@@ -1843,17 +1854,17 @@ sema_marker_rules_owned_applications: fn(program: Program) -> SemaOwnedRuleAppli
     if program.applied_rules.len() == 0 {
         return SemaOwnedRuleApplications{applications: applications, owners: owners}
     }
-    loop application in applications { ^_: sema_marker_rules_first_application(^keys, application) }
+    loop application in applications { ^_: sema_marker_rules_first_application(ast_names, ^keys, application) }
     loop application in program.applied_rules {
-        if !sema_marker_rules_first_application(^keys, application) { skip }
+        if !sema_marker_rules_first_application(ast_names, ^keys, application) { skip }
         applications.push(application.copy())
         owners.push(0)
     }
     SemaOwnedRuleApplications{applications: applications, owners: owners}
 }
 
-sema_marker_rules_applications: fn(program: Program) -> [AppliedRuleApplication] {
-    sema_marker_rules_owned_applications(program).applications
+sema_marker_rules_applications: fn(ast_names: NameTable, program: Program) -> [AppliedRuleApplication] {
+    sema_marker_rules_owned_applications(ast_names, program).applications
 }
 
 // Marker name and name span -> the first of `applications` there, by the
@@ -1863,19 +1874,19 @@ SemaMarkerApplicationRows: struct {
     rows: [Int:Int]{[Int:Int]{}},
 }
 
-sema_marker_rules_application_rows: fn(applications: [AppliedRuleApplication]) -> SemaMarkerApplicationRows {
+sema_marker_rules_application_rows: fn(ast_names: NameTable, applications: [AppliedRuleApplication]) -> SemaMarkerApplicationRows {
     ^rows: SemaMarkerApplicationRows{}
     loop (index, application) in applications {
-        key: sema_marker_rules_application_row_key(^rows.keys, application.marker)
+        key: sema_marker_rules_application_row_key(ast_names, ^rows.keys, application.marker)
         if !rows.rows.has_key(key) { rows.rows[key] = index }
     }
     rows
 }
 
 // The (name span, name) key of `marker` in `keys`.
-sema_marker_rules_application_row_key: fn(keys: ^SemaKeyRows, marker: Marker) -> Int {
+sema_marker_rules_application_row_key: fn(ast_names: NameTable, keys: ^SemaKeyRows, marker: Marker) -> Int {
     at: sema_key_span(^keys, Val(marker.name_span))
-    name: sema_key_text(^keys, marker.name)
+    name: sema_key_text(^keys, ast_name_text(ast_names, marker.name))
     sema_key_pair(^keys, at, name)
 }
 
@@ -1886,7 +1897,8 @@ sema_marker_rules_application_row_key: fn(keys: ^SemaKeyRows, marker: Marker) ->
 // under a Prelude name. Only the Prelude's markers stay unbound.
 sema_marker_hook: fn(marker: Marker) -> MarkerHook? {
     if marker.declaration_module != None { return None }
-    marker_hook_of_declaration(marker.name)
+    if Int{marker.name.id} >= NAME_WELL_KNOWN_COUNT { return None }
+    marker_hook_of_declaration(ast_name_text(name_table_compilation(), marker.name))
 }
 
 // Whether `marker` reaches the compiler hook `hook`.
@@ -1896,17 +1908,17 @@ sema_marker_is_hook: fn(marker: Marker, hook: MarkerHook) -> Bool {
 }
 
 // The first of `markers` that reaches the compiler hook `hook`.
-sema_marker_with_hook: fn(markers: [Marker], hook: MarkerHook) -> Marker? {
+sema_marker_with_hook: fn(ast_names: NameTable, markers: [Marker], hook: MarkerHook) -> Marker? {
     loop marker in markers {
         if sema_marker_is_hook(marker, hook) { return Val(marker) }
     }
     None
 }
 
-sema_marker_rules_is_guest_marker: fn(tables: ASTTables, marker: Marker, site: RuleSite?) -> Bool {
+sema_marker_rules_is_guest_marker: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, site: RuleSite?) -> Bool {
     if marker.negated { return false }
     if site == (Val(RuleSite.Function)) && (sema_marker_is_hook(marker, MarkerHook.Import) || sema_marker_is_hook(marker, MarkerHook.Export)) {
-        return sema_marker_c_argument(tables, marker) || sema_marker_is_wasm_export(tables, marker) || parser_marker_spells_service_import(tables, tables, marker)
+        return sema_marker_c_argument(tables, marker) || sema_marker_is_wasm_export(ast_names, tables, marker) || parser_marker_spells_service_import(tables, tables, marker)
     }
     if site == (Val(RuleSite.Module)) && sema_marker_is_hook(marker, MarkerHook.Import) && marker.args.len() == 0 {
         return true
@@ -1915,18 +1927,18 @@ sema_marker_rules_is_guest_marker: fn(tables: ASTTables, marker: Marker, site: R
 }
 
 // Whether a function marker is the ratified `#Export(c)` spelling.
-sema_marker_is_guest_export: fn(tables: ASTTables, marker: Marker) -> Bool {
+sema_marker_is_guest_export: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> Bool {
     !marker.negated && sema_marker_is_hook(marker, MarkerHook.Export) && sema_marker_c_argument(tables, marker)
 }
 
 // `#Export(wasm)` is the JS-to-Wasm bridge entry, parsed as
 // `function.web_marker` (WebPartition.jet checks it).
-sema_marker_is_wasm_export: fn(tables: ASTTables, marker: Marker) -> Bool {
+sema_marker_is_wasm_export: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> Bool {
     if marker.negated || !sema_marker_is_hook(marker, MarkerHook.Export) || marker.args.len() != 1 {
         return false
     }
     if marker.args[0] == .Expr(value) {
-        if ast_expr_kind(tables, value) == .Ident { return ast_expr_ident(tables, value).name == "wasm" }
+        if ast_expr_kind(tables, value) == .Ident { return ast_expr_ident(tables, value).name == NAME_WASM }
     }
     false
 }
@@ -1935,7 +1947,7 @@ sema_marker_c_argument: fn(tables: ASTTables, marker: Marker) -> Bool {
     if marker.args.len() == 0 { return false }
     argument: marker.args[0]
     if argument == .Expr(value) {
-        if ast_expr_kind(tables, value) == .Ident { return ast_expr_ident(tables, value).name == "c" }
+        if ast_expr_kind(tables, value) == .Ident { return ast_expr_ident(tables, value).name == NAME_C }
     }
     false
 }
@@ -1966,7 +1978,7 @@ sema_marker_rules_edit_distance: fn(left: String, right: String) -> Int {
     previous[b.len()]
 }
 
-sema_marker_rules_unknown_error: fn(registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Diagnostic {
+sema_marker_rules_unknown_error: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Diagnostic {
     ^names: [String]{}
     loop rule in registry.applied_rules { sema_marker_rules_append_name(^names, rule.name) }
     loop name in registry.marker_rules { sema_marker_rules_append_name(^names, name.name) }
@@ -1974,7 +1986,7 @@ sema_marker_rules_unknown_error: fn(registry: SemaScopeMembersMarkerRegistry, ma
     ^nearest_distance: 3
     ^ambiguous: false
     loop candidate in names {
-        distance: sema_marker_rules_edit_distance(marker.name, candidate)
+        distance: sema_marker_rules_edit_distance(ast_name_text(ast_names, marker.name), candidate)
         if distance == 0 || distance > 2 { skip }
         if {
             distance < nearest_distance -> {
@@ -1986,17 +1998,17 @@ sema_marker_rules_unknown_error: fn(registry: SemaScopeMembersMarkerRegistry, ma
         }
     }
     fix: if nearest != "" && !ambiguous { "did you mean `#{nearest}`?" } else { "check the spelling, or see Docs/Spec/syntax-decisions.md for the full applied-rule list." }
-    diagnostic: sema_error("E0927", marker.name_span, "`#{marker.name}` isn't a known applied rule", "`{marker.name}` isn't registered as an applied rule — Jet rules are a closed, registered vocabulary, not any PascalCase word.", fix)
+    diagnostic: sema_error("E0927", marker.name_span, "`#{ast_name_text(ast_names, marker.name)}` isn't a known applied rule", "`{ast_name_text(ast_names, marker.name)}` isn't registered as an applied rule — Jet rules are a closed, registered vocabulary, not any PascalCase word.", fix)
     if nearest != "" && !ambiguous { diagnostic_with_edit(diagnostic, TextEdit{span: marker.name_span, new_text: nearest}) } else { diagnostic }
 }
 
 // The one repeated-rule diagnostic, named for the target it repeats on.
-sema_marker_rules_repeated_error: fn(marker: Marker, first: Marker, site: RuleSite?) -> Diagnostic {
+sema_marker_rules_repeated_error: fn(ast_names: NameTable, marker: Marker, first: Marker, site: RuleSite?) -> Diagnostic {
     ^noun: "target"
     if site == .Val(value) {
         noun = if value == RuleSite.Function || value == RuleSite.Method { "function" } else { sema_marker_rules_site_name(value).lower() }
     }
-    ^diagnostic: sema_error("E0999", marker.span, "`#{marker.name}` is already applied to this {noun}", "`#{marker.name}` is not a repeatable rule, so the second copy adds nothing and can only disagree with the first", "remove the repeated marker")
+    ^diagnostic: sema_error("E0999", marker.span, "`#{ast_name_text(ast_names, marker.name)}` is already applied to this {noun}", "`#{ast_name_text(ast_names, marker.name)}` is not a repeatable rule, so the second copy adds nothing and can only disagree with the first", "remove the repeated marker")
     diagnostic.detail = Val("second application span: the copy this report points at\nfirst application span: the earlier copy on the same target")
     diagnostic_with_label(diagnostic, first.span, "first application span")
 }
@@ -2058,54 +2070,54 @@ sema_marker_rules_collect_item: fn(item: Item, markers: ^[Marker]) {
     }
 }
 
-sema_marker_rules_collect_program: fn(program: Program) -> [Marker] {
+sema_marker_rules_collect_program: fn(ast_names: NameTable, program: Program) -> [Marker] {
     ^markers: [Marker]{}
     loop item in program.items { sema_marker_rules_collect_item(item, ^markers) }
     ^keys: SemaKeyRows{}
-    loop existing in markers { ^_: sema_marker_rules_first_occurrence(^keys, existing) }
-    loop application in sema_marker_rules_applications(program) {
+    loop existing in markers { ^_: sema_marker_rules_first_occurrence(ast_names, ^keys, existing) }
+    loop application in sema_marker_rules_applications(ast_names, program) {
         if application.target == None { skip }
-        if sema_marker_rules_first_occurrence(^keys, application.marker) {
+        if sema_marker_rules_first_occurrence(ast_names, ^keys, application.marker) {
             markers.push(application.marker)
         }
     }
     markers
 }
 
-sema_marker_rules_marker_is_known: fn(registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Bool {
-    if sema_marker_rules_user_rule_index(registry, marker) != None || (marker.declaration_module == None && sema_scope_members_has_name(registry.known_marker_names, marker.name)) {
+sema_marker_rules_marker_is_known: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Bool {
+    if sema_marker_rules_user_rule_index(ast_names, registry, marker) != None || (marker.declaration_module == None && sema_scope_members_has_name(registry.known_marker_names, ast_name_text(ast_names, marker.name))) {
         return true
     }
     false
 }
 
-sema_marker_rules_validate_vocabulary: fn(registry: SemaScopeMembersMarkerRegistry, program: Program, markers: [Marker], diagnostics: ^[Diagnostic]) {
+sema_marker_rules_validate_vocabulary: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, program: Program, markers: [Marker], diagnostics: ^[Diagnostic]) {
     ^seen: SemaKeyRows{}
-    applications: sema_marker_rules_applications(program)
-    ^application_rows: sema_marker_rules_application_rows(applications)
+    applications: sema_marker_rules_applications(ast_names, program)
+    ^application_rows: sema_marker_rules_application_rows(ast_names, applications)
     loop marker in markers {
-        if !sema_marker_rules_first_occurrence(^seen, marker) { skip }
-        row_key: sema_marker_rules_application_row_key(^application_rows.keys, marker)
+        if !sema_marker_rules_first_occurrence(ast_names, ^seen, marker) { skip }
+        row_key: sema_marker_rules_application_row_key(ast_names, ^application_rows.keys, marker)
         application_row: application_rows.rows.get(row_key) ?? -1
         site: if application_row >= 0 { applications[application_row].site } else { None }
-        if sema_marker_rules_is_guest_marker(program.tables, marker, site) { skip }
-        if sema_marker_rules_builtin_index(registry, marker) == None && !sema_marker_rules_marker_is_known(registry, marker) {
-            diagnostics.push(sema_marker_rules_unknown_error(registry, marker))
+        if sema_marker_rules_is_guest_marker(ast_names, program.tables, marker, site) { skip }
+        if sema_marker_rules_builtin_index(ast_names, registry, marker) == None && !sema_marker_rules_marker_is_known(ast_names, registry, marker) {
+            diagnostics.push(sema_marker_rules_unknown_error(ast_names, registry, marker))
         }
     }
 }
 
-sema_marker_rules_validate_allow: fn(program: Program, diagnostics: ^[Diagnostic]) {
-    applications: sema_marker_rules_applications(program)
+sema_marker_rules_validate_allow: fn(ast_names: NameTable, program: Program, diagnostics: ^[Diagnostic]) {
+    applications: sema_marker_rules_applications(ast_names, program)
     loop application in applications {
-        sema_marker_rules_allow_checks(program.tables, application.marker, ^diagnostics)
+        sema_marker_rules_allow_checks(ast_names, program.tables, application.marker, ^diagnostics)
     }
 }
 
 // An `#Allow(Jet.LintName, "why")` records its reason, names its lint by the
 // lint's name (Jet's own are `Jet.`, never `jet.`), and the reason check
 // cannot allow itself.
-sema_marker_rules_allow_checks: fn(tables: ASTTables, marker: Marker, diagnostics: ^[Diagnostic]) {
+sema_marker_rules_allow_checks: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, diagnostics: ^[Diagnostic]) {
     if !sema_marker_is_hook(marker, MarkerHook.Allow) {
         return
     }
@@ -2123,11 +2135,11 @@ sema_marker_rules_allow_checks: fn(tables: ASTTables, marker: Marker, diagnostic
                     ident_view: ast_expr_ident(tables, base)
                     package: ident_view.name.move()
                     package_span: ident_view.span
-                    if package == "jet" {
-                        unknown: sema_error("E0107", package_span, "nothing named `jet` exists here", "Jet's own diagnostics are named `Jet.Name`, so an `#Allow` names Jet's lint `Jet.{member}`", "write `Jet.{member}`")
+                    if package == NAME_JET {
+                        unknown: sema_error("E0107", package_span, "nothing named `jet` exists here", "Jet's own diagnostics are named `Jet.Name`, so an `#Allow` names Jet's lint `Jet.{ast_name_text(ast_names, member)}`", "write `Jet.{ast_name_text(ast_names, member)}`")
                         diagnostics.push(diagnostic_with_edit(unknown, TextEdit{span: package_span, new_text: "Jet"}))
                     }
-                    if package == "Jet" && member == "AllowReason" {
+                    if ast_name_text(ast_names, package) == "Jet" && ast_name_text(ast_names, member) == "AllowReason" {
                         diagnostics.push(sema_error("E0355", Span{start: package_span.start, end: span.end}, "`#Allow` cannot suppress `Jet.AllowReason`", "the reason check audits the lint allowance itself and cannot be disabled by that allowance", "write the reason slot: `#Allow(Jet.LintName, \"why this lint does not apply\")`"))
                     }
                 }
@@ -2136,46 +2148,46 @@ sema_marker_rules_allow_checks: fn(tables: ASTTables, marker: Marker, diagnostic
     }
 }
 
-sema_marker_rules_validate_sites: fn(registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
-    sema_marker_rules_validate_allow(program, ^diagnostics)
-    applications: sema_marker_rules_applications(program)
+sema_marker_rules_validate_sites: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
+    sema_marker_rules_validate_allow(ast_names, program, ^diagnostics)
+    applications: sema_marker_rules_applications(ast_names, program)
     loop application in applications {
-        sema_marker_rules_allow_checks(program.tables, application.marker, ^diagnostics)
+        sema_marker_rules_allow_checks(ast_names, program.tables, application.marker, ^diagnostics)
         site: application.site ?? skip
-        builtin_index: sema_marker_rules_builtin_index(registry, application.marker)
+        builtin_index: sema_marker_rules_builtin_index(ast_names, registry, application.marker)
         if builtin_index != None {
             rule: registry.applied_rules[builtin_index]
-            if !sema_marker_rules_fact_allows(rule, application, applications) {
-                diagnostics.push(sema_marker_rules_applied_site_error(application.marker, rule, site))
+            if !sema_marker_rules_fact_allows(ast_names, rule, application, applications) {
+                diagnostics.push(sema_marker_rules_applied_site_error(ast_names, application.marker, rule, site))
             }
             skip
         }
-        diagnostic: sema_marker_rules_user_site_error(registry, application, site) ?? skip
+        diagnostic: sema_marker_rules_user_site_error(ast_names, registry, application, site) ?? skip
         diagnostics.push(diagnostic)
     }
 }
 
 // A source-declared marker rule names its legal sites (`sites: [.Type]`). A
 // group has no sites of its own: its members are checked where it expands.
-sema_marker_rules_user_site_error: fn(registry: SemaScopeMembersMarkerRegistry, application: AppliedRuleApplication, site: RuleSite) -> Diagnostic? {
-    user_index: sema_marker_rules_user_rule_index(registry, application.marker) ?? return None
+sema_marker_rules_user_site_error: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, application: AppliedRuleApplication, site: RuleSite) -> Diagnostic? {
+    user_index: sema_marker_rules_user_rule_index(ast_names, registry, application.marker) ?? return None
     if registry.marker_rules[user_index].group { return None }
     if registry.marker_rules[user_index].sites.contains(sema_marker_rules_site_name(site)) {
         return None
     }
-    Val(sema_marker_rules_declared_site_error(application.marker, registry.marker_rules[user_index]))
+    Val(sema_marker_rules_declared_site_error(ast_names, application.marker, registry.marker_rules[user_index]))
 }
 
 // The argument and site checks of every source-declared marker applied in
 // `program`.
-sema_marker_rules_validate_user_sites: fn(type_table: Interner, type_delta: ^[InternerDelta], registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
-    loop application in sema_marker_rules_applications(program) {
-        if sema_marker_rules_builtin_index(registry, application.marker) != None { skip }
-        if sema_marker_rules_user_argument_error(type_table, ^type_delta, program.tables, registry, application.marker) == .Val(error) {
+sema_marker_rules_validate_user_sites: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
+    loop application in sema_marker_rules_applications(ast_names, program) {
+        if sema_marker_rules_builtin_index(ast_names, registry, application.marker) != None { skip }
+        if sema_marker_rules_user_argument_error(type_table, ^type_delta, ast_names, program.tables, registry, application.marker) == .Val(error) {
             diagnostics.push(error)
         }
         site: application.site ?? skip
-        diagnostic: sema_marker_rules_user_site_error(registry, application, site) ?? skip
+        diagnostic: sema_marker_rules_user_site_error(ast_names, registry, application, site) ?? skip
         diagnostics.push(diagnostic)
     }
 }
@@ -2184,21 +2196,21 @@ sema_marker_rules_validate_user_sites: fn(type_table: Interner, type_delta: ^[In
 // literal argument fails only when its own type contradicts the parameter's
 // declared type; names and calls stay open for ordinary inference. A group
 // takes no parameters, so any parentheses after its name are E0930.
-sema_marker_rules_user_argument_error: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Diagnostic? {
-    user_index: sema_marker_rules_user_rule_index(registry, marker) ?? return None
+sema_marker_rules_user_argument_error: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, registry: SemaScopeMembersMarkerRegistry, marker: Marker) -> Diagnostic? {
+    user_index: sema_marker_rules_user_rule_index(ast_names, registry, marker) ?? return None
     rule: registry.marker_rules[user_index]
     if rule.group {
         if marker.args.len() == 0 && marker.span.end <= marker.name_span.end { return None }
-        return Val(sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{marker.name}` is a marker group and takes no arguments", "a group names a fixed stack of markers; it has no parameters for arguments to bind", "write `#{marker.name}` without parentheses"))
+        return Val(sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{ast_name_text(ast_names, marker.name)}` is a marker group and takes no arguments", "a group names a fixed stack of markers; it has no parameters for arguments to bind", "write `#{ast_name_text(ast_names, marker.name)}` without parentheses"))
     }
-    declared: sema_marker_rules_declared_signature(type_table, ^type_delta, rule)
-    bindings: sema_marker_rules_marker_signature_bindings(tables, tables, marker, declared.signature, Val(registry.format_names)) ?? return Val(sema_marker_rules_signature_error(marker, declared.signature, true))
+    declared: sema_marker_rules_declared_signature(type_table, ^type_delta, ast_names, rule)
+    bindings: sema_marker_rules_marker_signature_bindings(ast_names, tables, tables, marker, declared.signature, Val(registry.format_names)) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
     loop binding in bindings {
-        argument: sema_marker_rules_marker_expression(marker, binding.source_index) ?? return Val(sema_marker_rules_signature_error(marker, declared.signature, true))
+        argument: sema_marker_rules_marker_expression(marker, binding.source_index) ?? return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
         actual: sema_marker_rules_literal_kind(tables, argument) ?? skip
         wanted: (if binding.parameter_index == .Val(index) { if index < declared.expected_types.len() { sema_marker_rules_declared_kind(type_table, type_delta, declared.expected_types[index]) } else { None } } else { sema_marker_rules_declared_kind(type_table, type_delta, declared.variadic_expected_type) }) ?? skip
         if actual != wanted {
-            return Val(sema_marker_rules_signature_error(marker, declared.signature, true))
+            return Val(sema_marker_rules_signature_error(ast_names, marker, declared.signature, true))
         }
     }
     None
@@ -2234,15 +2246,15 @@ sema_marker_rules_declared_kind: fn(type_table: Interner, type_delta: [InternerD
     None
 }
 
-sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
+sema_marker_rules_validate_repeatability: fn(ast_names: NameTable, registry: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
     // Declaration, site, owning item and target span -> the first marker
     // applied there, a row of `seen_markers`, by the key's row in `keys`.
     ^keys: SemaKeyRows{}
     ^firsts: [Int:Int]{}
     ^seen_markers: [Marker]{}
-    owned: sema_marker_rules_owned_applications(program)
+    owned: sema_marker_rules_owned_applications(ast_names, program)
     loop (at, application) in owned.applications {
-        builtin_index: sema_marker_rules_builtin_index(registry, application.marker)
+        builtin_index: sema_marker_rules_builtin_index(ast_names, registry, application.marker)
         ^repeatable: false
         if builtin_index == {
             .Val(index) -> {
@@ -2250,7 +2262,7 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
                 repeatable = rule.repeatable
             }
             .None -> {
-                user_index_option: sema_marker_rules_user_rule_index(registry, application.marker)
+                user_index_option: sema_marker_rules_user_rule_index(ast_names, registry, application.marker)
                 if {
                     user_index_option != None -> {
                         user_index: user_index_option
@@ -2268,14 +2280,14 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
         // share the literal's span but have distinct owners.
         if application.target == None { skip }
         site: if application.site == .Val(value) { sema_marker_rules_site_name(value) } else { "" }
-        declaration: sema_marker_rules_declaration_key(^keys, application.marker)
+        declaration: sema_marker_rules_declaration_key(ast_names, ^keys, application.marker)
         site_id: sema_key_text(^keys, site)
         declared_at: sema_key_pair(^keys, declaration, site_id)
         target_span: sema_key_span(^keys, application.target)
         target: sema_key_pair(^keys, target_span, owned.owners[at])
         key: sema_key_pair(^keys, declared_at, target)
         if firsts.get(key) == .Val(first) {
-            diagnostics.push(sema_marker_rules_repeated_error(application.marker, seen_markers[first], application.site))
+            diagnostics.push(sema_marker_rules_repeated_error(ast_names, application.marker, seen_markers[first], application.site))
             skip
         }
         firsts[key] = seen_markers.len()
@@ -2286,8 +2298,8 @@ sema_marker_rules_validate_repeatability: fn(registry: SemaScopeMembersMarkerReg
 sema_marker_rules_validate_arguments: fn(type_delta: ^[InternerDelta], tables: ASTTables, registry: SemaScopeMembersMarkerRegistry, source_program: Program, markers: [Marker], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, values: [SemaComptimeItemValue], result: ^SemaMarkerRulesCheckResult) {
     ^seen: SemaKeyRows{}
     loop marker in markers {
-        if !sema_marker_rules_first_occurrence(^seen, marker) { skip }
-        builtin_index: sema_marker_rules_builtin_index(registry, marker)
+        if !sema_marker_rules_first_occurrence(program.registration_graph.interner.names, ^seen, marker) { skip }
+        builtin_index: sema_marker_rules_builtin_index(program.registration_graph.interner.names, registry, marker)
         if builtin_index != None {
             rule: registry.applied_rules[builtin_index]
             expected_types: ([loop _ in rule.signature.params { Type?{None} }])
@@ -2296,10 +2308,10 @@ sema_marker_rules_validate_arguments: fn(type_delta: ^[InternerDelta], tables: A
             sema_marker_rules_validate_argument_signature(^type_delta, tables, marker, rule.signature, expected_types_id, type_none(), false, rule.owns_menu, registry, program, environment, ^check, values, ^result.argument_facts, ^result.comptime_sources, ^result.comptime_requests)
             sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
         }
-        user_index: sema_marker_rules_user_rule_index(registry, marker)
+        user_index: sema_marker_rules_user_rule_index(program.registration_graph.interner.names, registry, marker)
         if user_index != None {
             rule: registry.marker_rules[user_index]
-            signature: sema_marker_rules_declared_signature(program.registration_graph.interner, ^type_delta, rule)
+            signature: sema_marker_rules_declared_signature(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, rule)
             sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
             sema_marker_rules_validate_argument_signature(^type_delta, tables, marker, signature.signature, signature.expected_types, signature.variadic_expected_type, true, false, registry, program, environment, ^check, values, ^result.argument_facts, ^result.comptime_sources, ^result.comptime_requests)
             sema_body_check_swap_diagnostics(^check, ^result.diagnostics)
@@ -2314,10 +2326,10 @@ sema_marker_rules_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, reg
         comptime_sources: [SemaComptimeItemSource]{},
         comptime_requests: [SemaComptimeRequest]{},
     }
-    markers: sema_marker_rules_collect_program(source_program)
-    sema_marker_rules_validate_vocabulary(registry, source_program, markers, ^result.diagnostics)
-    sema_marker_rules_validate_sites(registry, source_program, ^result.diagnostics)
-    sema_marker_rules_validate_repeatability(registry, source_program, ^result.diagnostics)
+    markers: sema_marker_rules_collect_program(program.registration_graph.interner.names, source_program)
+    sema_marker_rules_validate_vocabulary(program.registration_graph.interner.names, registry, source_program, markers, ^result.diagnostics)
+    sema_marker_rules_validate_sites(program.registration_graph.interner.names, registry, source_program, ^result.diagnostics)
+    sema_marker_rules_validate_repeatability(program.registration_graph.interner.names, registry, source_program, ^result.diagnostics)
     sema_marker_rules_validate_arguments(^type_delta, tables, registry, source_program, markers, program, environment, ^check, values, ^result)
     result
 }
@@ -2370,135 +2382,135 @@ SemaInlineAlwaysScan: struct {
     method: Bool,
 }
 
-sema_inline_always_scan_body: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, statements: [StmtNode], scan: ^SemaInlineAlwaysScan) {
-    loop statement in statements { sema_inline_always_scan_statement(type_table, ^type_delta, tables, statement, ^scan) }
+sema_inline_always_scan_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statements: [StmtNode], scan: ^SemaInlineAlwaysScan) {
+    loop statement in statements { sema_inline_always_scan_statement(type_table, ^type_delta, ast_names, tables, statement, ^scan) }
 }
 
-sema_inline_always_scan_args: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], scan: ^SemaInlineAlwaysScan) {
-    loop arg in args { sema_inline_always_scan_expr(type_table, ^type_delta, tables, arg.expr, ^scan) }
+sema_inline_always_scan_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], scan: ^SemaInlineAlwaysScan) {
+    loop arg in args { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, arg.expr, ^scan) }
 }
 
-sema_inline_always_scan_optional: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode?, scan: ^SemaInlineAlwaysScan) {
-    if expression == .Val(value) { sema_inline_always_scan_expr(type_table, ^type_delta, tables, value, ^scan) }
+sema_inline_always_scan_optional: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode?, scan: ^SemaInlineAlwaysScan) {
+    if expression == .Val(value) { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
 }
 
-sema_inline_always_scan_switch: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, scan: ^SemaInlineAlwaysScan) {
-    sema_inline_always_scan_expr(type_table, ^type_delta, tables, subject, ^scan)
+sema_inline_always_scan_switch: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, scan: ^SemaInlineAlwaysScan) {
+    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, subject, ^scan)
     loop arm in arms {
-        sema_inline_always_scan_expr(type_table, ^type_delta, tables, arm.cond, ^scan)
-        sema_inline_always_scan_body(type_table, ^type_delta, tables, arm.body, ^scan)
+        sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, arm.cond, ^scan)
+        sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, arm.body, ^scan)
     }
-    if else_body == .Val(body) { sema_inline_always_scan_body(type_table, ^type_delta, tables, body, ^scan) }
+    if else_body == .Val(body) { sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, body, ^scan) }
 }
 
-sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, statement: StmtNode, scan: ^SemaInlineAlwaysScan) {
+sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, scan: ^SemaInlineAlwaysScan) {
     scan.stmt_count += 1
     if ast_stmt_kind(tables, statement) == {
-        .Expr -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_stmt_expr(tables, statement).expr, ^scan)
-        .DeferClose -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_stmt_defer_close(tables, statement).close, ^scan)
-        .BreakValue -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_stmt_break_value(tables, statement).value, ^scan)
-        .Yield -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_stmt_yield(tables, statement).value, ^scan)
-        .BreakLabelValue -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_stmt_break_label_value(tables, statement).value, ^scan)
-        .Val -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_stmt_val(tables, statement).binding.init, ^scan)
+        .Expr -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^scan)
+        .DeferClose -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^scan)
+        .BreakValue -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_value(tables, statement).value, ^scan)
+        .Yield -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_yield(tables, statement).value, ^scan)
+        .BreakLabelValue -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_label_value(tables, statement).value, ^scan)
+        .Val -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_val(tables, statement).binding.init, ^scan)
         .Assign -> {
             assign_view: ast_stmt_assign(tables, statement)
             if ast_lvalue(tables, assign_view.place) == {
                 .Local(_, _) -> {}
                 .Index(base, index, _, _) -> {
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, base, ^scan)
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, index, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, base, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, index, ^scan)
                 }
-                .Field(base, _, _) -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, base, ^scan)
+                .Field(base, _, _) -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, base, ^scan)
             }
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, assign_view.value, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, assign_view.value, ^scan)
         }
-        .Return -> sema_inline_always_scan_optional(type_table, ^type_delta, tables, ast_stmt_return(tables, statement).value, ^scan)
+        .Return -> sema_inline_always_scan_optional(type_table, ^type_delta, ast_names, tables, ast_stmt_return(tables, statement).value, ^scan)
         .While -> {
             while_view: ast_stmt_while(tables, statement)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, while_view.cond, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, while_view.cond, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, while_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, while_view.body.copy(), ^scan)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
             if for_view.kind == {
                 .Range(start, end, step, _) -> {
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, start, ^scan)
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, end, ^scan)
-                    sema_inline_always_scan_optional(type_table, ^type_delta, tables, step, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, start, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, end, ^scan)
+                    sema_inline_always_scan_optional(type_table, ^type_delta, ast_names, tables, step, ^scan)
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, collection, ^scan)
-                    sema_inline_always_scan_optional(type_table, ^type_delta, tables, step, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, collection, ^scan)
+                    sema_inline_always_scan_optional(type_table, ^type_delta, ast_names, tables, step, ^scan)
                 }
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, for_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, for_view.body.copy(), ^scan)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_switch(type_table, ^type_delta, tables, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), ^scan)
+            sema_inline_always_scan_switch(type_table, ^type_delta, ast_names, tables, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), ^scan)
         }
         .ComptimeSwitch -> {
             switch_view: ast_stmt_comptime_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_switch(type_table, ^type_delta, tables, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), ^scan)
+            sema_inline_always_scan_switch(type_table, ^type_delta, ast_names, tables, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), ^scan)
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_loop(tables, statement).body.copy(), ^scan)
+        .Loop -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_loop(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_reactive(tables, statement).body.copy(), ^scan)
+        .Reactive -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_reactive(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_shield(tables, statement).body.copy(), ^scan)
+        .Shield -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_shield(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_defer(tables, statement).body.copy(), ^scan)
+        .Defer -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_defer(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_live(tables, statement).body.copy(), ^scan)
+        .Live -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_live(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_switched(tables, statement).body.copy(), ^scan)
+        .Switched -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_switched(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_policy(tables, statement).body.copy(), ^scan)
+        .Policy -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_policy(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_region(tables, statement).body.copy(), ^scan)
+        .Region -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_region(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_layout(tables, statement).body.copy(), ^scan)
+        .Layout -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_layout(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_unsafe(tables, statement).body.copy(), ^scan)
+        .Unsafe -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_unsafe(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_impure(tables, statement).body.copy(), ^scan)
+        .Impure -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_impure(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_assume_det(tables, statement).body.copy(), ^scan)
+        .AssumeDet -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_assume_det(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_task_group(tables, statement).body.copy(), ^scan)
+        .TaskGroup -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_task_group(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_comptime_block(tables, statement).body.copy(), ^scan)
+        .ComptimeBlock -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_comptime_block(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_transact(tables, statement).body.copy(), ^scan)
+        .Transact -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_transact(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_authority_scope(tables, statement).body.copy(), ^scan)
+        .AuthorityScope -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_authority_scope(tables, statement).body.copy(), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> sema_inline_always_scan_body(type_table, ^type_delta, tables, ast_stmt_scope_member(tables, statement).body.copy(), ^scan)
+        .ScopeMember -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_scope_member(tables, statement).body.copy(), ^scan)
         .CountedLoop -> {
             counted_view: ast_stmt_counted_loop(tables, statement)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, counted_view.init.init, ^scan)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, counted_view.cond, ^scan)
-            if counted_view.step == .Val(inner) { sema_inline_always_scan_statement(type_table, ^type_delta, tables, inner, ^scan) }
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, counted_view.init.init, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, counted_view.cond, ^scan)
+            if counted_view.step == .Val(inner) { sema_inline_always_scan_statement(type_table, ^type_delta, ast_names, tables, inner, ^scan) }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, counted_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, counted_view.body.copy(), ^scan)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, comptime_if_view.cond, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, comptime_if_view.cond, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, comptime_if_view.then_body.copy(), ^scan)
-            if comptime_if_view.else_body == .Val(body) { sema_inline_always_scan_body(type_table, ^type_delta, tables, body, ^scan) }
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, comptime_if_view.then_body.copy(), ^scan)
+            if comptime_if_view.else_body == .Val(body) { sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, body, ^scan) }
         }
         .ContextBlock -> {
             context_view: ast_stmt_context_block(tables, statement)
-            loop field in context_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, tables, field.value, ^scan) }
+            loop field in context_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, ^scan) }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, context_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, context_view.body.copy(), ^scan)
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
@@ -2506,7 +2518,7 @@ sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[Intern
 
 // Whether `expression` is the method's own receiver, `self`.
 sema_inline_always_is_self: fn(tables: ASTTables, expression: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expression) == .Ident { return ast_expr_ident(tables, expression).name == "self" }
+    if ast_expr_kind(tables, expression) == .Ident { return ast_expr_ident(tables, expression).name == NAME_SELF }
     if ast_expr_kind(tables, expression) == .Paren { return sema_inline_always_is_self(tables, ast_expr_paren(tables, expression).value) }
     if ast_expr_kind(tables, expression) == .Place { return sema_inline_always_is_self(tables, ast_expr_place(tables, expression).value) }
     false
@@ -2523,150 +2535,150 @@ sema_inline_always_through_import: fn(tables: ASTTables, receiver: ExprNode, imp
     false
 }
 
-sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, scan: ^SemaInlineAlwaysScan) {
+sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode, scan: ^SemaInlineAlwaysScan) {
     if ast_expr_kind(tables, expression) == {
         .Call -> {
             call: ast_expr_call(tables, expression).call
-            if call.name == scan.target && (!scan.method || call.args.any(fn(arg) { sema_inline_always_is_self(tables, arg.expr) })) {
+            if ast_name_text(ast_names, call.name) == scan.target && (!scan.method || call.args.any(fn(arg) { sema_inline_always_is_self(tables, arg.expr) })) {
                 scan.self_recursive = true
             }
-            sema_inline_always_scan_args(type_table, ^type_delta, tables, call.args, ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, call.args, ^scan)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expression)
-            if method_call_view.method == scan.target && !sema_inline_always_through_import(tables, method_call_view.receiver, scan.imports) {
+            if ast_name_text(ast_names, method_call_view.method) == scan.target && !sema_inline_always_through_import(tables, method_call_view.receiver, scan.imports) {
                 scan.self_recursive = true
             }
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, method_call_view.receiver, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_args(type_table, ^type_delta, tables, method_call_view.args.copy(), ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, method_call_view.args.copy(), ^scan)
         }
         .OptMethodCall -> {
             method_call_view: ast_expr_opt_method_call(tables, expression)
-            if method_call_view.method == scan.target && !sema_inline_always_through_import(tables, method_call_view.receiver, scan.imports) {
+            if ast_name_text(ast_names, method_call_view.method) == scan.target && !sema_inline_always_through_import(tables, method_call_view.receiver, scan.imports) {
                 scan.self_recursive = true
             }
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, method_call_view.receiver, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_args(type_table, ^type_delta, tables, method_call_view.args.copy(), ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, method_call_view.args.copy(), ^scan)
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, call_value_view.callee, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, call_value_view.callee, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_args(type_table, ^type_delta, tables, call_value_view.args.copy(), ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, call_value_view.args.copy(), ^scan)
         }
         .Str -> {
             str_view: ast_expr_str(tables, expression)
             loop part in str_view.parts {
-                if part == .Interp(value, _) { sema_inline_always_scan_expr(type_table, ^type_delta, tables, value, ^scan) }
+                if part == .Interp(value, _) { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
             }
         }
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expression)
-            loop element in list_lit_view.elements { sema_inline_always_scan_expr(type_table, ^type_delta, tables, element, ^scan) }
+            loop element in list_lit_view.elements { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, element, ^scan) }
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expression)
-            loop operand in compare_chain_view.operands { sema_inline_always_scan_expr(type_table, ^type_delta, tables, operand, ^scan) }
+            loop operand in compare_chain_view.operands { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, operand, ^scan) }
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, expression)
             loop entry in map_lit_view.entries {
-                sema_inline_always_scan_expr(type_table, ^type_delta, tables, entry.key, ^scan)
-                sema_inline_always_scan_expr(type_table, ^type_delta, tables, entry.value, ^scan)
+                sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^scan)
+                sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, entry.value, ^scan)
             }
         }
-        .MemberSpread -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_member_spread(tables, expression).base, ^scan)
-        .Spread -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_spread(tables, expression).value, ^scan)
-        .Deref -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_deref(tables, expression).value, ^scan)
-        .RawOf -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_raw_of(tables, expression).value, ^scan)
-        .Copy -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_copy(tables, expression).value, ^scan)
-        .Field -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_field(tables, expression).base, ^scan)
-        .OptField -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_opt_field(tables, expression).base, ^scan)
-        .Tainted -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_tainted(tables, expression).value, ^scan)
-        .Present -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_present(tables, expression).value, ^scan)
-        .Ok -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_ok(tables, expression).value, ^scan)
-        .Err -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_err(tables, expression).value, ^scan)
-        .Paren -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_paren(tables, expression).value, ^scan)
-        .Unary -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_unary(tables, expression).operand, ^scan)
-        .Place -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_place(tables, expression).value, ^scan)
-        .PatternTest -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_pattern_test(tables, expression).subject, ^scan)
-        .PtrFromAddr -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, ast_expr_ptr_from_addr(tables, expression).addr, ^scan)
+        .MemberSpread -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_member_spread(tables, expression).base, ^scan)
+        .Spread -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_spread(tables, expression).value, ^scan)
+        .Deref -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_deref(tables, expression).value, ^scan)
+        .RawOf -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_raw_of(tables, expression).value, ^scan)
+        .Copy -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, expression).value, ^scan)
+        .Field -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_field(tables, expression).base, ^scan)
+        .OptField -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_opt_field(tables, expression).base, ^scan)
+        .Tainted -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, expression).value, ^scan)
+        .Present -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, expression).value, ^scan)
+        .Ok -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, expression).value, ^scan)
+        .Err -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, expression).value, ^scan)
+        .Paren -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expression).value, ^scan)
+        .Unary -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, expression).operand, ^scan)
+        .Place -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_place(tables, expression).value, ^scan)
+        .PatternTest -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_pattern_test(tables, expression).subject, ^scan)
+        .PtrFromAddr -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_expr_ptr_from_addr(tables, expression).addr, ^scan)
         .Pipe -> {
             pipe_view: ast_expr_pipe(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, pipe_view.head, ^scan)
-            loop step in pipe_view.steps { sema_inline_always_scan_expr(type_table, ^type_delta, tables, step.value, ^scan) }
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, pipe_view.head, ^scan)
+            loop step in pipe_view.steps { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, step.value, ^scan) }
         }
         .Index -> {
             index_view: ast_expr_index(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, index_view.base, ^scan)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, index_view.index, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, index_view.base, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, index_view.index, ^scan)
         }
         .Slice -> {
             slice_view: ast_expr_slice(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, slice_view.base, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, slice_view.base, ^scan)
             if slice_view.range == {
-                .Val(value) -> { sema_inline_always_scan_expr(type_table, ^type_delta, tables, value, ^scan) }
+                .Val(value) -> { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
                 .None -> {
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, slice_view.start, ^scan)
-                    sema_inline_always_scan_expr(type_table, ^type_delta, tables, slice_view.end, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, slice_view.start, ^scan)
+                    sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, slice_view.end, ^scan)
                 }
             }
         }
         .Range -> {
             range_view: ast_expr_range(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, range_view.start, ^scan)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, range_view.end, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, range_view.start, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, range_view.end, ^scan)
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, binary_view.left, ^scan)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, binary_view.right, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, binary_view.left, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, binary_view.right, ^scan)
         }
         .Try -> {
             try_view: ast_expr_try(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, try_view.value, ^scan)
-            sema_inline_always_scan_optional(type_table, ^type_delta, tables, try_view.context, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, try_view.value, ^scan)
+            sema_inline_always_scan_optional(type_table, ^type_delta, ast_names, tables, try_view.context, ^scan)
         }
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, or_fallback_view.value, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, or_fallback_view.value, ^scan)
             if or_fallback_view.fallback == {
-                .Value(inner) -> { sema_inline_always_scan_expr(type_table, ^type_delta, tables, inner, ^scan) }
+                .Value(inner) -> { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, inner, ^scan) }
                 .Block(body, inner, _) -> {
-                    sema_inline_always_scan_body(type_table, ^type_delta, tables, body, ^scan)
-                    sema_inline_always_scan_optional(type_table, ^type_delta, tables, inner, ^scan)
+                    sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, body, ^scan)
+                    sema_inline_always_scan_optional(type_table, ^type_delta, ast_names, tables, inner, ^scan)
                 }
-                .Return(inner, _) -> { sema_inline_always_scan_optional(type_table, ^type_delta, tables, inner, ^scan) }
-                .Panic(_, args) -> sema_inline_always_scan_args(type_table, ^type_delta, tables, args, ^scan)
+                .Return(inner, _) -> { sema_inline_always_scan_optional(type_table, ^type_delta, ast_names, tables, inner, ^scan) }
+                .Panic(_, args) -> sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, args, ^scan)
                 .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
         .If -> {
             if_view: ast_expr_if(tables, expression)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, if_view.cond, ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, if_view.cond, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, if_view.then_body.copy(), ^scan)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, if_view.then_value, ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, if_view.then_body.copy(), ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, tables, if_view.else_body.copy(), ^scan)
-            sema_inline_always_scan_expr(type_table, ^type_delta, tables, if_view.else_value, ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, if_view.else_body.copy(), ^scan)
+            sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^scan)
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expression)
-            loop field in struct_lit_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, tables, field.value, ^scan) }
+            loop field in struct_lit_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, ^scan) }
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expression)
-            loop field in tuple_lit_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, tables, field.value, ^scan) }
+            loop field in tuple_lit_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, ^scan) }
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expression)
             loop arg in enum_lit_view.args {
                 if arg == {
-                    .Positional(value) -> { sema_inline_always_scan_expr(type_table, ^type_delta, tables, value, ^scan) }
-                    .Named(_, value) -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, value, ^scan)
+                    .Positional(value) -> { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, value, ^scan) }
+                    .Named(_, value) -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, value, ^scan)
                 }
             }
         }
@@ -2674,18 +2686,18 @@ sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDel
             typed_lit_view: ast_expr_typed_lit(tables, expression)
             if typed_lit_view.body == {
                 .Fields(fields) -> {
-                    loop field in fields { sema_inline_always_scan_expr(type_table, ^type_delta, tables, field.value, ^scan) }
+                    loop field in fields { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, ^scan) }
                 }
                 .Elements(elements) -> {
-                    loop element in elements { sema_inline_always_scan_expr(type_table, ^type_delta, tables, element, ^scan) }
+                    loop element in elements { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, element, ^scan) }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_inline_always_scan_expr(type_table, ^type_delta, tables, entry.key, ^scan)
-                        sema_inline_always_scan_expr(type_table, ^type_delta, tables, entry.value, ^scan)
+                        sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, entry.key, ^scan)
+                        sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, entry.value, ^scan)
                     }
                 }
-                .Value(value) -> sema_inline_always_scan_expr(type_table, ^type_delta, tables, value, ^scan)
+                .Value(value) -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, value, ^scan)
                 .ByteText(_) | .Empty -> {}
             }
         }
@@ -2697,34 +2709,34 @@ sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDel
 // ceiling (E0919), `#Scrub` (E1016) and a foreign body (E1021), all provable
 // from the function alone. `imports` are its file's imports; `method` says
 // it is a method.
-sema_inline_always_check_function: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func, imports: [ImportDecl], diagnostics: ^[Diagnostic], method: Bool) {
+sema_inline_always_check_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, imports: [ImportDecl], diagnostics: ^[Diagnostic], method: Bool) {
     if !function.is_inline_always {
         return
     }
-    ^scan: SemaInlineAlwaysScan{target: function.name, stmt_count: 0, self_recursive: false, imports: imports, method: method}
-    sema_inline_always_scan_body(type_table, ^type_delta, tables, function.body, ^scan)
+    ^scan: SemaInlineAlwaysScan{target: ast_name_text(ast_names, function.name), stmt_count: 0, self_recursive: false, imports: imports, method: method}
+    sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, function.body, ^scan)
     span: function.inline_span ?? function.name_span
     name: function.name
     if scan.self_recursive {
-        diagnostics.push(sema_error("E0917", span, "`{name}` calls itself, so `#Inline(Always)` cannot expand it", sema_inline_always_why("inlining a recursive call would either loop forever at compile time or need an artificial depth cutoff, and neither is a real inline."), "drop `#Inline(Always)` (use `#Inline` as a hint), or restructure the function to be non-recursive."))
+        diagnostics.push(sema_error("E0917", span, "`{ast_name_text(ast_names, name)}` calls itself, so `#Inline(Always)` cannot expand it", sema_inline_always_why("inlining a recursive call would either loop forever at compile time or need an artificial depth cutoff, and neither is a real inline."), "drop `#Inline(Always)` (use `#Inline` as a hint), or restructure the function to be non-recursive."))
     }
     if scan.stmt_count > SEMA_INLINE_ALWAYS_MAX_STMTS {
-        diagnostics.push(sema_error("E0919", span, "`{name}` is too large for `#Inline(Always)`", sema_inline_always_why("its body has {scan.stmt_count} statements, over the {SEMA_INLINE_ALWAYS_MAX_STMTS}-statement ceiling that keeps the copy at every call site small."), "drop `#Inline(Always)` (use `#Inline` as a hint the compiler is free to ignore), or split the function so the hot part is small enough to inline."))
+        diagnostics.push(sema_error("E0919", span, "`{ast_name_text(ast_names, name)}` is too large for `#Inline(Always)`", sema_inline_always_why("its body has {scan.stmt_count} statements, over the {SEMA_INLINE_ALWAYS_MAX_STMTS}-statement ceiling that keeps the copy at every call site small."), "drop `#Inline(Always)` (use `#Inline` as a hint the compiler is free to ignore), or split the function so the hot part is small enough to inline."))
     }
-    if function.scrub_tag != None {
-        diagnostics.push(sema_error("E1016", span, "`{name}` is `#Scrub`, so `#Inline(Always)` cannot expand it", sema_inline_always_why("a `#Scrub` routine reveals a fixed value as a public result, and only its own call keeps that value fixed up to the result; an inlined copy would let the fixed value flow on into the caller's code."), "drop `#Inline(Always)`; a `#Scrub` routine stays a call."))
+    if function.scrub_tag != name_empty() {
+        diagnostics.push(sema_error("E1016", span, "`{ast_name_text(ast_names, name)}` is `#Scrub`, so `#Inline(Always)` cannot expand it", sema_inline_always_why("a `#Scrub` routine reveals a fixed value as a public result, and only its own call keeps that value fixed up to the result; an inlined copy would let the fixed value flow on into the caller's code."), "drop `#Inline(Always)`; a `#Scrub` routine stays a call."))
     }
     // An `#FFI` function's body is C or assembly source, an `#Import(c)`
     // function's is the C symbol it names, and a service import's is the
     // host's answer to its symbol.
     foreign: if {
-        function.inline_foreign == .Val(ffi) -> "`#FFI({ffi.lang})`"
-        parser_service_import(tables, function) == .Val(service) -> "`#Import({service.provider})`"
-        sema_function_is_guest_import(tables, function) -> "`#Import(c)`"
+        function.inline_foreign == .Val(ffi) -> "`#FFI({ast_name_text(ast_names, ffi.lang)})`"
+        parser_service_import(ast_names, tables, function) == .Val(service) -> "`#Import({service.provider})`"
+        sema_function_is_guest_import(ast_names, tables, function) -> "`#Import(c)`"
         else -> ""
     }
     if foreign != "" {
-        diagnostics.push(sema_error("E1021", span, "`{name}` has a foreign body, so `#Inline(Always)` cannot expand it", sema_inline_always_why("the body of an {foreign} function is foreign code, not Jet: each call goes to that code, and there is no Jet body to copy into the caller."), "drop `#Inline(Always)`; a function with a foreign body stays a call."))
+        diagnostics.push(sema_error("E1021", span, "`{ast_name_text(ast_names, name)}` has a foreign body, so `#Inline(Always)` cannot expand it", sema_inline_always_why("the body of an {foreign} function is foreign code, not Jet: each call goes to that code, and there is no Jet body to copy into the caller."), "drop `#Inline(Always)`; a function with a foreign body stays a call."))
     }
 }
 
@@ -2849,25 +2861,25 @@ sema_marker_rules_check_inline_always: fn(type_delta: ^[InternerDelta], graph: S
         imports: graph.modules[source_module_index].program.imports
         loop item_index in 0..<graph.modules[source_module_index].program.items.len() {
             if graph.modules[source_module_index].program.items[item_index] == .Func(function) {
-                sema_inline_always_check_function(graph.interner, ^type_delta, graph.modules[source_module_index].program.tables, function, imports, ^diagnostics, method: false)
+                sema_inline_always_check_function(graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, function, imports, ^diagnostics, method: false)
                 if function.is_inline_always {
-                    key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[source_module_index].module_identity), "", function.name)
+                    key: symbol_key_text(SymbolKind.Function, module_text(graph.module_table, graph.modules[source_module_index].module_identity), "", sema_graph_name_text(graph, function.name))
                     id: symbol_find(graph.symbols, key) ?? skip
                     if address_taken.get(id.id) != None {
                         name: function.name
-                        diagnostics.push(sema_error("E0918", function.inline_span ?? function.name_span, "`{name}` cannot be inlined: its address is taken", sema_inline_always_why("`{name}` is also used as a plain value somewhere (stored, returned, or passed as a callback), and a value needs a real function to point at."), "drop `#Inline(Always)`, or call `{name}` directly instead of through a value."))
+                        diagnostics.push(sema_error("E0918", function.inline_span ?? function.name_span, "`{sema_graph_name_text(graph, name)}` cannot be inlined: its address is taken", sema_inline_always_why("`{sema_graph_name_text(graph, name)}` is also used as a plain value somewhere (stored, returned, or passed as a callback), and a value needs a real function to point at."), "drop `#Inline(Always)`, or call `{sema_graph_name_text(graph, name)}` directly instead of through a value."))
                     }
                 }
             }
         }
         loop nominal_index in 0..<graph.modules[source_module_index].nominals.len() {
             loop method_index in 0..<graph.modules[source_module_index].nominals[nominal_index].methods.len() {
-                sema_inline_always_check_function(graph.interner, ^type_delta, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].nominals[nominal_index].methods[method_index].declaration, imports, ^diagnostics, method: true)
+                sema_inline_always_check_function(graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].nominals[nominal_index].methods[method_index].declaration, imports, ^diagnostics, method: true)
             }
         }
         loop implementation_index in 0..<graph.modules[source_module_index].impls.len() {
             loop method_index in 0..<graph.modules[source_module_index].impls[implementation_index].methods.len() {
-                sema_inline_always_check_function(graph.interner, ^type_delta, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].impls[implementation_index].methods[method_index].declaration, imports, ^diagnostics, method: true)
+                sema_inline_always_check_function(graph.interner, ^type_delta, graph.interner.names, graph.modules[source_module_index].program.tables, graph.modules[source_module_index].impls[implementation_index].methods[method_index].declaration, imports, ^diagnostics, method: true)
             }
         }
         if diagnostics.len() > start { found = true }
@@ -2881,12 +2893,12 @@ sema_marker_rules_check_inline_always: fn(type_delta: ^[InternerDelta], graph: S
 // `input` off for its file (E0429) unless the file declares its own. The
 // arguments are still checked; the call reports once and yields no value.
 sema_marker_rules_no_prelude_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
-    if call.name != "print" && call.name != "input" { return false }
-    if !sema_module_no_prelude(environment, program) || !sema_call_gate_is_unshadowed(call.name, check.scopes) {
+    if !sema_name_is(program, check.context, call.name, "print") && !sema_name_is(program, check.context, call.name, "input") { return false }
+    if !sema_module_no_prelude(environment, program) || !sema_call_gate_is_unshadowed(sema_name_text(program, check.context, call.name), check.scopes) {
         return false
     }
-    fix: if call.name == "print" { "write `use io: core.term` and call `io.print(…)`, or remove `#NoPrelude`" } else { "write `use io: core.term` and read a line with `io.readline(…)`, or remove `#NoPrelude`" }
-    check.diagnostics.push(sema_marker_rules_no_prelude_error(call.name, call.name_span, fix))
+    fix: if sema_name_is(program, check.context, call.name, "print") { "write `use io: core.term` and call `io.print(…)`, or remove `#NoPrelude`" } else { "write `use io: core.term` and read a line with `io.readline(…)`, or remove `#NoPrelude`" }
+    check.diagnostics.push(sema_marker_rules_no_prelude_error(sema_name_text(program, check.context, call.name), call.name_span, fix))
     loop argument_index in 0..<call.args.len() {
         ^_: sema_check_expression(^type_delta, tables, call.args[argument_index].expr, type_none(), program, environment, ^check)
     }
@@ -2914,8 +2926,8 @@ sema_marker_rules_no_prelude_error: fn(name: String, span: Span, fix: String) ->
 // refused parameter ends the check. Purity (E0938) is judged by the solved
 // effect row, not here.
 sema_check_memoized_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) {
-    marker: sema_marker_with_hook(func.markers, MarkerHook.Memo) ?? return
-    field_helper: sema_computed_field_getter_function(func)
+    marker: sema_marker_with_hook(program.registration_graph.interner.names, func.markers, MarkerHook.Memo) ?? return
+    field_helper: sema_computed_field_getter_function(program.registration_graph.interner.names, func)
     loop parameter_index in 0..<func.params.len() {
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[parameter_index].ty)
         declared: if func.params[parameter_index].variadic { types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: ty_id}) } else { ty_id }
@@ -2926,13 +2938,13 @@ sema_check_memoized_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
         if field_helper {
             if !sema_type_equatable(^type_delta, environment, program, ty) {
-                diagnostics.push(sema_error("E0939", marker.span, "`#Memo` field reads `{func.params[parameter_index].name}`, which has no equality", "a kept field answer is reused while every field its formula reads is equal to its value at the first read, so each one must compare by value", "read only fields that compare by value, or drop `#Memo`"))
+                diagnostics.push(sema_error("E0939", marker.span, "`#Memo` field reads `{ast_name_text(program.registration_graph.interner.names, func.params[parameter_index].name)}`, which has no equality", "a kept field answer is reused while every field its formula reads is equal to its value at the first read, so each one must compare by value", "read only fields that compare by value, or drop `#Memo`"))
                 return
             }
             skip
         }
         if types_view(program.registration_graph.interner, type_delta, ty) == .List(_) || !sema_type_hashable(^type_delta, tables, tables, environment, program, ty) {
-            diagnostics.push(sema_error("E0939", marker.span, "`#Memo` parameter `{func.params[parameter_index].name}` is not hashable", "memoization keys are the function's argument tuple, so every argument must pass the existing hashability rule", "use an Int, Bool, Char, String, or named hashable value as the argument"))
+            diagnostics.push(sema_error("E0939", marker.span, "`#Memo` parameter `{ast_name_text(program.registration_graph.interner.names, func.params[parameter_index].name)}` is not hashable", "memoization keys are the function's argument tuple, so every argument must pass the existing hashability rule", "use an Int, Bool, Char, String, or named hashable value as the argument"))
             return
         }
     }

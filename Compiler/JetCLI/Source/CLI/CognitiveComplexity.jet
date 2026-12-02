@@ -1,6 +1,6 @@
 // Adapted from the existing origin/port/compiler port. Score checked parser
 // nodes, never source heuristics.
-use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, SwitchArm, ast_expr_binary, ast_expr_call, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_expr_paren, ast_expr_span, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, ast_visit_body, ast_visit_expr, ast_visit_statement, ast_list_owned]
+use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, SwitchArm, ast_expr_binary, ast_expr_call, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_expr_paren, ast_expr_span, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, ast_visit_body, ast_visit_expr, ast_visit_statement, ast_list_owned, Name, NameTable, ast_name_text]
 
 JetCLIComplexityReport: struct {
     name: String,
@@ -8,48 +8,48 @@ JetCLIComplexityReport: struct {
     score: Int,
 }
 
-jet_cli_complexity_reports: fn(program: Program) -> [JetCLIComplexityReport] {
+jet_cli_complexity_reports: fn(ast_names: NameTable, program: Program) -> [JetCLIComplexityReport] {
     ^reports: [JetCLIComplexityReport]{}
-    jet_cli_complexity_items(program.tables, program.items, ^reports)
+    jet_cli_complexity_items(ast_names, program.tables, program.items, ^reports)
     // Descending score, then source position, then name: a stable order.
     reports.sort_by(fn(left: JetCLIComplexityReport, right: JetCLIComplexityReport) { (right.score <=> left.score).then(left.span.start <=> right.span.start).then(left.name <=> right.name) })
     reports
 }
 
-jet_cli_complexity_items: fn(tables: ASTTables, items: [Item], reports: ^[JetCLIComplexityReport]) {
+jet_cli_complexity_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], reports: ^[JetCLIComplexityReport]) {
     loop item in items {
         if item == {
-            .Func(function) -> { jet_cli_complexity_function(tables, function, ^reports) }
+            .Func(function) -> { jet_cli_complexity_function(ast_names, tables, function, ^reports) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    jet_cli_complexity_function(tables, method, ^reports)
+                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_complexity_function(tables, method, ^reports)
+                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        jet_cli_complexity_function(tables, method, ^reports)
+                        jet_cli_complexity_function(ast_names, tables, method, ^reports)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop method in definition.methods {
-                    jet_cli_complexity_function(tables, method, ^reports)
+                    jet_cli_complexity_function(ast_names, tables, method, ^reports)
                 }
                 loop implementation in definition.trait_impls {
                     loop method in implementation.methods {
-                        jet_cli_complexity_function(tables, method, ^reports)
+                        jet_cli_complexity_function(ast_names, tables, method, ^reports)
                     }
                 }
             }
             .CodeModule(code_module) -> {
-                if code_module.body == .Val(body) { jet_cli_complexity_items(tables, body, ^reports) }
+                if code_module.body == .Val(body) { jet_cli_complexity_items(ast_names, tables, body, ^reports) }
             }
             .GenericModule(generic_module) -> {
-                jet_cli_complexity_items(tables, generic_module.body, ^reports)
+                jet_cli_complexity_items(ast_names, tables, generic_module.body, ^reports)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -60,7 +60,7 @@ jet_cli_complexity_items: fn(tables: ASTTables, items: [Item], reports: ^[JetCLI
 // reports every expression here, which records its controls, nesting, mixed
 // boolean chains and direct recursion.
 JetCLIComplexityVisitor: struct {
-    function_name: String,
+    function_name: Name,
     controls: [Span],
     nesting: [Span],
     mixed: Int,
@@ -121,7 +121,7 @@ jet_cli_complexity_furthest: fn(ends: [Int]) -> Int {
     furthest
 }
 
-jet_cli_complexity_function: fn(tables: ASTTables, function: Func, reports: ^[JetCLIComplexityReport]) {
+jet_cli_complexity_function: fn(ast_names: NameTable, tables: ASTTables, function: Func, reports: ^[JetCLIComplexityReport]) {
     ^visitor: JetCLIComplexityVisitor{function_name: function.name, controls: [Span]{}, nesting: [Span]{}, mixed: 0, recursive: false}
     loop statement in function.body {
         jet_cli_complexity_statement(tables, statement, ^visitor.controls, ^visitor.nesting)
@@ -134,7 +134,7 @@ jet_cli_complexity_function: fn(tables: ASTTables, function: Func, reports: ^[Je
             if outer.start < inner.start && inner.start < outer.end { score += 1 }
         }
     }
-    reports.push(JetCLIComplexityReport{name: function.name, span: function.span, score: score})
+    reports.push(JetCLIComplexityReport{name: ast_name_text(ast_names, function.name), span: function.span, score: score})
 }
 
 jet_cli_complexity_boolean_operators: fn(tables: ASTTables, expression: ExprNode) -> Int {

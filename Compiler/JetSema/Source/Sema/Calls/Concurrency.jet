@@ -4,6 +4,10 @@
 // called with its checked value and only claims methods backed by exact core
 // registration facts or intrinsic List receiver types.
 use jet_foundation.[
+    ast_over_name_text,
+    name_empty,
+    ast_name_text,
+    NameTable,
     BodyHandleOp,
     ASTTables,
     AccessConvention,
@@ -48,16 +52,16 @@ use jet_foundation.[
     types_view,
 ]
 
-sema_call_concurrency_label: fn(argument: CallArg) -> String? {
+sema_call_concurrency_label: fn(ast_names: NameTable, argument: CallArg) -> String? {
     if argument.label == {
-        .Val(label) -> Val(label.name)
+        .Val(label) -> Val(ast_name_text(ast_names, label.name))
         .None -> None
     }
 }
 
-sema_call_concurrency_check_labels: fn(method: String, args: [CallArg], span: Span, diagnostics: ^[Diagnostic]) {
+sema_call_concurrency_check_labels: fn(ast_names: NameTable, method: String, args: [CallArg], span: Span, diagnostics: ^[Diagnostic]) {
     loop (index, argument) in args {
-        label: sema_call_concurrency_label(argument) ?? skip
+        label: sema_call_concurrency_label(ast_names, argument) ?? skip
         if method == "para_map" && index == 1 && label == "limit" { skip }
         label_span: if argument.label == {
             .Val(value) -> value.span
@@ -139,7 +143,7 @@ sema_call_concurrency_check_parallel_callback: fn(type_delta: ^[InternerDelta], 
                 }
                 if mutable { skip }
                 closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
-                problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.ParallelWorker, closure_taken, environment, program, check.scopes, check.state, check.context)
+                problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.ParallelWorker, closure_taken, environment, program, check.scopes, check.state, ^check.context)
                 if problem == .Val(found) {
                     check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, SemaSendCrossing.ParallelWorker, updated_lambda.source_span))
                     valid = false
@@ -157,7 +161,7 @@ sema_call_concurrency_check_parallel_callback: fn(type_delta: ^[InternerDelta], 
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, source)
             name: ident_view.name
-            sema_call_concurrency_names_module_function(check.scopes, name)
+            sema_call_concurrency_names_module_function(check.scopes, sema_name_text(program, check.context, name))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
@@ -196,7 +200,7 @@ sema_call_concurrency_infer_callback: fn(type_delta: ^[InternerDelta], tables: A
         if !check.context.taskgroups.in_spawn {
             loop check.context.taskgroups.global_accesses.len() > global_access_start { ^_: check.context.taskgroups.global_accesses.pop() }
         }
-        sema_call_concurrency_failed_callback_writes(program.registration_graph.interner, ^type_delta, tables, check.tables_own, argument.expr, check.scopes, ^check.diagnostics)
+        sema_call_concurrency_failed_callback_writes(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes, ^check.diagnostics)
         return None
     }
     if !sema_taskgroup_check_para_global_accesses(^type_delta, program, environment, ^check, global_access_start) { return None }
@@ -243,15 +247,15 @@ sema_call_concurrency_written_params_differ: fn(type_delta: ^[InternerDelta], ta
 // A callback whose body did not check has no capture facts, yet each outer
 // place its body marks with `^` is still a write a worker would race, so it
 // is refused at the worker boundary as a checked callback's would be.
-sema_call_concurrency_failed_callback_writes: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, source: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+sema_call_concurrency_failed_callback_writes: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, source: ExprNode, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
     if ast_over_expr_kind(tables, own, source) == .Lambda {
         lambda: ast_over_expr_lambda(tables, own, source).lambda
         ^written: [String]{}
-        ast_visit_expr(tables, own, source, fn(expression: ExprNode) { sema_call_concurrency_note_marked_write(tables, own, ^written, expression) })
+        ast_visit_expr(tables, own, source, fn(expression: ExprNode) { sema_call_concurrency_note_marked_write(ast_names, tables, own, ^written, expression) })
         loop name in written {
             ^parameter: false
             loop param in lambda.params {
-                if param.name == name { parameter = true }
+                if ast_over_name_text(ast_names, own, param.name) == name { parameter = true }
             }
             if parameter || sema_scope_resolve_index(scopes, name) == None { skip }
             diagnostics.push(sema_ownership_crossing_concurrent_write_diagnostic(name, "parallel worker", lambda.span))
@@ -259,10 +263,10 @@ sema_call_concurrency_failed_callback_writes: fn(type_table: Interner, type_delt
     }
 }
 
-sema_call_concurrency_note_marked_write: fn(tables: ASTTables, own: ASTTables, written: ^[String], expression: ExprNode) {
+sema_call_concurrency_note_marked_write: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, written: ^[String], expression: ExprNode) {
     if ast_over_expr_kind(tables, own, expression) == .Place && ast_over_expr_place(tables, own, expression).access == PlaceAccess.Write {
         value: ast_over_expr_place(tables, own, expression).value
-        root: sema_receiver_mark_place_root(tables, own, value) ?? return
+        root: sema_receiver_mark_place_root(ast_names, tables, own, value) ?? return
         if !written.contains(root) { written.push(root) }
     }
 }
@@ -272,7 +276,7 @@ sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: AST
     if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_call_concurrency_check_labels(method, updated_args, span, ^check.diagnostics)
+    sema_call_concurrency_check_labels(program.registration_graph.interner.names, method, updated_args, span, ^check.diagnostics)
     if updated_args.len() != 1 {
         loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         check.diagnostics.push(sema_error("E0104", span, "`{method}` expects 1 argument, got {updated_args.len()}", "a sender sends exactly one payload value", "write `.{method}(value)` with one payload"))
@@ -286,8 +290,7 @@ sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: AST
         value_name: if ast_over_expr_kind(tables, check.tables_own, updated_args[0].expr) == {
             .Ident -> {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, updated_args[0].expr)
-                name: ident_view.name
-                name
+                sema_name_text(program, check.context, ident_view.name)
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "this value"
         }
@@ -300,7 +303,7 @@ sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: AST
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    sema_function_reactive_note_channel(type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, updated_args[0].expr, payload_ty)
+    sema_function_reactive_note_channel(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, check.tables_own, ^check.context, updated_args[0].expr, payload_ty)
     lowered: [TExpr]{payload}
     try_send: method == "try_send"
     // `send` fails with core.prelude's `SendError<T>` (closed/canceled);
@@ -323,7 +326,7 @@ sema_call_concurrency_check_sender: fn(type_delta: ^[InternerDelta], tables: AST
 sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     element: sema_call_concurrency_list_element(program.registration_graph.interner, type_delta, receiver_value.ty)
     if type_is_none(element) { return SemaMethodSpecialCheck{handled: false, value: None} }
-    sema_call_concurrency_check_labels(method, args, span, ^check.diagnostics)
+    sema_call_concurrency_check_labels(program.registration_graph.interner.names, method, args, span, ^check.diagnostics)
     if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -510,25 +513,25 @@ sema_call_try_builtin_concurrency: fn(type_delta: ^[InternerDelta], tables: ASTT
 
 // ---- builtin channels (constructor and Sender/Receiver methods) ---------
 
-sema_channel_capacity_literal: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
+sema_channel_capacity_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Int -> {
             int_view: ast_over_expr_int(tables, own, expr)
             value: int_view.value
             raw: int_view.raw
-            Val(sema_expr_exact_integer_literal(value, raw))
+            Val(sema_expr_exact_integer_literal(value, (if raw != name_empty() { Val(ast_over_name_text(ast_names, own, raw)) } else { None })))
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_channel_capacity_literal(tables, own, inner)
+            sema_channel_capacity_literal(ast_names, tables, own, inner)
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             inner: unary_view.operand
             if op == UnOp.Neg {
-                value: sema_channel_capacity_literal(tables, own, inner) ?? return None
+                value: sema_channel_capacity_literal(ast_names, tables, own, inner) ?? return None
                 return Val(-value)
             }
             None
@@ -557,7 +560,7 @@ sema_call_check_channel: fn(type_delta: ^[InternerDelta], tables: ASTTables, cal
     }
     values: sema_handle_checked_args(^type_delta, tables, "channel", params, call.args, None, None, AccessConvention.Read, 0, call.name_span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if call.args.len() == 1 {
-        if sema_channel_capacity_literal(tables, check.tables_own, call.args[0].expr) == .Val(capacity) {
+        if sema_channel_capacity_literal(program.registration_graph.interner.names, tables, check.tables_own, call.args[0].expr) == .Val(capacity) {
             if capacity < 1 {
                 check.diagnostics.push(sema_error("E0395", ast_over_expr_span(tables, check.tables_own, call.args[0].expr), "A channel capacity must be at least 1, not `{capacity}`.", "A bounded channel holds at least one value; Jet has no zero-capacity rendezvous channel, and a capacity below 1 is never clamped. A runtime capacity below 1 stops the program (Jet.Panic).", "Write `channel<T>(capacity: 1)` or larger, or `channel<T>()` for an unbounded channel."))
                 return SemaDirectSpecialCheck{handled: true, value: None}

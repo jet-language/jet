@@ -8,7 +8,7 @@ use {
         PROFILE_FIELD_PACKAGES,
         TYPE_PROFILE,
     ]
-    jet_foundation.[CtValue, NamedExpr, Span, type_name, ASTTables, ExprNode, ast_expr_span]
+    jet_foundation.[ast_name_text, CtValue, NamedExpr, Span, type_name, ASTTables, ExprNode, ast_expr_span]
 }
 
 // The closed fields of a package generation.
@@ -30,9 +30,9 @@ ProfileField: enum {
 // Plan the `extends` value of a `profile.<name>` contribution written as an
 // expression; any other shape is refused when the profile is evaluated.
 envmodel_plan_package_profile_expr: fn(tables: ASTTables, plan: ^EnvValueProgram, value: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(tables, value) == .Val(record) {
+    if envmodel_record_literal(plan.names, tables, value) == .Val(record) {
         loop field in record.fields {
-            if field.name == PROFILE_FIELD_EXTENDS {
+            if ast_name_text(plan.names, field.name) == PROFILE_FIELD_EXTENDS {
                 envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
             }
         }
@@ -43,7 +43,7 @@ envmodel_plan_package_profile_expr: fn(tables: ASTTables, plan: ^EnvValueProgram
 // `collisions` are read from their source text.
 envmodel_plan_package_profile_fields: fn(tables: ASTTables, plan: ^EnvValueProgram, fields: [NamedExpr], globals: [String:CtValue]) EnvModelEvalError! {
     loop field in fields {
-        if field.name == PROFILE_FIELD_EXTENDS {
+        if ast_name_text(plan.names, field.name) == PROFILE_FIELD_EXTENDS {
             envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
         }
     }
@@ -51,7 +51,7 @@ envmodel_plan_package_profile_fields: fn(tables: ASTTables, plan: ^EnvValueProgr
 
 // A `profile.<name>: Profile{ … }` contribution written as an expression.
 envmodel_evaluate_package_profile_expr: fn(tables: ASTTables, name: String, value: ExprNode, src: String, scope: ModuleEvalScope, module_name: String) -> PackageProfileSpec EnvModelEvalError! {
-    record: envmodel_record_literal(tables, value) ?? return Err(envmodel_not_a_namespace_literal(TYPE_PROFILE, ast_expr_span(tables, value)))
+    record: envmodel_record_literal(scope.names, tables, value) ?? return Err(envmodel_not_a_namespace_literal(TYPE_PROFILE, ast_expr_span(tables, value)))
     if record.type_name != "" && record.type_name != TYPE_PROFILE {
         return Err(envmodel_wrong_namespace_type(TYPE_PROFILE, record.type_name, ast_expr_span(tables, value)))
     }
@@ -65,19 +65,20 @@ envmodel_evaluate_package_profile_expr: fn(tables: ASTTables, name: String, valu
 envmodel_evaluate_package_profile_fields: fn(tables: ASTTables, name: String, fields: [NamedExpr], src: String, scope: ModuleEvalScope, module_name: String) -> PackageProfileSpec EnvModelEvalError! {
     ^seen: [String]{}
     loop field in fields {
-        if ProfileField.parse(field.name) == None {
-            return Err(envmodel_error("E1333", "package generation `{name}` has unknown field `{field.name}`", "a source-backed package generation has only `extends`, `packages`, and `collisions` facts", "remove the field or move user/environment settings into a declared `user.<name>` generation", Val(field.name_span)))
+        fname: ast_name_text(scope.names, field.name)
+        if ProfileField.parse(fname) == None {
+            return Err(envmodel_error("E1333", "package generation `{name}` has unknown field `{fname}`", "a source-backed package generation has only `extends`, `packages`, and `collisions` facts", "remove the field or move user/environment settings into a declared `user.<name>` generation", Val(field.name_span)))
         }
-        if seen.contains(field.name) {
-            return Err(envmodel_error("E1332", "package generation `{name}` repeats field `{field.name}`", "one package generation must have one value for each typed fact", "keep one declaration for the field, or split the generations and compose them with `extends`", Val(field.name_span)))
+        if seen.contains(fname) {
+            return Err(envmodel_error("E1332", "package generation `{name}` repeats field `{fname}`", "one package generation must have one value for each typed fact", "keep one declaration for the field, or split the generations and compose them with `extends`", Val(field.name_span)))
         }
-        seen.push(field.name)
+        seen.push(fname)
     }
     ^packages: [String]{}
     ^extends: [String]{}
     ^collisions: [String:String]{}
     loop field in fields {
-        if field.name != PROFILE_FIELD_PACKAGES { skip }
+        if ast_name_text(scope.names, field.name) != PROFILE_FIELD_PACKAGES { skip }
         extracted: envmodel_extract_packages(tables, field.value, src)!
         loop package in extracted.packages {
             raw: envmodel_pkg_ref(package)
@@ -88,13 +89,13 @@ envmodel_evaluate_package_profile_fields: fn(tables: ASTTables, name: String, fi
         }
     }
     loop field in fields {
-        if field.name == PROFILE_FIELD_EXTENDS {
+        if ast_name_text(scope.names, field.name) == PROFILE_FIELD_EXTENDS {
             value: envmodel_value_of(tables, field.value, scope)!
             extends = envmodel_string_names_from(value) ?? return Err(envmodel_error("E1333", "package generation `{name}` has invalid `extends`", "generation inheritance is a deterministic list of generation names", "write `extends: [\"base\"]`", Val(field.name_span)))
         }
     }
     loop field in fields {
-        if field.name == PROFILE_FIELD_COLLISIONS {
+        if ast_name_text(scope.names, field.name) == PROFILE_FIELD_COLLISIONS {
             collisions = envmodel_package_profile_collisions_source(src, name, ast_expr_span(tables, field.value))!
             break
         }

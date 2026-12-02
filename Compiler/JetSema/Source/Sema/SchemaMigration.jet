@@ -1,18 +1,18 @@
 // 2: E0910 diff, independent of I/O. None is the status command's deliberately
 // empty advisory registry; builds supply the canonical populated scope
 // environment after type registration.
-use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, name_column, name_column_get, name_column_set, name_column_table, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view]
+use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, name_column, name_column_get, name_column_set, name_column_table, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view, name_empty]
 
 sema_schema_published: fn(definition: StructDef) -> Bool { definition.is_published_schema }
 
 sema_schema_codec: fn(type_delta: ^[InternerDelta], definition: StructDef, codec: String, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
     if environment == .Val(scope) {
-        checked: sema_serde_type_definition(^type_delta, scope, program, definition.name) ?? return false
+        checked: sema_serde_type_definition(^type_delta, scope, program, sema_program_name_text(program, definition.name)) ?? return false
         direction: if codec == "Decode" { SemaSerdeDirection.Decode } else { SemaSerdeDirection.Encode }
         return sema_serde_implementation(scope, program, checked, direction)
     }
     loop derivation in definition.derives {
-        if derivation.name == codec { return true }
+        if sema_program_name_text(program, derivation.name) == codec { return true }
     }
     false
 }
@@ -54,36 +54,37 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
     loop (item_index, item) in items {
         if item == {
             .Migration(migration) -> {
-                if name_column_get(migrated_names, migrated_rows, migration.type_name) == {
+                if name_column_get(migrated_names, migrated_rows, sema_program_name_text(program, migration.type_name)) == {
                     .Val(row) -> migrated[row].push(item_index)
                     .None -> {
-                        name_column_set(^migrated_names, ^migrated_rows, migration.type_name, migrated.len())
+                        name_column_set(^migrated_names, ^migrated_rows, sema_program_name_text(program, migration.type_name), migrated.len())
                         migrated.push([Int]{item_index})
                     }
                 }
             }
             .ErrorConv(conversion) -> {
-                conversions.push({from_ty: conversion.from_ty, to_ty: conversion.to_ty})
+                conversions.push({from_ty: sema_program_name_text(program, conversion.from_ty), to_ty: sema_program_name_text(program, conversion.to_ty)})
             }
             .Impl(definition) -> {
-                if definition.trait_name == .Val(trait_name) {
+                if definition.trait_name != name_empty() {
+                    trait_name: sema_program_name_text(program, definition.trait_name)
                     if owned_trait_conversion(trait_name) && definition.operator_rhs == .Val(source) {
-                        conversions.push({from_ty: type_name(source), to_ty: definition.type_name})
+                        conversions.push({from_ty: type_name(source), to_ty: sema_program_name_text(program, definition.type_name)})
                     }
                 }
             }
-            .Func(function) -> { functions.push(function.name) }
+            .Func(function) -> { functions.push(sema_program_name_text(program, function.name)) }
             .Struct(definition) -> {
                 loop block in definition.trait_impls {
-                    if owned_trait_conversion(block.trait_name) && block.operator_rhs == .Val(source) {
-                        conversions.push({from_ty: type_name(source), to_ty: definition.name})
+                    if owned_trait_conversion(sema_program_name_text(program, block.trait_name)) && block.operator_rhs == .Val(source) {
+                        conversions.push({from_ty: type_name(source), to_ty: sema_program_name_text(program, definition.name)})
                     }
                 }
             }
             .Enum(definition) -> {
                 loop block in definition.trait_impls {
-                    if owned_trait_conversion(block.trait_name) && block.operator_rhs == .Val(source) {
-                        conversions.push({from_ty: type_name(source), to_ty: definition.name})
+                    if owned_trait_conversion(sema_program_name_text(program, block.trait_name)) && block.operator_rhs == .Val(source) {
+                        conversions.push({from_ty: type_name(source), to_ty: sema_program_name_text(program, definition.name)})
                     }
                 }
             }
@@ -93,17 +94,17 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
     loop item in items {
         if item == .Struct(definition) {
             if !sema_schema_published(definition) { skip }
-            baseline: sema_schema_snapshots_get(snapshots, definition.name) ?? skip
+            baseline: sema_schema_snapshots_get(snapshots, sema_program_name_text(program, definition.name)) ?? skip
             span: definition.published_schema_span ?? definition.name_span
             ^current: [SnapshotField]{}
             loop field in definition.fields {
-                if sema_serde_items_is_wire_field(field.name) { skip }
+                if sema_serde_items_is_wire_field(sema_program_name_text(program, field.name)) { skip }
                 // copy: the definition keeps its field's name
-                current.push(SnapshotField{name: field.name.copy(), ty: type_name(field.ty)})
+                current.push(SnapshotField{name: sema_program_name_text(program, field.name.copy()), ty: type_name(field.ty)})
             }
             old: baseline.fields
             ^indices: [Int]{}
-            if name_column_get(migrated_names, migrated_rows, definition.name) == .Val(row) {
+            if name_column_get(migrated_names, migrated_rows, sema_program_name_text(program, definition.name)) == .Val(row) {
                 // copy: a record declared twice reads the same rows again
                 indices = migrated[row].copy()
             }
@@ -114,41 +115,41 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                         if operation == {
                             .Remove(field, _) -> {
                                 if {
-                                    sema_schema_field_type(current, field) != None -> {
-                                        diagnostics.push(sema_schema_remove_present(name, field, span))
+                                    sema_schema_field_type(current, sema_program_name_text(program, field)) != None -> {
+                                        diagnostics.push(sema_schema_remove_present(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
                                     }
-                                    sema_schema_field_type(old, field) == None -> {
-                                        diagnostics.push(sema_schema_unknown(name, field, "remove", span))
+                                    sema_schema_field_type(old, sema_program_name_text(program, field)) == None -> {
+                                        diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "remove", span))
                                     }
                                 }
                             }
                             .Add(field, _, ty, _, _, _, _) -> {
                                 declared: type_name(ty)
                                 if {
-                                    sema_schema_field_type(old, field) != None -> {
-                                        diagnostics.push(sema_schema_add_old(name, field, span))
+                                    sema_schema_field_type(old, sema_program_name_text(program, field)) != None -> {
+                                        diagnostics.push(sema_schema_add_old(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
                                     }
-                                    sema_schema_field_type(current, field) == .Val(actual) -> {
+                                    sema_schema_field_type(current, sema_program_name_text(program, field)) == .Val(actual) -> {
                                         if {
                                             actual != declared -> {
-                                                diagnostics.push(sema_schema_add_mismatch(name, field, declared, actual, span))
+                                                diagnostics.push(sema_schema_add_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared, actual, span))
                                             }
                                             sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
                                                 loop added in definition.fields {
                                                     ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
                                                     if added.name == field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
-                                                        diagnostics.push(sema_schema_add_decode(name, field, actual, span))
+                                                        diagnostics.push(sema_schema_add_decode(sema_program_name_text(program, name), sema_program_name_text(program, field), actual, span))
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                    else -> diagnostics.push(sema_schema_unknown(name, field, "add", span))
+                                    else -> diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "add", span))
                                 }
                             }
                             .Change(field, _, from, _, to, _, _, _, _) -> {
-                                old_type: sema_schema_field_type(old, field)
-                                new_type: sema_schema_field_type(current, field)
+                                old_type: sema_schema_field_type(old, sema_program_name_text(program, field))
+                                new_type: sema_schema_field_type(current, sema_program_name_text(program, field))
                                 if {
                                     old_type == .Val(old_ty) -> {
                                         if {
@@ -156,16 +157,16 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                                                 declared_from: type_name(from)
                                                 declared_to: type_name(to)
                                                 if old_ty != declared_from || new_ty != declared_to {
-                                                    diagnostics.push(sema_schema_change_mismatch(name, field, declared_from, declared_to, old_ty, new_ty, span))
+                                                    diagnostics.push(sema_schema_change_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared_from, declared_to, old_ty, new_ty, span))
                                                 }
                                             }
                                             else -> {
-                                                diagnostics.push(sema_schema_unknown(name, field, "change", span))
+                                                diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
                                             }
                                         }
                                     }
                                     else -> {
-                                        diagnostics.push(sema_schema_unknown(name, field, "change", span))
+                                        diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
                                     }
                                 }
                             }
@@ -182,12 +183,12 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                         loop operation in migration.ops {
                             if operation == {
                                 .Rename(from, _, to, _) -> {
-                                    if sema_schema_field_type(current, to) == .Val(actual) {
-                                        if from == field.name && actual == field.ty { bridged = true }
+                                    if sema_schema_field_type(current, sema_program_name_text(program, to)) == .Val(actual) {
+                                        if sema_program_name_text(program, from) == field.name && actual == field.ty { bridged = true }
                                     }
                                 }
                                 .Remove(removed, _) -> {
-                                    if removed == field.name { bridged = true }
+                                    if sema_program_name_text(program, removed) == field.name { bridged = true }
                                 }
                                 .Add(_, _, _, _, _, _, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
                             }
@@ -195,11 +196,11 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                     }
                 }
                 if !bridged {
-                    diagnostics.push(sema_schema_dropped(name, field.name, baseline.published_version, span))
+                    diagnostics.push(sema_schema_dropped(sema_program_name_text(program, name), field.name, baseline.published_version, span))
                 }
             }
             loop field in definition.fields {
-                old_ty: sema_schema_field_type(old, field.name) ?? skip
+                old_ty: sema_schema_field_type(old, sema_program_name_text(program, field.name)) ?? skip
                 new_ty: type_name(field.ty)
                 if old_ty == new_ty { skip }
                 ^converter: Bool?{None}
@@ -226,18 +227,18 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                                 }
                             }
                             if !has_impl {
-                                diagnostics.push(sema_schema_no_converter(name, field.name, old_ty, new_ty, span))
+                                diagnostics.push(sema_schema_no_converter(sema_program_name_text(program, name), sema_program_name_text(program, field.name), old_ty, new_ty, span))
                             }
                         }
                     }
                     .None -> {
-                        diagnostics.push(sema_schema_changed(name, field.name, old_ty, new_ty, span))
+                        diagnostics.push(sema_schema_changed(sema_program_name_text(program, name), sema_program_name_text(program, field.name), old_ty, new_ty, span))
                     }
                 }
             }
             loop field in definition.fields {
-                if sema_serde_items_is_wire_field(field.name) { skip }
-                if sema_schema_field_type(old, field.name) != None { skip }
+                if sema_serde_items_is_wire_field(sema_program_name_text(program, field.name)) { skip }
+                if sema_schema_field_type(old, sema_program_name_text(program, field.name)) != None { skip }
                 ^supplied: false
                 loop migration_index in indices {
                     if items[migration_index] == .Migration(migration) {
@@ -254,7 +255,7 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                         }
                     }
                 }
-                if !supplied { diagnostics.push(sema_schema_added(name, field.name, span)) }
+                if !supplied { diagnostics.push(sema_schema_added(sema_program_name_text(program, name), sema_program_name_text(program, field.name), span)) }
             }
         }
     }

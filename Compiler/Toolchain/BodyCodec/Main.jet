@@ -23,7 +23,7 @@
 use {
     files: core.files
     process: core.process
-    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, StructDef, Type, TypeAliasDef, sema_casing_snake_words]
+    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, NameTable, StructDef, Type, TypeAliasDef, ast_name_text, sema_casing_snake_words]
     jet_lexer.[TOKEN_LBRACE, TOKEN_RBRACE, lex]
     jet_parser.[jet_format_source, parse_source]
 }
@@ -233,7 +233,7 @@ read_shapes: fn(out: ^CodecOut, from: CodecFrom) -[FS]> BodyCodecError! {
                 return Err(codec_fail("{path} does not parse: {diagnostic.what}"))
             }
         }
-        loop item in parsed.program.items.move() { add_item(^out, item.move()) }
+        loop item in parsed.program.items.move() { add_item(^out, parsed.names, item.move()) }
     }
     loop position in first..<out.shapes.len() { out.shapes[position].package = from.package }
     Ok()
@@ -256,38 +256,38 @@ codec_declarations: fn(text: String) -> [U8] {
     bytes
 }
 
-add_item: fn(out: ^CodecOut, item: ^^Item) {
+add_item: fn(out: ^CodecOut, names: NameTable, item: ^^Item) {
     if item == .Struct(_) {
-        if item.move() == .Struct(def) { add_struct(^out, def.move()) }
+        if item.move() == .Struct(def) { add_struct(^out, names, def.move()) }
         return
     }
     if item == .Enum(_) {
-        if item.move() == .Enum(def) { add_enum(^out, def.move()) }
+        if item.move() == .Enum(def) { add_enum(^out, names, def.move()) }
         return
     }
-    if item.move() == .TypeAlias(def) { add_alias(^out, def.move()) }
+    if item.move() == .TypeAlias(def) { add_alias(^out, names, def.move()) }
 }
 
 empty_shape: fn() -> CodecShape {
     CodecShape{is_enum: false, alias: None, fields: [CodecField]{}, variants: [CodecVariant]{}, twice: false, generic: false, ends: false, fallback: 0, empty: false, package: "", takes_tables: false}
 }
 
-add_struct: fn(out: ^CodecOut, def: ^^StructDef) {
+add_struct: fn(out: ^CodecOut, names: NameTable, def: ^^StructDef) {
     ^shape: empty_shape()
     shape.generic = def.type_params.len() > 0
     loop field in def.fields.move() {
         if field.computed != None { skip }
-        shape.fields.push(CodecField{name: field.name.move(), ty: field.ty.move()})
+        shape.fields.push(CodecField{name: ast_name_text(names, field.name), ty: field.ty.move()})
     }
-    add_shape(^out, def.name.move(), shape.move())
+    add_shape(^out, ast_name_text(names, def.name), shape.move())
 }
 
-add_enum: fn(out: ^CodecOut, def: ^^EnumDef) {
+add_enum: fn(out: ^CodecOut, names: NameTable, def: ^^EnumDef) {
     ^shape: empty_shape()
     shape.is_enum = true
     shape.generic = def.type_params.len() > 0
     loop variant in def.variants.move() {
-        ^row: CodecVariant{name: variant.name.move(), unit: false, single: false, fields: [CodecField]{}}
+        ^row: CodecVariant{name: ast_name_text(names, variant.name), unit: false, single: false, fields: [CodecField]{}}
         if variant.payload.move() == {
             .Unit -> { row.unit = true }
             .Single(ty, _) -> {
@@ -296,20 +296,20 @@ add_enum: fn(out: ^CodecOut, def: ^^EnumDef) {
             }
             .Named(fields) -> {
                 loop field in fields.move() {
-                    row.fields.push(CodecField{name: field.name.move(), ty: field.ty.move()})
+                    row.fields.push(CodecField{name: ast_name_text(names, field.name), ty: field.ty.move()})
                 }
             }
         }
         shape.variants.push(row.move())
     }
-    add_shape(^out, def.name.move(), shape.move())
+    add_shape(^out, ast_name_text(names, def.name), shape.move())
 }
 
-add_alias: fn(out: ^CodecOut, def: ^^TypeAliasDef) {
+add_alias: fn(out: ^CodecOut, names: NameTable, def: ^^TypeAliasDef) {
     ^shape: empty_shape()
     shape.generic = def.type_params.len() > 0 || def.choices.len() > 0
     shape.alias = Val(def.target.move())
-    add_shape(^out, def.name.move(), shape.move())
+    add_shape(^out, ast_name_text(names, def.name), shape.move())
 }
 
 // The first declaration of a name keeps its place; another one marks it

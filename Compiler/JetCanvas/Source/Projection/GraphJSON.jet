@@ -2,6 +2,7 @@
 // overlay wired over them, and their JSON.
 use {
     jet_foundation.[
+        NameTable, ast_name_text,
         ASTTables,
         DOC_COMMENT_PREFIX,
         ExprNode,
@@ -133,13 +134,13 @@ add_authority_region: fn(g: ^GraphBuilder, ordinal: Int, title: String, required
     g.regions.push("{{\"region_id\":{json_str("{g.graph_id}:region:{ordinal}:authority")},\"kind\":\"authority\",\"title\":{json_str(title)},\"required_effects\":{json_strs(required_effects)},\"granted_effects\":{json_strs(granted_effects)},\"denied_effects\":{json_strs(denied_effects)},\"authority\":{json_str(authority)},\"source_span\":{span_json(span)}}}")
 }
 
-meta_attr_json: fn(tables: ASTTables, meta: MetaAttr?) -> String? {
+meta_attr_json: fn(ast_names: NameTable, tables: ASTTables, meta: MetaAttr?) -> String? {
     value: meta ?? return None
     ^category: String?{None}
     ^tunable: false
     loop field in value.fields {
         if field == {
-            .Category(text, _) -> { category = literal_text(tables, text) }
+            .Category(text, _) -> { category = literal_text(ast_names, tables, text) }
             .Tunable(_) -> tunable = true
             .Maturity(_, _) | .Unknown(_, _, _) -> {}
         }
@@ -150,13 +151,13 @@ meta_attr_json: fn(tables: ASTTables, meta: MetaAttr?) -> String? {
 }
 
 // The text of a plain string literal.
-literal_text: fn(tables: ASTTables, expr: ExprNode) -> String? {
+literal_text: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
     if ast_expr_kind(tables, expr) == .Str {
         str_view: ast_expr_str(tables, expr)
         parts: str_view.parts
         ^text: ""
         loop part in parts {
-            if part == .Lit(piece) { text = "{text}{piece}" } else { return None }
+            if part == .Lit(piece) { text = "{text}{ast_name_text(ast_names, piece)}" } else { return None }
         }
         return Val(text)
     }
@@ -405,7 +406,7 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
             switched_view: ast_stmt_switched(g.tables, stmt)
             marker: switched_view.marker
             body: switched_view.body
-            if switched_off(marker.name) { empty_flow() } else { execution_block(^g, src, body) }
+            if switched_off(ast_name_text(g.ast_names, marker.name)) { empty_flow() } else { execution_block(^g, src, body) }
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(g.tables, stmt)
@@ -522,7 +523,7 @@ direct_execution_node: fn(g: GraphBuilder, stmt: StmtNode) -> NodeRec? {
     val_binding: if ast_stmt_kind(g.tables, stmt) == .Val { Val(ast_stmt_val(g.tables, stmt).binding) } else { None }
     loop node in g.nodes {
         if !node_wants_exec(node) || node.kind == "entry" { skip }
-        matched: if val_binding == .Val(binding) { node.kind == "binding" && node.title == binding.name && node.span.start == binding.name_span.start } else { node.span.start == anchor.start && node.span.end == anchor.end }
+        matched: if val_binding == .Val(binding) { node.kind == "binding" && node.title == ast_name_text(g.ast_names, binding.name) && node.span.start == binding.name_span.start } else { node.span.start == anchor.start && node.span.end == anchor.end }
         if matched { return Val(node) }
     }
     None
@@ -679,26 +680,26 @@ graph_to_json: fn(g: GraphBuilder, f: Func, src: String, visibility: String) -> 
     loop node in g.nodes {
         if node.kind == "return" { exit_nodes.push(json_str(node.id)) }
     }
-    event_views: callback_event_view_json(g.graph_id, f) ?? ""
-    "{{\"graph_id\":{json_str(g.graph_id)},\"title\":{json_str(f.name)},\"function\":{function_metadata_json(g.tables, src, f, visibility)},\"event_views\":[{event_views}],\"entry_node\":{json_str("{g.graph_id}:entry")},\"exit_nodes\":[{exit_nodes.join(",")}],\"nodes\":[{nodes.join(",")}],\"pins\":[{pins.join(",")}],\"wires\":[{wires.join(",")}],\"regions\":[{g.regions.join(",")}],\"inline_exprs\":[{inline.join(",")}],\"rails\":{rails_json(g)},\"layout_hints\":{{\"algorithm\":\"source-order-v1\",\"direction\":\"data-left-to-right/control-top-to-bottom\"}}}}"
+    event_views: callback_event_view_json(g.ast_names, g.graph_id, f) ?? ""
+    "{{\"graph_id\":{json_str(g.graph_id)},\"title\":{json_str(ast_name_text(g.ast_names, f.name))},\"function\":{function_metadata_json(g.ast_names, g.tables, src, f, visibility)},\"event_views\":[{event_views}],\"entry_node\":{json_str("{g.graph_id}:entry")},\"exit_nodes\":[{exit_nodes.join(",")}],\"nodes\":[{nodes.join(",")}],\"pins\":[{pins.join(",")}],\"wires\":[{wires.join(",")}],\"regions\":[{g.regions.join(",")}],\"inline_exprs\":[{inline.join(",")}],\"rails\":{rails_json(g)},\"layout_hints\":{{\"algorithm\":\"source-order-v1\",\"direction\":\"data-left-to-right/control-top-to-bottom\"}}}}"
 }
 
 func_return_name: fn(f: Func) -> String {
     if f.return_type == .Val(ty) { type_name(ty) } else { "Unit" }
 }
 
-function_metadata_json: fn(tables: ASTTables, src: String, f: Func, visibility: String) -> String {
+function_metadata_json: fn(ast_names: NameTable, tables: ASTTables, src: String, f: Func, visibility: String) -> String {
     params: [loop p in f.params {
         default: if p.default == .Val(expr) { json_str(snippet(src, ast_expr_span(tables, expr))) } else { "null" }
-        "{{\"name\":{json_str(p.name)},\"type\":{json_str(type_name(p.ty))},\"ability\":{json_str(access_sigil(p.convention))},\"default\":{json_bool(p.default != None)},\"default_source\":{default},\"source_span\":{span_json(p.name_span)}}}"
+        "{{\"name\":{json_str(ast_name_text(ast_names, p.name))},\"type\":{json_str(type_name(p.ty))},\"ability\":{json_str(access_sigil(p.convention))},\"default\":{json_bool(p.default != None)},\"default_source\":{default},\"source_span\":{span_json(p.name_span)}}}"
     }]
     ^effects: [String]{}
     if f.declared_effects == .Val(entries) {
         loop entry in entries { effects.push(json_str(entry.name)) }
     }
-    effect_via: if f.effect_via == .Val(via) { json_str(via.name) } else { "null" }
-    meta: meta_attr_json(tables, f.meta) ?? "null"
-    "{{\"name\":{json_str(f.name)},\"signature\":{json_str(function_signature_text(tables, src, f))},\"visibility\":{json_str(visibility)},\"docs\":{json_str(doc_comment_before(src, f.name_span.start))},\"pure\":{json_bool(f.is_pure)},\"unsafe\":{json_bool(f.is_unsafe)},\"effects\":[{effects.join(",")}],\"effect_via\":{effect_via},\"returns\":{json_str(func_return_name(f))},\"params\":[{params.join(",")}],\"meta\":{meta},\"source_span\":{span_json(f.span)},\"edit_affordances\":[\"rename_function\",\"edit_function_signature\",\"create_function\",\"source_jump\"]}}"
+    effect_via: if f.effect_via == .Val(via) { json_str(ast_name_text(ast_names, via.name)) } else { "null" }
+    meta: meta_attr_json(ast_names, tables, f.meta) ?? "null"
+    "{{\"name\":{json_str(ast_name_text(ast_names, f.name))},\"signature\":{json_str(function_signature_text(ast_names, tables, src, f))},\"visibility\":{json_str(visibility)},\"docs\":{json_str(doc_comment_before(src, f.name_span.start))},\"pure\":{json_bool(f.is_pure)},\"unsafe\":{json_bool(f.is_unsafe)},\"effects\":[{effects.join(",")}],\"effect_via\":{effect_via},\"returns\":{json_str(func_return_name(f))},\"params\":[{params.join(",")}],\"meta\":{meta},\"source_span\":{span_json(f.span)},\"edit_affordances\":[\"rename_function\",\"edit_function_signature\",\"create_function\",\"source_jump\"]}}"
 }
 
 ledger_function_visibility: fn(ledger: NameLedger, module_index: Int, name: String) -> String {
@@ -712,16 +713,16 @@ ledger_function_visibility: fn(ledger: NameLedger, module_index: Int, name: Stri
 
 // Declarations are public by default, so the signature carries no visibility
 // marker. The effect row follows the parameters and precedes the result.
-function_signature_text: fn(tables: ASTTables, src: String, f: Func) -> String {
+function_signature_text: fn(ast_names: NameTable, tables: ASTTables, src: String, f: Func) -> String {
     params: [loop p in f.params {
-        ^text: "{p.name}: {type_name(p.ty)}"
+        ^text: "{ast_name_text(ast_names, p.name)}: {type_name(p.ty)}"
         if p.default == .Val(default) {
             text = "{text}{{{snippet(src, ast_expr_span(tables, default))}}}"
         }
         text
     }]
     row: if {
-        f.effect_via == .Val(via) -> " -[via {via.name}]>"
+        f.effect_via == .Val(via) -> " -[via {ast_name_text(ast_names, via.name)}]>"
         f.declared_effects == .Val(entries) -> {
             names: [loop entry in entries { entry.name }]
             " -[{names.join(", ")}]>"
@@ -729,7 +730,7 @@ function_signature_text: fn(tables: ASTTables, src: String, f: Func) -> String {
         f.is_pure -> " -[]>"
         else -> ""
     }
-    "{f.name}: fn({params.join(", ")}){row} {func_return_name(f)}"
+    "{ast_name_text(ast_names, f.name)}: fn({params.join(", ")}){row} {func_return_name(f)}"
 }
 
 doc_comment_before: fn(src: String, name_start: Int) -> String {
@@ -756,9 +757,10 @@ doc_comment_before: fn(src: String, name_start: Int) -> String {
     ordered.join("\n")
 }
 
-callback_event_view_json: fn(graph_id_value: String, f: Func) -> String? {
-    event: callback_event_name(f.name) ?? return None
-    Val("{{\"event_id\":{json_str("{graph_id_value}:event:{event}")},\"kind\":\"callback_event\",\"title\":{json_str(event)},\"function\":{json_str(f.name)},\"entry_node\":{json_str("{graph_id_value}:entry")},\"semantics\":\"ordinary_jet_function\",\"dispatch\":\"framework_callback\",\"pending_first_class_events\":\"#286\",\"source_span\":{span_json(f.span)}}}")
+callback_event_view_json: fn(ast_names: NameTable, graph_id_value: String, f: Func) -> String? {
+    fname: ast_name_text(ast_names, f.name)
+    event: callback_event_name(fname) ?? return None
+    Val("{{\"event_id\":{json_str("{graph_id_value}:event:{event}")},\"kind\":\"callback_event\",\"title\":{json_str(event)},\"function\":{json_str(fname)},\"entry_node\":{json_str("{graph_id_value}:entry")},\"semantics\":\"ordinary_jet_function\",\"dispatch\":\"framework_callback\",\"pending_first_class_events\":\"#286\",\"source_span\":{span_json(f.span)}}}")
 }
 
 callback_event_name: fn(name: String) -> String? {

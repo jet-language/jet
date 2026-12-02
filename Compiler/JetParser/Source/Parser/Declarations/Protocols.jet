@@ -16,6 +16,10 @@ use {
         ast_expr_kind,
         ast_expr_list_lit,
         ast_expr_span,
+        name_empty,
+        NAME_CLIENT,
+        NAME_MARKER_PROTOCOL,
+        NAME_SERVER,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -53,7 +57,7 @@ parser_parse_protocol: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
         }
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after protocol messages")
-    Item.ProtocolDecl{value: ProtocolDecl{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: parser_value(state, name), name_span: name.span, messages: messages, span: parser_cover(start.span, close.span)}}
+    Item.ProtocolDecl{value: ProtocolDecl{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded, name_span: name.span, messages: messages, span: parser_cover(start.span, close.span)}}
 }
 
 parser_protocol_message: fn(state: ^JetParserState) -> ProtocolMessage {
@@ -91,7 +95,7 @@ parser_protocol_message: fn(state: ^JetParserState) -> ProtocolMessage {
         field: parser_expect_name(^state, "for a protocol message field")
         parser_expect(^state, TOKEN_COLON, "after a protocol message field")
         ty: parser_parse_type(^state, 0)
-        fields.push(TypedNamedField{name: parser_value(state, field), ty: ty.ty})
+        fields.push(TypedNamedField{name: field.decoded, ty: ty.ty})
         if parser_current_kind(^state) == TOKEN_COMMA {
             parser_bump(^state)
             skip
@@ -102,7 +106,7 @@ parser_protocol_message: fn(state: ^JetParserState) -> ProtocolMessage {
         }
     }
     close: parser_expect(^state, TOKEN_RPAREN, "`)` after a protocol message payload")
-    ProtocolMessage{direction: endpoint.direction, name: parser_value(state, message), name_span: message.span, fields: fields, span: parser_cover(start.span, close.span)}
+    ProtocolMessage{direction: endpoint.direction, name: message.decoded, name_span: message.span, fields: fields, span: parser_cover(start.span, close.span)}
 }
 
 parser_protocol_error: fn(state: ^JetParserState, span: Span, what: String, why: String, fix: String) {
@@ -117,20 +121,20 @@ parser_protocol_step_from_expr: fn(state: ^JetParserState, expr: ExprNode) -> Pr
         variant: enum_lit_view_2.variant
         args: enum_lit_view_2.args
         leading_dot: enum_lit_view_2.leading_dot
-        if !leading_dot || type_name != "" {
+        if !leading_dot || type_name != name_empty() {
             parser_protocol_error(^state, span, "expected `.Client(Message)` or `.Server(Message)` in `#Protocol`", "each step names the sending endpoint and its message type", "write `.Client(Hello)` or `.Server(Ack)`")
             return None
         }
-        direction: if variant == {
-            "Client" -> ProtocolDirection.ClientToServer
-            "Server" -> ProtocolDirection.ServerToClient
+        direction: if {
+            variant == NAME_CLIENT -> ProtocolDirection.ClientToServer
+            variant == NAME_SERVER -> ProtocolDirection.ServerToClient
             else -> {
-                parser_protocol_error(^state, span, "protocol steps start with `.Client(...)` or `.Server(...)`, found `.{variant}`", "the endpoint variant determines the message direction", "write `.Client(Hello)` or `.Server(Ack)`")
+                parser_protocol_error(^state, span, "protocol steps start with `.Client(...)` or `.Server(...)`, found `.{parser_name_text(state, variant)}`", "the endpoint variant determines the message direction", "write `.Client(Hello)` or `.Server(Ack)`")
                 return None
             }
         }
         if args.len() != 1 {
-            parser_protocol_error(^state, span, "`.{variant}(...)` expects one message type, got {args.len()}", "each protocol step carries one message type or unit message name", "write `.{variant}(MessageType)`")
+            parser_protocol_error(^state, span, "`.{parser_name_text(state, variant)}(...)` expects one message type, got {args.len()}", "each protocol step carries one message type or unit message name", "write `.{parser_name_text(state, variant)}(MessageType)`")
             return None
         }
         payload_expr: if args[0] == {
@@ -140,9 +144,9 @@ parser_protocol_step_from_expr: fn(state: ^JetParserState, expr: ExprNode) -> Pr
         if ast_expr_kind(state.ast[0], payload_expr) == {
             .Ident -> {
                 ident_view: ast_expr_ident(state.ast[0], payload_expr)
-                msg_name: ident_view.name.move()
+                msg_name: ident_view.name
                 msg_span: ident_view.span
-                fields: [TypedNamedField]{TypedNamedField{name: "payload", ty: Type.Named{name: msg_name}}}
+                fields: [TypedNamedField]{TypedNamedField{name: parser_intern(^state, "payload"), ty: Type.Named{name: parser_name_text(state, msg_name)}}}
                 return Val(ProtocolMessage{direction: direction, name: msg_name, name_span: msg_span, fields: fields, span: span})
             }
             .EnumLit -> {
@@ -156,13 +160,13 @@ parser_protocol_step_from_expr: fn(state: ^JetParserState, expr: ExprNode) -> Pr
                 inner_args: enum_lit_view.args.copy()
                 inner_dot: enum_lit_view.leading_dot
                 inner_span: enum_lit_view.span
-                if inner_dot && inner_type == "" && inner_args.len() == 0 {
+                if inner_dot && inner_type == name_empty() && inner_args.len() == 0 {
                     return Val(ProtocolMessage{direction: direction, name: msg_name, name_span: msg_span ?? inner_span, fields: [TypedNamedField]{}, span: span})
                 }
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
-        parser_protocol_error(^state, ast_expr_span(state.ast[0], payload_expr), "expected a message type name inside `.{variant}(...)`", "each step names a message struct (or `.Tag` for an empty message)", "write `.{variant}(Hello)`")
+        parser_protocol_error(^state, ast_expr_span(state.ast[0], payload_expr), "expected a message type name inside `.{parser_name_text(state, variant)}(...)`", "each step names a message struct (or `.Tag` for an empty message)", "write `.{parser_name_text(state, variant)}(Hello)`")
         return None
     }
     parser_protocol_error(^state, span, "expected `.Client(Message)` or `.Server(Message)` in `#Protocol`", "each step names the sending endpoint and its message type", "write `.Client(Hello)` or `.Server(Ack)`")
@@ -174,16 +178,18 @@ parser_protocol_step_from_expr: fn(state: ^JetParserState, expr: ExprNode) -> Pr
 parser_protocol_from_module: fn(state: ^JetParserState, module_item: CodeModule) -> Item? {
     ^found: Marker?{None}
     loop marker in module_item.markers {
-        if marker.name != MARKER_PROTOCOL { skip }
+        if marker.name != NAME_MARKER_PROTOCOL { skip }
         if found != None {
-            parser_protocol_error(^state, marker.span, "`#Protocol` is already applied to `{module_item.name}`", "a protocol module carries one ordered step list", "combine the steps into one `#Protocol([...])` marker")
+            interp_name_183_0: parser_name_text(state, module_item.name)
+            parser_protocol_error(^state, marker.span, "`#Protocol` is already applied to `{interp_name_183_0}`", "a protocol module carries one ordered step list", "combine the steps into one `#Protocol([...])` marker")
             skip
         }
         found = Val(marker)
     }
     marker: found ?? return None
     if module_item.body == .Val(items) && items.len() > 0 {
-        parser_protocol_error(^state, module_item.name_span, "`#Protocol` attaches to an empty host module `{module_item.name}: module {{}}`", "the compiler generates `{module_item.name}.Client` and `{module_item.name}.Server` from the `#Protocol` step list", "declare message structs beside the protocol and keep `{module_item.name}: module {{}}` empty")
+        interp_name_190_0: parser_name_text(state, module_item.name)
+        parser_protocol_error(^state, module_item.name_span, "`#Protocol` attaches to an empty host module `{interp_name_190_0}: module {{}}`", "the compiler generates `{interp_name_190_0}.Client` and `{interp_name_190_0}.Server` from the `#Protocol` step list", "declare message structs beside the protocol and keep `{interp_name_190_0}: module {{}}` empty")
     }
     values: parser_bind_marker_arguments(^state, marker, [String]{"steps"}, 1) ?? {
         return Val(Item.ProtocolDecl{value: ProtocolDecl{is_pub: module_item.is_pub, is_package_pub: module_item.is_package_pub, name: module_item.name, name_span: module_item.name_span, messages: [ProtocolMessage]{}, span: parser_cover(marker.span, module_item.span)}})

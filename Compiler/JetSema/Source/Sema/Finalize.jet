@@ -60,6 +60,7 @@ use jet_foundation.[
     ast_stmt_live,
     type_is_none,
     types_view,
+    ast_remap_expr,
 ]
 
 // One finalize body pass: its checked modules, and the pass graph moved back
@@ -147,31 +148,63 @@ sema_merge_module_type_deltas: fn(graph: ^SemaRegistrationGraph, modules: ^[Sema
 // sema_remap_comptime_item_check). JET_RECHECK_VERIFY finds a merge
 // that misses it: the full recheck's rows name the merged rows.
 sema_remap_check_rows: fn(remap: InternerRemap, requests: ^[SemaComptimeRequest], requests_from: Int, sources: ^[SemaComptimeBodySource], recorded: ^[SemaRecordedCall]) {
-    if remap.types.len() == 0 {
+    if remap.types.len() == 0 && remap.names.len() == 0 {
         return
     }
-    loop i in requests_from..<requests.len() {
-        loop arg in 0..<requests[i].args.len() { comptime_value_remap_types(^requests[i].args[arg], remap) }
-        if requests[i].dsl.in_place() == .Val(eval) {
-            eval.ty = type_id_remap(eval.ty, remap)
-            body_tree_remap_types(^eval.expression.tree, remap)
+    if remap.types.len() > 0 {
+        loop i in requests_from..<requests.len() {
+            loop arg in 0..<requests[i].args.len() { comptime_value_remap_types(^requests[i].args[arg], remap) }
+            if requests[i].dsl.in_place() == .Val(eval) {
+                eval.ty = type_id_remap(eval.ty, remap)
+                body_tree_remap_types(^eval.expression.tree, remap)
+            }
+        }
+        loop i in 0..<sources.len() {
+            sources[i].expected_type = type_id_remap(sources[i].expected_type, remap)
+            loop local in 0..<sources[i].prepared.len() {
+                sources[i].prepared[local].ty = type_id_remap(sources[i].prepared[local].ty, remap)
+                comptime_value_remap_types(^sources[i].prepared[local].value, remap)
+            }
+            if sources[i].rule.in_place() == .Val(rule) {
+                comptime_value_remap_types(^rule.value, remap)
+                loop at in 0..<rule.call.types.len() { comptime_value_remap_types(^rule.call.types[at], remap) }
+                loop at in 0..<rule.call.values.len() { comptime_value_remap_types(^rule.call.values[at], remap) }
+                loop at in 0..<rule.call.functions.len() { comptime_value_remap_types(^rule.call.functions[at], remap) }
+                loop at in 0..<rule.call.written.len() { comptime_value_remap_types(^rule.call.written[at], remap) }
+            }
+        }
+        loop i in 0..<recorded.len() { comptime_value_remap_types(^recorded[i].call, remap) }
+    }
+    if remap.names.len() > 0 {
+        if requests.len() > requests_from {
+            ^tail: [SemaComptimeRequest]{}
+            loop requests.len() > requests_from {
+                ^req: requests.pop() ?? break
+                remapped_dsl: if req.dsl.move() == .Val(eval_val) {
+                    ^eval: eval_val
+                    if remap.types.len() == 0 { body_tree_remap_types(^eval.expression.tree, remap) }
+                    eval.source_expression = ast_remap_expr(eval.source_expression.move(), remap.marks.names, remap.names)
+                    Val(eval.move())
+                } else { None }
+                req.dsl = remapped_dsl
+                tail.push(req.move())
+            }
+            loop tail.len() > 0 {
+                req: tail.pop() ?? break
+                requests.push(req.move())
+            }
+        }
+        if sources.len() > 0 {
+            ^remapped_sources: [SemaComptimeBodySource]{}
+            sources.reverse()
+            loop sources.len() > 0 {
+                ^src: sources.pop() ?? break
+                src.expression = ast_remap_expr(src.expression.move(), remap.marks.names, remap.names)
+                remapped_sources.push(src.move())
+            }
+            loop src in remapped_sources.move() { sources.push(src) }
         }
     }
-    loop i in 0..<sources.len() {
-        sources[i].expected_type = type_id_remap(sources[i].expected_type, remap)
-        loop local in 0..<sources[i].prepared.len() {
-            sources[i].prepared[local].ty = type_id_remap(sources[i].prepared[local].ty, remap)
-            comptime_value_remap_types(^sources[i].prepared[local].value, remap)
-        }
-        if sources[i].rule.in_place() == .Val(rule) {
-            comptime_value_remap_types(^rule.value, remap)
-            loop at in 0..<rule.call.types.len() { comptime_value_remap_types(^rule.call.types[at], remap) }
-            loop at in 0..<rule.call.values.len() { comptime_value_remap_types(^rule.call.values[at], remap) }
-            loop at in 0..<rule.call.functions.len() { comptime_value_remap_types(^rule.call.functions[at], remap) }
-            loop at in 0..<rule.call.written.len() { comptime_value_remap_types(^rule.call.written[at], remap) }
-        }
-    }
-    loop i in 0..<recorded.len() { comptime_value_remap_types(^recorded[i].call, remap) }
 }
 
 // Renumbers a comptime item check's worker-local TypeIDs through `remap`:
@@ -216,27 +249,29 @@ sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta],
     }
     delta: scopes.type_delta.pop() ?? return
     remap: sema_merge_delta_into(program, ^target, delta.move())
-    if remap.types.len() > 0 {
+    if remap.types.len() > 0 || remap.names.len() > 0 {
         if checked.value.in_place() == .Val(body) { fn_body_remap_types(^body, remap) }
-        if checked.failure.in_place() == .Val(fail) {
-            loop fi in 0..<fail.union_members.len() { fail.union_members[fi] = type_id_remap(fail.union_members[fi], remap) }
-        }
-        if checked.prelude_demands.in_place() == .Val(demands) {
-            loop di in 0..<demands.len() { demands[di].source = type_id_remap(demands[di].source, remap) }
-        }
-        loop ci in 0..<checked.copy_events.len() {
-            checked.copy_events[ci].facts.source = type_id_remap(checked.copy_events[ci].facts.source, remap)
-            checked.copy_events[ci].facts.target = type_id_remap(checked.copy_events[ci].facts.target, remap)
-        }
-        loop ei in 0..<checked.eval_answers.len() {
-            checked.eval_answers[ei].value_type = type_id_remap(checked.eval_answers[ei].value_type, remap)
-            loop ci in 0..<checked.eval_answers[ei].captures.len() {
-                checked.eval_answers[ei].captures[ci].ty = type_id_remap(checked.eval_answers[ei].captures[ci].ty, remap)
+        if remap.types.len() > 0 {
+            if checked.failure.in_place() == .Val(fail) {
+                loop fi in 0..<fail.union_members.len() { fail.union_members[fi] = type_id_remap(fail.union_members[fi], remap) }
             }
-        }
-        loop gi in 0..<checked.compute_facts.generic_calls.len() {
-            loop ai in 0..<checked.compute_facts.generic_calls[gi].arguments.len() {
-                checked.compute_facts.generic_calls[gi].arguments[ai].ty = type_id_remap(checked.compute_facts.generic_calls[gi].arguments[ai].ty, remap)
+            if checked.prelude_demands.in_place() == .Val(demands) {
+                loop di in 0..<demands.len() { demands[di].source = type_id_remap(demands[di].source, remap) }
+            }
+            loop ci in 0..<checked.copy_events.len() {
+                checked.copy_events[ci].facts.source = type_id_remap(checked.copy_events[ci].facts.source, remap)
+                checked.copy_events[ci].facts.target = type_id_remap(checked.copy_events[ci].facts.target, remap)
+            }
+            loop ei in 0..<checked.eval_answers.len() {
+                checked.eval_answers[ei].value_type = type_id_remap(checked.eval_answers[ei].value_type, remap)
+                loop ci in 0..<checked.eval_answers[ei].captures.len() {
+                    checked.eval_answers[ei].captures[ci].ty = type_id_remap(checked.eval_answers[ei].captures[ci].ty, remap)
+                }
+            }
+            loop gi in 0..<checked.compute_facts.generic_calls.len() {
+                loop ai in 0..<checked.compute_facts.generic_calls[gi].arguments.len() {
+                    checked.compute_facts.generic_calls[gi].arguments[ai].ty = type_id_remap(checked.compute_facts.generic_calls[gi].arguments[ai].ty, remap)
+                }
             }
         }
         sema_remap_check_rows(remap, ^requests, req_from, ^checked.comptime_body_sources, ^checked.recorded_calls)
@@ -244,54 +279,56 @@ sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta],
 }
 
 sema_remap_module_types: fn(module_result: ^SemaGraphModuleResult, remap: InternerRemap) {
-    if remap.types.len() == 0 {
+    if remap.types.len() == 0 && remap.names.len() == 0 {
         return
     }
     loop i in 0..<module_result.functions.len() {
         fn_body_remap_types(^module_result.functions[i], remap)
     }
-    loop i in 0..<module_result.declarations.type_defs.len() {
-        t_type_def_remap_types(^module_result.declarations.type_defs[i], remap)
-    }
-    loop i in 0..<module_result.declarations.traits.len() {
-        t_trait_def_remap_types(^module_result.declarations.traits[i], remap)
-    }
-    loop i in 0..<module_result.declarations.impls.len() {
-        t_impl_def_remap_types(^module_result.declarations.impls[i], remap)
-    }
-    loop i in 0..<module_result.declarations.constants.len() {
-        t_constant_def_remap_types(^module_result.declarations.constants[i], remap)
-    }
-    loop i in 0..<module_result.foreign_functions.len() {
-        module_result.foreign_functions[i].return_type = type_id_remap(module_result.foreign_functions[i].return_type, remap)
-        loop j in 0..<module_result.foreign_functions[i].params.len() {
-            module_result.foreign_functions[i].params[j].ty = type_id_remap(module_result.foreign_functions[i].params[j].ty, remap)
+    if remap.types.len() > 0 {
+        loop i in 0..<module_result.declarations.type_defs.len() {
+            t_type_def_remap_types(^module_result.declarations.type_defs[i], remap)
         }
-    }
-    loop i in 0..<module_result.failure_facts.len() {
-        loop j in 0..<module_result.failure_facts[i].union_members.len() {
-            module_result.failure_facts[i].union_members[j] = type_id_remap(module_result.failure_facts[i].union_members[j], remap)
+        loop i in 0..<module_result.declarations.traits.len() {
+            t_trait_def_remap_types(^module_result.declarations.traits[i], remap)
         }
-    }
-    loop i in 0..<module_result.copy_events.len() {
-        module_result.copy_events[i].facts.source = type_id_remap(module_result.copy_events[i].facts.source, remap)
-        module_result.copy_events[i].facts.target = type_id_remap(module_result.copy_events[i].facts.target, remap)
-    }
-    loop i in 0..<module_result.core_bodies.len() {
-        loop j in 0..<module_result.core_bodies[i].types.len() {
-            module_result.core_bodies[i].types[j] = type_id_remap(module_result.core_bodies[i].types[j], remap)
+        loop i in 0..<module_result.declarations.impls.len() {
+            t_impl_def_remap_types(^module_result.declarations.impls[i], remap)
         }
-    }
-    loop i in 0..<module_result.eval_answers.len() {
-        module_result.eval_answers[i].value_type = type_id_remap(module_result.eval_answers[i].value_type, remap)
-        loop j in 0..<module_result.eval_answers[i].captures.len() {
-            module_result.eval_answers[i].captures[j].ty = type_id_remap(module_result.eval_answers[i].captures[j].ty, remap)
+        loop i in 0..<module_result.declarations.constants.len() {
+            t_constant_def_remap_types(^module_result.declarations.constants[i], remap)
         }
-    }
-    loop i in 0..<module_result.compute_facts.len() {
-        loop gi in 0..<module_result.compute_facts[i].generic_calls.len() {
-            loop ai in 0..<module_result.compute_facts[i].generic_calls[gi].arguments.len() {
-                module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty = type_id_remap(module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty, remap)
+        loop i in 0..<module_result.foreign_functions.len() {
+            module_result.foreign_functions[i].return_type = type_id_remap(module_result.foreign_functions[i].return_type, remap)
+            loop j in 0..<module_result.foreign_functions[i].params.len() {
+                module_result.foreign_functions[i].params[j].ty = type_id_remap(module_result.foreign_functions[i].params[j].ty, remap)
+            }
+        }
+        loop i in 0..<module_result.failure_facts.len() {
+            loop j in 0..<module_result.failure_facts[i].union_members.len() {
+                module_result.failure_facts[i].union_members[j] = type_id_remap(module_result.failure_facts[i].union_members[j], remap)
+            }
+        }
+        loop i in 0..<module_result.copy_events.len() {
+            module_result.copy_events[i].facts.source = type_id_remap(module_result.copy_events[i].facts.source, remap)
+            module_result.copy_events[i].facts.target = type_id_remap(module_result.copy_events[i].facts.target, remap)
+        }
+        loop i in 0..<module_result.core_bodies.len() {
+            loop j in 0..<module_result.core_bodies[i].types.len() {
+                module_result.core_bodies[i].types[j] = type_id_remap(module_result.core_bodies[i].types[j], remap)
+            }
+        }
+        loop i in 0..<module_result.eval_answers.len() {
+            module_result.eval_answers[i].value_type = type_id_remap(module_result.eval_answers[i].value_type, remap)
+            loop j in 0..<module_result.eval_answers[i].captures.len() {
+                module_result.eval_answers[i].captures[j].ty = type_id_remap(module_result.eval_answers[i].captures[j].ty, remap)
+            }
+        }
+        loop i in 0..<module_result.compute_facts.len() {
+            loop gi in 0..<module_result.compute_facts[i].generic_calls.len() {
+                loop ai in 0..<module_result.compute_facts[i].generic_calls[gi].arguments.len() {
+                    module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty = type_id_remap(module_result.compute_facts[i].generic_calls[gi].arguments[ai].ty, remap)
+                }
             }
         }
     }
@@ -746,10 +783,10 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         }
         loop cap in graph_module.template_caps { sema_effect_cap_entry_names(cap, ^cap_diagnostics) }
         sema_effect_module_cap_names(graph_module.program.items, ^cap_diagnostics)
-        sema_effect_check_field_rows(final_graph.interner, type_delta, graph_module, field_caps, ^cap_diagnostics)
+        sema_effect_check_field_rows(final_graph.interner, type_delta, final_graph.interner.names, graph_module, field_caps, ^cap_diagnostics)
         sema_effect_publish_diagnostics(^diagnostics, graph_module.source_segments, cap_diagnostics)
     }
-    file_caps: sema_effect_file_module_caps(final_graph.modules, final_graph.edges)
+    file_caps: sema_effect_file_module_caps(^final_graph.interner.names, final_graph.modules, final_graph.edges)
     trait_caps: sema_effect_trait_caps(^type_delta, final_graph)
     // The functions the build checked to run while compiling are prep code,
     // never a runtime entry (sema_effect_runtime_input_paths).
@@ -922,7 +959,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         ceiling: policy.runtime_ceiling ?? skip
         diagnostic_start: diagnostics.len()
         loop declaration in source_module.program.imports {
-            loop module_name in sema_runtime_ceiling_import_modules(declaration) {
+            loop module_name in sema_runtime_ceiling_import_modules(final_graph.interner.names, declaration) {
                 needed: jet_ring_core_module_layer(module_name)
                 if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
                 diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(module_name, needed, ceiling, Val(declaration.span), "`use {module_name}`"))
@@ -943,7 +980,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         loop row in module_usage.usage_spans {
             needed: jet_ring_prelude_closure_layer([String]{row.usage})
             if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
-            diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(row.usage, needed, ceiling, Val(row.span), sema_runtime_ceiling_helper_chain(row.usage, source_module.program.imports)))
+            diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(row.usage, needed, ceiling, Val(row.span), sema_runtime_ceiling_helper_chain(final_graph.interner.names, row.usage, source_module.program.imports)))
         }
         if diagnostics.len() == diagnostic_start {
             diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(module_text(final_graph.module_table, source_module.module_identity), module_usage.inferred_layer, ceiling, None, "the module's reachable Core closure"))
@@ -1048,7 +1085,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // `#Allow` for it is the author's recorded decision (LintAllowances.jet).
     ^allowances: [SemaLintAllowance]{}
     loop module_index_value in 0..<final_graph.modules.len() {
-        sema_lint_allowances(final_graph.modules[module_index_value].program, final_graph.modules[module_index_value].source_segments, ^allowances)
+        sema_lint_allowances(final_graph.interner.names, final_graph.modules[module_index_value].program, final_graph.modules[module_index_value].source_segments, ^allowances)
     }
     if stood_in > 0 && rerun == "" && sema_error_count_since(diagnostics, late_start) > effects.exact_errors {
         rerun = "reports"
@@ -1544,8 +1581,8 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
         loop module_index in 0..<owned.modules.len() {
             context: sema_core_module_context(owned, owned.modules[module_index], modules[module_index].call_facts)
             ^collected: sema_core_collected_empty()
-            sema_core_collect_item_range(owned.interner, ^type_delta, owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
-            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
+            sema_core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
+            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
         }
         out_type_caps = type_caps.move()
         return owned
@@ -1591,7 +1628,7 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
         }
         if whole.move() == .Val(usage) { cores.push(usage) } else {
             module_context: context.move() ?? sema_core_module_context(owned, owned.modules[module_index_value], modules[module_index_value].call_facts)
-            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.modules[module_index_value].program.tables, owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
+            cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index_value].program.tables, owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
         }
     }
     owned
@@ -1627,7 +1664,7 @@ sema_finalize_side_run: fn(type_delta: ^[InternerDelta], job: Int, graph: SemaRe
                 source_index: sema_registration_module_index(graph, modules[module_index].module_identity) ?? skip
                 input: sema_effect_module_input(^type_delta, graph, source_index, module_index, type_caps, library)
                 // Input positions count from the part's first input; the join shifts them.
-                sema_effect_prepare_module(graph.interner, ^type_delta, ^side.effect_prepared, modules[module_index].functions, modules[module_index].call_facts, input, side.effect_inputs.len(), graph.decls, graph.symbols)
+                sema_effect_prepare_module(graph.interner, ^type_delta, graph.interner.names, ^side.effect_prepared, modules[module_index].functions, modules[module_index].call_facts, input, side.effect_inputs.len(), graph.decls, graph.symbols)
                 side.effect_inputs.push(input)
             }
         }
@@ -1642,9 +1679,9 @@ sema_finalize_core_job: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
     module_index_value: jobs[job].module_index
     context: sema_core_module_context(graph, graph.modules[module_index_value], modules[module_index_value].call_facts)
     ^collected: sema_core_collected_empty()
-    sema_core_collect_item_range(graph.interner, ^type_delta, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
+    sema_core_collect_item_range(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items, jobs[job].first, jobs[job].last, context, ^collected)
     if jobs[job].first == 0 && jobs[job].last == graph.modules[module_index_value].program.items.len() {
-        return SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: Val(sema_core_module_usage_assemble(graph.interner, ^type_delta, graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected)), context: None}
+        return SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: Val(sema_core_module_usage_assemble(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected)), context: None}
     }
     ^handed: SemaCoreModuleContext?{None}
     if jobs[job].first == 0 { handed = Val(context.move()) }

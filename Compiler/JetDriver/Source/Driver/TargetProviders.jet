@@ -6,8 +6,9 @@
 // runtime hooks directly to the selected provider at link time with zero
 // per-call table dispatch.
 use {
-    jet_foundation.[ASTTables, ExprField, ExprNode, Item, Program, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit]
-    jet_parser.[parse_generated_source]
+    jet_lexer.[lex_generated, lexed_sweep_names]
+    jet_foundation.[ast_merge_late_names, name_table_merge_resolved, name_table_resolve, NameTable, ast_name_text, ASTTables, ExprField, ExprNode, Item, Program, StructDef, ast_expr_kind, ast_expr_str, ast_expr_struct_lit, ast_expr_typed_lit]
+    jet_parser.[parse_lexed_with_source, parser_line_starts, parse_generated_source]
     jet_pkg_model.[PackageParseError, pkg_parse_target_profiles, pkg_record_body, pkg_retired_record_head_spans]
 }
 
@@ -64,28 +65,32 @@ jet_driver_machine_profile: fn(packages: [JetDriverPackageInfo], root_index: Int
 
 // Every valid provider-type string field declared on `profile`'s
 // `impl Machine { facts: MachineFacts{ ... } }`.
-jet_driver_profile_providers: fn(tables: ASTTables, items: [Item], profile: String) -> [JetDriverTargetProviderSelection] {
+jet_driver_profile_providers: fn(ast_names: NameTable, tables: ASTTables, items: [Item], profile: String) -> [JetDriverTargetProviderSelection] {
     if profile == "" { return [JetDriverTargetProviderSelection]{} }
     loop item in items {
         if item == .Struct(definition) {
-            if definition.name == profile { return jet_driver_struct_machine_providers(tables, definition) }
+            if ast_name_text(ast_names, definition.name) == profile { return jet_driver_struct_machine_providers(ast_names, tables, definition) }
         }
     }
     [JetDriverTargetProviderSelection]{}
 }
 
-jet_driver_struct_machine_providers: fn(tables: ASTTables, definition: StructDef) -> [JetDriverTargetProviderSelection] {
+jet_driver_struct_machine_providers: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef) -> [JetDriverTargetProviderSelection] {
     ^selections: [JetDriverTargetProviderSelection]{}
     loop block in definition.trait_impls {
-        if block.trait_name != "Machine" && !block.trait_name.ends_with(".Machine") { skip }
+        trait_text: ast_name_text(ast_names, block.trait_name)
+        if trait_text != "Machine" && !trait_text.ends_with(".Machine") { skip }
         loop constant in block.constants {
-            if constant.name != "facts" { skip }
+            if ast_name_text(ast_names, constant.name) != "facts" { skip }
             loop field in jet_driver_record_fields(tables, constant.value) {
                 if ast_expr_kind(tables, field.value) == .Str {
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     parts: ast_expr_str(tables, field.value).parts.copy()
-                    if parts.len() == 1 && parts[0] == .Lit(text) && jet_driver_provider_type_name(text) {
-                        selections.push(JetDriverTargetProviderSelection{field: field.name, provider: text})
+                    if parts.len() == 1 && parts[0] == .Lit(text) {
+                        text_str: ast_name_text(ast_names, text)
+                        if jet_driver_provider_type_name(text_str) {
+                            selections.push(JetDriverTargetProviderSelection{field: ast_name_text(ast_names, field.name), provider: text_str})
+                        }
                     }
                 }
             }
@@ -145,14 +150,19 @@ jet_driver_target_provider_hooks_source: fn(field: String, provider: String) -> 
 
 // Parse-time step for the entry file: binds every registered target provider
 // selected by its package's machine profile. Returns the bound field names.
-jet_driver_bind_target_providers: fn(program: ^Program, profile: String) -> [String] {
+jet_driver_bind_target_providers: fn(ast_names: ^NameTable, program: ^Program, profile: String) -> [String] {
     ^bound: [String]{}
-    selections: jet_driver_profile_providers(program.tables, program.items, profile)
+    selections: jet_driver_profile_providers(ast_names, program.tables, program.items, profile)
     loop selection in selections {
         if jet_driver_target_provider_binding(selection.field) == None { skip }
         source: jet_driver_target_provider_hooks_source(selection.field, selection.provider)
         if source == "" { skip }
-        parsed: parse_generated_source(source.bytes())
+        src_bytes: source.bytes()
+        ^lexed: lex_generated(src_bytes)
+        ^resolved: name_table_resolve(ast_names, lexed.tables.names)
+        name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+        lexed_sweep_names(^lexed, resolved.remap)
+        parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(lexed.move(), src_bytes, parser_line_starts(src_bytes)))
         if parsed.diagnostics.len() > 0 { skip }
         loop declaration in parsed.program.imports { program.imports.push(declaration) }
         loop item in parsed.program.items { program.items.push(item) }

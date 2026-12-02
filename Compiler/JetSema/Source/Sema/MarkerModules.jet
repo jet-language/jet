@@ -3,7 +3,7 @@
 // spelling of its import alias and module path (`use core.http.server as
 // server` gives `#Server.Get`); a lowercase library part is E0087.
 use {
-    jet_foundation.[ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner]
+    jet_foundation.[ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
     jet_parser.[parse_generated_source]
 }
 
@@ -42,11 +42,11 @@ SemaMarkerModuleMatches: struct {
 // Selective imports still require the module name, never their member alias.
 // `name` carries the PascalCase library part (`Server.Get`); a scope prefix
 // is spelled by sema_marker_module_scoped_name.
-sema_marker_module_target: fn(edges: [SemaRegistrationImportEdge], module_identity: ModuleID, name: String) -> SemaMarkerModuleTarget {
-    sema_marker_module_target_in_scope(edges, module_identity, name, "")
+sema_marker_module_target: fn(ast_names: NameTable, edges: [SemaRegistrationImportEdge], module_identity: ModuleID, name: String) -> SemaMarkerModuleTarget {
+    sema_marker_module_target_in_scope(ast_names, edges, module_identity, name, "")
 }
 
-sema_marker_module_target_in_scope: fn(edges: [SemaRegistrationImportEdge], module_identity: ModuleID, name: String, scope: String) -> SemaMarkerModuleTarget {
+sema_marker_module_target_in_scope: fn(ast_names: NameTable, edges: [SemaRegistrationImportEdge], module_identity: ModuleID, name: String, scope: String) -> SemaMarkerModuleTarget {
     ^target: ModuleID?{None}
     ^ambiguous: false
     ^private: false
@@ -54,8 +54,8 @@ sema_marker_module_target_in_scope: fn(edges: [SemaRegistrationImportEdge], modu
     ^tail: name
     loop edge in edges {
         if edge.source_module_identity != module_identity { skip }
-        ^alias: edge.declaration.alias
-        if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) { alias = module_alias }
+        ^alias: ast_name_text(ast_names, edge.declaration.alias)
+        if edge.declaration.kind == .Unqualified(module_alias, _, _, _, _) { alias = ast_name_text(ast_names, module_alias) }
         if edge.source_scope != "" { alias = "{edge.source_scope}.{alias}" }
         alias = sema_casing_marker_qualifier(alias)
         prefix: "{alias}."
@@ -122,7 +122,7 @@ sema_marker_module_rows: fn(items: [Item]) -> [Int] {
 
 // The marker declarations `segments` names from `position` on, over
 // `listed`, the lookup rows (sema_marker_module_rows) of `items`, when given.
-sema_marker_module_items: fn(items: [Item], listed: [Int]?, segments: [String], position: Int, exported: Bool, rows: ^SemaMarkerModuleMatches) {
+sema_marker_module_items: fn(ast_names: NameTable, items: [Item], listed: [Int]?, segments: [String], position: Int, exported: Bool, rows: ^SemaMarkerModuleMatches) {
     if position >= segments.len() {
         return
     }
@@ -133,15 +133,15 @@ sema_marker_module_items: fn(items: [Item], listed: [Int]?, segments: [String], 
         if listed == .Val(indexes) { index = indexes[at] }
         if items[index] == {
             .MarkerDecl(declaration) -> {
-                if position + 1 == segments.len() && declaration.name == segments[position] {
+                if position + 1 == segments.len() && ast_name_text(ast_names, declaration.name) == segments[position] {
                     if rows.candidate != None { rows.ambiguous = true } else {
                         rows.candidate = Val(SemaMarkerModuleCandidate{declaration: declaration.copy(), exported: exported && declaration.is_pub})
                     }
                 }
             }
             .CodeModule(code_module) -> {
-                if position + 1 < segments.len() && sema_casing_marker_qualifier(code_module.name) == segments[position] && code_module.body == .Val(body) {
-                    sema_marker_module_items(body, None, segments, position + 1, exported && code_module.is_pub, ^rows)
+                if position + 1 < segments.len() && sema_casing_marker_qualifier(ast_name_text(ast_names, code_module.name)) == segments[position] && code_module.body == .Val(body) {
+                    sema_marker_module_items(ast_names, body, None, segments, position + 1, exported && code_module.is_pub, ^rows)
                 }
             }
             .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
@@ -149,19 +149,19 @@ sema_marker_module_items: fn(items: [Item], listed: [Int]?, segments: [String], 
     }
 }
 
-sema_marker_module_resolve_items: fn(items: [Item], target: SemaMarkerModuleTarget) -> SemaMarkerModuleResolution {
-    sema_marker_module_resolve_in(items, None, target)
+sema_marker_module_resolve_items: fn(ast_names: NameTable, items: [Item], target: SemaMarkerModuleTarget) -> SemaMarkerModuleResolution {
+    sema_marker_module_resolve_in(ast_names, items, None, target)
 }
 
 // sema_marker_module_resolve_items over the program's lookup rows
 // (sema_marker_module_rows) when `listed` has them, else over every item.
-sema_marker_module_resolve_in: fn(items: [Item], listed: [Int]?, target: SemaMarkerModuleTarget) -> SemaMarkerModuleResolution {
+sema_marker_module_resolve_in: fn(ast_names: NameTable, items: [Item], listed: [Int]?, target: SemaMarkerModuleTarget) -> SemaMarkerModuleResolution {
     unknown: SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
     if target.status != "found" {
         return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
     }
     ^rows: SemaMarkerModuleMatches{candidate: None, ambiguous: false}
-    sema_marker_module_items(items, listed, target.name.split(".").to_list(), 0, true, ^rows)
+    sema_marker_module_items(ast_names, items, listed, target.name.split(".").to_list(), 0, true, ^rows)
     if rows.ambiguous {
         return SemaMarkerModuleResolution{status: "ambiguous", declaring_module_identity: target.module_identity, declaration: None}
     }
@@ -173,12 +173,12 @@ sema_marker_module_resolve_in: fn(items: [Item], listed: [Int]?, target: SemaMar
 }
 
 sema_marker_module_resolve: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> SemaMarkerModuleResolution {
-    target: sema_marker_module_target(graph.edges, module_identity, name)
+    target: sema_marker_module_target(graph.interner.names, graph.edges, module_identity, name)
     if target.status != "found" {
         return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
     }
     module_index: sema_registration_module_index(graph, target.module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
-    sema_marker_module_resolve_items(graph.modules[module_index].program.items, target)
+    sema_marker_module_resolve_items(graph.interner.names, graph.modules[module_index].program.items, target)
 }
 
 sema_marker_module_declaration_by_span: fn(items: [Item], span: Span) -> MarkerDecl? {
@@ -214,11 +214,11 @@ sema_marker_module_candidate_by_span: fn(items: [Item], span: Span, exported: Bo
     None
 }
 
-sema_marker_module_scope: fn(items: [Item], span: Span, prefix: String) -> String {
+sema_marker_module_scope: fn(ast_names: NameTable, items: [Item], span: Span, prefix: String) -> String {
     loop item in items {
         if item == .CodeModule(code_module) && code_module.span.start <= span.start && span.end <= code_module.span.end && code_module.body == .Val(body) {
-            name: if prefix == "" { code_module.name } else { "{prefix}.{code_module.name}" }
-            return sema_marker_module_scope(body, span, name)
+            name: if prefix == "" { ast_name_text(ast_names, code_module.name) } else { "{prefix}.{ast_name_text(ast_names, code_module.name)}" }
+            return sema_marker_module_scope(ast_names, body, span, name)
         }
     }
     prefix.copy()
@@ -226,11 +226,11 @@ sema_marker_module_scope: fn(items: [Item], span: Span, prefix: String) -> Strin
 
 // sema_marker_module_scope at the top of a program, over its lookup rows
 // (sema_marker_module_rows) when `listed` has them.
-sema_marker_module_scope_in: fn(items: [Item], listed: [Int]?, span: Span) -> String {
-    indexes: listed ?? return sema_marker_module_scope(items, span, "")
+sema_marker_module_scope_in: fn(ast_names: NameTable, items: [Item], listed: [Int]?, span: Span) -> String {
+    indexes: listed ?? return sema_marker_module_scope(ast_names, items, span, "")
     loop index in indexes {
         if items[index] == .CodeModule(code_module) && code_module.span.start <= span.start && span.end <= code_module.span.end && code_module.body == .Val(body) {
-            return sema_marker_module_scope(body, span, code_module.name)
+            return sema_marker_module_scope(ast_names, body, span, ast_name_text(ast_names, code_module.name))
         }
     }
     ""
@@ -246,13 +246,13 @@ sema_marker_module_resolve_scoped_in: fn(graph: SemaRegistrationGraph, module_id
     ^prefix: scope
     loop {
         candidate: sema_marker_module_scoped_name(prefix, name)
-        target: sema_marker_module_target_in_scope(graph.edges, module_identity, candidate, scope)
+        target: sema_marker_module_target_in_scope(graph.interner.names, graph.edges, module_identity, candidate, scope)
         if target.status != "found" {
             return SemaMarkerModuleResolution{status: target.status, declaring_module_identity: target.module_identity, declaration: None}
         }
         index: sema_registration_module_index(graph, target.module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
         listed: if target.module_identity == module_identity { Val(own ?? graph.modules[index].marker_rows) } else { Val(graph.modules[index].marker_rows) }
-        resolved: sema_marker_module_resolve_in(graph.modules[index].program.items, listed, target)
+        resolved: sema_marker_module_resolve_in(graph.interner.names, graph.modules[index].program.items, listed, target)
         if resolved.status != "unknown" || target.require_export || prefix == "" { return resolved }
         parts: prefix.split(".").to_list()
         prefix = parts.slice(0, parts.len() - 1).join(".")
@@ -277,26 +277,26 @@ sema_marker_module_resolve_application_in: fn(graph: SemaRegistrationGraph, modu
     }
     index: sema_registration_module_index(graph, module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: module_identity, declaration: None}
     own_rows: Val(own ?? graph.modules[index].marker_rows)
-    scope: sema_marker_module_scope_in(graph.modules[index].program.items, own_rows, marker.name_span)
-    sema_marker_module_resolve_scoped_in(graph, module_identity, own_rows, marker.name, scope)
+    scope: sema_marker_module_scope_in(graph.interner.names, graph.modules[index].program.items, own_rows, marker.name_span)
+    sema_marker_module_resolve_scoped_in(graph, module_identity, own_rows, sema_graph_name_text(graph, marker.name), scope)
 }
 
-sema_marker_module_declarations: fn(items: [Item], prefix: String, exported_only: Bool) -> [MarkerDecl] {
-    ^declarations: [MarkerDecl]{}
+sema_marker_module_declarations: fn(ast_names: NameTable, items: [Item], prefix: String, exported_only: Bool) -> [{name: String, declaration: MarkerDecl}] {
+    ^declarations: [{name: String, declaration: MarkerDecl}]{}
     loop item in items {
         if item == {
             .MarkerDecl(declaration) -> {
                 if exported_only && !declaration.is_pub { skip }
-                ^row: declaration.copy()
-                if prefix != "" { row.name = "{prefix}.{declaration.name}" }
-                declarations.push(row)
+                decl_name: ast_name_text(ast_names, declaration.name)
+                full_name: if prefix != "" { "{prefix}.{decl_name}" } else { decl_name }
+                declarations.push({name: full_name, declaration: declaration.copy()})
             }
             .CodeModule(code_module) -> {
                 if exported_only && !code_module.is_pub { skip }
                 if code_module.body == .Val(body) {
-                    spelled: sema_casing_marker_qualifier(code_module.name)
+                    spelled: sema_casing_marker_qualifier(ast_name_text(ast_names, code_module.name))
                     name: if prefix == "" { spelled } else { "{prefix}.{spelled}" }
-                    loop row in sema_marker_module_declarations(body, name, exported_only) {
+                    loop row in sema_marker_module_declarations(ast_names, body, name, exported_only) {
                         declarations.push(row)
                     }
                 }
@@ -321,27 +321,27 @@ sema_marker_module_visible_declarations: fn(graph: SemaRegistrationGraph, module
     loop edge_index in 0..<graph.edges.len() {
         if graph.edges[edge_index].source_module_identity != module_identity { skip }
         target: sema_registration_module_index(graph, graph.edges[edge_index].target_module_identity) ?? skip
-        ^alias: graph.edges[edge_index].declaration.alias
+        ^alias: sema_graph_name_text(graph, graph.edges[edge_index].declaration.alias)
         if graph.edges[edge_index].declaration.kind == .Unqualified(module_alias, _, _, _, _) {
-            alias = module_alias
+            alias = sema_graph_name_text(graph, module_alias)
         }
         if graph.edges[edge_index].source_scope != "" {
             alias = "{graph.edges[edge_index].source_scope}.{alias}"
         }
-        loop row in sema_marker_module_declarations(graph.modules[target].program.items, sema_casing_marker_qualifier(alias), true) {
+        loop row in sema_marker_module_declarations(graph.interner.names, graph.modules[target].program.items, sema_casing_marker_qualifier(alias), true) {
             if seen.contains(row.name) { skip }
             seen.push(row.name)
             if sema_marker_module_resolve(graph, module_identity, row.name).status == "found" {
-                declarations.push(SemaMarkerModuleVisibleDeclaration{module_index: target, declaration: row})
+                declarations.push(SemaMarkerModuleVisibleDeclaration{module_index: target, declaration: row.declaration})
             }
         }
     }
     declarations
 }
 
-sema_marker_module_bind_marker: fn(marker: ^Marker, bindings: [SemaMarkerModuleBinding]) {
+sema_marker_module_bind_marker: fn(ast_names: NameTable, marker: ^Marker, bindings: [SemaMarkerModuleBinding]) {
     loop binding in bindings {
-        if binding.name == marker.name && binding.application_span.start == marker.name_span.start && binding.application_span.end == marker.name_span.end {
+        if binding.name == ast_name_text(ast_names, marker.name) && binding.application_span.start == marker.name_span.start && binding.application_span.end == marker.name_span.end {
             marker.declaration_module = Val(binding.module_identity)
             marker.declaration_span = Val(binding.declaration_span)
             break
@@ -349,75 +349,75 @@ sema_marker_module_bind_marker: fn(marker: ^Marker, bindings: [SemaMarkerModuleB
     }
 }
 
-sema_marker_module_bind_markers: fn(markers: ^[Marker], bindings: [SemaMarkerModuleBinding]) {
+sema_marker_module_bind_markers: fn(ast_names: NameTable, markers: ^[Marker], bindings: [SemaMarkerModuleBinding]) {
     loop index in 0..<markers.len() {
-        sema_marker_module_bind_marker(^markers[index], bindings)
+        sema_marker_module_bind_marker(ast_names, ^markers[index], bindings)
     }
 }
 
-sema_marker_module_bind_functions: fn(functions: ^[Func], bindings: [SemaMarkerModuleBinding]) {
+sema_marker_module_bind_functions: fn(ast_names: NameTable, functions: ^[Func], bindings: [SemaMarkerModuleBinding]) {
     loop index in 0..<functions.len() {
-        sema_marker_module_bind_markers(^functions[index].markers, bindings)
+        sema_marker_module_bind_markers(ast_names, ^functions[index].markers, bindings)
     }
 }
 
-sema_marker_module_bind_items: fn(items: ^[Item], bindings: [SemaMarkerModuleBinding]) {
+sema_marker_module_bind_items: fn(ast_names: NameTable, items: ^[Item], bindings: [SemaMarkerModuleBinding]) {
     loop index in 0..<items.len() {
         if items[index] == {
             .Func(function) -> {
                 ^row: function.copy()
-                sema_marker_module_bind_markers(^row.markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
                 items[index] = Item.Func{value: row}
             }
             .Struct(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(^row.type_markers, bindings)
-                sema_marker_module_bind_markers(^row.serde_markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.type_markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.serde_markers, bindings)
                 loop field_index in 0..<row.fields.len() {
-                    sema_marker_module_bind_markers(^row.fields[field_index].serde_markers, bindings)
+                    sema_marker_module_bind_markers(ast_names, ^row.fields[field_index].serde_markers, bindings)
                 }
-                sema_marker_module_bind_functions(^row.methods, bindings)
+                sema_marker_module_bind_functions(ast_names, ^row.methods, bindings)
                 loop impl_index in 0..<row.trait_impls.len() {
-                    sema_marker_module_bind_markers(^row.trait_impls[impl_index].markers, bindings)
-                    sema_marker_module_bind_functions(^row.trait_impls[impl_index].methods, bindings)
+                    sema_marker_module_bind_markers(ast_names, ^row.trait_impls[impl_index].markers, bindings)
+                    sema_marker_module_bind_functions(ast_names, ^row.trait_impls[impl_index].methods, bindings)
                 }
                 items[index] = Item.Struct{value: row}
             }
             .Enum(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(^row.type_markers, bindings)
-                sema_marker_module_bind_markers(^row.serde_markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.type_markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.serde_markers, bindings)
                 loop variant_index in 0..<row.variants.len() {
-                    sema_marker_module_bind_markers(^row.variants[variant_index].serde_markers, bindings)
+                    sema_marker_module_bind_markers(ast_names, ^row.variants[variant_index].serde_markers, bindings)
                 }
-                sema_marker_module_bind_functions(^row.methods, bindings)
+                sema_marker_module_bind_functions(ast_names, ^row.methods, bindings)
                 loop impl_index in 0..<row.trait_impls.len() {
-                    sema_marker_module_bind_markers(^row.trait_impls[impl_index].markers, bindings)
-                    sema_marker_module_bind_functions(^row.trait_impls[impl_index].methods, bindings)
+                    sema_marker_module_bind_markers(ast_names, ^row.trait_impls[impl_index].markers, bindings)
+                    sema_marker_module_bind_functions(ast_names, ^row.trait_impls[impl_index].methods, bindings)
                 }
                 items[index] = Item.Enum{value: row}
             }
             .Distinct(definition) -> {
                 ^row: definition.copy()
-                sema_marker_module_bind_markers(^row.type_markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.type_markers, bindings)
                 items[index] = Item.Distinct{value: row}
             }
             .Impl(implementation) -> {
                 ^row: implementation.copy()
-                sema_marker_module_bind_markers(^row.markers, bindings)
-                sema_marker_module_bind_functions(^row.methods, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
+                sema_marker_module_bind_functions(ast_names, ^row.methods, bindings)
                 items[index] = Item.Impl{value: row}
             }
             .ErrorConv(conversion) -> {
                 ^row: conversion.copy()
-                sema_marker_module_bind_markers(^row.markers, bindings)
+                sema_marker_module_bind_markers(ast_names, ^row.markers, bindings)
                 items[index] = Item.ErrorConv{value: row}
             }
             .CodeModule(code_module) -> {
                 ^row: code_module.copy()
                 if row.body != None {
                     ^body: row.body ?? [Item]{}
-                    sema_marker_module_bind_items(^body, bindings)
+                    sema_marker_module_bind_items(ast_names, ^body, bindings)
                     row.body = Val(body)
                 }
                 items[index] = Item.CodeModule{value: row}
@@ -429,16 +429,16 @@ sema_marker_module_bind_items: fn(items: ^[Item], bindings: [SemaMarkerModuleBin
 
 // Both direct uses and replayed group members feed this single AST projection.
 // The program is rewritten in place; with no binding it is left untouched.
-sema_marker_module_bind_program: fn(program: ^Program, bindings: [SemaMarkerModuleBinding]) {
+sema_marker_module_bind_program: fn(ast_names: NameTable, program: ^Program, bindings: [SemaMarkerModuleBinding]) {
     if bindings.len() == 0 {
         return
     }
-    sema_marker_module_bind_items(^program.items, bindings)
+    sema_marker_module_bind_items(ast_names, ^program.items, bindings)
     loop index in 0..<program.rule_facts.len() {
-        sema_marker_module_bind_marker(^program.rule_facts[index].marker, bindings)
+        sema_marker_module_bind_marker(ast_names, ^program.rule_facts[index].marker, bindings)
     }
     loop index in 0..<program.applied_rules.len() {
-        sema_marker_module_bind_marker(^program.applied_rules[index].marker, bindings)
+        sema_marker_module_bind_marker(ast_names, ^program.applied_rules[index].marker, bindings)
     }
 }
 
@@ -446,34 +446,34 @@ sema_marker_module_bind_program: fn(program: ^Program, bindings: [SemaMarkerModu
 // its declaring module, and a bare marker its own module does not declare
 // binds to the member of its package namespace that does, as the members'
 // other names do. Every input is read in place.
-sema_marker_module_bindings_indexed: fn(inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], input: SemaRegistrationModuleInput) -> [SemaMarkerModuleBinding] {
+sema_marker_module_bindings_indexed: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], input: SemaRegistrationModuleInput) -> [SemaMarkerModuleBinding] {
     ^bindings: [SemaMarkerModuleBinding]{}
-    markers: sema_marker_rules_collect_program(input.program)
+    markers: sema_marker_rules_collect_program(ast_names, input.program)
     if markers.len() == 0 { return bindings.move() }
     own: Val(sema_marker_module_rows(input.program.items))
     loop marker in markers {
         if marker.declaration_module != None { skip }
-        ^scope: sema_marker_module_scope_in(input.program.items, own, marker.name_span)
+        ^scope: sema_marker_module_scope_in(ast_names, input.program.items, own, marker.name_span)
         lexical_scope: scope.copy()
         ^resolved: SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: input.module_identity, declaration: None}
         loop {
-            name: sema_marker_module_scoped_name(scope, marker.name)
-            target: sema_marker_module_target_in_scope(edges, input.module_identity, name, lexical_scope)
+            name: sema_marker_module_scoped_name(scope, ast_name_text(ast_names, marker.name))
+            target: sema_marker_module_target_in_scope(ast_names, edges, input.module_identity, name, lexical_scope)
             if target.status != "found" { break }
             if input_by_id.get(target.module_identity.id) == .Val(source_idx) {
                 listed: if inputs[source_idx].module_identity == input.module_identity { own } else { None }
-                resolved = sema_marker_module_resolve_in(inputs[source_idx].program.items, listed, target)
+                resolved = sema_marker_module_resolve_in(ast_names, inputs[source_idx].program.items, listed, target)
             }
             if resolved.status != "unknown" || target.require_export || scope == "" { break }
             parts: scope.split(".").to_list()
             scope = parts.slice(0, parts.len() - 1).join(".")
         }
-        if resolved.status == "unknown" && !marker.name.contains(".") && input.namespace != "" {
+        if resolved.status == "unknown" && !ast_name_text(ast_names, marker.name).contains(".") && input.namespace != "" {
             loop source in inputs {
                 if source.namespace != input.namespace || source.module_identity == input.module_identity {
                     skip
                 }
-                member: sema_marker_module_resolve_items(source.program.items, SemaMarkerModuleTarget{status: "found", module_identity: source.module_identity, name: marker.name, require_export: false})
+                member: sema_marker_module_resolve_items(ast_names, source.program.items, SemaMarkerModuleTarget{status: "found", module_identity: source.module_identity, name: ast_name_text(ast_names, marker.name), require_export: false})
                 if member.status != "unknown" {
                     resolved = member
                     break
@@ -481,7 +481,7 @@ sema_marker_module_bindings_indexed: fn(inputs: [SemaRegistrationModuleInput], i
             }
         }
         if resolved.status == "found" && resolved.declaration == .Val(declaration) {
-            bindings.push(SemaMarkerModuleBinding{name: marker.name, application_span: marker.name_span, module_identity: resolved.declaring_module_identity, declaration_span: declaration.name_span})
+            bindings.push(SemaMarkerModuleBinding{name: ast_name_text(ast_names, marker.name), application_span: marker.name_span, module_identity: resolved.declaring_module_identity, declaration_span: declaration.name_span})
         }
     }
     bindings.move()
@@ -489,30 +489,30 @@ sema_marker_module_bindings_indexed: fn(inputs: [SemaRegistrationModuleInput], i
 
 SEMA_MARKER_MIN_BYTES_PER_THREAD: 131072
 
-sema_marker_module_bindings_range: fn(inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], from: Int, to: Int) -> [[SemaMarkerModuleBinding]] {
-    out: [loop index in from..<to { sema_marker_module_bindings_indexed(inputs, input_by_id, edges, inputs[index]) }]
+sema_marker_module_bindings_range: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], from: Int, to: Int) -> [[SemaMarkerModuleBinding]] {
+    out: [loop index in from..<to { sema_marker_module_bindings_indexed(ast_names, inputs, input_by_id, edges, inputs[index]) }]
     out
 }
 
-sema_marker_module_bindings_parts: fn(inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], bounds: [Int], at: Int) -> [[[SemaMarkerModuleBinding]]] Err! {
+sema_marker_module_bindings_parts: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], input_by_id: [U32:Int], edges: [SemaRegistrationImportEdge], bounds: [Int], at: Int) -> [[[SemaMarkerModuleBinding]]] Err! {
     ^done: [[[SemaMarkerModuleBinding]]]{}
     if at + 1 >= bounds.len() { return done }
     from: bounds[at]
     to: bounds[at + 1]
     if at + 2 == bounds.len() {
-        done.push(sema_marker_module_bindings_range(inputs, input_by_id, edges, from, to))
+        done.push(sema_marker_module_bindings_range(ast_names, inputs, input_by_id, edges, from, to))
         return done
     }
     task.group sema_marker_bindings_group {
-        head: task sema_marker_module_bindings_range(inputs, input_by_id, edges, from, to)
-        rest: sema_marker_module_bindings_parts(inputs, input_by_id, edges, bounds, at + 1)!
+        head: task sema_marker_module_bindings_range(ast_names, inputs, input_by_id, edges, from, to)
+        rest: sema_marker_module_bindings_parts(ast_names, inputs, input_by_id, edges, bounds, at + 1)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
     }
     done
 }
 
-sema_marker_module_bindings_threads: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], threads: CompilerThreads) -> [[SemaMarkerModuleBinding]] Err! {
+sema_marker_module_bindings_threads: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], threads: CompilerThreads) -> [[SemaMarkerModuleBinding]] Err! {
     ^input_by_id: [U32:Int]{}
     ^weights: [Int]{}
     ^work: 0
@@ -526,9 +526,9 @@ sema_marker_module_bindings_threads: fn(inputs: [SemaRegistrationModuleInput], e
     }
     workers: compiler_threads_admit(threads, weights.len(), work, SEMA_MARKER_MIN_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 {
-        return sema_marker_module_bindings_range(inputs, input_by_id, edges, 0, inputs.len())
+        return sema_marker_module_bindings_range(ast_names, inputs, input_by_id, edges, 0, inputs.len())
     }
-    ^parts: sema_marker_module_bindings_parts(inputs, input_by_id, edges, compiler_threads_partition(weights, workers), 0)!
+    ^parts: sema_marker_module_bindings_parts(ast_names, inputs, input_by_id, edges, compiler_threads_partition(weights, workers), 0)!
     parts.reverse()
     ^out: [[SemaMarkerModuleBinding]]{}
     loop parts.len() > 0 {
@@ -538,35 +538,35 @@ sema_marker_module_bindings_threads: fn(inputs: [SemaRegistrationModuleInput], e
     out
 }
 
-sema_marker_module_bindings: fn(inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], input: SemaRegistrationModuleInput) -> [SemaMarkerModuleBinding] {
+sema_marker_module_bindings: fn(ast_names: NameTable, inputs: [SemaRegistrationModuleInput], edges: [SemaRegistrationImportEdge], input: SemaRegistrationModuleInput) -> [SemaMarkerModuleBinding] {
     ^input_by_id: [U32:Int]{}
     loop index in 0..<inputs.len() {
         if input_by_id.get(inputs[index].module_identity.id) == None {
             input_by_id[inputs[index].module_identity.id] = index
         }
     }
-    sema_marker_module_bindings_indexed(inputs, input_by_id, edges, input)
+    sema_marker_module_bindings_indexed(ast_names, inputs, input_by_id, edges, input)
 }
 
 sema_marker_module_check_groups: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, items: [Item], scope: String, exported: Bool, catalog: SemaScopeMembersMarkerRegistry, diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == .CodeModule(code_module) && code_module.body == .Val(body) {
-            prefix: if scope == "" { code_module.name } else { "{scope}.{code_module.name}" }
+            prefix: if scope == "" { sema_graph_name_text(graph, code_module.name) } else { "{scope}.{sema_graph_name_text(graph, code_module.name)}" }
             sema_marker_module_check_groups(graph, module_identity, body, prefix, exported && code_module.is_pub, catalog, ^diagnostics)
         }
         if item == .MarkerDecl(declaration) {
             members: declaration.group ?? skip
             loop member in members {
-                if sema_marker_module_case_error(member.name, member.span) == .Val(error) {
+                if sema_marker_module_case_error(sema_graph_name_text(graph, member.name), member.span) == .Val(error) {
                     diagnostics.push(error)
                     skip
                 }
-                ^forbidden: member.negated || member.name == "Unsafe" || member.name == "Impure" || member.name == "Nondeterministic" || member.name == "Allow" || member.name == "Scrub" || member.name == "FX"
-                builtin: sema_marker_rules_catalog_rule_index(catalog.applied_rules, member.name)
+                ^forbidden: member.negated || member.name == NAME_MARKER_UNSAFE || member.name == NAME_MARKER_IMPURE || member.name == Name{id: U32{285}} || member.name == Name{id: U32{314}} || member.name == Name{id: U32{195}} || member.name == NAME_MARKER_FX
+                builtin: sema_marker_rules_catalog_rule_index(catalog.applied_rules, sema_graph_name_text(graph, member.name))
                 if builtin == None {
-                    resolved: sema_marker_module_resolve_scoped(graph, module_identity, member.name, scope)
+                    resolved: sema_marker_module_resolve_scoped(graph, module_identity, sema_graph_name_text(graph, member.name), scope)
                     if exported && declaration.is_pub && (resolved.status == "private" || (resolved.status == "found" && !resolved.exported)) {
-                        diagnostics.push(sema_error("E0605", member.span, "public marker group `{declaration.name}` contains private marker `#{member.name}`", "a public group cannot publish a module-private marker through expansion", "make the member public by removing `priv`, or make the group private"))
+                        diagnostics.push(sema_error("E0605", member.span, "public marker group `{sema_graph_name_text(graph, declaration.name)}` contains private marker `#{sema_graph_name_text(graph, member.name)}`", "a public group cannot publish a module-private marker through expansion", "make the member public by removing `priv`, or make the group private"))
                         skip
                     }
                     if resolved.declaration == .Val(row) {
@@ -647,16 +647,16 @@ sema_marker_module_catalog_registry: fn(applied: TAppliedRuleCatalog) -> SemaSco
 sema_marker_module_check_core_qualified: fn(graph: SemaRegistrationGraph, catalog: SemaScopeMembersMarkerRegistry, module_row_index: Int, diagnostics: ^[Diagnostic]) {
     own: Val(sema_marker_module_rows(graph.modules[module_row_index].program.items))
     ^seen: SemaKeyRows{}
-    loop marker in sema_marker_rules_collect_program(graph.modules[module_row_index].program) {
-        if marker.declaration_module != None || !marker.name.contains(".") { skip }
-        if !sema_marker_rules_first_occurrence(^seen, marker) { skip }
-        if sema_marker_rules_catalog_rule_index(catalog.applied_rules, marker.name) != None { skip }
-        if sema_marker_module_case_error(marker.name, marker.name_span) == .Val(error) {
+    loop marker in sema_marker_rules_collect_program(graph.interner.names, graph.modules[module_row_index].program) {
+        if marker.declaration_module != None || !sema_graph_name_text(graph, marker.name).contains(".") { skip }
+        if !sema_marker_rules_first_occurrence(graph.interner.names, ^seen, marker) { skip }
+        if sema_marker_rules_catalog_rule_index(catalog.applied_rules, sema_graph_name_text(graph, marker.name)) != None { skip }
+        if sema_marker_module_case_error(sema_graph_name_text(graph, marker.name), marker.name_span) == .Val(error) {
             diagnostics.push(error)
             skip
         }
         resolved: sema_marker_module_resolve_application_in(graph, graph.modules[module_row_index].module_identity, own, marker)
-        if sema_marker_module_resolution_error(resolved.status, marker) == .Val(error) {
+        if sema_marker_module_resolution_error(graph.interner.names, resolved.status, marker) == .Val(error) {
             diagnostics.push(error)
         }
     }
@@ -664,18 +664,18 @@ sema_marker_module_check_core_qualified: fn(graph: SemaRegistrationGraph, catalo
 
 // The error of a qualified marker whose resolution `status` is private
 // (E0605), ambiguous (E0086) or unknown (E1023); None once it resolves.
-sema_marker_module_resolution_error: fn(status: String, marker: Marker) -> Diagnostic? {
+sema_marker_module_resolution_error: fn(ast_names: NameTable, status: String, marker: Marker) -> Diagnostic? {
     if {
-        status == "private" -> Val(sema_error("E0605", marker.name_span, "marker `#{marker.name}` is private to its declaring module", "a marker declared inside a `priv module` is usable only by that module's parent and its other children", "use a marker from a public module, or remove `priv` from the module"))
+        status == "private" -> Val(sema_error("E0605", marker.name_span, "marker `#{ast_name_text(ast_names, marker.name)}` is private to its declaring module", "a marker declared inside a `priv module` is usable only by that module's parent and its other children", "use a marker from a public module, or remove `priv` from the module"))
         status == "ambiguous" -> Val(sema_error("E0086", marker.name_span, "this qualified marker has more than one declaring module", "a marker's import path must resolve to one module and one exported row", "give the modules distinct import aliases and qualify the marker with one of them"))
-        status == "unknown" -> Val(sema_marker_module_unknown_qualified_error(marker))
+        status == "unknown" -> Val(sema_marker_module_unknown_qualified_error(ast_names, marker))
         else -> None
     }
 }
 
 // A qualified marker that no imported module declares (E1023).
-sema_marker_module_unknown_qualified_error: fn(marker: Marker) -> Diagnostic {
-    sema_error("E1023", marker.name_span, "no imported module declares the marker `#{marker.name}`", "a qualified marker names a marker that the module behind its import declares", "check the marker's spelling and the import's local name, or declare the marker in that module")
+sema_marker_module_unknown_qualified_error: fn(ast_names: NameTable, marker: Marker) -> Diagnostic {
+    sema_error("E1023", marker.name_span, "no imported module declares the marker `#{ast_name_text(ast_names, marker.name)}`", "a qualified marker names a marker that the module behind its import declares", "check the marker's spelling and the import's local name, or declare the marker in that module")
 }
 
 SemaMarkerCheckPart: struct {
@@ -698,32 +698,32 @@ sema_marker_module_check_range: fn(graph: SemaRegistrationGraph, applied: TAppli
             unknown_rules.push(unknown)
             skip
         }
-        markers: sema_marker_rules_collect_program(graph.modules[module_row_index].program)
+        markers: sema_marker_rules_collect_program(graph.interner.names, graph.modules[module_row_index].program)
         own: Val(sema_marker_module_rows(graph.modules[module_row_index].program.items))
         ^seen: SemaKeyRows{}
         ^unresolved: [Marker]{}
         ^source_declared: false
         loop marker in markers {
-            if !sema_marker_rules_first_occurrence(^seen, marker) { skip }
+            if !sema_marker_rules_first_occurrence(graph.interner.names, ^seen, marker) { skip }
             if marker.declaration_module != None { source_declared = true }
-            if marker.declaration_module == None && sema_marker_rules_catalog_rule_index(catalog.applied_rules, marker.name) != None {
+            if marker.declaration_module == None && sema_marker_rules_catalog_rule_index(catalog.applied_rules, sema_graph_name_text(graph, marker.name)) != None {
                 skip
             }
-            if marker.declaration_module == None && sema_marker_module_case_error(marker.name, marker.name_span) == .Val(error) {
+            if marker.declaration_module == None && sema_marker_module_case_error(sema_graph_name_text(graph, marker.name), marker.name_span) == .Val(error) {
                 diagnostics.push(error)
                 skip
             }
             resolved: sema_marker_module_resolve_application_in(graph, graph.modules[module_row_index].module_identity, own, marker)
-            if marker.name.contains(".") || marker.declaration_module != None {
+            if sema_graph_name_text(graph, marker.name).contains(".") || marker.declaration_module != None {
                 // An unknown marker (E1023) waits for the module's
                 // declaration errors (ModuleChecks.jet).
-                error: sema_marker_module_resolution_error(resolved.status, marker) ?? skip
+                error: sema_marker_module_resolution_error(graph.interner.names, resolved.status, marker) ?? skip
                 if resolved.status == "unknown" { unknown.push(error) } else {
                     diagnostics.push(error)
                 }
             } else if resolved.status == "unknown" {
                 ^qualified_elsewhere: false
-                scope: sema_marker_module_scope_in(graph.modules[module_row_index].program.items, own, marker.name_span)
+                scope: sema_marker_module_scope_in(graph.interner.names, graph.modules[module_row_index].program.items, own, marker.name_span)
                 loop edge_index in 0..<graph.edges.len() {
                     if graph.edges[edge_index].source_module_identity != graph.modules[module_row_index].module_identity {
                         skip
@@ -732,9 +732,9 @@ sema_marker_module_check_range: fn(graph: SemaRegistrationGraph, applied: TAppli
                         skip
                     }
                     target: sema_registration_module_index(graph, graph.edges[edge_index].target_module_identity) ?? skip
-                    imported: sema_marker_module_resolve_items(graph.modules[target].program.items, SemaMarkerModuleTarget{status: "found", module_identity: graph.edges[edge_index].target_module_identity, name: marker.name, require_export: false})
+                    imported: sema_marker_module_resolve_items(graph.interner.names, graph.modules[target].program.items, SemaMarkerModuleTarget{status: "found", module_identity: graph.edges[edge_index].target_module_identity, name: sema_graph_name_text(graph, marker.name), require_export: false})
                     if imported.status == "found" {
-                        diagnostics.push(sema_error("E0085", marker.name_span, "library marker `#{marker.name}` must be qualified", "markers from another module must name their import; a module's own markers may stay bare", "write `#{sema_casing_marker_qualifier(graph.edges[edge_index].declaration.alias)}.{marker.name}` through its import's local name"))
+                        diagnostics.push(sema_error("E0085", marker.name_span, "library marker `#{sema_graph_name_text(graph, marker.name)}` must be qualified", "markers from another module must name their import; a module's own markers may stay bare", "write `#{sema_casing_marker_qualifier(sema_graph_name_text(graph, graph.edges[edge_index].declaration.alias))}.{sema_graph_name_text(graph, marker.name)}` through its import's local name"))
                         qualified_elsewhere = true
                         break
                     }
@@ -747,22 +747,22 @@ sema_marker_module_check_range: fn(graph: SemaRegistrationGraph, applied: TAppli
             program_registry: sema_scope_members_build_marker_registry(^type_delta, graph, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, applied)
             if program_registry == .Val(registry) {
                 if unresolved.len() > 0 {
-                    sema_marker_rules_validate_vocabulary(registry, graph.modules[module_row_index].program, unresolved, ^unknown)
+                    sema_marker_rules_validate_vocabulary(graph.interner.names, registry, graph.modules[module_row_index].program, unresolved, ^unknown)
                 }
                 if source_declared {
-                    sema_marker_rules_validate_user_sites(graph.interner, ^type_delta, registry, graph.modules[module_row_index].program, ^diagnostics)
+                    sema_marker_rules_validate_user_sites(graph.interner, ^type_delta, graph.interner.names, registry, graph.modules[module_row_index].program, ^diagnostics)
                 }
-                sema_marker_rules_validate_repeatability(registry, graph.modules[module_row_index].program, ^diagnostics)
+                sema_marker_rules_validate_repeatability(graph.interner.names, registry, graph.modules[module_row_index].program, ^diagnostics)
                 repeat_checked = true
             }
         }
         sema_marker_module_check_groups(graph, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program.items, "", true, catalog, ^diagnostics)
-        sema_marker_module_check_trait_collisions(catalog, graph.modules[module_row_index].program.items, ^diagnostics)
-        sema_name_wins_check_markers(catalog, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, ^diagnostics)
-        sema_marker_module_check_unbuilt_rules(catalog, graph.modules[module_row_index].program, ^diagnostics)
-        sema_marker_module_check_builtin_sites(catalog, graph.modules[module_row_index].program, ^diagnostics)
+        sema_marker_module_check_trait_collisions(graph.interner.names, catalog, graph.modules[module_row_index].program.items, ^diagnostics)
+        sema_name_wins_check_markers(graph.interner.names, catalog, graph.modules[module_row_index].module_identity, graph.modules[module_row_index].program, ^diagnostics)
+        sema_marker_module_check_unbuilt_rules(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
+        sema_marker_module_check_builtin_sites(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
         if !repeat_checked {
-            sema_marker_rules_validate_repeatability(catalog, graph.modules[module_row_index].program, ^diagnostics)
+            sema_marker_rules_validate_repeatability(graph.interner.names, catalog, graph.modules[module_row_index].program, ^diagnostics)
         }
         sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[module_row_index].source_segments)
         sema_attach_diagnostic_source_locations(^unknown, 0, graph.modules[module_row_index].source_segments)
@@ -847,14 +847,14 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     ^site: ast_program()
     loop written in graph.build_facts.package_markers {
         ^marker: written.copy()
-        if sema_marker_rules_catalog_rule_index(catalog.applied_rules, written.name) == None {
-            if sema_marker_module_case_error(written.name, written.name_span) == .Val(error) {
+        if sema_marker_rules_catalog_rule_index(catalog.applied_rules, sema_graph_name_text(graph, written.name)) == None {
+            if sema_marker_module_case_error(sema_graph_name_text(graph, written.name), written.name_span) == .Val(error) {
                 diagnostics.push(error)
                 skip
             }
-            resolved: sema_marker_module_resolve_scoped(graph, entry_identity, written.name, "")
+            resolved: sema_marker_module_resolve_scoped(graph, entry_identity, sema_graph_name_text(graph, written.name), "")
             if resolved.status == "private" {
-                diagnostics.push(sema_error("E0605", written.name_span, "marker `#{written.name}` is private to its declaring module", "a marker declared inside a `priv module` is usable only by that module's parent and its other children", "use a marker from a public module, or remove `priv` from the module"))
+                diagnostics.push(sema_error("E0605", written.name_span, "marker `#{sema_graph_name_text(graph, written.name)}` is private to its declaring module", "a marker declared inside a `priv module` is usable only by that module's parent and its other children", "use a marker from a public module, or remove `priv` from the module"))
                 skip
             }
             if resolved.status == "ambiguous" {
@@ -862,9 +862,9 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
                 skip
             }
             if resolved.status != "found" || resolved.declaration == None {
-                if written.name.contains(".") {
-                    diagnostics.push(sema_marker_module_unknown_qualified_error(written))
-                } else { diagnostics.push(sema_marker_rules_unknown_error(catalog, written)) }
+                if sema_graph_name_text(graph, written.name).contains(".") {
+                    diagnostics.push(sema_marker_module_unknown_qualified_error(graph.interner.names, written))
+                } else { diagnostics.push(sema_marker_rules_unknown_error(graph.interner.names, catalog, written)) }
                 skip
             }
             marker.declaration_module = Val(resolved.declaring_module_identity)
@@ -876,7 +876,7 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
         site.rule_facts.push(AppliedRuleApplication{marker: marker.copy(), target: Val(Span{start: 0, end: 0}), site: Val(RuleSite.Package)})
         markers.push(marker)
     }
-    sema_marker_module_check_unbuilt_rules(catalog, site, ^diagnostics)
+    sema_marker_module_check_unbuilt_rules(graph.interner.names, catalog, site, ^diagnostics)
     if sema_registration_module_index(graph, entry_identity) == .Val(entry) {
         if sema_scope_members_build_marker_registry(^type_delta, graph, entry_identity, graph.modules[entry].program, applied) == .Val(built) {
             ^registry: built
@@ -886,10 +886,10 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
                 ^declaration: resolved.declaration ?? skip
                 declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? skip
                 declaration.name = marker.name
-                ^_: sema_scope_members_registry_add_identity(graph.interner, ^type_delta, ^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span)
+                ^_: sema_scope_members_registry_add_identity(graph.interner, ^type_delta, graph.interner.names, ^registry, graph.modules[declaring_index].program.tables, declaration, marker.declaration_module, marker.declaration_span)
             }
-            sema_marker_rules_validate_user_sites(graph.interner, ^type_delta, registry, site, ^diagnostics)
-            sema_marker_rules_validate_repeatability(registry, site, ^diagnostics)
+            sema_marker_rules_validate_user_sites(graph.interner, ^type_delta, graph.interner.names, registry, site, ^diagnostics)
+            sema_marker_rules_validate_repeatability(graph.interner.names, registry, site, ^diagnostics)
         }
     }
     loop index in 0..<diagnostics.len() {
@@ -904,18 +904,18 @@ sema_marker_package_check: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
 // its Close). Any other trait named like a built-in marker (`Layout: trait`,
 // `Job: trait`) is E0106, and so is a marker declared under a built-in
 // trait's name (`Iterable: struct { impl Marker { … } }`).
-sema_marker_module_check_trait_collisions: fn(catalog: SemaScopeMembersMarkerRegistry, items: [Item], diagnostics: ^[Diagnostic]) {
+sema_marker_module_check_trait_collisions: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == .Trait(definition) {
-            if owned_trait(definition.name) != None { skip }
-            if sema_marker_rules_catalog_rule_index(catalog.applied_rules, definition.name) == None {
+            if owned_trait(ast_name_text(ast_names, definition.name)) != None { skip }
+            if sema_marker_rules_catalog_rule_index(catalog.applied_rules, ast_name_text(ast_names, definition.name)) == None {
                 skip
             }
-            diagnostics.push(sema_error("E0106", definition.name_span, "the trait name `{definition.name}` is the marker `#{definition.name}`", "a marker and a trait never share a name, so `#{definition.name}` always means the one marker", "choose a trait name that no marker has"))
+            diagnostics.push(sema_error("E0106", definition.name_span, "the trait name `{ast_name_text(ast_names, definition.name)}` is the marker `#{ast_name_text(ast_names, definition.name)}`", "a marker and a trait never share a name, so `#{ast_name_text(ast_names, definition.name)}` always means the one marker", "choose a trait name that no marker has"))
         }
         if item == .MarkerDecl(declaration) {
-            if owned_trait(declaration.name) == None { skip }
-            diagnostics.push(sema_error("E0106", declaration.name_span, "the marker name `{declaration.name}` is the built-in trait `{declaration.name}`", "a marker and a trait never share a name, so `{declaration.name}` always means the one trait", "choose a marker name that no trait has"))
+            if owned_trait(ast_name_text(ast_names, declaration.name)) == None { skip }
+            diagnostics.push(sema_error("E0106", declaration.name_span, "the marker name `{ast_name_text(ast_names, declaration.name)}` is the built-in trait `{ast_name_text(ast_names, declaration.name)}`", "a marker and a trait never share a name, so `{ast_name_text(ast_names, declaration.name)}` always means the one trait", "choose a marker name that no trait has"))
         }
     }
 }
@@ -925,24 +925,24 @@ sema_marker_module_check_trait_collisions: fn(catalog: SemaScopeMembersMarkerReg
 // at a legal site it is a ratified program form whose Jet implementation has
 // not landed (E2104, card #6078). An unknown or source-declared marker is
 // reported by the vocabulary and site checks above.
-sema_marker_module_check_unbuilt_rules: fn(catalog: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
-    unbuilt: sema_policy_unsupported_applications(program)
+sema_marker_module_check_unbuilt_rules: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
+    unbuilt: sema_policy_unsupported_applications(ast_names, program)
     if unbuilt.len() == 0 {
         return
     }
-    applications: sema_marker_rules_applications(program)
+    applications: sema_marker_rules_applications(ast_names, program)
     ^reported: SemaKeyRows{}
     loop application in unbuilt {
         if application.marker.declaration_module != None { skip }
-        index: sema_marker_rules_builtin_index(catalog, application.marker) ?? skip
-        if !sema_marker_rules_first_application(^reported, application) { skip }
+        index: sema_marker_rules_builtin_index(ast_names, catalog, application.marker) ?? skip
+        if !sema_marker_rules_first_application(ast_names, ^reported, application) { skip }
         if application.site == .Val(site) {
-            if !sema_marker_rules_fact_allows(catalog.applied_rules[index], application, applications) {
-                diagnostics.push(sema_marker_rules_applied_site_error(application.marker, catalog.applied_rules[index], site))
+            if !sema_marker_rules_fact_allows(ast_names, catalog.applied_rules[index], application, applications) {
+                diagnostics.push(sema_marker_rules_applied_site_error(ast_names, application.marker, catalog.applied_rules[index], site))
                 skip
             }
         }
-        diagnostics.push(sema_error("E2104", application.marker.span, "`#{application.marker.name}` is not built yet", "This `jet` has no implementation of the program form `#{application.marker.name}` applies yet, and no other `jet` can check or run it.", "Remove `#{application.marker.name}` for now; this program form needs its Jet implementation first (card #6078)."))
+        diagnostics.push(sema_error("E2104", application.marker.span, "`#{ast_name_text(ast_names, application.marker.name)}` is not built yet", "This `jet` has no implementation of the program form `#{ast_name_text(ast_names, application.marker.name)}` applies yet, and no other `jet` can check or run it.", "Remove `#{ast_name_text(ast_names, application.marker.name)}` for now; this program form needs its Jet implementation first (card #6078)."))
     }
 }
 
@@ -954,27 +954,27 @@ sema_marker_module_check_unbuilt_rules: fn(catalog: SemaScopeMembersMarkerRegist
 // Without this refusal `#FX` above a `fn` reached body checking as an
 // internal fault, and a misplaced rule such as `#Job` on a method checked
 // clean.
-sema_marker_module_check_builtin_sites: fn(catalog: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
+sema_marker_module_check_builtin_sites: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, program: Program, diagnostics: ^[Diagnostic]) {
     ^reported: SemaKeyRows{}
-    loop application in sema_policy_unsupported_applications(program) {
-        ^_: sema_marker_rules_first_application(^reported, application)
+    loop application in sema_policy_unsupported_applications(ast_names, program) {
+        ^_: sema_marker_rules_first_application(ast_names, ^reported, application)
     }
-    applications: sema_marker_rules_applications(program)
+    applications: sema_marker_rules_applications(ast_names, program)
     loop application in applications {
         site: application.site ?? skip
         // A lint allowance is placed by its own check
         // (sema_marker_rules_validate_allow), not by its registry row.
-        if application.marker.name == MARKER_ALLOW { skip }
-        index: sema_marker_rules_builtin_index(catalog, application.marker) ?? skip
-        if !sema_marker_rules_first_application(^reported, application) { skip }
-        if sema_marker_rules_fact_allows(catalog.applied_rules[index], application, applications) {
+        if ast_name_text(ast_names, application.marker.name) == MARKER_ALLOW { skip }
+        index: sema_marker_rules_builtin_index(ast_names, catalog, application.marker) ?? skip
+        if !sema_marker_rules_first_application(ast_names, ^reported, application) { skip }
+        if sema_marker_rules_fact_allows(ast_names, catalog.applied_rules[index], application, applications) {
             skip
         }
-        if application.marker.name == MARKER_FX && (site == RuleSite.Function || site == RuleSite.Method) {
+        if ast_name_text(ast_names, application.marker.name) == MARKER_FX && (site == RuleSite.Function || site == RuleSite.Method) {
             diagnostics.push(sema_error("E0355", application.marker.span, "`#FX` cannot attach to a function", "`#FX(…)` caps a block, a module, a type or a trait; a function states its limit in its effect row", "write the limit in the function's row, such as `show: fn() -[IO]> {{ … }}`, or put `#FX(…)` on a block inside it"))
             skip
         }
-        diagnostics.push(sema_marker_rules_applied_site_error(application.marker, catalog.applied_rules[index], site))
+        diagnostics.push(sema_marker_rules_applied_site_error(ast_names, application.marker, catalog.applied_rules[index], site))
     }
 }
 
@@ -1021,9 +1021,9 @@ sema_marker_module_prelude_tags: fn() -> [TagDef] SemaPreludeTextError! {
 // The Prelude marker declared as `name` in the one marker vocabulary source,
 // for a typed `marker(T)` lookup the program's own markers do not answer. Its
 // parameter values index SEMA_PRELUDE_MARKER_TABLES.
-sema_marker_module_prelude_declaration: fn(name: String) -> MarkerDecl? {
+sema_marker_module_prelude_declaration: fn(ast_names: NameTable, name: String) -> MarkerDecl? {
     loop declaration in SEMA_PRELUDE_MARKER_DECLS {
-        if declaration.name == name { return Val(declaration) }
+        if ast_name_text(ast_names, declaration.name) == name { return Val(declaration) }
     }
     None
 }
@@ -1034,22 +1034,22 @@ sema_marker_module_prelude_declaration: fn(name: String) -> MarkerDecl? {
 // bare flag word (`published` for `published: true`) are read as written, so
 // the first argument of such a marker stages no compile-time value. A marker
 // no applied rule names keeps its first argument.
-sema_marker_module_first_argument_evaluates: fn(tables: ASTTables, marker: Marker) -> Bool {
+sema_marker_module_first_argument_evaluates: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> Bool {
     if marker.declaration_module != None { return true }
-    rule: registration_marker_rule(marker.name) ?? return true
+    rule: registration_marker_rule(ast_name_text(ast_names, marker.name)) ?? return true
     argument: sema_marker_rules_marker_expression(marker, 0) ?? return true
-    bindings: sema_marker_rules_marker_signature_bindings(tables, tables, marker, rule.signature, None) ?? return true
+    bindings: sema_marker_rules_marker_signature_bindings(ast_names, tables, tables, marker, rule.signature, None) ?? return true
     loop binding in bindings {
         if binding.source_index != 0 { skip }
         if binding.kind == {
             .Ident | .EffectRoots -> return false
-            .Any -> return marker.name == "Default"
+            .Any -> return marker.name == NAME_DEFAULT
             .DurationOrString -> {
                 if ast_expr_kind(tables, argument) == .UnitLit { return false }
                 return true
             }
             .StringOrMenu -> return !sema_marker_rules_names_menu_word(tables, tables, argument)
-            .Bool -> return !sema_marker_rules_bare_flag(tables, tables, argument, binding.parameter_index, rule.signature)
+            .Bool -> return !sema_marker_rules_bare_flag(ast_names, tables, tables, argument, binding.parameter_index, rule.signature)
             .String | .Path | .Int | .DurationOrInstant -> return true
         }
     }

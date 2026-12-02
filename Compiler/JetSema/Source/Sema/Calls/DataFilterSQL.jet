@@ -16,6 +16,8 @@
 // takes what it captures. Any other predicate gets the empty condition, and
 // its table reads every row.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -109,10 +111,10 @@ sema_data_filter_sql: fn(type_delta: ^[InternerDelta], tables: ASTTables, callba
 sema_data_filter_lambda: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, row: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDataFilterSQL {
     if lambda.params.len() != 1 { return sema_data_filter_none() }
     if lambda.body == .Expr(value) {
-        return sema_data_filter_body(^type_delta, tables, value, lambda.params[0].name, row, program, environment, check)
+        return sema_data_filter_body(^type_delta, tables, value, sema_name_text(program, check.context, lambda.params[0].name), row, program, environment, check)
     }
     if lambda.body == .Block(statements) && statements.len() == 1 && ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr {
-        return sema_data_filter_body(^type_delta, tables, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, lambda.params[0].name, row, program, environment, check)
+        return sema_data_filter_body(^type_delta, tables, ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr, sema_name_text(program, check.context, lambda.params[0].name), row, program, environment, check)
     }
     sema_data_filter_none()
 }
@@ -121,7 +123,7 @@ sema_data_filter_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, predi
     fields: sema_data_filter_fields(^type_delta, tables, row, program, environment, check)
     if fields.len() == 0 { return sema_data_filter_none() }
     ^values: [Expr]{}
-    condition: sema_data_filter_condition(tables, check.tables_own, predicate, parameter, fields, ^values) ?? return sema_data_filter_none()
+    condition: sema_data_filter_condition(program.registration_graph.interner.names, tables, check.tables_own, predicate, parameter, fields, ^values) ?? return sema_data_filter_none()
     SemaDataFilterSQL{condition: condition, values: values}
 }
 
@@ -180,7 +182,7 @@ sema_data_filter_migrated: fn(program: SemaProgramTables, migrated_type: String)
     if graph.mode == .Snapshot { return true }
     loop module_index in 0..<graph.modules.len() {
         loop item in graph.modules[module_index].program.items {
-            if item == .Migration(block) && block.type_name == migrated_type { return true }
+            if item == .Migration(block) && sema_program_name_text(program, block.type_name) == migrated_type { return true }
         }
     }
     false
@@ -188,28 +190,28 @@ sema_data_filter_migrated: fn(program: SemaProgramTables, migrated_type: String)
 
 // `predicate` as a condition over `fields` of the row `parameter` names,
 // with the values it binds pushed on `values`; None when it is not one.
-sema_data_filter_condition: fn(tables: ASTTables, own: ASTTables, predicate: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
+sema_data_filter_condition: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, predicate: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
     if ast_over_expr_kind(tables, own, predicate) == .Paren {
-        return sema_data_filter_condition(tables, own, ast_over_expr_paren(tables, own, predicate).value, parameter, fields, ^values)
+        return sema_data_filter_condition(ast_names, tables, own, ast_over_expr_paren(tables, own, predicate).value, parameter, fields, ^values)
     }
     if ast_over_expr_kind(tables, own, predicate) == .Binary {
         binary_view: ast_over_expr_binary(tables, own, predicate)
-        return sema_data_filter_binary(tables, own, binary_view.op, binary_view.left, binary_view.right, parameter, fields, ^values)
+        return sema_data_filter_binary(ast_names, tables, own, binary_view.op, binary_view.left, binary_view.right, parameter, fields, ^values)
     }
     None
 }
 
-sema_data_filter_binary: fn(tables: ASTTables, own: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
+sema_data_filter_binary: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, parameter: String, fields: [SemaDataFilterField], values: ^[ExprNode]) -> String? {
     if op == BinOp.And || op == BinOp.Or {
-        first: sema_data_filter_condition(tables, own, left, parameter, fields, ^values) ?? return None
-        second: sema_data_filter_condition(tables, own, right, parameter, fields, ^values) ?? return None
+        first: sema_data_filter_condition(ast_names, tables, own, left, parameter, fields, ^values) ?? return None
+        second: sema_data_filter_condition(ast_names, tables, own, right, parameter, fields, ^values) ?? return None
         word: if op == BinOp.And { "AND" } else { "OR" }
         return Val("({first}) {word} ({second})")
     }
-    if sema_data_filter_field(tables, own, left, parameter, fields) == .Val(field_index) && sema_data_filter_value(tables, own, right, parameter) {
+    if sema_data_filter_field(ast_names, tables, own, left, parameter, fields) == .Val(field_index) && sema_data_filter_value(ast_names, tables, own, right, parameter) {
         return sema_data_filter_compare(fields[field_index], op, right, ^values)
     }
-    if sema_data_filter_field(tables, own, right, parameter, fields) == .Val(field_index) && sema_data_filter_value(tables, own, left, parameter) {
+    if sema_data_filter_field(ast_names, tables, own, right, parameter, fields) == .Val(field_index) && sema_data_filter_value(ast_names, tables, own, left, parameter) {
         flipped: if op == {
             .Lt -> BinOp.Gt
             .Gt -> BinOp.Lt
@@ -241,14 +243,14 @@ sema_data_filter_compare: fn(field: SemaDataFilterField, op: BinOp, value: ExprN
 
 // Index of the field of `fields` that `expression` reads off the row
 // `parameter` names, if it is one.
-sema_data_filter_field: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String, fields: [SemaDataFilterField]) -> Int? {
-    if ast_over_expr_kind(tables, own, expression) == .Paren { return sema_data_filter_field(tables, own, ast_over_expr_paren(tables, own, expression).value, parameter, fields) }
+sema_data_filter_field: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String, fields: [SemaDataFilterField]) -> Int? {
+    if ast_over_expr_kind(tables, own, expression) == .Paren { return sema_data_filter_field(ast_names, tables, own, ast_over_expr_paren(tables, own, expression).value, parameter, fields) }
     if ast_over_expr_kind(tables, own, expression) == .Field {
         field_view: ast_over_expr_field(tables, own, expression)
         base: field_view.base
-        if ast_over_expr_kind(tables, own, base) == .Ident && ast_over_expr_ident(tables, own, base).name == parameter {
+        if ast_over_expr_kind(tables, own, base) == .Ident && ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, base).name) == parameter {
             loop (index, field) in fields {
-                if field.name == field_view.member { return Val(index) }
+                if field.name == ast_over_name_text(ast_names, own, field_view.member) { return Val(index) }
             }
         }
     }
@@ -257,31 +259,31 @@ sema_data_filter_field: fn(tables: ASTTables, own: ASTTables, expression: ExprNo
 
 // Whether `expression` is a value the call can read once, before the
 // predicate: a literal, or a name or field path other than the row.
-sema_data_filter_value: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String) -> Bool {
+sema_data_filter_value: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String) -> Bool {
     kind: ast_over_expr_kind(tables, own, expression)
     if kind == .Int { return true }
     if kind == .Bool { return true }
-    if kind == .Paren { return sema_data_filter_value(tables, own, ast_over_expr_paren(tables, own, expression).value, parameter) }
+    if kind == .Paren { return sema_data_filter_value(ast_names, tables, own, ast_over_expr_paren(tables, own, expression).value, parameter) }
     if kind == .Unary {
         unary_view: ast_over_expr_unary(tables, own, expression)
         return unary_view.op == UnOp.Neg && ast_over_expr_kind(tables, own, unary_view.operand) == .Int
     }
     if kind == .Str {
         loop part in ast_over_expr_str(tables, own, expression).parts {
-            if part == .Interp(inner, _) && !sema_data_filter_value(tables, own, inner, parameter) {
+            if part == .Interp(inner, _) && !sema_data_filter_value(ast_names, tables, own, inner, parameter) {
                 return false
             }
         }
         return true
     }
-    sema_data_filter_path(tables, own, expression, parameter)
+    sema_data_filter_path(ast_names, tables, own, expression, parameter)
 }
 
 // Whether `expression` is a name other than the row's, or a field path off
 // one.
-sema_data_filter_path: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String) -> Bool {
-    if ast_over_expr_kind(tables, own, expression) == .Ident { return ast_over_expr_ident(tables, own, expression).name != parameter }
-    if ast_over_expr_kind(tables, own, expression) == .Field { return sema_data_filter_path(tables, own, ast_over_expr_field(tables, own, expression).base, parameter) }
+sema_data_filter_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String) -> Bool {
+    if ast_over_expr_kind(tables, own, expression) == .Ident { return ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, expression).name) != parameter }
+    if ast_over_expr_kind(tables, own, expression) == .Field { return sema_data_filter_path(ast_names, tables, own, ast_over_expr_field(tables, own, expression).base, parameter) }
     false
 }
 
@@ -311,7 +313,8 @@ sema_data_filter_push: fn(type_delta: ^[InternerDelta], tables: ASTTables, callb
         texts = ast_add_expr_list_lit(^check.tables_own, [Expr]{}, span, AST_NODE_GENERATED)
         bound = Val(sema_tree_node(program.registration_graph.interner, type_delta, text_list, TExprKind.ListLit{values: [TExpr]{}}, span))
     }
-    condition: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: sql.condition}}, span, AST_NODE_GENERATED)
+    interned_name_298_0: sema_intern_name(program, ^check.context, sql.condition)
+    condition: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_298_0}}, span, AST_NODE_GENERATED)
     _: sema_data_query_push_argument(sema_call_http_core_synthetic_arg(condition, span), Val(sema_call_http_core_string(program.registration_graph.interner, type_delta, sql.condition, span)), ^source_args, ^argument_types, ^typed)
     _: sema_data_query_push_argument(sema_call_http_core_synthetic_arg(texts, span), bound, ^source_args, ^argument_types, ^typed)
 }
@@ -337,7 +340,7 @@ sema_data_count_by_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, c
         selected: body ?? return None
         fields: sema_data_filter_fields(^type_delta, tables, row, program, environment, check)
         if fields.len() == 0 { return None }
-        field_index: sema_data_filter_field(tables, check.tables_own, selected, lambda.params[0].name, fields) ?? return None
+        field_index: sema_data_filter_field(program.registration_graph.interner.names, tables, check.tables_own, selected, sema_name_text(program, check.context, lambda.params[0].name), fields) ?? return None
         field: fields[field_index]
         method: if field.bound == {
             "CAST(? AS INTEGER)" -> "__count_by_int"
@@ -662,7 +665,7 @@ sema_data_try_event_time_method: fn(type_delta: ^[InternerDelta], tables: ASTTab
     }
     ^complete: true
     if args[0].label == .Val(label) {
-        check.diagnostics.push(sema_error("E0767", label.span, "argument 1 of `.{method}()` is positional, so it takes no label `{label.name}:`", "the first argument of an event-time stage is its subject and has no name", "drop `{label.name}:`"))
+        check.diagnostics.push(sema_error("E0767", label.span, "argument 1 of `.{method}()` is positional, so it takes no label `{sema_name_text(program, check.context, label.name)}:`", "the first argument of an event-time stage is its subject and has no name", "drop `{sema_name_text(program, check.context, label.name)}:`"))
         complete = false
     }
     element: parameters[0]
@@ -822,7 +825,7 @@ sema_data_sql_column_token: fn(raw: String) -> String {
     String.from_bytes(bytes.slice(start, end)) !! ""
 }
 
-sema_data_analytics_sql_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+sema_data_analytics_sql_literal: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expression) == {
         .TypedLit -> {
             typed_lit_view: ast_over_expr_typed_lit(tables, own, expression)
@@ -839,7 +842,7 @@ sema_data_analytics_sql_literal: fn(type_table: Interner, type_delta: ^[Interner
                             ^result: ""
                             loop part in parts {
                                 if part == {
-                                    .Lit(text) -> { result += text }
+                                    .Lit(text) -> { result += ast_over_name_text(ast_names, own, text) }
                                     .Interp(_, _) | .Byte(_) -> {}
                                 }
                             }
@@ -850,7 +853,7 @@ sema_data_analytics_sql_literal: fn(type_table: Interner, type_delta: ^[Interner
                 }
                 .ByteText(_) -> {
                     dsl: typed_lit_body_as_dsl(body) ?? return None
-                    return Val(sema_data_sql_without_holes(dsl.raw))
+                    return Val(sema_data_sql_without_holes(ast_over_name_text(ast_names, own, dsl.raw)))
                 }
                 .Fields(_) | .Elements(_) | .Entries(_) | .Empty -> return None
             }
@@ -916,7 +919,7 @@ sema_data_analytics_sql_columns: fn(sql: String) -> [String] {
 }
 
 sema_data_check_analytics_sql_schema: fn(type_delta: ^[InternerDelta], tables: ASTTables, row: TypeID, query: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    sql: sema_data_analytics_sql_literal(program.registration_graph.interner, ^type_delta, tables, check.tables_own, query) ?? return
+    sql: sema_data_analytics_sql_literal(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, query) ?? return
     name: sema_data_type_name(program.registration_graph.interner, type_delta, row) ?? return
     definition: sema_serde_type_definition(^type_delta, environment, program, name) ?? return
     if definition.kind == {

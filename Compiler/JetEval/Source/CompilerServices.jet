@@ -27,6 +27,8 @@ use {
         type_syntax,
         types_intern_syntax,
         types_syntax,
+        name_empty,
+        ast_name_text,
         ast_program,
         comptime_value_remap_types,
         diagnostic_record,
@@ -534,49 +536,49 @@ jet_eval_compiler_services_lex: fn(input: JetCompilerServicesSourceInput) -> Jet
     Val(JetCompilerServicesLexFacts{source: input.source, compiler_source: compiler_source, lexed: lexed, value: value})
 }
 
-jet_eval_compiler_services_syntax_node: fn(item: Item) -> TComptimeValue {
+jet_eval_compiler_services_syntax_node: fn(names: NameTable, item: Item) -> TComptimeValue {
     ^kind: ""
     ^name: String?{None}
     ^span: Span{start: 0, end: 0}
     if item == {
         .Func(value) -> {
             kind = "function"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Struct(value) -> {
             kind = "struct"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Enum(value) -> {
             kind = "enum"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Distinct(value) -> {
             kind = "distinct"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .TypeAlias(value) -> {
             kind = "type_alias"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .UnitFamily(value) -> {
             kind = "unit_family"
-            name = Val(value.family)
+            name = Val(ast_name_text(names, value.family))
             span = value.family_span
         }
         .Trait(value) -> {
             kind = "trait"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Tag(value) -> {
             kind = "tag"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .EffectDecl(value) -> {
@@ -586,52 +588,52 @@ jet_eval_compiler_services_syntax_node: fn(item: Item) -> TComptimeValue {
         }
         .Impl(value) -> {
             kind = "impl"
-            name = Val(value.type_name)
+            name = Val(ast_name_text(names, value.type_name))
             span = value.type_span
         }
         .Const(value) -> {
             kind = "const"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .Test(value) -> {
             kind = "test"
-            name = value.name
+            name = if value.name == name_empty() { None } else { Val(ast_name_text(names, value.name)) }
             span = value.name_span
         }
         .ExternRust(value) -> {
             kind = "extern_rust"
-            name = Val(value.crate_spec)
+            name = Val(ast_name_text(names, value.crate_spec))
             span = value.span
         }
         .Module(value) -> {
             kind = "module"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .CModule(value) -> {
             kind = "c_module"
-            name = Val(value.lib)
+            name = Val(ast_name_text(names, value.lib))
             span = value.path_span
         }
         .CodeModule(value) -> {
             kind = "code_module"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .ErrorConv(value) -> {
             kind = "error_conversion"
-            name = Val("{value.from_ty} -> {value.to_ty}")
+            name = Val("{ast_name_text(names, value.from_ty)} -> {ast_name_text(names, value.to_ty)}")
             span = value.from_span
         }
         .Migration(value) -> {
             kind = "migration"
-            name = Val(value.type_name)
+            name = Val(ast_name_text(names, value.type_name))
             span = value.type_span
         }
         .ProtocolDecl(value) -> {
             kind = "protocol"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .TemplateLoop(value) -> {
@@ -640,22 +642,22 @@ jet_eval_compiler_services_syntax_node: fn(item: Item) -> TComptimeValue {
         }
         .GenericModule(value) -> {
             kind = "generic_module"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .ModuleAlias(value) -> {
             kind = "module_alias"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .MarkerDecl(value) -> {
             kind = "marker"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
         .FactDecl(value) -> {
             kind = "fact"
-            name = Val(value.name)
+            name = Val(ast_name_text(names, value.name))
             span = value.name_span
         }
     }
@@ -677,7 +679,7 @@ jet_eval_compiler_services_syntax_value: fn(source: String, parsed: ParseResult)
     }
     if !has_error {
         loop item in parsed.program.items {
-            items.push(jet_eval_compiler_services_syntax_node(item))
+            items.push(jet_eval_compiler_services_syntax_node(parsed.names, item))
         }
     }
     TComptimeValue.Struct{
@@ -726,13 +728,14 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
             recorded = sema_recorded_lists(checked.recorded_calls, SemaRuleFunctionSource{key: key, within: None, returned: [Int]{}})
         }
     }
-    arithmetic: sema_comptime_reflection_arithmetic_facts(registration.interner, ^types, registration_module.program.tables, function, registration_module.source_file)
-    identity: "{registration_module.module_name}.{function.name}"
+    function_name: ast_name_text(registration.interner.names, function.name)
+    arithmetic: sema_comptime_reflection_arithmetic_facts(registration.interner, ^types, registration.interner.names, registration_module.program.tables, function, registration_module.source_file)
+    identity: "{registration_module.module_name}.{function_name}"
     facts: sema_comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity)
     TComptimeValue.Struct{
         type_name: "FunctionInfo",
         fields: [TComptimeField]{
-            TComptimeField{name: "name", value: jet_eval_compiler_services_string(function.name)},
+            TComptimeField{name: "name", value: jet_eval_compiler_services_string(function_name)},
             TComptimeField{name: "module", value: jet_eval_compiler_services_string(registration_module.module_name)},
             TComptimeField{name: "identity", value: jet_eval_compiler_services_string(identity)},
             TComptimeField{name: "package", value: jet_eval_compiler_services_string(registration_module.package_identity)},
@@ -746,7 +749,7 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
             TComptimeField{name: "documentation", value: TComptimeValue.List{values: sema_comptime_reflection_documentation(source, Val(function.name_span))}},
             TComptimeField{name: "recorded", value: TComptimeValue.List{values: recorded.recorded}},
             TComptimeField{name: "returns", value: TComptimeValue.List{values: recorded.returns}},
-            TComptimeField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(function, solved_effects)}},
+            TComptimeField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, function, solved_effects)}},
         },
     }
 }
@@ -903,7 +906,7 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
         ^registry: SemaScopeMembersMarkerRegistry?{None}
         loop item in registration_module.program.items {
             if item == .Func(function) {
-                if function.name == "build" { skip }
+                if ast_name_text(registration.interner.names, function.name) == "build" { skip }
                 function_key: jet_eval_compiler_services_function_key(registration, function, registration_module)
                 // A failed check leaves the registration incomplete, with no
                 // marker registry; like the failed-check FunctionInfo
@@ -1037,17 +1040,18 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
         loop item in module_row.program.items {
             ^name: String?{None}
             if item == {
-                .Struct(definition) -> { name = Val(definition.name) }
-                .Enum(definition) -> { name = Val(definition.name) }
-                .Distinct(definition) -> { name = Val(definition.name) }
+                .Struct(definition) -> { name = Val(ast_name_text(registration.interner.names, definition.name)) }
+                .Enum(definition) -> { name = Val(ast_name_text(registration.interner.names, definition.name)) }
+                .Distinct(definition) -> { name = Val(ast_name_text(registration.interner.names, definition.name)) }
                 .Func(function) -> {
-                    if function.name == "build" {
+                    function_name: ast_name_text(registration.interner.names, function.name)
+                    if function_name == "build" {
                         if jet_eval_compiler_services_function_key(registration, function, module_row) == .Val(key) {
                             build_keys.push(key)
                         }
                         skip
                     }
-                    key: jet_eval_compiler_services_function_key(registration, function, module_row) ?? return .Missing{fact: "function `{module_row.module_name}.{function.name}` is not registered"}
+                    key: jet_eval_compiler_services_function_key(registration, function, module_row) ?? return .Missing{fact: "function `{module_row.module_name}.{function_name}` is not registered"}
                     ^markers: sema_comptime_reflection_written_markers(registration, ^reflected, module_row.module_identity, module_row.program, catalog, function.markers, ^registry) ?? return .Missing{fact: "module `{module_row.module_name}` has no marker registry"}
                     if module_row.package_identity == registration.package_identity {
                         markers.extend(sema_comptime_reflection_package_function_markers(registration, ^reflected, package_registry))
@@ -1219,15 +1223,16 @@ jet_eval_compiler_services_type_table: fn(registration: SemaRegistrationGraph, f
     namespace: registration.modules[root].namespace
     ^aliases: [String]{}
     loop import in registration.modules[root].program.imports {
-        if import.alias != "" && !aliases.contains(import.alias) {
-            aliases.push(import.alias.copy())
+        alias_text: ast_name_text(registration.interner.names, import.alias)
+        if alias_text != "" && !aliases.contains(alias_text) {
+            aliases.push(alias_text)
         }
     }
     loop (module_index, module_row) in registration.modules {
         loop (row, nominal) in module_row.nominals {
             name: nominal.symbol.name
             target: SemaRegistrationRowRef{module_index: module_index, row: row}
-            lifted: sema_name_lifted_spelling(module_row.program.items, name)
+            lifted: sema_name_lifted_spelling(registration.interner.names, module_row.program.items, name)
             ^spellings: [String]{name.copy()}
             loop alias in aliases { spellings.push("{alias}.{name}") }
             loop (index, spelling) in spellings {

@@ -136,23 +136,23 @@ CLIJobGraphError: struct {
 JobRegistry: struct {
     jobs: [JobFact],
 
-    from_items: fn(items: [Item]) -> JobRegistry {
+    from_items: fn(names: NameTable, items: [Item]) -> JobRegistry {
         ^jobs: [JobFact]{}
         loop item in items {
             if item == .Func(function) {
-                if function.is_job { jobs.push(cli_schema_job_fact(function)) }
+                if function.is_job { jobs.push(cli_schema_job_fact(names, function)) }
             }
         }
         JobRegistry{jobs: jobs.move()}
     }
 
-    from_program: fn(program: Program) -> JobRegistry {
-        JobRegistry.from_items(program.items)
+    from_program: fn(names: NameTable, program: Program) -> JobRegistry {
+        JobRegistry.from_items(names, program.items)
     }
 
-    for_entry: fn(programs: [Program], entry: Int) -> JobRegistry {
+    for_entry: fn(names: NameTable, programs: [Program], entry: Int) -> JobRegistry {
         if entry < 0 || entry >= programs.len() { return JobRegistry{jobs: [JobFact]{}} }
-        JobRegistry.from_program(programs[entry])
+        JobRegistry.from_program(names, programs[entry])
     }
 
     jobs: fn(self) -> View<JobFact> from self { self.jobs[0..<self.jobs.len()] }
@@ -294,7 +294,7 @@ cli_schema_job_finish: fn(jobs: [JobFact], index: CLIJobIndex, state: ^[Int], st
     Ok(None)
 }
 
-cli_schema_job_argument: fn(param: Param) -> JobArgumentSchema {
+cli_schema_job_argument: fn(names: NameTable, param: Param) -> JobArgumentSchema {
     optional: if param.ty == {
         .Option(_) -> true
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -304,17 +304,17 @@ cli_schema_job_argument: fn(param: Param) -> JobArgumentSchema {
         .Int | .Float | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     label: if param.public_label == {
-        .Val(value) -> value.name
-        .None -> param.name
+        .Val(value) -> ast_name_text(names, value.name)
+        .None -> ast_name_text(names, param.name)
     }
     ^default: String?{None}
-    if param.default == .Val(value) { default = cli_schema_job_default(value) }
-    JobArgumentSchema{name: param.name, label: label, ty: type_name(param.ty), required: !param.variadic && !optional && !boolean && param.default == None, default: default, variadic: param.variadic, zone: param.zone}
+    if param.default == .Val(value) { default = cli_schema_job_default(names, value) }
+    JobArgumentSchema{name: ast_name_text(names, param.name), label: label, ty: type_name(param.ty), required: !param.variadic && !optional && !boolean && param.default == None, default: default, variadic: param.variadic, zone: param.zone}
 }
 
-cli_schema_job_default: fn(expression: ExprNode) -> String? {
+cli_schema_job_default: fn(names: NameTable, expression: ExprNode) -> String? {
     if expression == {
-        .Paren(inner, _, _) -> cli_schema_job_default(inner)
+        .Paren(inner, _, _) -> cli_schema_job_default(names, inner)
         .Int(value, _, _, _, _) -> Val("{value}")
         .Float(value, _, is_f32, _, _) -> if is_f32 { Val("{F32{value}}") } else { Val("{value}") }
         // The typed constructor performs the actual width conversion;
@@ -322,7 +322,7 @@ cli_schema_job_default: fn(expression: ExprNode) -> String? {
         .Bool(value, _, _) -> Val(if value { "true" } else { "false" })
         .Str(parts, _, _) -> {
             if parts.len() == 1 {
-                if parts[0] == .Lit(text) { return Val(text) }
+                if parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
             }
             None
         }
@@ -330,14 +330,14 @@ cli_schema_job_default: fn(expression: ExprNode) -> String? {
     }
 }
 
-cli_schema_job_doc: fn(function: Func) -> String? {
+cli_schema_job_doc: fn(names: NameTable, function: Func) -> String? {
     loop marker in function.markers {
-        if marker.name != "Doc" { skip }
+        if marker.name != NAME_DOC { skip }
         if marker.args.len() == 0 { return None }
         if marker.args[0] == .Expr(value) {
             if value == .Str(parts, _, _) {
                 if parts.len() == 1 {
-                    if parts[0] == .Lit(text) { return Val(text) }
+                    if parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
                 }
             }
         }
@@ -382,7 +382,7 @@ cli_schema_job_float_display: fn(value: Float) -> String {
     "{sign}{digits.slice(0..<decimal)}.{digits.slice(decimal..<digits.len())}"
 }
 
-cli_schema_job_schedule: fn(function: Func) -> String? {
+cli_schema_job_schedule: fn(names: NameTable, function: Func) -> String? {
     marker: function.every ?? return None
     if marker.arg == {
         .Duration(integer, floating, suffix, _) -> {
@@ -393,20 +393,20 @@ cli_schema_job_schedule: fn(function: Func) -> String? {
                     .None -> ""
                 }
             }
-            Val("{number}{suffix}")
+            Val("{number}{ast_name_text(names, suffix)}")
         }
-        .WallClock(text, _) -> Val("day {text}")
+        .WallClock(text, _) -> Val("day {ast_name_text(names, text)}")
         .Expression(_) -> None
     }
 }
 
-cli_schema_job_fact: fn(function: Func) -> JobFact {
+cli_schema_job_fact: fn(names: NameTable, function: Func) -> JobFact {
     metadata: function.job_metadata ?? ast_job_metadata()
     ^arguments: [JobArgumentSchema]{}
     loop param in function.params {
-        if param.name != "self" { arguments.push(cli_schema_job_argument(param)) }
+        if param.name != NAME_SELF { arguments.push(cli_schema_job_argument(names, param)) }
     }
-    JobFact{name: function.name, scope: metadata.scope, doc: cli_schema_job_doc(function), arguments: arguments.move(), after: metadata.after, packages: metadata.packages, cwd: metadata.cwd, inputs: metadata.inputs, outputs: metadata.outputs, skip: metadata.skip, cache: metadata.cache, parallel: metadata.parallel ?? 1, limits: metadata.limits, schedule: cli_schema_job_schedule(function)}
+    JobFact{name: ast_name_text(names, function.name), scope: metadata.scope, doc: cli_schema_job_doc(names, function), arguments: arguments.move(), after: metadata.after, packages: metadata.packages, cwd: metadata.cwd, inputs: metadata.inputs, outputs: metadata.outputs, skip: metadata.skip, cache: metadata.cache, parallel: metadata.parallel ?? 1, limits: metadata.limits, schedule: cli_schema_job_schedule(names, function)}
 }
 
 CLICommandSchema: struct {

@@ -1,5 +1,5 @@
 // Read-only projections of canonical checked reflection and prepared values.
-use jet_foundation.[Item, InternerDelta, Span, TargetLayoutEngine, TComptimeValue, TComptimeReport, TComptimeField, TOriginProjection, FactRead, Type, comptime_value_remap_types, jet_target_layout_struct_facts_in_module, ASTTables, ExprNode, ast_expr_comptime_name, ast_expr_copy, ast_expr_field, ast_expr_kind, ast_expr_paren, ast_expr_place, ast_over_expr_comptime_name, ast_over_expr_copy, ast_over_expr_field, ast_over_expr_kind, ast_over_expr_paren, ast_over_expr_place, TypeID, types_view, Interner, interner, TYPE_ID_INT, TypeView, types_make]
+use jet_foundation.[Item, InternerDelta, Span, TargetLayoutEngine, TComptimeValue, TComptimeReport, TComptimeField, TOriginProjection, FactRead, Type, comptime_value_remap_types, jet_target_layout_struct_facts_in_module, ASTTables, ExprNode, ast_expr_comptime_name, ast_expr_copy, ast_expr_field, ast_expr_kind, ast_expr_paren, ast_expr_place, ast_over_expr_comptime_name, ast_over_expr_copy, ast_over_expr_field, ast_over_expr_kind, ast_over_expr_paren, ast_over_expr_place, TypeID, types_view, Interner, interner, TYPE_ID_INT, TypeView, types_make, NameTable]
 
 SemaLayoutProjectionRow: struct {
     name: String,
@@ -14,10 +14,10 @@ sema_checked_layout_items: fn(registration: SemaRegistrationGraph, types: ^[Inte
         if item == {
             .Struct(definition) -> {
                 in_module: jet_target_layout_struct_facts_in_module(registration.interner, ^types, engine, definition, module_identity)
-                rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_struct_layout(registration.modules[module_index].program.tables, registration, ^types, module_index, definition, engine, in_module)})
+                rows.push(SemaLayoutProjectionRow{name: sema_graph_name_text(registration, definition.name), span: definition.name_span, value: sema_comptime_reflection_struct_layout(registration.modules[module_index].program.tables, registration, ^types, module_index, definition, engine, in_module)})
             }
             .Enum(definition) -> {
-                rows.push(SemaLayoutProjectionRow{name: definition.name, span: definition.name_span, value: sema_comptime_reflection_enum_layout(registration, ^types, module_index, definition, engine, module_identity)})
+                rows.push(SemaLayoutProjectionRow{name: sema_graph_name_text(registration, definition.name), span: definition.name_span, value: sema_comptime_reflection_enum_layout(registration, ^types, module_index, definition, engine, module_identity)})
             }
             .CodeModule(definition) -> {
                 if definition.body == .Val(body) {
@@ -90,7 +90,7 @@ sema_origin_unwrap: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) 
     }
 }
 
-sema_origin_prepared_projection: fn(type_delta: [InternerDelta], type_table: Interner, tables: ASTTables, own: ASTTables, expression: ExprNode, ty: TypeID, value: TComptimeValue, context: ^SemaCheckContext) {
+sema_origin_prepared_projection: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, ty: TypeID, value: TComptimeValue, context: ^SemaCheckContext) {
     is_origin_opt: if types_view(type_table, type_delta, ty) == .Option(inner) { types_view(type_table, type_delta, inner) == TypeView.Named{name: "OriginInfo"} } else { false }
     if !is_origin_opt {
         return
@@ -102,10 +102,10 @@ sema_origin_prepared_projection: fn(type_delta: [InternerDelta], type_table: Int
             base: field_view.base.move()
             member: field_view.member.move()
             span: field_view.span
-            if sema_fact_read_kind(member) != Val(FactRead.Origin) {
+            if sema_fact_read_kind(sema_check_name_text(ast_names, context, member)) != Val(FactRead.Origin) {
                 return
             }
-            receiver: if sema_origin_unwrap(tables, own, base) == .Ident(name, _, _) { name } else { "value" }
+            receiver: if sema_origin_unwrap(tables, own, base) == .Ident(name, _, _) { sema_check_name_text(ast_names, context, name) } else { "value" }
             context.origin_facts.push(TOriginProjection{receiver: Val(receiver), span: span, value: value})
         }
         .ComptimeName -> {

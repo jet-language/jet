@@ -1,6 +1,9 @@
 // Public parser entry points preserve lexer diagnostics and original byte spans.
 use {
     jet_foundation.[
+        NAME_PROBE,
+        NAME_CORE_MEM,
+        ast_name_text,
         AppliedRuleApplication,
         CallClose,
         CompilerThreads,
@@ -41,6 +44,7 @@ use {
         name_intern,
         name_intern_bytes,
         name_start,
+        name_table_compilation,
         name_table_sized,
         sema_casing_marker_qualifier,
         target_os_gates,
@@ -51,6 +55,9 @@ use {
         ast_expr_span,
         ast_expr_kind,
         ast_expr_typed_lit,
+        NAME_FILE,
+        ast_program_remap_names,
+        name_table_slice_texts,
     ]
     jet_lexer.[
         Lexed,
@@ -124,6 +131,7 @@ use {
         lex_with_dsl_overrides,
         token_decoded,
         token_find_name,
+        token_intern_name,
         token_local_name,
         token_name_text,
         token_tables,
@@ -134,16 +142,17 @@ use {
 ParsedDSLHole: struct {
     expr: Expr?,
     diagnostics: [Diagnostic],
+    names: NameTable{name_table_compilation()},
 }
 
 parse_source: fn(source: [U8]) -> ParseResult {
-    parser_join_effect_impls(parse_source_layout(source))
+    parser_parse_lexed_lines(lex(source), source, parser_line_starts(source), false, true)
 }
 
 // Re-parses a source file with Stage-2 `DSL.scan_end` body spans pinned as
 // `TOKEN_DSL_BODY` so custom unbalanced-brace DSL literals recover cleanly.
 parse_source_with_dsl_overrides: fn(source: [U8], overrides: [Span]) -> ParseResult {
-    parser_join_effect_impls(parser_parse_lexed_lines(lex_with_dsl_overrides(source, overrides), source, parser_line_starts(source), false))
+    parser_parse_lexed_lines(lex_with_dsl_overrides(source, overrides), source, parser_line_starts(source), false, true)
 }
 
 // Sub-parses one embedded Jet expression inside a DSL literal at exact source
@@ -177,7 +186,8 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
     if state.diagnostics.len() > 0 {
         return ParsedDSLHole{expr: None, diagnostics: state.diagnostics}
     }
-    ParsedDSLHole{expr: Val(parsed.expr), diagnostics: [Diagnostic]{}}
+    final_tables: state.tables.pop() ?? token_tables()
+    ParsedDSLHole{expr: Val(parsed.expr), diagnostics: [Diagnostic]{}, names: final_tables.names.move()}
 }
 
 // Re-parses a non-DSL `Type{ ... }` body that fell back to `TypedLitBody.DSL`
@@ -206,12 +216,12 @@ parse_dsl_reparse_struct_diagnostics: fn(source: [U8], head_name: String, raw_sp
 // `LexedChunk`s and parses each chunk directly with its own `TokenTables`,
 // `tokens`, `line_starts` and chunk source slice, joining in source order.
 parse_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult Err! {
-    parser_join_effect_impls(parser_parse_source_lines_threads(source, false, threads)!)
+    parser_parse_source_lines_threads(source, false, threads, true)!
 }
 
 // `parse_generated_source` on the admitted compiler threads.
 parse_generated_source_threads: fn(source: [U8], threads: CompilerThreads) -> ParseResult Err! {
-    parser_join_effect_impls(parser_parse_source_lines_threads(source, true, threads)!)
+    parser_parse_source_lines_threads(source, true, threads, true)!
 }
 
 // `text` as exactly one type: read as the type of a struct's one field, it
@@ -233,7 +243,7 @@ parse_type_text: fn(text: String) -> Type? {
         if field.default == .Val(_) || field.computed == .Val(_) || field.serde_markers.len() != 0 {
             return None
         }
-        if field.name != "probe" || field.ty_span.start != lead.len() || field.ty_span.end != lead.len() + text.len() {
+        if field.name != NAME_PROBE || field.ty_span.start != lead.len() || field.ty_span.end != lead.len() + text.len() {
             return None
         }
         return Val(field.ty)
@@ -246,31 +256,31 @@ parse_type_text: fn(text: String) -> Type? {
 // compiler-generated call arguments (core.testing histories, #6410) parse this
 // way; a user file never does.
 parse_generated_source: fn(source: [U8]) -> ParseResult {
-    parser_join_effect_impls(parse_generated_layout(source))
+    parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, true)
 }
 
 // The program as written, for the formatter: an `impl Name.Effect` block
 // outside its type stays where it is written instead of joining the type
 // (parser_join_effect_impls).
 parse_source_layout: fn(source: [U8]) -> ParseResult {
-    parser_parse_lexed_lines(lex(source), source, parser_line_starts(source), false)
+    parser_parse_lexed_lines(lex(source), source, parser_line_starts(source), false, false)
 }
 
 // parse_source_layout lexed as parse_generated_source.
 parse_generated_layout: fn(source: [U8]) -> ParseResult {
-    parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false)
+    parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, false)
 }
 
 // The parse entry points take the caller's tokens: they move into the parser
 // instead of being copied.
 parse_lexed: fn(lexed: ^^Lexed) -> ParseResult {
-    parser_join_effect_impls(parser_parse_lexed_lines(lexed, [U8]{}, [Int]{}, false))
+    parser_parse_lexed_lines(lexed, [U8]{}, [Int]{}, false, true)
 }
 
 // Parse just the supplied token slice with its aggregate source available for
 // canonical source-dependent diagnostics. REPL turns never reparse old tokens.
 parse_lexed_with_source: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int]) -> ParseResult {
-    parser_join_effect_impls(parser_parse_lexed_lines(lexed, source, line_starts, false))
+    parser_parse_lexed_lines(lexed, source, line_starts, false, true)
 }
 
 // parse_lexed_with_source on the admitted compiler threads: a large source
@@ -280,7 +290,7 @@ parse_lexed_with_source: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int]) ->
 // then an item head, delimiters nesting within every run), where the cut
 // scan itself runs in parallel; `[0, tokens.len()]` scans on this thread.
 parse_lexed_with_source_threads: fn(lexed: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], threads: CompilerThreads) -> ParseResult Err! {
-    parser_join_effect_impls(parser_parse_lexed_lines_threads(lexed, source, line_starts, runs, false, threads)!)
+    parser_parse_lexed_lines_threads(lexed, source, line_starts, runs, false, threads, true)!
 }
 
 // Parse a Jetpack config surface: the config lexer keeps `$NAME` as one
@@ -288,7 +298,7 @@ parse_lexed_with_source_threads: fn(lexed: ^^Lexed, source: [U8], line_starts: [
 // `source` stays available for config values whose spelling is not a general
 // Jet expression.
 parse_config_with_source: fn(lexed: ^^Lexed, source: [U8]) -> ParseResult {
-    parser_join_effect_impls(parser_parse_lexed_lines(lexed, source, parser_line_starts(source), true))
+    parser_parse_lexed_lines(lexed, source, parser_line_starts(source), true, true)
 }
 
 // A parsed file with every `impl Name.Effect` block written outside its type
@@ -296,56 +306,59 @@ parse_config_with_source: fn(lexed: ^^Lexed, source: [U8]) -> ParseResult {
 // `impl Trait.Derive` block given its trait's visibility
 // (parser_join_derive_visibility), once the whole file is read: a chunked
 // parse sees the type or trait and the block in different chunks.
-parser_join_effect_impls: fn(input: ^^ParseResult) -> ParseResult {
-    ^result: input.move()
-    derives: parser_derives_written(result.program.items)
-    effects: parser_effect_impls_outside(result.program.items)
-    if !derives && !effects { return result }
-    ^items: result.program.items.move()
-    if derives { parser_join_derive_visibility(^items) }
-    if effects { parser_attach_effect_impls(result.program.tables, ^items, ^result.diagnostics) }
-    result.program.items = items.move()
-    result
+parser_join_effect_impls_with_tables: fn(tok_tables: ^TokenTables, program: ^Program, diagnostics: ^[Diagnostic]) {
+    derives: parser_derives_written(program.items)
+    effects: parser_effect_impls_outside(program.items)
+    if !derives && !effects { return }
+    if derives { parser_join_derive_visibility(^program.items) }
+    if effects { parser_attach_effect_impls(^tok_tables, program.tables, ^program.items, ^diagnostics) }
+}
+
+parser_collect_late_names: fn(tok_tables: TokenTables) -> {base: Int, names: [String]} {
+    if tok_tables.global_mask == 0 || tok_tables.names.texts.len() <= tok_tables.late_local_start {
+        return {base: 0, names: [String]{}}
+    }
+    {base: tok_tables.late_global_start, names: name_table_slice_texts(tok_tables.names, tok_tables.late_local_start)}
 }
 
 // The lexed tokens move into the parser state (field moves reset the field,
 // so no token list is copied on the way). One thread: this entry spawns
 // nothing, so it stays infallible for the `Never!` callers of the parse
 // entry points above.
-parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool) -> ParseResult {
+parser_parse_lexed_lines: fn(input: ^^Lexed, source: [U8], line_starts: [Int], allow_environment_reads: Bool, join_effects: Bool{true}) -> ParseResult {
     ^lexed: input.move()
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
     tokens: lexed.tokens.move()
     lexed.tokens = [Token]{}
     prepared: parser_prepare_tokens(tokens, ^lexed.tables)
-    parser_parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move())
+    parser_parse_prepared(prepared, lexed.diagnostics, source_end, line_starts, source, allow_environment_reads, lexed.tables.move(), join_effects)
 }
 
 // Parallel source-to-AST parse: lexes into per-chunk `LexedChunk`s directly
 // without flattening tokens or merging `TokenTables`, runs parallel per-chunk
 // `ColonDeclarations`, validation, parsing, and post-passes, and falls back
 // to one-thread parsing on fences, whole-file directives, or parse errors.
-parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, threads: CompilerThreads) -> ParseResult Err! {
+parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: Bool, threads: CompilerThreads, join_effects: Bool{true}) -> ParseResult Err! {
     ^lexed_chunks: lex_chunks_threads(source, false, allow_reserved_identifiers, threads)!
     chunk_count: lexed_chunks.chunks.len()
     if chunk_count == 0 {
-        return if allow_reserved_identifiers { parse_generated_layout(source) } else { parse_source_layout(source) }
+        return if allow_reserved_identifiers { parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, join_effects) } else { parser_parse_lexed_lines(lex(source), source, parser_line_starts(source), false, join_effects) }
     }
     if chunk_count == 1 && lexed_chunks.chunks.pop() == .Val(popped) {
         ^only: popped
         ^diagnostics: only.diagnostics.move()
         compiler_transfer_rows<Diagnostic>(^diagnostics, ^only.bidi_diagnostics)
         compiler_transfer_rows<Diagnostic>(^diagnostics, ^only.terminator_diagnostics)
-        return parser_parse_lexed_lines(Lexed{tokens: only.tokens.move(), tables: only.tables.move(), diagnostics: diagnostics.move()}, source, only.line_starts.move(), false)
+        return parser_parse_lexed_lines(Lexed{tokens: only.tokens.move(), tables: only.tables.move(), diagnostics: diagnostics.move()}, source, only.line_starts.move(), false, join_effects)
     }
     if lexed_chunks.has_fences {
-        return if allow_reserved_identifiers { parse_generated_layout(source) } else { parse_source_layout(source) }
+        return if allow_reserved_identifiers { parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, join_effects) } else { parser_parse_lexed_lines(lex(source), source, parser_line_starts(source), false, join_effects) }
     }
     ^total_tokens: 0
     loop chunk in lexed_chunks.chunks { total_tokens += chunk.tokens.len() }
     workers: compiler_threads_admit(threads, total_tokens, total_tokens, PARSER_CHUNK_MIN_TOKENS, (source.len() /% 16 + 1) * PARSER_CHUNK_SCRATCH_PER_SOURCE_BYTE, 0)
     if workers <= 1 {
-        return if allow_reserved_identifiers { parse_generated_layout(source) } else { parse_source_layout(source) }
+        return if allow_reserved_identifiers { parser_parse_lexed_lines(lex_generated(source), source, parser_line_starts(source), false, join_effects) } else { parser_parse_lexed_lines(lex(source), source, parser_line_starts(source), false, join_effects) }
     }
     last_chunk: lexed_chunks.chunks[chunk_count - 1]
     source_end: if last_chunk.tokens.len() > 0 { last_chunk.tokens[last_chunk.tokens.len() - 1].span.start } else { source.len() }
@@ -377,7 +390,7 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
     ^ready: [ParserChunkPrepared]{}
     ready.try_reserve(chunk_count) !! ()
     parser_prepare_direct_slots(source, slots, 0, ^inputs, ^ready)!
-    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, false, lexer_diagnostics, [FencedStatement]{})!
+    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, false, lexer_diagnostics, [FencedStatement]{}, join_effects)!
     if outcome.ok { return outcome.result.move() }
     if allow_reserved_identifiers { parse_generated_layout(source) } else { parse_source_layout(source) }
 }
@@ -388,7 +401,7 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
 // map-reduce `ColonDeclarations`, validates boundaries, parses, and runs
 // post-passes in parallel. Any file with fences routes through whole-file
 // `FencedNames` expansion so `ParserFenceBudget` remains exact.
-parser_parse_lexed_lines_threads: fn(input: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], allow_environment_reads: Bool, threads: CompilerThreads) -> ParseResult Err! {
+parser_parse_lexed_lines_threads: fn(input: ^^Lexed, source: [U8], line_starts: [Int], runs: [Int], allow_environment_reads: Bool, threads: CompilerThreads, join_effects: Bool{true}) -> ParseResult Err! {
     lexed: input.move()
     source_end: if lexed.tokens.len() > 0 { lexed.tokens[lexed.tokens.len() - 1].span.start } else { 0 }
     tokens: lexed.tokens.move()
@@ -500,12 +513,12 @@ parse_tokens: fn(tokens: [Token], tables: TokenTables) -> ParseResult {
     }
     ^owned_tables: tables.copy()
     prepared: parser_prepare_tokens(tokens.copy(), ^owned_tables)
-    parser_join_effect_impls(parser_parse_prepared(prepared, [Diagnostic]{}, source_end, [Int]{}, [U8]{}, false, owned_tables))
+    parser_parse_prepared(prepared, [Diagnostic]{}, source_end, [Int]{}, [U8]{}, false, owned_tables, true)
 }
 
 // Fence expansion runs before parsing. A fence error stops the
 // parse like any token-level rejection: no partially expanded AST is built.
-parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables) -> ParseResult {
+parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Diagnostic], source_end: Int, line_starts: [Int], source: [U8], allow_environment_reads: Bool, tables: ^^TokenTables, join_effects: Bool{true}) -> ParseResult {
     ^prepared: input.move()
     if prepared.diagnostics.len() > 0 {
         ^diagnostics: ([loop diagnostic in lexer_diagnostics { diagnostic }])
@@ -532,10 +545,14 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     program.fenced_statements = prepared.fenced_statements
     program.used_import_names = parser_used_import_names(state.tokens, state.tables[0], program.imports, program.items)
     // After the names an import reads: a re-export spells its target.
-    program.items = parser_reexport_declarations(state.ast[0], program.items.move(), ^program.imports)
+    program.items = parser_reexport_declarations(^state.tables[0], state.ast[0], program.items.move(), ^program.imports)
+    if join_effects { parser_join_effect_impls_with_tables(^state.tables[0], ^program, ^state.diagnostics) }
     program.debug_sites = parser_debug_trace_sites(state.tokens, state.tables[0], source)
     program.tables.call_closes = parser_call_closes(state.tokens, state.tables[0])
-    ParseResult{program: program, diagnostics: state.diagnostics}
+    final_tables: state.tables.pop() ?? token_tables()
+    late: parser_collect_late_names(final_tables)
+    parsed_names: if final_tables.global_mask == 0 { final_tables.names.move() } else { name_table_compilation() }
+    ParseResult{program: program, diagnostics: state.diagnostics, names: parsed_names, late_name_base: late.base, late_names: late.names}
 }
 
 // Parallel parsing of one source. The token stream is cut at top-level item
@@ -1123,7 +1140,7 @@ parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, 
     debug_sites: parser_debug_trace_sites_at(state.tokens, state.tables[0], state.sources[0], state.source_offset)
     call_closes: parser_call_closes(state.tokens, state.tables[0])
     import_scan: parser_chunk_scan_imports(state.tokens, state.tables[0], program.imports, program.items)
-    has_reexport: parser_has_reexport_candidate(program.items)
+    has_reexport: parser_has_reexport_candidate(state.tables[0], program.items)
     kept_tables: state.tables.move()
     ParserChunkOutput{program: program.move(), diagnostics: state.diagnostics.move(), block_spans: state.block_spans.move(), else_arms: state.else_arms.move(), block_policy_declarations: state.block_policy_declarations.move(), statement_rules: state.statement_rules.move(), has_scope_member: state.has_scope_member, debug_sites: debug_sites.move(), call_closes: call_closes.move(), import_scan: import_scan.move(), has_reexport: has_reexport, tables: kept_tables.move()}
 }
@@ -1146,12 +1163,12 @@ parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int,
 }
 
 // Reduces `used_import_names` across chunk summaries in O(candidates * chunks).
-parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], outputs: [ParserChunkOutput]) -> [String] {
+parser_reduce_used_import_names: fn(tables: TokenTables, imports: [ImportDecl], items: [Item], outputs: [ParserChunkOutput]) -> [String] {
     ^candidates: [String]{}
     ^used: [String]{}
     // The chunks' import scans already left import spans out.
     ^spans: [Span]{}
-    parser_import_roots(imports, items, ^used, ^candidates, ^spans)
+    parser_import_roots(tables, imports, items, ^used, ^candidates, ^spans)
     if candidates.len() == 0 {
         used.sort()
         return used
@@ -1191,7 +1208,7 @@ parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], output
             used.push(candidate)
         }
     }
-    if any_low_level { parser_collect_core_mem_gate_names(imports, ^used) }
+    if any_low_level { parser_collect_core_mem_gate_names(tables, imports, ^used) }
     used.sort()
     used
 }
@@ -1202,7 +1219,7 @@ parser_reduce_used_import_names: fn(imports: [ImportDecl], items: [Item], output
 // first). The joined program takes `fenced_statements`; an outcome that
 // isn't `ok` hands them back in its result's program for the caller's
 // one-thread parse.
-parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [Diagnostic], fenced_input: ^^[FencedStatement]) -> ParserChunksOutcome Err! {
+parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [U8], source_end: Int, allow_environment_reads: Bool, lexer_diagnostics: [Diagnostic], fenced_input: ^^[FencedStatement], join_effects: Bool{true}) -> ParserChunksOutcome Err! {
     ^ready: ready_input.move()
     fenced_statements: fenced_input.move()
     chunk_count: ready.len()
@@ -1217,7 +1234,7 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         if ready[at].colon.candidates.len() > 0 { any_candidates = true }
         compiler_transfer_rows<ParserMarkerScope>(^marker_scopes, ^ready[at].marker_scopes)
     }
-    if fences || whole {
+    if fences || whole || (chunk_count > 1 && ready[0].tables.global_mask == 0) {
         return ParserChunksOutcome{ok: false, fences: fences, result: parser_chunks_unjoined(fenced_statements.move())}
     }
     if marker_scopes.len() > 0 {
@@ -1296,6 +1313,18 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     ^debug_sites: [DebugTraceSite]{}
     if total_debug > 0 { debug_sites.try_reserve(total_debug) !! () }
     ^call_closes: [CallClose]{}
+    if outputs.len() > 1 && outputs[0].tables.len() > 0 && outputs[0].tables[0].global_mask != 0 {
+        loop index in 1..<outputs.len() {
+            if outputs[index].tables.len() == 0 { skip }
+            chunk_late: parser_collect_late_names(outputs[index].tables[0])
+            if chunk_late.names.len() == 0 { skip }
+            ^chunk_remap: [Name]{}
+            loop text in chunk_late.names {
+                chunk_remap.push(token_intern_name(^outputs[0].tables[0], text))
+            }
+            outputs[index].program = ast_program_remap_names(outputs[index].program.move(), chunk_late.base, chunk_remap)
+        }
+    }
     loop index in 0..<outputs.len() {
         if outputs[index].has_scope_member { program.has_scope_member = true }
         compiler_transfer_rows<ImportDecl>(^program.imports, ^outputs[index].program.imports)
@@ -1320,13 +1349,24 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         program.rule_facts.push(application)
     }
     program.fenced_statements = fenced_statements.move()
-    program.used_import_names = parser_reduce_used_import_names(program.imports, program.items, outputs)
-    if any_reexport {
-        program.items = parser_reexport_declarations(program.tables, program.items.move(), ^program.imports)
+    if outputs.len() > 0 && outputs[0].tables.len() > 0 {
+        program.used_import_names = parser_reduce_used_import_names(outputs[0].tables[0], program.imports, program.items, outputs)
+        if any_reexport {
+            program.items = parser_reexport_declarations(^outputs[0].tables[0], program.tables, program.items.move(), ^program.imports)
+        }
+        if join_effects { parser_join_effect_impls_with_tables(^outputs[0].tables[0], ^program, ^diagnostics) }
+    }
+    ^parsed_names: name_table_compilation()
+    ^late: {base: 0, names: [String]{}}
+    if outputs.len() > 0 {
+        if outputs[0].tables.pop() == .Val(t0) {
+            late = parser_collect_late_names(t0)
+            if t0.global_mask == 0 { parsed_names = t0.names.move() }
+        }
     }
     program.debug_sites = debug_sites.move()
     program.tables.call_closes = call_closes.move()
-    ParserChunksOutcome{ok: true, fences: false, result: ParseResult{program: program.move(), diagnostics: diagnostics.move()}}
+    ParserChunksOutcome{ok: true, fences: false, result: ParseResult{program: program.move(), diagnostics: diagnostics.move(), names: parsed_names.move(), late_name_base: late.base, late_names: late.names}}
 }
 
 // The result of chunks that didn't join: no program, only the fenced
@@ -1368,7 +1408,7 @@ parser_parse_chunked: fn(input: ^^ParserFenceExpansion, bounds: [Int], lexer_dia
 // The module roots `imports` read, each once, into `used`, and the names the
 // imports and the body-less modules of `items` bind, into `candidates`; the
 // span of each of those declarations goes to `spans`.
-parser_import_roots: fn(imports: [ImportDecl], items: [Item], used: ^[String], candidates: ^[String], spans: ^[Span]) {
+parser_import_roots: fn(tables: TokenTables, imports: [ImportDecl], items: [Item], used: ^[String], candidates: ^[String], spans: ^[Span]) {
     // The module roots read so far, by id in a table of their own (a root
     // may be a dotted path no token spells): `rooted[id]` once `used` has it.
     ^roots: name_table_sized(16)
@@ -1377,25 +1417,25 @@ parser_import_roots: fn(imports: [ImportDecl], items: [Item], used: ^[String], c
         spans.push(declaration.span)
         if declaration.kind == {
             .Unqualified(module_alias, _, imported_items, _, _) -> {
-                root: name_index(name_intern(^roots, module_alias))
+                root: name_index(name_intern(^roots, token_name_text(tables, module_alias)))
                 loop rooted.len() <= root { rooted.push(false) }
                 if !rooted[root] {
                     rooted[root] = true
-                    used.push(module_alias.copy())
+                    used.push(token_name_text(tables, module_alias))
                 }
                 loop item in imported_items {
-                    parts: item.original.split(".").to_list()
-                    candidates.push(item.alias ?? parts[parts.len() - 1])
+                    parts: token_name_text(tables, item.original).split(".").to_list()
+                    candidates.push(if item.alias != name_empty() { token_name_text(tables, item.alias) } else { parts[parts.len() - 1] })
                 }
             }
-            .File(_, _) | .Module(_, _) -> candidates.push(declaration.alias)
+            .File(_, _) | .Module(_, _) -> candidates.push(token_name_text(tables, declaration.alias))
         }
     }
     loop item in items {
         if item == .CodeModule(definition) {
             if definition.body != None { skip }
             spans.push(definition.span)
-            candidates.push(definition.name)
+            candidates.push(token_name_text(tables, definition.name))
         }
     }
 }
@@ -1409,7 +1449,7 @@ parser_used_import_names: fn(tokens: [Token], tables: TokenTables, imports: [Imp
     ^candidates: [String]{}
     ^used: [String]{}
     ^import_spans: [Span]{}
-    parser_import_roots(imports, program_items, ^used, ^candidates, ^import_spans)
+    parser_import_roots(tables, imports, program_items, ^used, ^candidates, ^import_spans)
     if candidates.len() == 0 {
         used.sort()
         return used
@@ -1433,7 +1473,7 @@ parser_used_import_names: fn(tokens: [Token], tables: TokenTables, imports: [Imp
     parser_collect_used_import_names(tokens, tables, indexed_spans, candidate_ids, ^used_ids, ^used)
     parser_collect_marker_import_names(tokens, tables, candidates, ^used)
     if parser_low_level_tier_spelled(tokens, tables) {
-        parser_collect_core_mem_gate_names(imports, ^used)
+        parser_collect_core_mem_gate_names(tables, imports, ^used)
     }
     // A set, in name order: a layout change that reorders spellings (`jet
     // fmt` putting union members in canonical order) keeps the same tree.
@@ -1446,21 +1486,24 @@ parser_used_import_names: fn(tokens: [Token], tables: TokenTables, imports: [Imp
 // `#FFI(asm)` body need it though none of them spells its name. In a file that
 // writes one, every name a `core.mem` import binds is read. None (Jet-only
 // pass)
-parser_collect_core_mem_gate_names: fn(imports: [ImportDecl], used: ^[String]) {
+parser_collect_core_mem_gate_names: fn(tables: TokenTables, imports: [ImportDecl], used: ^[String]) {
     loop declaration in imports {
         if declaration.kind == {
             .Module(name, _) -> {
-                if name == "core.mem" && !used.contains(declaration.alias) {
-                    used.push(declaration.alias)
+                alias_text: token_name_text(tables, declaration.alias)
+                if name == NAME_CORE_MEM && !used.contains(alias_text) {
+                    used.push(alias_text)
                 }
             }
             .Unqualified(module_alias, _, items, _, _) -> {
                 loop item in items {
-                    if module_alias != "core.mem" && "{module_alias}.{item.original}" != "core.mem" {
+                    orig_text: token_name_text(tables, item.original)
+                    mod_text: token_name_text(tables, module_alias)
+                    if module_alias != NAME_CORE_MEM && "{mod_text}.{orig_text}" != "core.mem" {
                         skip
                     }
-                    parts: item.original.split(".").to_list()
-                    local: item.alias ?? parts[parts.len() - 1]
+                    parts: orig_text.split(".").to_list()
+                    local: if item.alias != name_empty() { token_name_text(tables, item.alias) } else { parts[parts.len() - 1] }
                     if !used.contains(local) { used.push(local) }
                 }
             }
@@ -2091,7 +2134,7 @@ parser_parse_file_cap: fn(state: ^JetParserState, program: ^Program) {
         return
     }
     ^cap: parser_module_fx_cap(^state, marker, "") ?? return
-    cap.scope = "file"
+    cap.scope = NAME_FILE
     program.file_cap = Val(cap)
 }
 
@@ -2211,7 +2254,7 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
     program.rule_facts.push(AppliedRuleApplication{marker: marker, target: None, site: Val(RuleSite.File)})
     hash: Span{start: marker.span.start, end: marker.span.start + 1}
     repeat_span: if single { hash } else { marker.span }
-    if marker.name == {
+    if parser_name_text(state, marker.name) == {
         "NoPrelude" -> {
             if program.no_prelude {
                 parser_report_repeated_file_marker(^state, "NoPrelude", repeat_span)
@@ -2227,7 +2270,7 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
             }
             values: parser_bind_marker_arguments(^state, marker, [String]{"page"}, 1) ?? return
             page: values[0] ?? return
-            program.html_path = parser_html_page_path(program.tables, page)
+            program.html_path = parser_html_page_path(state.tables[0], program.tables, page)
         }
         else -> {}
     }
@@ -2239,14 +2282,16 @@ parser_report_repeated_file_marker: fn(state: ^JetParserState, name: String, spa
 
 // The companion page is `Path{page.html}` or a plain literal string; any
 // other value names no page.
-parser_html_page_path: fn(tables: ASTTables, page: ExprNode) -> String? {
+parser_html_page_path: fn(tok_tables: TokenTables, tables: ASTTables, page: ExprNode) -> String? {
     if ast_expr_kind(tables, page) == .TypedLit {
         typed_view: ast_expr_typed_lit(tables, page)
         if typed_view.head == .Val(ty) && ty == .Named(type_name) && type_name == "Path" && typed_view.body == .Value(inner) {
-            return parser_expr_literal_string(tables, inner)
+            lit: parser_expr_literal_string(tables, inner)
+            return if lit != name_empty() { Val(token_name_text(tok_tables, lit)) } else { None }
         }
     }
-    parser_expr_literal_string(tables, page)
+    lit: parser_expr_literal_string(tables, page)
+    if lit != name_empty() { Val(token_name_text(tok_tables, lit)) } else { None }
 }
 
 // `#Target(Web)` picks the file's default CLI backend, `#Target(Wasm|JS)` caps
@@ -2254,7 +2299,7 @@ parser_html_page_path: fn(tables: ASTTables, page: ExprNode) -> String? {
 parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: Marker, single: Bool, heads_module: Bool) {
     values: parser_bind_marker_arguments(^state, marker, [String]{"target"}, 1) ?? return
     target: values[0] ?? return
-    name: parser_marker_target_path(program.tables, target) ?? {
+    name: parser_marker_target_path(state.tables[0], program.tables, target) ?? {
         parser_marker_shape_error(^state, marker)
         return
     }

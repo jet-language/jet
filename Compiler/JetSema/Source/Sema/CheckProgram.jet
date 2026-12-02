@@ -30,21 +30,32 @@ use jet_foundation.[
     CodeModule,
     ASTTables,
     Interner,
+    ast_name_text,
+    NameTable,
+    NAME_WELL_KNOWN_COUNT,
+    name_table_merge,
 ]
 
-check_program: fn(input: Program, module_name: String, source_file: String, source_segments: [SemaSourceSegment]) -> SemaResult {
-    ^type_table: interner()
-    ^type_delta: [InternerDelta]{}
+check_program: fn(ast_names: NameTable, input: Program, module_name: String, source_file: String, source_segments: [SemaSourceSegment]) -> SemaResult {
     ^diagnostics: [Diagnostic]{}
     ^policy_program: Program?{None}
+    ^policy_names_opt: NameTable?{None}
     if input.user_policy_declarations.len() > 0 {
+        policy_type_table: interner()
+        ^policy_type_delta: [InternerDelta]{}
         ^prepared: input.copy()
-        declarations: sema_policy_declarations_checked(input.user_policy_declarations, ^diagnostics)
-        sema_policy_materialize(type_table, ^type_delta, ^prepared, declarations, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics)
+        declarations: sema_policy_declarations_checked(ast_names, input.user_policy_declarations, ^diagnostics)
+        ^policy_names: ast_names.copy()
+        sema_policy_materialize(policy_type_table, ^policy_type_delta, ^policy_names, ^prepared, declarations, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics)
         policy_program = Val(prepared.move())
+        policy_names_opt = Val(policy_names.move())
     }
+    active_names: policy_names_opt ?? ast_names
     source_program: policy_program ?? input
-    sema_marker_rules_validate_allow(source_program, ^diagnostics)
+    ^type_table: interner()
+    _: name_table_merge(^type_table.names, active_names, NAME_WELL_KNOWN_COUNT)
+    ^type_delta: [InternerDelta]{}
+    sema_marker_rules_validate_allow(active_names, source_program, ^diagnostics)
     ^functions: [FnBody]{}
     ^call_facts: [SemaCallSiteFact]{}
     ^name_references: [SemaNameReferenceFact]{}
@@ -58,14 +69,14 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
     ^symbols: symbol_table()
     ^exact_int_reachable: false
     ^copy_events: [SemaCopyEvent]{}
-    memory_plan: sema_function_memory_plan_for_program(type_table, ^type_delta, source_program, module_none())
+    memory_plan: sema_function_memory_plan_for_program(type_table, ^type_delta, active_names, source_program, module_none())
     // User policies are materialized above and `#Allow` is validated, so only
     // other rule applications leave the slice incomplete.
-    ^complete: source_program.script_body.len() == 0 && source_program.imports.len() == 0 && source_program.block_spans.len() == 0 && source_program.web_target_ceiling == None && !source_program.no_prelude && source_program.html_path == None && !sema_function_memory_has_unsupported_policies(source_program.policy_declarations) && !sema_policy_has_unsupported_applications(source_program)
+    ^complete: source_program.script_body.len() == 0 && source_program.imports.len() == 0 && source_program.block_spans.len() == 0 && source_program.web_target_ceiling == None && !source_program.no_prelude && source_program.html_path == None && !sema_function_memory_has_unsupported_policies(source_program.policy_declarations) && !sema_policy_has_unsupported_applications(active_names, source_program)
     ^item_index: 0
     loop item_index < source_program.items.len() {
         item: source_program.items[item_index]
-        if !sema_register_item(type_table, ^type_delta, source_program.tables, ^scopes, ^local_declarations, ^symbols, item, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics) {
+        if !sema_register_item(type_table, ^type_delta, active_names, source_program.tables, ^scopes, ^local_declarations, ^symbols, item, module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, ^diagnostics) {
             complete = false
         }
         if item == {
@@ -76,12 +87,12 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
         }
         item_index += 1
     }
-    job_diagnostics: sema_check_job_names(source_program.items)
+    job_diagnostics: sema_check_job_names(ast_names, source_program.items)
     if job_diagnostics.len() > 0 {
         loop diagnostic in job_diagnostics { diagnostics.push(diagnostic) }
         complete = false
     }
-    loop diagnostic in sema_scope_members_check(type_table, ^type_delta, source_program.tables, source_program.items, source_program.has_scope_member) {
+    loop diagnostic in sema_scope_members_check(type_table, ^type_delta, ast_names, source_program.tables, source_program.items, source_program.has_scope_member) {
         diagnostics.push(diagnostic)
     }
     ^environment: sema_scope_environment_init(module_none(), "", module_name, source_file, SemaSourceOrigin.Snapshot, source_segments, local_declarations)
@@ -91,7 +102,7 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
     program.registration_graph.symbols = symbols.move()
     environment.else_arms = source_program.else_arms
     environment.debug_sites = source_program.debug_sites
-    environment.fixed_length_write_params = sema_fixed_length_write_params(type_table, ^type_delta, source_program.tables, source_program.items)
+    environment.fixed_length_write_params = sema_fixed_length_write_params(type_table, ^type_delta, active_names, source_program.tables, source_program.items)
     if type_delta.len() > 0 {
         if type_delta.pop() == .Val(d) {
             ^mut_d: d
@@ -107,12 +118,12 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
                 ^function_call_facts: [SemaCallSiteFact]{}
                 ^function_comptime_requests: [SemaComptimeRequest]{}
                 ^function_name_references: [SemaNameReferenceFact]{}
-                memory_row: sema_function_memory_position(memory_plan, module_none(), "", func.name, func.span)
-                ^memory_func: func.copy()
+                memory_row: sema_function_memory_position(memory_plan, module_none(), "", ast_name_text(active_names, func.name), func.span)
+                ^planned_func: Func?{None}
                 if memory_row == {
                     .Val(position) -> {
                         if memory_plan.functions[position].function == .Val(planned) {
-                            memory_func = planned
+                            planned_func = Val(planned)
                         }
                         loop diagnostic in memory_plan.functions[position].diagnostics {
                             diagnostics.push(diagnostic)
@@ -121,7 +132,8 @@ check_program: fn(input: Program, module_name: String, source_file: String, sour
                     }
                     .None -> { complete = false }
                 }
-                ^checked: sema_function_check(^type_delta, source_program.tables, memory_func, symbol_key_text(SymbolKind.Function, module_name, "", func.name), TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
+                memory_func: planned_func ?? func
+                ^checked: sema_function_check(^type_delta, source_program.tables, memory_func, symbol_key_text(SymbolKind.Function, module_name, "", ast_name_text(active_names, func.name)), TFuncKind.TopLevel, false, ^environment, program, ^scopes, sema_host_services_unavailable(), ^diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references)
                 table: program.registration_graph.interner.in_place()
                 loop scopes.type_delta.len() > 0 {
                     ^delta: scopes.type_delta.pop() ?? break

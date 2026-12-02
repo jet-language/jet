@@ -1,3 +1,4 @@
+use jet_lexer.[TokenTables, token_name_text]
 // Shared marker projection bodies for declaration parsers. Keep the original
 // marker list on each AST node and return its newly computed typed projections.
 use jet_foundation.[
@@ -47,29 +48,56 @@ use jet_foundation.[
     ast_expr_unit_lit,
     ast_expr_call,
     ast_expr_unary,
+        NAME_LAYOUT,
+        NAME_MARKER_CODABLE,
+        name_empty,
+        NAME_ALIGN,
+        NAME_CACHE_LINE,
+        NAME_CPU,
+        NAME_EXPERIMENTAL,
+        NAME_HARDENED,
+        NAME_MARKER_JOB,
+        NAME_MARKER_OPEN,
+        NAME_TESTED,
+        NAME_C,
+        NAME_COLUMNAR,
+        NAME_DECODE,
+        NAME_DEFAULT,
+        NAME_DEPRECATED,
+        NAME_ENCODE,
+        NAME_ERROR_MARKER,
+        NAME_HASH_BUILD,
+        NAME_MARKER_FX,
+        NAME_MARKER_STATES,
+        NAME_RENAME,
+        NAME_SPECIFIED,
+        NAME_TARGET_LOWER,
+        NameTable,
+        ast_name_text,
 ]
 
 // A struct or enum's derives and serde markers. A family marker (`#Codable`)
 // derives each of its traits, `#Codable(only: …)` the one it names; a
 // refused auto-derive (`!Debug`) derives nothing.
-parser_split_type_markers: fn(markers: [Marker]) -> {derives: [NamedSpan], serde_markers: [Marker]} {
+parser_split_type_markers: fn(state: JetParserState, markers: [Marker]) -> {derives: [NamedSpan], serde_markers: [Marker]} {
     ^serde: [Marker]{}
     ^derives: [NamedSpan]{}
     loop marker in markers {
-        if marker.negated && owned_trait_auto_derive_marker(marker.name) { skip }
-        family: owned_trait_family(marker.name)
+        marker_text: parser_name_text(state, marker.name)
+        if marker.negated && owned_trait_auto_derive_marker(marker_text) { skip }
+        family: owned_trait_family(marker_text)
         if family.len() > 0 {
             loop name in family {
-                if marker.name != MARKER_CODABLE || codable_derives(marker, name) {
-                    derives.push(NamedSpan{name: name, span: marker.name_span})
+                if marker.name != NAME_MARKER_CODABLE || codable_derives(marker, name) {
+                    derives.push(NamedSpan{name: if name == "Encode" { NAME_ENCODE } else { NAME_DECODE }, span: marker.name_span})
                 }
             }
             skip
         }
-        if marker.name == MARKER_OPEN { skip }
-        if marker.name == {
-            "Rename" | "Default" -> serde.push(marker.copy())
-            "Layout" | "Specified" | "Deprecated" | "Error" | "FX" | "States" -> {}
+        if marker.name == NAME_MARKER_OPEN { skip }
+        if {
+            marker.name == NAME_RENAME || marker.name == NAME_DEFAULT -> serde.push(marker.copy())
+            marker.name == NAME_LAYOUT || marker.name == NAME_SPECIFIED || marker.name == NAME_DEPRECATED || marker.name == NAME_ERROR_MARKER || marker.name == NAME_MARKER_FX || marker.name == NAME_MARKER_STATES -> {}
             else -> derives.push(NamedSpan{name: marker.name, span: marker.name_span})
         }
     }
@@ -77,7 +105,7 @@ parser_split_type_markers: fn(markers: [Marker]) -> {derives: [NamedSpan], serde
 }
 
 parser_apply_struct_type_markers: fn(state: JetParserState, value: ^StructDef, markers: ^^[Marker]) {
-    {derives, serde_markers}: parser_split_type_markers(markers)
+    {derives, serde_markers}: parser_split_type_markers(state, markers)
     value.serde_markers = serde_markers
     value.derives = derives
     value.auto_derive_default = true
@@ -86,7 +114,7 @@ parser_apply_struct_type_markers: fn(state: JetParserState, value: ^StructDef, m
 }
 
 parser_apply_enum_type_markers: fn(state: JetParserState, value: ^EnumDef, markers: ^^[Marker]) {
-    {derives, serde_markers}: parser_split_type_markers(markers)
+    {derives, serde_markers}: parser_split_type_markers(state, markers)
     value.serde_markers = serde_markers
     value.derives = derives
     value.auto_derive_default = true
@@ -107,8 +135,9 @@ parser_apply_enum_type_markers: fn(state: JetParserState, value: ^EnumDef, marke
 // `marker_argument_shape_error`: E0930 names the rule's registered signature at
 // the marker span without its `#`, as sema's shape error does.
 parser_marker_shape_error: fn(state: ^JetParserState, marker: Marker) {
-    expected: "{marker.name}{marker_registered_signature(marker.name)}"
-    parser_add_error_code(^state, "E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{marker.name}` arguments do not match `{expected}`", "marker arguments use the same call grammar and typed signature as function arguments", "match the registered signature `{expected}`")
+    expected: "{parser_name_text(state, marker.name)}{marker_registered_signature(parser_name_text(state, marker.name))}"
+    interp_name_138_0: parser_name_text(state, marker.name)
+    parser_add_error_code(^state, "E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{interp_name_138_0}` arguments do not match `{expected}`", "marker arguments use the same call grammar and typed signature as function arguments", "match the registered signature `{expected}`")
 }
 
 // The layout fact of a struct's `#Layout(…)` marker, or the refusal of an
@@ -121,7 +150,7 @@ parser_marker_shape_error: fn(state: ^JetParserState, marker: Marker) {
 // None when there is no layout fact.
 parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped: Bool, is_enum: Bool) -> StructLayout? {
     marker: loop candidate in markers {
-        if candidate.name == "Layout" {
+        if candidate.name == NAME_LAYOUT {
             break candidate
         }
     } ?? return None
@@ -146,7 +175,7 @@ parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped
             if {
                 parser_ident_view(state.ast[0], state.ast[0], value) == .Val(word) -> {
                     tag_width = true
-                    tag_name = word.name.move()
+                    tag_name = parser_name_text(state, word.name)
                     tag_span = word.span
                 }
                 parser_layout_align_call(state.ast[0], value) == .Val(call) -> {
@@ -176,9 +205,9 @@ parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped
         }
         // `#Layout(U8)`: a payload-free enum's integer backing.
         // It is no struct layout; sema reads it from the enum's markers.
-        if jet_layout_integer_backing_name(variant) {
+        if jet_layout_integer_backing_name(parser_name_text(state, variant)) {
             if !is_enum {
-                parser_add_fatal_code(^state, "E1105", variant_span, "`#Layout({variant})` backs only an enum", "an integer backing sets the number type of a payload-free enum's cases; a struct has fields, not case numbers", "use `#Layout(c)` on the struct, or put `#Layout({variant})` on a payload-free enum")
+                parser_add_fatal_code(^state, "E1105", variant_span, "`#Layout({parser_name_text(state, variant)})` backs only an enum", "an integer backing sets the number type of a payload-free enum's cases; a struct has fields, not case numbers", "use `#Layout(c)` on the struct, or put `#Layout({parser_name_text(state, variant)})` on a payload-free enum")
                 return None
             }
             if values[1] != None {
@@ -188,11 +217,11 @@ parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped
             return None
         }
         ^layout: StructLayout?{None}
-        if variant == {
-            "c" -> {
+        if {
+            variant == NAME_C -> {
                 layout = Val(if alignment == .Val(bytes) { StructLayout.CAligned{alignment: bytes, target: alignment_target} } else { StructLayout.C })
             }
-            "columnar" -> {
+            variant == NAME_COLUMNAR -> {
                 if has_alignment {
                     parser_add_fatal_code(^state, "E1105", alignment_span ?? marker.span, "`align` is only valid with `#Layout(c)`", "columnar layout has no C ABI alignment override", "use `#Layout(c, align(64))` or remove `align(…)`")
                     return None
@@ -200,7 +229,7 @@ parser_layout_marker_fact: fn(state: ^JetParserState, markers: [Marker], grouped
                 layout = Val(StructLayout.Columnar)
             }
             else -> {
-                parser_layout_variant_refusal(^state, variant, variant_span, true)
+                parser_layout_variant_refusal(^state, parser_name_text(state, variant), variant_span, true)
                 return None
             }
         }
@@ -288,16 +317,16 @@ parser_layout_grouped_fact: fn(state: ^JetParserState, marker: Marker, is_enum: 
                     }
                 }
                 parser_ident_view(state.ast[0], state.ast[0], value) == .Val(word) -> {
-                    parser_layout_struct_bare_argument(^state, word.name, word.span, marker.span, false)
+                    parser_layout_struct_bare_argument(^state, parser_name_text(state, word.name), word.span, marker.span, false)
                 }
                 else -> {
                     parser_add_error_code(^state, "E1105", ast_expr_span(state.ast[0], value), "the second `#Layout` argument must be `align(N)` or `align(target, N)`", "struct alignment is a positive power-of-two integer", "write `#Layout(c, align(64))` or `#Layout(c, align(target, 2097152))`")
                 }
             }
         }
-        if variant == {
-            "c" -> return Val(if alignment == .Val(bytes) { StructLayout.CAligned{alignment: bytes, target: alignment_target} } else { StructLayout.C })
-            "columnar" -> {
+        if {
+            variant == NAME_C -> return Val(if alignment == .Val(bytes) { StructLayout.CAligned{alignment: bytes, target: alignment_target} } else { StructLayout.C })
+            variant == NAME_COLUMNAR -> {
                 if has_alignment {
                     parser_add_error_code(^state, "E1105", marker.span, "`align` is only valid with `#Layout(c)`", "columnar layout has no C ABI alignment override", "write `#Layout(c, align(64))`")
                 }
@@ -305,10 +334,10 @@ parser_layout_grouped_fact: fn(state: ^JetParserState, marker: Marker, is_enum: 
             }
             else -> {
                 if {
-                    jet_layout_integer_backing_name(variant) -> {
-                        parser_add_error_code(^state, "E1105", marker.span, "`#Layout({variant})` backs only an enum", "an integer backing sets the number type of a payload-free enum's cases; a struct has fields, not case numbers", "use `#Layout(c)` on the struct, or put `#Layout({variant})` on a payload-free enum")
+                    jet_layout_integer_backing_name(parser_name_text(state, variant)) -> {
+                        parser_add_error_code(^state, "E1105", marker.span, "`#Layout({parser_name_text(state, variant)})` backs only an enum", "an integer backing sets the number type of a payload-free enum's cases; a struct has fields, not case numbers", "use `#Layout(c)` on the struct, or put `#Layout({parser_name_text(state, variant)})` on a payload-free enum")
                     }
-                    else -> { parser_layout_variant_refusal(^state, variant, variant_span, false) }
+                    else -> { parser_layout_variant_refusal(^state, parser_name_text(state, variant), variant_span, false) }
                 }
                 return None
             }
@@ -324,9 +353,9 @@ parser_layout_align_bytes: fn(tables: ASTTables, argument: ExprNode) -> Int? {
     if parser_int_literal(tables, argument) == .Val(number) && number >= 0 { return Val(number) }
     if ast_expr_kind(tables, argument) != .Field { return None }
     field_view: ast_expr_field(tables, argument)
-    if field_view.member != "cache_line" || ast_expr_kind(tables, field_view.base) != .Field { return None }
+    if field_view.member != NAME_CACHE_LINE || ast_expr_kind(tables, field_view.base) != .Field { return None }
     group_view: ast_expr_field(tables, field_view.base)
-    if group_view.member == "cpu" && parser_ident_view(tables, tables, group_view.base) == .Val(root) && root.name == "#build" {
+    if group_view.member == NAME_CPU && parser_ident_view(tables, tables, group_view.base) == .Val(root) && root.name == NAME_HASH_BUILD {
         return Val(COMPILER_BUILD_CPU_CACHE_LINE_GENERIC)
     }
     None
@@ -344,9 +373,9 @@ parser_negative_int_literal: fn(tables: ASTTables, argument: ExprNode) -> Bool {
 parser_layout_align_call: fn(tables: ASTTables, value: ExprNode) -> Call? {
     if ast_expr_kind(tables, value) != .Call { return None }
     call_view: ast_expr_call(tables, value)
-    if call_view.call.name != "align" { return None }
+    if call_view.call.name != NAME_ALIGN { return None }
     if call_view.call.args.len() == 1 { return Val(call_view.call.move()) }
-    if call_view.call.args.len() == 2 && parser_ident_view(tables, tables, call_view.call.args[0].expr) == .Val(word) && word.name == "target" {
+    if call_view.call.args.len() == 2 && parser_ident_view(tables, tables, call_view.call.args[0].expr) == .Val(word) && word.name == NAME_TARGET_LOWER {
         return Val(call_view.call.move())
     }
     None
@@ -356,7 +385,7 @@ parser_layout_align_call: fn(tables: ASTTables, value: ExprNode) -> Call? {
 // for the grouped spelling whenever its first argument is an identifier.
 parser_layout_marker_span: fn(tables: ASTTables, markers: [Marker], grouped: Bool, layout: StructLayout?) -> Span? {
     marker: loop candidate in markers {
-        if candidate.name == "Layout" {
+        if candidate.name == NAME_LAYOUT {
             break candidate
         }
     } ?? return None
@@ -371,7 +400,7 @@ parser_layout_marker_span: fn(tables: ASTTables, markers: [Marker], grouped: Boo
 // layout argument, where an unusable alignment is reported.
 parser_layout_alignment_span: fn(tables: ASTTables, markers: [Marker]) -> Span? {
     marker: loop candidate in markers {
-        if candidate.name == "Layout" {
+        if candidate.name == NAME_LAYOUT {
             break candidate
         }
     } ?? return None
@@ -385,14 +414,14 @@ parser_layout_alignment_span: fn(tables: ASTTables, markers: [Marker]) -> Span? 
 // (parser_marker_flag_words: `#Meta(category: "Movement", tunable)`) binds
 // the parameter of that name wherever it is written. None when the arguments
 // do not fit the parameter list; no diagnostic is reported here.
-parser_marker_binding_slots: fn(marker: Marker, names: [String], flag_words: [String]) -> [Int]? {
+parser_marker_binding_slots: fn(state: JetParserState, marker: Marker, names: [String], flag_words: [String]) -> [Int]? {
     ^taken: [Bool]{}
     loop _ in 0..<names.len() { taken.push(false) }
     ^slots: [Int]{}
     ^positional: 0
     ^saw_named: false
     loop index in 0..<marker.args.len() {
-        ^label: parser_marker_label(marker, index)
+        ^label: parser_marker_label(state, marker, index)
         if label == "" && index < flag_words.len() {
             label = flag_words[index]
         }
@@ -425,8 +454,8 @@ parser_marker_binding_slots: fn(marker: Marker, names: [String], flag_words: [St
 
 // The argument bound to each named parameter. None when the arguments do not
 // fit the parameter list.
-parser_marker_bindings: fn(marker: Marker, names: [String]) -> [ExprNode?]? {
-    slots: parser_marker_binding_slots(marker, names, [String]{}) ?? return None
+parser_marker_bindings: fn(state: JetParserState, marker: Marker, names: [String]) -> [ExprNode?]? {
+    slots: parser_marker_binding_slots(state, marker, names, [String]{}) ?? return None
     ^values: [Expr?]{}
     loop _ in 0..<names.len() { values.push(None) }
     loop (index, parameter) in slots { values[parameter] = parser_marker_expression(marker, index) }
@@ -434,7 +463,7 @@ parser_marker_bindings: fn(marker: Marker, names: [String]) -> [ExprNode?]? {
 }
 
 parser_bind_marker_arguments: fn(state: ^JetParserState, marker: Marker, names: [String], required: Int) -> [ExprNode?]? {
-    values: parser_marker_bindings(marker, names) ?? {
+    values: parser_marker_bindings(state, marker, names) ?? {
         parser_marker_shape_error(^state, marker)
         return None
     }
@@ -451,41 +480,25 @@ parser_bind_marker_arguments: fn(state: ^JetParserState, marker: Marker, names: 
 
 // The variant a marker argument names, written `Name`, `Type.Name`, or `.Name`;
 // empty for any other expression.
-parser_marker_enum_variant: fn(tables: ASTTables, value: ExprNode) -> String {
+parser_marker_enum_variant: fn(state: JetParserState, tables: ASTTables, value: ExprNode) -> String {
     if ast_expr_kind(tables, value) == {
-        .Ident -> {
-            ident_view: ast_expr_ident(tables, value)
-            name: ident_view.name
-            name
-        }
-        .Field -> {
-            field_view: ast_expr_field(tables, value)
-            member: field_view.member
-            member
-        }
-        .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, value)
-            variant: enum_lit_view.variant
-            variant
-        }
+        .Ident -> parser_name_text(state, ast_expr_ident(tables, value).name)
+        .Field -> parser_name_text(state, ast_expr_field(tables, value).member)
+        .EnumLit -> parser_name_text(state, ast_expr_enum_lit(tables, value).variant)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
 }
 
 // `A.B.C` as written; None for any other shape.
-parser_marker_ident_path: fn(tables: ASTTables, value: ExprNode) -> String? {
+parser_marker_ident_path: fn(tok_tables: TokenTables, tables: ASTTables, value: ExprNode) -> String? {
     if ast_expr_kind(tables, value) == {
-        .Ident -> {
-            ident_view: ast_expr_ident(tables, value)
-            name: ident_view.name
-            Val(name)
-        }
+        .Ident -> Val(token_name_text(tok_tables, ast_expr_ident(tables, value).name))
         .Field -> {
             field_view: ast_expr_field(tables, value)
             base: field_view.base
             member: field_view.member
-            prefix: parser_marker_ident_path(tables, base) ?? return None
-            Val("{prefix}.{member}")
+            prefix: parser_marker_ident_path(tok_tables, tables, base) ?? return None
+            Val("{prefix}.{token_name_text(tok_tables, member)}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -493,8 +506,8 @@ parser_marker_ident_path: fn(tables: ASTTables, value: ExprNode) -> String? {
 
 // A `#Target` argument as written, without a leading `Target.` segment when
 // another segment follows it.
-parser_marker_target_path: fn(tables: ASTTables, target: ExprNode) -> String? {
-    written: parser_marker_ident_path(tables, target) ?? return None
+parser_marker_target_path: fn(tok_tables: TokenTables, tables: ASTTables, target: ExprNode) -> String? {
+    written: parser_marker_ident_path(tok_tables, tables, target) ?? return None
     segments: written.split(".").to_list()
     ^kept: [String]{}
     ^stripped: false
@@ -511,29 +524,31 @@ parser_marker_target_path: fn(tables: ASTTables, target: ExprNode) -> String? {
 
 // A marker whose arguments do not bind ends its declaration.
 parser_marker_shape_fatal: fn(state: ^JetParserState, marker: Marker) {
-    expected: "{marker.name}{marker_registered_signature(marker.name)}"
-    parser_add_fatal_code(^state, "E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{marker.name}` arguments do not match `{expected}`", "marker arguments use the same call grammar and typed signature as function arguments", "match the registered signature `{expected}`")
+    expected: "{parser_name_text(state, marker.name)}{marker_registered_signature(parser_name_text(state, marker.name))}"
+    interp_name_526_0: parser_name_text(state, marker.name)
+    parser_add_fatal_code(^state, "E0930", Span{start: marker.name_span.start, end: marker.span.end}, "`#{interp_name_526_0}` arguments do not match `{expected}`", "marker arguments use the same call grammar and typed signature as function arguments", "match the registered signature `{expected}`")
 }
 
 // The closed maturity scale a `maturity:` value names.
 parser_maturity_tag: fn(tables: ASTTables, value: ExprNode) -> MaturityTag? {
     if ast_expr_kind(tables, value) != .EnumLit { return None }
     enum_lit_view: ast_expr_enum_lit(tables, value)
-    if enum_lit_view.type_name != "" || enum_lit_view.args.len() != 0 { return None }
-    if enum_lit_view.variant == "Experimental" { return Val(MaturityTag.Experimental) }
-    if enum_lit_view.variant == "Tested" { return Val(MaturityTag.Tested) }
-    if enum_lit_view.variant == "Hardened" { return Val(MaturityTag.Hardened) }
+    if enum_lit_view.type_name != name_empty() || enum_lit_view.args.len() != 0 { return None }
+    if enum_lit_view.variant == NAME_EXPERIMENTAL { return Val(MaturityTag.Experimental) }
+    if enum_lit_view.variant == NAME_TESTED { return Val(MaturityTag.Tested) }
+    if enum_lit_view.variant == NAME_HARDENED { return Val(MaturityTag.Hardened) }
     None
 }
 
 // Per written argument of `marker`, the one of `flags` it spells as a bare
 // word, or "" (parser_marker_binding_slots).
-parser_marker_flag_words: fn(tables: ASTTables, marker: Marker, flags: [String]) -> [String] {
+parser_marker_flag_words: fn(state: JetParserState, tables: ASTTables, marker: Marker, flags: [String]) -> [String] {
     ^words: [String]{}
     loop index in 0..<marker.args.len() {
         ^word: ""
-        if parser_marker_expression(marker, index) == .Val(value) && parser_ident_view(tables, tables, value) == .Val(ident) && flags.contains(ident.name) {
-            word = ident.name
+        if parser_marker_expression(marker, index) == .Val(value) && parser_ident_view(tables, tables, value) == .Val(ident) {
+            ident_text: parser_name_text(state, ident.name)
+            if flags.contains(ident_text) { word = ident_text }
         }
         words.push(word)
     }
@@ -545,8 +560,8 @@ parser_marker_flag_words: fn(tables: ASTTables, marker: Marker, flags: [String])
 // that do not bind (fatal E0930).
 parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> MetaAttr? {
     names: [String]{"category", "tunable", "maturity"}
-    flag_words: parser_marker_flag_words(state.ast[0], marker, [String]{"tunable"})
-    slots: parser_marker_binding_slots(marker, names, flag_words) ?? {
+    flag_words: parser_marker_flag_words(state, state.ast[0], marker, [String]{"tunable"})
+    slots: parser_marker_binding_slots(state, marker, names, flag_words) ?? {
         parser_marker_shape_fatal(^state, marker)
         return None
     }
@@ -562,7 +577,7 @@ parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> Meta
         ^name: names[parameter]
         ^field_span: value_span
         if written == .Val(label) {
-            name = label.name
+            name = parser_name_text(state, label.name)
             field_span = label.span
         }
         span: Span{start: field_span.start, end: value_span.end}
@@ -578,7 +593,7 @@ parser_meta_attr_from_marker: fn(state: ^JetParserState, marker: Marker) -> Meta
                 if ast_expr_bool(state.ast[0], value).value { fields.push(MetaField.Tunable{span: span}) }
             }
             else -> {
-                fields.push(MetaField.Unknown{name: name, value: Val(value), span: field_span})
+                fields.push(MetaField.Unknown{name: parser_intern(^state, name), value: Val(value), span: field_span})
             }
         }
     }
@@ -589,25 +604,24 @@ parser_job_metadata_error: fn(state: ^JetParserState, field: String, expected: S
     parser_add_error_code(^state, "E1330", span, "task metadata {field} has the wrong shape", "{field} is {expected}", "write {field}: as {expected}")
 }
 
-parser_job_word: fn(tables: ASTTables, value: ExprNode) -> String? {
+parser_job_word: fn(state: JetParserState, tables: ASTTables, value: ExprNode) -> String? {
     if ast_expr_kind(tables, value) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
-            name: ident_view.name
-            return Val(name)
+            return Val(parser_name_text(state, ident_view.name))
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, value)
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            if args.len() == 0 { return Val(variant) }
+            if args.len() == 0 { return Val(parser_name_text(state, variant)) }
         }
         .Str -> {
             str_view: ast_expr_str(tables, value)
             parts: str_view.parts
             if parts.len() == 1 {
                 if parts[0] == {
-                    .Lit(text) -> { return Val(text) }
+                    .Lit(text) -> { return Val(parser_name_text(state, text)) }
                     .Interp(_, _) | .Byte(_) -> { return None }
                 }
             }
@@ -619,8 +633,8 @@ parser_job_word: fn(tables: ASTTables, value: ExprNode) -> String? {
     None
 }
 
-parser_job_static_word: fn(tables: ASTTables, value: ExprNode) -> String? {
-    word: parser_job_word(tables, value)
+parser_job_static_word: fn(state: JetParserState, tables: ASTTables, value: ExprNode) -> String? {
+    word: parser_job_word(state, tables, value)
     if word != None { return word }
     if ast_expr_kind(tables, value) == {
         .Int -> {
@@ -646,7 +660,7 @@ parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String
             values: list_lit_view.elements.copy()
             ^result: [String]{}
             loop item in values {
-                word: parser_job_word(state.ast[0], item) ?? {
+                word: parser_job_word(state, state.ast[0], item) ?? {
                     parser_job_metadata_error(^state, field, "a list of strings or names", ast_expr_span(state.ast[0], item))
                     return None
                 }
@@ -655,7 +669,7 @@ parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String
             Val(result)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
-            word: parser_job_word(state.ast[0], expression) ?? {
+            word: parser_job_word(state, state.ast[0], expression) ?? {
                 parser_job_metadata_error(^state, field, "a list of strings or names", marker.span)
                 return None
             }
@@ -665,7 +679,7 @@ parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String
 }
 
 parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode) -> JobSkip? {
-    word: parser_job_word(state.ast[0], expression)
+    word: parser_job_word(state, state.ast[0], expression)
     if word != None {
         reason: word
         if reason == "none" || reason == "None" { return None }
@@ -676,7 +690,7 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode
             enum_lit_view: ast_expr_enum_lit(state.ast[0], expression)
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            if variant != "Unless" || args.len() != 1 {
+            if !parser_name_is(state, variant, "Unless") || args.len() != 1 {
                 parser_job_metadata_error(^state, "skip", "a reason string or .Unless(.Platform(.Linux))", marker.span)
                 return None
             }
@@ -695,7 +709,7 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode
                     platform_constructor: enum_lit_view_2.variant.move()
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     platform_args: enum_lit_view_2.args.copy()
-                    if platform_constructor != "Platform" || platform_args.len() != 1 {
+                    if !parser_name_is(state, platform_constructor, "Platform") || platform_args.len() != 1 {
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
                     }
@@ -708,7 +722,7 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
                     }
-                    platform_name: parser_job_word(state.ast[0], platform) ?? {
+                    platform_name: parser_job_word(state, state.ast[0], platform) ?? {
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
                     }
@@ -738,11 +752,11 @@ parser_job_limits: fn(state: ^JetParserState, marker: Marker, expression: ExprNo
             entries: map_lit_view.entries
             ^limits: [StringMapEntry]{}
             loop entry in entries {
-                key: parser_job_word(state.ast[0], entry.key) ?? {
+                key: parser_job_word(state, state.ast[0], entry.key) ?? {
                     parser_job_metadata_error(^state, "limits", "a map of names to static values", ast_expr_span(state.ast[0], entry.key))
                     return None
                 }
-                value: parser_job_static_word(state.ast[0], entry.value) ?? {
+                value: parser_job_static_word(state, state.ast[0], entry.value) ?? {
                     parser_job_metadata_error(^state, "limits", "a map of names to static values", ast_expr_span(state.ast[0], entry.value))
                     return None
                 }
@@ -775,7 +789,7 @@ parser_job_limits: fn(state: ^JetParserState, marker: Marker, expression: ExprNo
 }
 
 parser_job_parallel: fn(state: ^JetParserState, _marker: Marker, expression: ExprNode) -> Int? {
-    word: parser_job_word(state.ast[0], expression)
+    word: parser_job_word(state, state.ast[0], expression)
     if word != None {
         reason: word
         if reason == "none" || reason == "None" { return None }
@@ -802,7 +816,7 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
     ^metadata: ast_job_metadata()
 
     if values[0] == .Val(scope_expr) {
-        scope: parser_job_word(state.ast[0], scope_expr) ?? {
+        scope: parser_job_word(state, state.ast[0], scope_expr) ?? {
             parser_job_metadata_error(^state, "scope", ".Dev, .Ship, or .Internal", ast_expr_span(state.ast[0], scope_expr))
             return None
         }
@@ -818,7 +832,7 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
     }
     metadata.packages = parser_job_string_list(^state, marker, "packages", values[1]) ?? return None
     if values[2] == .Val(cwd_expr) {
-        cwd: parser_job_word(state.ast[0], cwd_expr) ?? {
+        cwd: parser_job_word(state, state.ast[0], cwd_expr) ?? {
             parser_job_metadata_error(^state, "cwd", "a string or name", marker.span)
             return None
         }
@@ -832,7 +846,7 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
         if state.diagnostics.len() != diagnostics_before { return None }
     }
     if values[6] == .Val(cache_expr) {
-        cache: parser_job_word(state.ast[0], cache_expr) ?? {
+        cache: parser_job_word(state, state.ast[0], cache_expr) ?? {
             parser_job_metadata_error(^state, "cache", ".Uncached, .Local, or .Shared", ast_expr_span(state.ast[0], cache_expr))
             return None
         }
@@ -860,8 +874,8 @@ parser_job_metadata_from_marker: fn(state: ^JetParserState, marker: Marker) -> J
 
 // The `every:` schedule of a `#Job` marker, None when it has none or its
 // arguments do not bind (that shape error is the metadata's).
-parser_job_every_from_marker: fn(tables: ASTTables, marker: Marker) -> EveryMarker? {
-    values: parser_marker_bindings(marker, PARSER_JOB_PARAMETERS) ?? return None
+parser_job_every_from_marker: fn(state: JetParserState, tables: ASTTables, marker: Marker) -> EveryMarker? {
+    values: parser_marker_bindings(state, marker, PARSER_JOB_PARAMETERS) ?? return None
     schedule: values[10] ?? return None
     arg: if ast_expr_kind(tables, schedule) == {
         .UnitLit -> {
@@ -893,13 +907,13 @@ parser_job_every_from_marker: fn(tables: ASTTables, marker: Marker) -> EveryMark
 parser_project_function_job_markers: fn(state: ^JetParserState, function: ^Func, markers: [Marker]) -> Bool {
     ^valid: true
     loop marker in markers {
-        if marker.name == MARKER_JOB {
+        if marker.name == NAME_MARKER_JOB {
             function.is_job = true
             function.job_span = Val(marker.span)
             diagnostics_before: state.diagnostics.len()
             function.job_metadata = parser_job_metadata_from_marker(^state, marker)
             if state.diagnostics.len() != diagnostics_before { valid = false }
-            function.every = parser_job_every_from_marker(state.ast[0], marker)
+            function.every = parser_job_every_from_marker(state, state.ast[0], marker)
         }
     }
     valid

@@ -2,6 +2,7 @@
 // check prepares on compiler threads, and the streamed pass that checks each
 // module's bodies as the registered graph allows.
 use jet_foundation.[
+    name_empty,
     FnBody,
     CompilerThreads,
     CompilerTraceSink,
@@ -139,7 +140,7 @@ sema_check_module_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         if !scopes_changed {
             // Preserve the original method side effect.
             if function_kind != TFuncKind.TopLevel {
-                sema_function_check_registered_name(declaration, memory_plan, memory_position, ^environment)
+                sema_function_check_registered_name(program.registration_graph.interner.names, declaration, memory_plan, memory_position, ^environment)
             }
             sema_check_body_demand_replay(program, body)
             return sema_check_drain_body(body, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
@@ -303,9 +304,9 @@ sema_check_parallel_jobs: fn(graph: SemaRegistrationGraph, module_index_value: I
     ^item_index: 0
     loop item in source_module.program.items {
         if item == .Func(func) {
-            key: sema_check_top_level_key(module_text(graph.module_table, source_module.module_identity), func.name)
+            key: sema_check_top_level_key(module_text(graph.module_table, source_module.module_identity), sema_graph_name_text(graph, func.name))
             waiting: if core_wave { name_find(graph.core_wave_rows, key) == None } else { sema_core_demand_deferred(graph, key) }
-            if func.inline_foreign == None && !sema_function_is_guest_import(source_module.program.tables, func) && sema_check_top_level_function_registered(graph, module_index_value, func.name) && sema_comptime_function_row(comptime_rows, source_module.module_identity, key) == None && !waiting && !sema_check_unusable_body(graph, key) {
+            if func.inline_foreign == None && !sema_function_is_guest_import(graph.interner.names, source_module.program.tables, func) && sema_check_top_level_function_registered(graph, module_index_value, sema_graph_name_text(graph, func.name)) && sema_comptime_function_row(comptime_rows, source_module.module_identity, key) == None && !waiting && !sema_check_unusable_body(graph, key) {
                 jobs.push(SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: item_index})
                 weights.push(func.span.end - func.span.start)
             }
@@ -375,8 +376,8 @@ sema_check_method_jobs: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
                 skip
             }
         } else if sema_codec_impl_pending(implementation) { skip }
-        if implementation.declaration.trait_name != None && module_is_none(implementation.target_module_identity) {
-            if coherence == None { coherence = Val(sema_checked_coherence_state(graph.interner, ^type_delta, source_module)) }
+        if implementation.declaration.trait_name != name_empty() && module_is_none(implementation.target_module_identity) {
+            if coherence == None { coherence = Val(sema_checked_coherence_state(graph.interner, ^type_delta, graph.interner.names, source_module)) }
             if coherence == .Val(state) {
                 if sema_checked_impl_refused(^type_delta, graph, source_module, state, implementation) { skip }
             }
@@ -403,7 +404,7 @@ sema_check_method_parallel_eligible: fn(graph: SemaRegistrationGraph, source_mod
         return false
     }
     if memory_plan.all_plain { return true }
-    memory_plan.positions.get(sema_function_memory_key(source_module.module_identity, sema_serde_named_leaf(sema_type_graph_base_name(graph.interner, [InternerDelta]{}, owner_type) ?? ""), registered.declaration.name, registered.declaration.span)) != None
+    memory_plan.positions.get(sema_function_memory_key(source_module.module_identity, sema_serde_named_leaf(sema_type_graph_base_name(graph.interner, [InternerDelta]{}, owner_type) ?? ""), sema_graph_name_text(graph, registered.declaration.name), registered.declaration.span)) != None
 }
 
 sema_check_parallel_method_jobs: fn(graph: SemaRegistrationGraph, source_module: SemaRegistrationModule, memory_plan: SemaFunctionMemoryPlan, generic_params: [TGenericParam], all_jobs: [SemaMethodJob], comptime_rows: SemaComptimeFunctionRows, weights: ^[Int]) -> [SemaBodyJob] {
@@ -907,7 +908,7 @@ sema_check_body_claimed: fn(type_delta: ^[InternerDelta], tables: ASTTables, env
 // (sema_check_registration_top_level).
 sema_check_body_claimed_top_level: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, item_index: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, part: ^SemaBodyPart, claim: SemaBodyClaim, module_index_value: Int, services: SemaHostServices) {
     if graph.modules[module_index_value].program.items[item_index] == .Func(declaration) {
-        memory_position: sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, "", declaration.name, declaration.span)
+        memory_position: sema_function_memory_position(memory_plan, graph.modules[module_index_value].module_identity, "", sema_program_name_text(program, declaration.name), declaration.span)
         ^diagnostics: [Diagnostic]{}
         ^call_facts: [SemaCallSiteFact]{}
         ^comptime_requests: [SemaComptimeRequest]{}

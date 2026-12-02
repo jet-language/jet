@@ -8,7 +8,12 @@
 // The fragment lexes as generated code; its field types are the struct's own,
 // written over the parsed placeholders.
 use {
+    jet_lexer.[lex_generated, lexed_sweep_names]
     jet_foundation.[
+        name_intern,
+        ast_name_text,
+        NameTable,
+        Name,
         Field,
         Func,
         Item,
@@ -20,32 +25,43 @@ use {
         types_make,
         types_intern_syntax,
         types_syntax,
+        name_table_resolve,
+        name_table_merge_resolved,
+        ast_merge_late_names,
     ]
     jet_parser.[
         parse_generated_source,
+        parse_lexed_with_source,
+        parser_line_starts,
     ]
 }
 
 SEMA_PATCHABLE_BASE_METHODS: "__JetPatchableMethods"
 
 // The generated `T.Patch` items join the module after its declarations.
-sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], items: ^[Item]) {
+sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, items: ^[Item]) {
     ^generated: [Item]{}
     loop index in 0..<items.len() {
         if items[index].in_place() == .Struct(definition) {
             if !sema_patchable_eligible(definition) { skip }
             stored_indices: [loop (field_index, field) in definition.fields if field.computed == None { field_index }]
-            parsed: parse_generated_source(sema_patchable_source(definition.name, definition.fields).bytes())
+            patch_bytes: sema_patchable_source(ast_names, ast_name_text(ast_names, definition.name), definition.fields).bytes()
+            ^lexed: lex_generated(patch_bytes)
+            ^resolved: name_table_resolve(ast_names, lexed.tables.names)
+            name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+            lexed_sweep_names(^lexed, resolved.remap)
+            parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(lexed.move(), patch_bytes, parser_line_starts(patch_bytes)))
             if parsed.diagnostics.len() > 0 { skip }
             program: parsed.program.move()
             loop item in program.items.move() {
                 if item.move() == .Struct(source_fragment) {
                     ^patch: source_fragment.move()
                     sema_patchable_mark(^patch.methods, definition)
-                    if patch.name == SEMA_PATCHABLE_BASE_METHODS {
+                    if ast_name_text(ast_names, patch.name) == SEMA_PATCHABLE_BASE_METHODS {
                         definition.methods.extend(patch.methods.move())
                     } else {
-                        patch.name = "{definition.name}.Patch"
+                        interned_name_45_0: name_intern(^ast_names, "{ast_name_text(ast_names, definition.name)}.Patch")
+                        patch.name = interned_name_45_0
                         patch.span = definition.span
                         patch.name_span = definition.name_span
                         patch.is_pub = definition.is_pub
@@ -67,7 +83,7 @@ sema_patchable_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], it
 
 sema_patchable_eligible: fn(definition: StructDef) -> Bool {
     marked: loop derived in definition.derives {
-        if derived.name == "Patchable" {
+        if derived.name == Name{id: U32{248}} {
             break true
         }
     } ?? false
@@ -100,12 +116,21 @@ sema_patchable_mark: fn(methods: ^[Func], definition: StructDef) {
     }
 }
 
-sema_patchable_source: fn(base: String, fields: [Field]) -> String {
+sema_patchable_source: fn(ast_names: NameTable, base: String, fields: [Field]) -> String {
     patch: "{base}.Patch"
-    rows: [loop field in fields if field.computed == None { "    {field.name}: Unit? = None,\n" }]
-    applied: [loop field in fields if field.computed == None { "            {field.name}: patch.{field.name} ?? self.{field.name}" }]
-    changed: [loop field in fields if field.computed == None { "            {field.name}: if new.{field.name} == old.{field.name} {{ None }} else {{ Val(new.{field.name}) }}" }]
-    merged: [loop field in fields if field.computed == None { "            {field.name}: if self.{field.name} == None {{ other.{field.name} }} else {{ self.{field.name} }}" }]
+    rows: [loop field in fields if field.computed == None { "    {ast_name_text(ast_names, field.name)}: Unit? = None,\n" }]
+    applied: [loop field in fields if field.computed == None {
+        fname: ast_name_text(ast_names, field.name)
+        "            {fname}: patch.{fname} ?? self.{fname}"
+    }]
+    changed: [loop field in fields if field.computed == None {
+        fname: ast_name_text(ast_names, field.name)
+        "            {fname}: if new.{fname} == old.{fname} {{ None }} else {{ Val(new.{fname}) }}"
+    }]
+    merged: [loop field in fields if field.computed == None {
+        fname: ast_name_text(ast_names, field.name)
+        "            {fname}: if self.{fname} == None {{ other.{fname} }} else {{ self.{fname} }}"
+    }]
     ^out: [String]{}
     out.push("{SEMA_PATCHABLE_BASE_METHODS}: struct {{\n")
     out.push("    apply: fn(self, patch: {patch}) -> {base} {{\n        return {base}{{\n{applied.join(",\n")}\n        }}\n    }}\n\n")

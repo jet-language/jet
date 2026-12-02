@@ -1,17 +1,17 @@
 // Lifecycle is a projection of resolved name/call sites. Adapted
 // deprecation_from_markers. Payloads belong to written markers or the checked
 // Core registry, never a name table.
-use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, ExprNode, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, ast_expr_binary, ast_expr_bool, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_expr_str, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, diagnostic_with_edit, expr_source_end, name_column, name_column_get, name_column_set, name_column_table, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal, ast_expr_source_span, ast_expr_source_start, ast_over_expr_binary, ast_over_expr_kind, ast_over_expr_source_end, ast_over_expr_source_span, ast_over_expr_source_start, ast_over_expr_span, ast_over_expr_str, ast_over_expr_unary, Interner, InternerDelta, interner, types_syntax, types_view, type_is_none]
+use jet_foundation.[ASTTables, AccessConvention, BinOp, Call, CallArg, CoreMarkerApplication, Diagnostic, ExprNode, MARKER_DEPRECATED, Marker, Param, StrPart, StructureFact, StructureFactKind, Span, SymbolID, SymbolKind, TextEdit, Type, ast_expr_binary, ast_expr_bool, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_expr_str, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, diagnostic_with_edit, expr_source_end, name_column, name_column_get, name_column_set, name_column_table, symbol_is_local, symbol_kind_name, symbol_table_key, type_identity_equal, ast_expr_source_span, ast_expr_source_start, ast_over_expr_binary, ast_over_expr_kind, ast_over_expr_source_end, ast_over_expr_source_span, ast_over_expr_source_start, ast_over_expr_span, ast_over_expr_str, ast_over_expr_unary, Interner, InternerDelta, interner, types_syntax, types_view, type_is_none, Name, NameTable, ast_name_text]
 
 SemaLifecycleResult: struct {
     diagnostics: [Diagnostic],
     facts: [StructureFact],
 }
 
-sema_lifecycle_marker_string: fn(tables: ASTTables, marker: Marker, label: String, positional: Int) -> String? {
+sema_lifecycle_marker_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, label: String, positional: Int) -> String? {
     ^index: positional
     loop (slot, name) in marker.arg_labels {
-        if name == .Val(named) && named.name == label {
+        if name == .Val(named) && ast_name_text(ast_names, named.name) == label {
             index = slot
             break
         }
@@ -23,7 +23,7 @@ sema_lifecycle_marker_string: fn(tables: ASTTables, marker: Marker, label: Strin
             ^text: ""
             loop part in ast_expr_str(tables, value).parts {
                 if part == {
-                    .Lit(literal) -> text = "{text}{literal}"
+                    .Lit(literal) -> text = "{text}{ast_name_text(ast_names, literal)}"
                     .Interp(_, _) | .Byte(_) -> return None
                 }
             }
@@ -33,12 +33,12 @@ sema_lifecycle_marker_string: fn(tables: ASTTables, marker: Marker, label: Strin
     None
 }
 
-sema_lifecycle_marker: fn(tables: ASTTables, markers: [Marker], name: String) -> CoreMarkerApplication? {
+sema_lifecycle_marker: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], name: String) -> CoreMarkerApplication? {
     loop marker in markers {
-        if marker.name != MARKER_DEPRECATED { skip }
-        since: sema_lifecycle_marker_string(tables, marker, "since", 0) ?? return None
-        replacement: sema_lifecycle_marker_string(tables, marker, "use", 1) ?? return None
-        return Val(CoreMarkerApplication{member: name, since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(tables, marker, "removed_in", 2)})
+        if ast_name_text(ast_names, marker.name) != MARKER_DEPRECATED { skip }
+        since: sema_lifecycle_marker_string(ast_names, tables, marker, "since", 0) ?? return None
+        replacement: sema_lifecycle_marker_string(ast_names, tables, marker, "use", 1) ?? return None
+        return Val(CoreMarkerApplication{member: name, since: since, replacement: replacement, removed_in: sema_lifecycle_marker_string(ast_names, tables, marker, "removed_in", 2)})
     }
     None
 }
@@ -46,12 +46,12 @@ sema_lifecycle_marker: fn(tables: ASTTables, markers: [Marker], name: String) ->
 // Whether the `#Deprecated` marker among `markers` writes `inline: true`:
 // `jet fix` replaces each call with the function's body
 // (sema_lifecycle_inline_edit).
-sema_lifecycle_inline_requested: fn(tables: ASTTables, markers: [Marker]) -> Bool {
+sema_lifecycle_inline_requested: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> Bool {
     loop marker in markers {
-        if marker.name != MARKER_DEPRECATED { skip }
+        if ast_name_text(ast_names, marker.name) != MARKER_DEPRECATED { skip }
         ^index: 3
         loop (slot, name) in marker.arg_labels {
-            if name == .Val(named) && named.name == "inline" {
+            if name == .Val(named) && named.name == Name{id: U32{243}} {
                 index = slot
                 break
             }
@@ -89,9 +89,9 @@ SemaLifecycleInlineBody: struct {
 }
 
 // The position of the parameter named `name`.
-sema_lifecycle_inline_parameter: fn(parameters: [Param], name: String) -> Int? {
+sema_lifecycle_inline_parameter: fn(ast_names: NameTable, parameters: [Param], name: String) -> Int? {
     loop (index, parameter) in parameters {
-        if parameter.name == name { return Val(index) }
+        if ast_name_text(ast_names, parameter.name) == name { return Val(index) }
     }
     None
 }
@@ -99,14 +99,14 @@ sema_lifecycle_inline_parameter: fn(parameters: [Param], name: String) -> Int? {
 // Walks the body in the order it runs. False when the body holds an
 // expression this walk doesn't follow (a lambda, a block, a branch, a
 // literal with fields, a type argument): such a call is never inlined.
-sema_lifecycle_inline_walk: fn(tables: ASTTables, expr: ExprNode, parameters: [Param], operand: Bool, conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool {
+sema_lifecycle_inline_walk: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, parameters: [Param], operand: Bool, conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool {
     if ast_expr_kind(tables, expr) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
             name: ident_view.name
             span: ident_view.span
             if {
-                sema_lifecycle_inline_parameter(parameters, name) == .Val(index) -> {
+                sema_lifecycle_inline_parameter(ast_names, parameters, ast_name_text(ast_names, name)) == .Val(index) -> {
                     body.uses.push(SemaLifecycleInlineUse{parameter: index, span: Span{start: span.start, end: span.end}, operand: operand, conditional: conditional, effects_before: body.effects})
                 }
                 else -> body.free_names.push(Span{start: span.start, end: span.end})
@@ -122,17 +122,17 @@ sema_lifecycle_inline_walk: fn(tables: ASTTables, expr: ExprNode, parameters: [P
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_lifecycle_inline_walk(tables, inner, parameters, false, conditional, ^body)
+            sema_lifecycle_inline_walk(ast_names, tables, inner, parameters, false, conditional, ^body)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             base: field_view.base
-            sema_lifecycle_inline_walk(tables, base, parameters, true, conditional, ^body)
+            sema_lifecycle_inline_walk(ast_names, tables, base, parameters, true, conditional, ^body)
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            if !sema_lifecycle_inline_walk(tables, inner, parameters, true, conditional, ^body) {
+            if !sema_lifecycle_inline_walk(ast_names, tables, inner, parameters, true, conditional, ^body) {
                 return false
             }
             body.effects += 1
@@ -143,10 +143,10 @@ sema_lifecycle_inline_walk: fn(tables: ASTTables, expr: ExprNode, parameters: [P
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            if !sema_lifecycle_inline_walk(tables, left, parameters, true, conditional, ^body) {
+            if !sema_lifecycle_inline_walk(ast_names, tables, left, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk(tables, right, parameters, true, conditional || op == BinOp.And || op == BinOp.Or, ^body) {
+            if !sema_lifecycle_inline_walk(ast_names, tables, right, parameters, true, conditional || op == BinOp.And || op == BinOp.Or, ^body) {
                 return false
             }
             body.effects += 1
@@ -155,10 +155,10 @@ sema_lifecycle_inline_walk: fn(tables: ASTTables, expr: ExprNode, parameters: [P
         .Call -> {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
-            if call.type_args.len() > 0 || sema_lifecycle_inline_parameter(parameters, call.name) != None {
+            if call.type_args.len() > 0 || sema_lifecycle_inline_parameter(ast_names, parameters, ast_name_text(ast_names, call.name)) != None {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(tables, call.args, parameters, conditional, ^body) {
+            if !sema_lifecycle_inline_walk_args(ast_names, tables, call.args, parameters, conditional, ^body) {
                 return false
             }
             body.free_names.push(Span{start: call.name_span.start, end: call.name_span.end})
@@ -172,10 +172,10 @@ sema_lifecycle_inline_walk: fn(tables: ASTTables, expr: ExprNode, parameters: [P
             type_args: method_call_view.type_args
             args: method_call_view.args
             if owner_type_args.len() > 0 || type_args.len() > 0 { return false }
-            if !sema_lifecycle_inline_walk(tables, receiver, parameters, true, conditional, ^body) {
+            if !sema_lifecycle_inline_walk(ast_names, tables, receiver, parameters, true, conditional, ^body) {
                 return false
             }
-            if !sema_lifecycle_inline_walk_args(tables, args, parameters, conditional, ^body) { return false }
+            if !sema_lifecycle_inline_walk_args(ast_names, tables, args, parameters, conditional, ^body) { return false }
             body.effects += 1
             true
         }
@@ -185,10 +185,10 @@ sema_lifecycle_inline_walk: fn(tables: ASTTables, expr: ExprNode, parameters: [P
 
 // The arguments of a call in such a body, in order; a spread or a marked
 // argument (`^x`, `^^x`) is not followed.
-sema_lifecycle_inline_walk_args: fn(tables: ASTTables, args: [CallArg], parameters: [Param], conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool {
+sema_lifecycle_inline_walk_args: fn(ast_names: NameTable, tables: ASTTables, args: [CallArg], parameters: [Param], conditional: Bool, body: ^SemaLifecycleInlineBody) -> Bool {
     loop argument in args {
         if argument.spread || argument.mark != None { return false }
-        if !sema_lifecycle_inline_walk(tables, argument.expr, parameters, false, conditional, ^body) {
+        if !sema_lifecycle_inline_walk(ast_names, tables, argument.expr, parameters, false, conditional, ^body) {
             return false
         }
     }
@@ -315,7 +315,7 @@ sema_lifecycle_inline_edit: fn(tables: ASTTables, call: Call, callee: SymbolID?,
         // The marker test reads the row in place: binding the declaration
         // copies the callee's whole body, which only an inlined call needs.
         callee_tables: graph.modules[module_index].program.tables
-        if graph.modules[module_index].functions[index].declaration.markers.len() == 0 || !sema_lifecycle_inline_requested(callee_tables, graph.modules[module_index].functions[index].declaration.markers) {
+        if graph.modules[module_index].functions[index].declaration.markers.len() == 0 || !sema_lifecycle_inline_requested(program.registration_graph.interner.names, callee_tables, graph.modules[module_index].functions[index].declaration.markers) {
             return None
         }
         declaration: graph.modules[module_index].functions[index].declaration
@@ -328,7 +328,7 @@ sema_lifecycle_inline_edit: fn(tables: ASTTables, call: Call, callee: SymbolID?,
         if ast_stmt_kind(callee_tables, function_body[0]) == .Expr {
             value: ast_stmt_expr(callee_tables, function_body[0]).expr
             ^body: SemaLifecycleInlineBody{uses: [SemaLifecycleInlineUse]{}, free_names: [Span]{}, effects: 0}
-            if !sema_lifecycle_inline_walk(callee_tables, value, declaration.params, false, false, ^body) {
+            if !sema_lifecycle_inline_walk(program.registration_graph.interner.names, callee_tables, value, declaration.params, false, false, ^body) {
                 return None
             }
             raw: graph.modules[caller].source.bytes()
@@ -411,11 +411,11 @@ sema_lifecycle_inline_edit: fn(tables: ASTTables, call: Call, callee: SymbolID?,
 
 // Each function's `#Deprecated` payload, and in `inlines` each one whose
 // marker writes `inline: true`.
-sema_lifecycle_functions: fn(tables: ASTTables, functions: [SemaRegistrationFunction], payloads: ^[U32:CoreMarkerApplication], inlines: ^[U32:Bool]) {
+sema_lifecycle_functions: fn(ast_names: NameTable, tables: ASTTables, functions: [SemaRegistrationFunction], payloads: ^[U32:CoreMarkerApplication], inlines: ^[U32:Bool]) {
     loop function in functions {
-        payload: sema_lifecycle_marker(tables, function.declaration.markers, function.symbol.name) ?? skip
+        payload: sema_lifecycle_marker(ast_names, tables, function.declaration.markers, function.symbol.name) ?? skip
         payloads[function.symbol.id.id] = payload
-        if sema_lifecycle_inline_requested(tables, function.declaration.markers) {
+        if sema_lifecycle_inline_requested(ast_names, tables, function.declaration.markers) {
             inlines[function.symbol.id.id] = true
         }
     }
@@ -584,12 +584,12 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
     loop (row, policy) in policies { name_column_set(^edition_names, ^edition_rows, policy.package_identity, row) }
     loop graph_module_index in 0..<graph.modules.len() {
         module_tables: graph.modules[graph_module_index].program.tables
-        sema_lifecycle_functions(module_tables, graph.modules[graph_module_index].functions, ^payloads, ^inlines)
+        sema_lifecycle_functions(graph.interner.names, module_tables, graph.modules[graph_module_index].functions, ^payloads, ^inlines)
         loop implementation_index in 0..<graph.modules[graph_module_index].impls.len() {
-            sema_lifecycle_functions(module_tables, graph.modules[graph_module_index].impls[implementation_index].methods, ^payloads, ^inlines)
+            sema_lifecycle_functions(graph.interner.names, module_tables, graph.modules[graph_module_index].impls[implementation_index].methods, ^payloads, ^inlines)
         }
         loop nominal_index in 0..<graph.modules[graph_module_index].nominals.len() {
-            sema_lifecycle_functions(module_tables, graph.modules[graph_module_index].nominals[nominal_index].methods, ^payloads, ^inlines)
+            sema_lifecycle_functions(graph.interner.names, module_tables, graph.modules[graph_module_index].nominals[nominal_index].methods, ^payloads, ^inlines)
             ^markers: [Marker]{}
             if graph.modules[graph_module_index].nominals[nominal_index].source == .SourceAST(item) {
                 if item == {
@@ -599,7 +599,7 @@ sema_lifecycle_structure: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMo
                     .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
-            payload: sema_lifecycle_marker(module_tables, markers, graph.modules[graph_module_index].nominals[nominal_index].symbol.name) ?? skip
+            payload: sema_lifecycle_marker(graph.interner.names, module_tables, markers, graph.modules[graph_module_index].nominals[nominal_index].symbol.name) ?? skip
             payloads[graph.modules[graph_module_index].nominals[nominal_index].symbol.id.id] = payload
         }
     }

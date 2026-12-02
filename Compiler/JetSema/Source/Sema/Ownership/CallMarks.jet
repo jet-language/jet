@@ -5,6 +5,9 @@
 // a written argument mark as `CallArg.mark` and a written receiver mark as an
 // `Expr.Place` that starts at the mark.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    NAME_MOVE,
     AccessConvention,
     AST_NODE_GENERATED,
     CallArg,
@@ -70,12 +73,12 @@ sema_call_marks_shown_root: fn(scopes: SemaScopeTable, root: String) -> String {
     "{root}"
 }
 
-sema_call_marks_simple_expr: fn(tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expr: ExprNode) -> String {
+sema_call_marks_simple_expr: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expr: ExprNode) -> String {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            sema_call_marks_shown_root(scopes, name)
+            sema_call_marks_shown_root(scopes, ast_over_name_text(ast_names, own, name))
         }
         .Int -> {
             int_view: ast_over_expr_int(tables, own, expr)
@@ -87,30 +90,30 @@ sema_call_marks_simple_expr: fn(tables: ASTTables, own: ASTTables, scopes: SemaS
             lo: range_view.start
             hi: range_view.end
             exclusive: range_view.exclusive
-            "{sema_call_marks_simple_expr(tables, own, scopes, lo)}{if exclusive { "..<" } else { ".." }}{sema_call_marks_simple_expr(tables, own, scopes, hi)}"
+            "{sema_call_marks_simple_expr(ast_names, tables, own, scopes, lo)}{if exclusive { "..<" } else { ".." }}{sema_call_marks_simple_expr(ast_names, tables, own, scopes, hi)}"
         }
         .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> "…"
     }
 }
 
-sema_call_marks_place_text: fn(tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expr: ExprNode) -> String {
+sema_call_marks_place_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expr: ExprNode) -> String {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            sema_call_marks_shown_root(scopes, name)
+            sema_call_marks_shown_root(scopes, ast_over_name_text(ast_names, own, name))
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
             field: field_view.member
-            "{sema_call_marks_place_text(tables, own, scopes, base)}.{field}"
+            "{sema_call_marks_place_text(ast_names, tables, own, scopes, base)}.{ast_over_name_text(ast_names, own, field)}"
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, expr)
             base: index_view.base
             index: index_view.index
-            "{sema_call_marks_place_text(tables, own, scopes, base)}[{sema_call_marks_simple_expr(tables, own, scopes, index)}]"
+            "{sema_call_marks_place_text(ast_names, tables, own, scopes, base)}[{sema_call_marks_simple_expr(ast_names, tables, own, scopes, index)}]"
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expr)
@@ -118,8 +121,8 @@ sema_call_marks_place_text: fn(tables: ASTTables, own: ASTTables, scopes: SemaSc
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            if range == .Val(range_expr) { return "{sema_call_marks_place_text(tables, own, scopes, base)}[{sema_call_marks_simple_expr(tables, own, scopes, range_expr)}]" }
-            "{sema_call_marks_place_text(tables, own, scopes, base)}[{sema_call_marks_simple_expr(tables, own, scopes, start)}..{sema_call_marks_simple_expr(tables, own, scopes, end)}]"
+            if range == .Val(range_expr) { return "{sema_call_marks_place_text(ast_names, tables, own, scopes, base)}[{sema_call_marks_simple_expr(ast_names, tables, own, scopes, range_expr)}]" }
+            "{sema_call_marks_place_text(ast_names, tables, own, scopes, base)}[{sema_call_marks_simple_expr(ast_names, tables, own, scopes, start)}..{sema_call_marks_simple_expr(ast_names, tables, own, scopes, end)}]"
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> ""
     }
@@ -153,7 +156,7 @@ sema_call_marks_is_movable_field: fn(tables: ASTTables, own: ASTTables, expr: Ex
 // is the ownership walk's Copy judgment of its type
 // (sema_ownership_state_type_is_copy); `signature` is built only when a
 // report needs it.
-sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, callee: String, receiver: AccessConvention?, params: [SemaCallParam], param: SemaCallParam, arg: CallArg, copied: Bool, diagnostics: ^[Diagnostic]) {
+sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, callee: String, receiver: AccessConvention?, params: [SemaCallParam], param: SemaCallParam, arg: CallArg, copied: Bool, diagnostics: ^[Diagnostic]) {
     if ast_over_expr_id(tables, own, arg.expr) == AST_NODE_GENERATED {
         return
     }
@@ -169,13 +172,13 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
             owner_type_args: method_call_view.owner_type_args
             type_args: method_call_view.type_args
             margs: method_call_view.args
-            if method == "move" && owner_type_args.len() == 0 && type_args.len() == 0 && margs.len() == 0 {
+            if method == NAME_MOVE && owner_type_args.len() == 0 && type_args.len() == 0 && margs.len() == 0 {
                 if ast_over_expr_kind(tables, own, base) == .Ident {
                     ident_view: ast_over_expr_ident(tables, own, base)
                     name: ident_view.name.move()
                     span: ident_view.span
-                    if !pipe_value_is_name(name) && !copied && !sema_call_marks_ident_is_function_item(name, span, scopes) {
-                        shown: sema_call_marks_shown_root(scopes, name)
+                    if !pipe_value_is_name(ast_over_name_text(ast_names, own, name)) && !copied && !sema_call_marks_ident_is_function_item(ast_over_name_text(ast_names, own, name), span, scopes) {
+                        shown: sema_call_marks_shown_root(scopes, ast_over_name_text(ast_names, own, name))
                         place_span: ast_over_expr_source_span(tables, own, arg.expr)
                         signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
                         reported: sema_error("E0225", place_span, "write `^^{shown}` instead of `{shown}.move()` for a `^^` parameter", "{signature} takes this input, and a call into a `^^` parameter spells a whole-name move as `^^{shown}` (or plain `{shown}`), not `{shown}.move()`", "write `^^{shown}`")
@@ -186,7 +189,7 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
             }
         }
     }
-    root: sema_receiver_mark_place_root(tables, own, arg.expr) ?? {
+    root: sema_receiver_mark_place_root(ast_names, tables, own, arg.expr) ?? {
         if arg.mark == .Val(mark) {
             diagnostics.push(sema_call_marks_unused(call_name, "", mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.NotNamedPlace, param.convention))
         }
@@ -194,7 +197,7 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
     }
     shown: sema_call_marks_shown_root(scopes, root)
     if param.convention == AccessConvention.Write {
-        place_text: sema_call_marks_place_text(tables, own, scopes, arg.expr)
+        place_text: sema_call_marks_place_text(ast_names, tables, own, scopes, arg.expr)
         shown_place: if place_text != "" { place_text } else { shown }
         if arg.mark == .Val(mark) {
             if mark.access == PlaceAccess.Write { return }
@@ -216,7 +219,7 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
                 diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.MoveCopyType, param.convention))
                 return
             }
-            if sema_ownership_argument_is_function_item(tables, own, arg, scopes) {
+            if sema_ownership_argument_is_function_item(ast_names, tables, own, arg, scopes) {
                 diagnostics.push(sema_call_marks_unused(call_name, shown, mark.access, mark.span, sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params), SemaCallMarkExtraKind.MoveFunctionItem, param.convention))
                 return
             }
@@ -244,10 +247,10 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
 
 // The receiver of a checked method call: receivers are never marked in Jet, so
 // any written `^` or `^^` before a method receiver is refused with E0225.
-sema_call_marks_check_receiver: fn(tables: ASTTables, check: ^SemaBodyCheck, receiver: ExprNode, unmarked: ExprNode, frame: SemaReceiverMarkFrame, method: String) {
+sema_call_marks_check_receiver: fn(ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, receiver: ExprNode, unmarked: ExprNode, frame: SemaReceiverMarkFrame, method: String) {
     have: sema_call_marks_written_receiver(tables, check.tables_own, receiver)
     if have == .Val(access) {
-        shown: if sema_receiver_mark_place_root(tables, check.tables_own, unmarked) == .Val(root) { sema_call_marks_shown_root(check.scopes, root) } else { "" }
+        shown: if sema_receiver_mark_place_root(ast_names, tables, check.tables_own, unmarked) == .Val(root) { sema_call_marks_shown_root(check.scopes, root) } else { "" }
         mark_span: sema_call_marks_receiver_mark_span(tables, check.tables_own, receiver, access)
         signature: if frame.signature == "" { "`.{method}()`" } else { frame.signature }
         convention: frame.convention ?? AccessConvention.Read

@@ -2,6 +2,7 @@
 // the compile-time module scopes, and the function walks that run before
 // compile-time values are evaluated.
 use jet_foundation.[
+    ast_name_text,
     CompilerThreads,
     Diagnostic,
     module_index,
@@ -320,10 +321,10 @@ sema_comptime_graph_apply_values: fn(graph: ^SemaRegistrationGraph, values: [Sem
     }
     loop module_index_value in 0..<graph.modules.len() {
         module_name: module_text(graph.module_table, graph.modules[module_index_value].module_identity)
-        if !sema_comptime_module_takes_values(graph.modules[module_index_value], module_name, constants, graph.symbols) {
+        if !sema_comptime_module_takes_values(graph.interner.names, graph.modules[module_index_value], module_name, constants, graph.symbols) {
             skip
         }
-        sema_comptime_module_apply_values(graph.interner, [InternerDelta]{}, ^graph.modules[module_index_value], module_index_value, module_name, constants, graph.symbols, ^trail)
+        sema_comptime_module_apply_values(graph.interner, [InternerDelta]{}, graph.interner.names, ^graph.modules[module_index_value], module_index_value, module_name, constants, graph.symbols, ^trail)
     }
     loop import_index in 0..<graph.imports.len() {
         loop binding_index in 0..<graph.imports[import_index].bindings.len() {
@@ -395,7 +396,7 @@ sema_comptime_value_sites: fn(graph: SemaRegistrationGraph) -> SemaComptimeValue
             }
         }
         loop position in 0..<graph.modules[module_index_value].program.items.len() {
-            symbol: sema_comptime_constant_item_symbol(module_name, graph.modules[module_index_value].program.items[position], graph.symbols) ?? skip
+            symbol: sema_comptime_constant_item_symbol(graph.interner.names, module_name, graph.modules[module_index_value].program.items[position], graph.symbols) ?? skip
             sema_comptime_value_site_add(^sites, sema_comptime_value_slot(module_identity, symbol), SemaComptimeValueSite{kind: SemaComptimeValueSiteKind.Item, a: module_index_value, b: position})
         }
     }
@@ -491,16 +492,16 @@ sema_comptime_binding_takes_value: fn(binding: SemaRegistrationImportBinding, co
 
 // The constant symbol of an untyped `Const` item of the module whose
 // identity text is `module_name`.
-sema_comptime_constant_item_symbol: fn(module_name: String, item: Item, symbols: SymbolTable) -> SymbolID? {
+sema_comptime_constant_item_symbol: fn(ast_names: NameTable, module_name: String, item: Item, symbols: SymbolTable) -> SymbolID? {
     if item == .Const(definition) {
         if definition.ty == None {
-            return symbol_find(symbols, symbol_key_text(SymbolKind.Constant, module_name, "", definition.name))
+            return symbol_find(symbols, symbol_key_text(SymbolKind.Constant, module_name, "", ast_name_text(ast_names, definition.name)))
         }
     }
     None
 }
 
-sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable) -> Bool {
+sema_comptime_module_takes_values: fn(ast_names: NameTable, module_row: SemaRegistrationModule, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable) -> Bool {
     module_identity: module_row.module_identity
     loop symbol in module_row.symbols {
         if sema_comptime_symbol_takes_value(symbol, module_identity, constants) { return true }
@@ -519,7 +520,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
         }
     }
     loop item_index in 0..<module_row.program.items.len() {
-        symbol: sema_comptime_constant_item_symbol(module_name, module_row.program.items[item_index], symbols) ?? skip
+        symbol: sema_comptime_constant_item_symbol(ast_names, module_name, module_row.program.items[item_index], symbols) ?? skip
         if sema_comptime_value_for_symbol(constants, module_identity, symbol) != None { return true }
     }
     false
@@ -530,7 +531,7 @@ sema_comptime_module_takes_values: fn(module_row: SemaRegistrationModule, module
 // rewritten, and no row's rewrite changes another row's test. `module_row`
 // is graph module `module_index`, named `module_name`; every row typed is
 // recorded on `trail`.
-sema_comptime_module_apply_values: fn(type_table: Interner, type_delta: [InternerDelta], module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) {
+sema_comptime_module_apply_values: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, module_row: ^SemaRegistrationModule, module_index_value: Int, module_name: String, constants: [Int:SemaComptimeItemValue], symbols: SymbolTable, trail: ^SemaGraphTrail) {
     module_identity: module_row.module_identity
     loop symbol_index in 0..<module_row.symbols.len() {
         if !sema_comptime_symbol_takes_value(module_row.symbols[symbol_index], module_identity, constants) {
@@ -564,7 +565,7 @@ sema_comptime_module_apply_values: fn(type_table: Interner, type_delta: [Interne
         }
     }
     loop item_index in 0..<module_row.program.items.len() {
-        symbol: sema_comptime_constant_item_symbol(module_name, module_row.program.items[item_index], symbols) ?? skip
+        symbol: sema_comptime_constant_item_symbol(ast_names, module_name, module_row.program.items[item_index], symbols) ?? skip
         value: sema_comptime_value_for_symbol(constants, module_identity, symbol) ?? skip
         if module_row.program.items[item_index] == .Const(definition) {
             ^updated_definition: definition

@@ -23,6 +23,8 @@
 // operator operand and a written value alike. A constant computed from other
 // constants keeps its own type.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AccessConvention,
     BinOp,
     DIAGNOSTIC_ERROR,
@@ -74,7 +76,7 @@ SemaNumberNameRead: struct {
 // the check's own tables (SemaBodyCheck `tables_own`), taken apart from the
 // check because `scopes` is the body's table or, for a module constant, an
 // empty one.
-sema_expr_number_literal_init: fn(tables: ASTTables, init: ExprNode, scopes: SemaScopeTable, own: ^ASTTables) -> ExprNode? {
+sema_expr_number_literal_init: fn(ast_names: NameTable, tables: ASTTables, init: ExprNode, scopes: SemaScopeTable, own: ^ASTTables) -> ExprNode? {
     if ast_over_expr_kind(tables, own, init) == .Int {
         int_view: ast_over_expr_int(tables, own, init)
         width: int_view.width
@@ -96,7 +98,7 @@ sema_expr_number_literal_init: fn(tables: ASTTables, init: ExprNode, scopes: Sem
         span: unary_view.span
         id: unary_view.id
         if op != UnOp.Neg { return None }
-        inner: sema_expr_number_literal_init(tables, operand, scopes, ^own) ?? return None
+        inner: sema_expr_number_literal_init(ast_names, tables, operand, scopes, ^own) ?? return None
         return Val(ast_add_expr_unary(^own, op, inner, span, id))
     }
     if ast_over_expr_kind(tables, own, init) == .Binary {
@@ -107,14 +109,14 @@ sema_expr_number_literal_init: fn(tables: ASTTables, init: ExprNode, scopes: Sem
         span: binary_view.span
         id: binary_view.id
         if !sema_expr_number_literal_operator(op) { return None }
-        left_literal: sema_expr_number_literal_init(tables, left, scopes, ^own) ?? return None
-        right_literal: sema_expr_number_literal_init(tables, right, scopes, ^own) ?? return None
+        left_literal: sema_expr_number_literal_init(ast_names, tables, left, scopes, ^own) ?? return None
+        right_literal: sema_expr_number_literal_init(ast_names, tables, right, scopes, ^own) ?? return None
         return Val(ast_add_expr_binary(^own, op, left_literal, right_literal, span, id))
     }
     if ast_over_expr_kind(tables, own, init) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, init)
         name: ident_view.name
-        index: sema_scope_resolve_index(scopes, name) ?? return None
+        index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return None
         if scopes.bindings[index].mutable { return None }
         // copy: the named binding's row keeps its literal for its own uses.
         return Val((scopes.bindings[index].number_literal ?? return None).copy())
@@ -262,7 +264,7 @@ sema_expr_number_constant_literal: fn(tables: ASTTables, symbol: Symbol, program
         if constant.symbol.id != symbol.id { skip }
         if !sema_expr_number_constant_plain(constant) { return None }
         // A constant's value names no local, so no body scope is consulted.
-        return sema_expr_number_literal_init(tables, constant.declaration.value, sema_scope_init(module_none()), ^check.tables_own)
+        return sema_expr_number_literal_init(program.registration_graph.interner.names, tables, constant.declaration.value, sema_scope_init(module_none()), ^check.tables_own)
     }
     None
 }
@@ -339,9 +341,9 @@ sema_expr_number_name_operand: fn(tables: ASTTables, expr: ExprNode, program: Se
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
         name: ident_view.name
-        index: sema_scope_resolve_index(check.scopes, name) ?? return false
+        index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return false
         if check.scopes.bindings[index].number_literal != None { return true }
-        return sema_expr_number_constant_row(tables, name, program, environment, check) != None
+        return sema_expr_number_constant_row(tables, sema_name_text(program, check.context, name), program, environment, check) != None
     }
     false
 }
@@ -357,16 +359,16 @@ sema_expr_number_operand_read: fn(type_delta: ^[InternerDelta], tables: ASTTable
         ident_view: ast_over_expr_ident(tables, check.tables_own, operand)
         name: ident_view.name
         span: ident_view.span
-        index: sema_scope_resolve_index(check.scopes, name) ?? return unhandled
+        index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return unhandled
         own: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
         if type_is_none(own) { return unhandled }
         if !sema_expr_number_types_refused(program.registration_graph.interner, type_delta, own, other) { return unhandled }
         if check.scopes.bindings[index].number_literal != None {
-            return sema_expr_number_name_read(^type_delta, tables, name, span, index, other, noted, program, environment, ^check)
+            return sema_expr_number_name_read(^type_delta, tables, sema_name_text(program, check.context, name), span, index, other, noted, program, environment, ^check)
         }
         if check.scopes.bindings[index].symbol.kind != SymbolKind.Constant { return unhandled }
-        if noted { return sema_expr_number_constant_reread(^type_delta, tables, name, span, index, other, program, environment, ^check) }
-        return sema_expr_number_constant_read(^type_delta, tables, name, span, index, other, program, environment, ^check)
+        if noted { return sema_expr_number_constant_reread(^type_delta, tables, sema_name_text(program, check.context, name), span, index, other, program, environment, ^check) }
+        return sema_expr_number_constant_read(^type_delta, tables, sema_name_text(program, check.context, name), span, index, other, program, environment, ^check)
     }
     unhandled
 }

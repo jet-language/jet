@@ -21,7 +21,7 @@ use {
         write_source_if_unchanged,
     ]
     jet_driver.[jet_driver_apply_edits]
-    jet_foundation.[COMMENT_PREFIX, Item, NameLedger, Span, TextEdit, TraitMethodSig, core_module_for_alias, foundation_byte_text, sha256_hex, type_name]
+    jet_foundation.[NameTable, ast_name_text, COMMENT_PREFIX, Item, NameLedger, Span, TextEdit, TraitMethodSig, core_module_for_alias, foundation_byte_text, sha256_hex, type_name]
     jet_lsp.[LSPChecker]
     jet_parser.[jet_format_source]
     jet_semindex.[SemIndex]
@@ -354,7 +354,7 @@ apply_create_trait_impl: fn(checker: LSPChecker, path: String, src: String, type
     local_name: if trait_name.cut_last(".") == .Val(parts) { parts.after } else { trait_name }
     requested_scope: if trait_name.cut_last(".") == .Val(parts) { "{parts.before}." } else { "" }
     request: TraitRequest{name: trait_name, local_name: local_name, scope: requested_scope, module_index: doc.name_module_index, module_alias: doc.alias}
-    location: find_trait_location(doc.items, "", src.count_bytes(), request, src, ledger) ?? return Err(edit_error("not_found", "Canvas trait was not found in source"))
+    location: find_trait_location(doc.ast_names, doc.items, "", src.count_bytes(), request, src, ledger) ?? return Err(edit_error("not_found", "Canvas trait was not found in source"))
     if location.has_assoc_types {
         return Err(edit_error("needs_associated_types", "Canvas will not guess associated type implementations; add each associated type in source first"))
     }
@@ -380,19 +380,20 @@ TraitRequest: struct {
 
 // `scope` is the enclosing code modules' dotted prefix, `""` at the top;
 // `close` is the offset of the enclosing module's closing brace.
-find_trait_location: fn(items: [Item], scope: String, close: Int, request: TraitRequest, src: String, ledger: NameLedger) -> TraitLocation? {
+find_trait_location: fn(ast_names: NameTable, items: [Item], scope: String, close: Int, request: TraitRequest, src: String, ledger: NameLedger) -> TraitLocation? {
     loop item in items {
         if {
             item == .Trait(definition) -> {
-                display: source_item_path(ledger, request.module_index, request.module_alias, definition.name, definition.name_span, scope)
-                fallback: definition.name == request.local_name && scope == request.scope
+                dname: ast_name_text(ast_names, definition.name)
+                display: source_item_path(ledger, request.module_index, request.module_alias, dname, definition.name_span, scope)
+                fallback: dname == request.local_name && scope == request.scope
                 if display != request.name && !fallback { skip }
                 return Val(TraitLocation{has_assoc_types: definition.assoc_types.len() > 0, methods_source: trait_impl_methods(src, definition.methods), scope: path_scope(display), module_close: close, trait_start: definition.span.start})
             }
             item == .CodeModule(code) -> {
                 if code.body == .Val(body) {
                     module_close: if code.span.end > 0 { code.span.end - 1 } else { 0 }
-                    if find_trait_location(body, "{scope}{code.name}.", module_close, request, src, ledger) == .Val(found) {
+                    if find_trait_location(ast_names, body, "{scope}{ast_name_text(ast_names, code.name)}.", module_close, request, src, ledger) == .Val(found) {
                         return Val(found)
                     }
                 }

@@ -50,6 +50,7 @@ TTestLawFact: struct {
 // Collects a property body's assertions (`assert`, `assert_eq` and an
 // `expect(…)` method) and the other names it calls, over `source`.
 TTestLawVisitor: struct {
+    names: NameTable,
     source: [U8],
     relation: [String],
     surfaces: [String],
@@ -60,11 +61,12 @@ TTestLawVisitor: struct {
                 call_view: ast_expr_call(tables, expression)
                 call: call_view.call
                 if {
-                    call.name == "assert" || call.name == "assert_eq" -> {
+                    call.name == NAME_ASSERT || call.name == NAME_ASSERT_EQ -> {
                         self.relation.push(checked_test_call_text(self.source, call.name_span.start, call.name_span.end))
                     }
-                    call.name != "expect" && !self.surfaces.contains(call.name) -> {
-                        self.surfaces.push(call.name)
+                    call.name != NAME_EXPECT -> {
+                        call_text: ast_name_text(self.names, call.name)
+                        if !self.surfaces.contains(call_text) { self.surfaces.push(call_text) }
                     }
                 }
             }
@@ -77,12 +79,12 @@ TTestLawVisitor: struct {
                 if ast_expr_kind(tables, receiver) == .Call {
                     call_view_2: ast_expr_call(tables, receiver)
                     inner: call_view_2.call.move()
-                    if inner.name == "expect" {
+                    if inner.name == NAME_EXPECT {
                         expected = true
                         self.relation.push(checked_test_call_text(self.source, inner.name_span.start, method_span.end))
                     }
                 }
-                surface: ".{method}"
+                surface: ".{ast_name_text(self.names, method)}"
                 if !expected && !self.surfaces.contains(surface) { self.surfaces.push(surface) }
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -98,14 +100,14 @@ TOutputCheckFact: struct {
 
 // A test's key: its module identity's text `module_text` ("" for none), then
 // its name and span.
-checked_test_artifact_key: fn(module_text_value: String, test: TestDef) -> String {
-    name: test.name ?? "anonymous"
+checked_test_artifact_key: fn(names: NameTable, module_text_value: String, test: TestDef) -> String {
+    name: if test.name != name_empty() { ast_name_text(names, test.name) } else { "anonymous" }
     local: "test.{name}@{test.span.start}..{test.span.end}"
     if module_text_value == "" { local } else { "{module_text_value}.{local}" }
 }
 
-checked_test_artifact_function_ref: fn(module_identity: ModuleID, module_text_value: String, test: TestDef) -> TFunctionRef {
-    key: checked_test_artifact_key(module_text_value, test)
+checked_test_artifact_function_ref: fn(names: NameTable, module_identity: ModuleID, module_text_value: String, test: TestDef) -> TFunctionRef {
+    key: checked_test_artifact_key(names, module_text_value, test)
     TFunctionRef{
         key: key,
         module_identity: module_identity,
@@ -128,7 +130,7 @@ checked_test_expected_fail: fn(tables: ASTTables, test: TestDef) -> Bool {
 // The checked `faults:` marker list's effect paths (`Rand`,
 // `FS.Read`) are the test's selectors. Sema reports E0119 for an unknown
 // root, so each checked element is an effect path.
-checked_test_faults: fn(tables: ASTTables, test: TestDef) -> [String] {
+checked_test_faults: fn(names: NameTable, tables: ASTTables, test: TestDef) -> [String] {
     if test.faults_expr == .Val(expression) {
         if ast_expr_kind(tables, expression) == .ListLit {
             list_lit_view: ast_expr_list_lit(tables, expression)
@@ -136,7 +138,7 @@ checked_test_faults: fn(tables: ASTTables, test: TestDef) -> [String] {
             elements: list_lit_view.elements.copy()
             ^faults: [String]{}
             loop element in elements {
-                if checked_test_fault_path(tables, element) == .Val(path) { faults.push(path) }
+                if checked_test_fault_path(names, tables, element) == .Val(path) { faults.push(path) }
             }
             return faults
         }
@@ -144,19 +146,18 @@ checked_test_faults: fn(tables: ASTTables, test: TestDef) -> [String] {
     test.faults
 }
 
-checked_test_fault_path: fn(tables: ASTTables, expression: ExprNode) -> String? {
+checked_test_fault_path: fn(names: NameTable, tables: ASTTables, expression: ExprNode) -> String? {
     if ast_expr_kind(tables, expression) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expression)
-            name: ident_view.name
-            Val(name)
+            Val(ast_name_text(names, ident_view.name))
         }
         .Field -> {
             field_view: ast_expr_field(tables, expression)
             base: field_view.base
             member: field_view.member
-            path: checked_test_fault_path(tables, base) ?? return None
-            Val("{path}.{member}")
+            path: checked_test_fault_path(names, tables, base) ?? return None
+            Val("{path}.{ast_name_text(names, member)}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -215,13 +216,13 @@ checked_test_name_byte: fn(byte: U8) -> Bool {
 
 // The law of the property test `test` (#6015 c5), read from its module's
 // `source` text and AST `tables`.
-checked_test_law: fn(tables: ASTTables, test: TestDef, source: String) -> TTestLawFact {
+checked_test_law: fn(names: NameTable, tables: ASTTables, test: TestDef, source: String) -> TTestLawFact {
     bytes: source.bytes()
     ^precondition: [String]{}
     loop clause in test.pre { precondition.push(checked_test_marker_text(bytes, clause.span.start)) }
     ^partitions: [String]{}
-    loop parameter in test.params { partitions.push("{parameter.name}: {type_name(parameter.ty)}") }
-    ^visitor: TTestLawVisitor{source: bytes, relation: [String]{}, surfaces: [String]{}}
+    loop parameter in test.params { partitions.push("{ast_name_text(names, parameter.name)}: {type_name(parameter.ty)}") }
+    ^visitor: TTestLawVisitor{names: names, source: bytes, relation: [String]{}, surfaces: [String]{}}
     loop statement in test.body {
         ast_visit_statement(tables, tables, statement, fn(expression: ExprNode) { visitor.visit(tables, expression) }, false)
     }
@@ -232,18 +233,20 @@ checked_test_law: fn(tables: ASTTables, test: TestDef, source: String) -> TTestL
 // The checked fact of `test` in the module `module_identity`, whose identity
 // text is `module_text`, whose source text is `source` and whose AST tables
 // are `tables`.
-checked_test_artifact_fact: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, module_identity: ModuleID, module_text_value: String, test: TestDef, source: String) -> TTestFact {
+checked_test_artifact_fact: fn(type_table: Interner, type_delta: ^[InternerDelta], names: NameTable, tables: ASTTables, module_identity: ModuleID, module_text_value: String, test: TestDef, source: String) -> TTestFact {
     ^parameters: [TTestParamFact]{}
     ^index: 0
     loop parameter in test.params {
+        param_name: ast_name_text(names, parameter.name)
+        param_label: if parameter.public_label == .Val(label) { ast_name_text(names, label.name) } else { param_name }
         parameters.push(
             TTestParamFact{
                 index: index,
-                name: parameter.name,
+                name: param_name,
                 span: parameter.name_span,
                 ty: types_intern_syntax(type_table, ^type_delta, parameter.ty),
                 convention: parameter.convention,
-                label: parameter.public_label.map(fn(label) { label.name }) ?? parameter.name,
+                label: param_label,
                 zone: parameter.zone,
                 variadic: parameter.variadic,
                 default_present: parameter.default != None,
@@ -251,19 +254,19 @@ checked_test_artifact_fact: fn(type_table: Interner, type_delta: ^[InternerDelta
         )
         index += 1
     }
-    key: checked_test_artifact_key(module_text_value, test)
+    key: checked_test_artifact_key(names, module_text_value, test)
     TTestFact{
         key: key,
-        function: checked_test_artifact_function_ref(module_identity, module_text_value, test),
-        name: test.name ?? key,
+        function: checked_test_artifact_function_ref(names, module_identity, module_text_value, test),
+        name: if test.name != name_empty() { ast_name_text(names, test.name) } else { key },
         span: test.span,
         kind: if test.params.len() == 0 { TTestKind.Unit } else { TTestKind.Property },
         parameters: parameters,
-        faults: checked_test_faults(tables, test),
+        faults: checked_test_faults(names, tables, test),
         expected_failure: checked_test_expected_fail(tables, test),
         contract_generated: false,
         eligibility: None,
         generation_unavailable_reason: None,
-        law: if test.params.len() == 0 { None } else { Val(checked_test_law(tables, test, source)) },
+        law: if test.params.len() == 0 { None } else { Val(checked_test_law(names, tables, test, source)) },
     }
 }

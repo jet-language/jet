@@ -74,7 +74,7 @@ sema_frame_note_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, scan: 
             call_view: ast_over_expr_call(tables, check.tables_own, expression)
             call: call_view.call
             index: call.name_span.start
-            sema_frame_note_fact(^scan, sema_frame_direct_call_operation(tables, call.name, call.args, index, program, environment, check), index)
+            sema_frame_note_fact(^scan, sema_frame_direct_call_operation(tables, sema_name_text(program, check.context, call.name), call.args, index, program, environment, check), index)
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, check.tables_own, expression)
@@ -83,7 +83,7 @@ sema_frame_note_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, scan: 
             method_span: method_call_view.method_span
             args: method_call_view.args
             index: method_span.start
-            if sema_frame_module_call_operation(^type_delta, tables, receiver, method, args, index, program, environment, check) == .Val(fact) { sema_frame_note_fact(^scan, fact, index) }
+            if sema_frame_module_call_operation(^type_delta, tables, receiver, sema_name_text(program, check.context, method), args, index, program, environment, check) == .Val(fact) { sema_frame_note_fact(^scan, fact, index) }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -93,7 +93,7 @@ sema_frame_note_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, scan: 
 // callback check accepted with no registered row (a prelude builtin or a
 // closure value), whose call-site conventions are its checked accesses.
 sema_frame_direct_call_operation: fn(tables: ASTTables, name: String, args: [CallArg], index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameOperationFact {
-    binding: sema_scope_resolve_index(check.scopes, name) ?? return sema_frame_checked_call_operation(tables, check.tables_own, name, args, None, false, true, index)
+    binding: sema_scope_resolve_index(check.scopes, name) ?? return sema_frame_checked_call_operation(program.registration_graph.interner.names, tables, check.tables_own, name, args, None, false, true, index)
     symbol: sema_scope_binding_symbol(environment, check.scopes, binding)
     sema_frame_registered_call_operation(tables, check.tables_own, name, args, symbol.id, index, program)
 }
@@ -102,7 +102,7 @@ sema_frame_direct_call_operation: fn(tables: ASTTables, name: String, args: [Cal
 // module's registered function, or a module's registered callable. None for
 // any other receiver.
 sema_frame_module_call_operation: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaFrameOperationFact? {
-    path: sema_expr_core_module_receiver_path(tables, check.tables_own, receiver) ?? return None
+    path: sema_expr_core_module_receiver_path(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? return None
     if !sema_expr_core_module_alias_visible(path.alias, check.scopes) { return None }
     if sema_call_core_import_module(environment, program, path.alias) == .Val(core_module) {
         ^module_name: core_module
@@ -125,8 +125,8 @@ sema_frame_module_call_operation: fn(type_delta: ^[InternerDelta], tables: ASTTa
 
 sema_frame_registered_call_operation: fn(tables: ASTTables, own: ASTTables, name: String, args: [CallArg], target: SymbolID, index: Int, program: SemaProgramTables) -> SemaFrameOperationFact {
     graph: program.registration_graph
-    abi: sema_registration_callable_abi(graph, target) ?? return sema_frame_checked_call_operation(tables, own, name, args, None, false, true, index)
-    declaration: sema_registration_callable_declaration(graph, target) ?? return sema_frame_checked_call_operation(tables, own, name, args, None, true, true, index)
+    abi: sema_registration_callable_abi(graph, target) ?? return sema_frame_checked_call_operation(program.registration_graph.interner.names, tables, own, name, args, None, false, true, index)
+    declaration: sema_registration_callable_declaration(graph, target) ?? return sema_frame_checked_call_operation(program.registration_graph.interner.names, tables, own, name, args, None, true, true, index)
     conventions: [loop param in declaration.params { param.convention }]
-    sema_frame_checked_call_operation(tables, own, name, args, Val(conventions), abi.is_extern, !declaration.is_pure, index)
+    sema_frame_checked_call_operation(program.registration_graph.interner.names, tables, own, name, args, Val(conventions), abi.is_extern, !declaration.is_pure, index)
 }

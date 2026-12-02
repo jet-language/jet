@@ -12,7 +12,7 @@
 // the one body of each.
 use {
     jet_sema.[sema_inline_member_module, sema_inline_member_source_name]
-    jet_foundation.[Diagnostic, Func, RUNTIME_INTERFACE_ROWS, RuntimeInterfaceRow, Span, Type, access_sigil, compiler_take_rows, type_marked_name, type_name]
+    jet_foundation.[NameTable, ast_name_text, Diagnostic, Func, RUNTIME_INTERFACE_ROWS, RuntimeInterfaceRow, Span, Type, access_sigil, compiler_take_rows, type_marked_name, type_name]
 }
 
 JET_DRIVER_RUNTIME_INTERFACE_ROOT: "jet.runtime"
@@ -41,11 +41,12 @@ jet_driver_unknown_runtime_interface_module: fn(module_name: String, span: Span)
 // `declaration` is "" when the Jet signature uses a form the interface
 // doesn't render (type parameters, or a defaulted or variadic parameter),
 // or the member is `priv(package)`; the runtime pack build refuses that row.
-jet_driver_runtime_interface_row: fn(declaration: Func, symbol: String) -> RuntimeInterfaceRow? {
-    module_path: sema_inline_member_module(declaration.name)
+jet_driver_runtime_interface_row: fn(ast_names: NameTable, declaration: Func, symbol: String) -> RuntimeInterfaceRow? {
+    decl_name: ast_name_text(ast_names, declaration.name)
+    module_path: sema_inline_member_module(decl_name)
     if module_path == "" { return None }
-    member: sema_inline_member_source_name(declaration.name)
-    Val(RuntimeInterfaceRow{module_name: "{JET_DRIVER_RUNTIME_INTERFACE_ROOT}.{module_path}", member: member, declaration: jet_driver_runtime_interface_declaration(declaration, member), symbol: symbol})
+    member: sema_inline_member_source_name(decl_name)
+    Val(RuntimeInterfaceRow{module_name: "{JET_DRIVER_RUNTIME_INTERFACE_ROOT}.{module_path}", member: member, declaration: jet_driver_runtime_interface_declaration(ast_names, declaration, member), symbol: symbol})
 }
 
 // The member's Jet declaration, as the runtime declares it: its parameters,
@@ -54,19 +55,19 @@ jet_driver_runtime_interface_row: fn(declaration: Func, symbol: String) -> Runti
 // `priv`: the interface module is a top-level unit of its own package, so
 // only Core reaches it (Calls/Core.jet core_private_seam) and any other
 // caller gets E0605.
-jet_driver_runtime_interface_declaration: fn(declaration: Func, member: String) -> String {
+jet_driver_runtime_interface_declaration: fn(ast_names: NameTable, declaration: Func, member: String) -> String {
     if declaration.type_params.len() > 0 || declaration.is_package_pub { return "" }
-    signature: jet_driver_runtime_interface_signature(declaration, member)
+    signature: jet_driver_runtime_interface_signature(ast_names, declaration, member)
     if signature == "" || declaration.is_pub { return signature }
     "priv {signature}"
 }
 
 // A written (`^`) or taken (`^^`) parameter keeps its mark.
-jet_driver_runtime_interface_signature: fn(declaration: Func, member: String) -> String {
+jet_driver_runtime_interface_signature: fn(ast_names: NameTable, declaration: Func, member: String) -> String {
     ^params: [String]{}
     loop param in declaration.params {
         if param.default != None || param.variadic { return "" }
-        params.push("{param.name}: {access_sigil(param.convention)}{type_name(param.ty)}")
+        params.push("{ast_name_text(ast_names, param.name)}: {access_sigil(param.convention)}{type_name(param.ty)}")
     }
     result: if declaration.return_type == .Val(ty) { jet_driver_runtime_interface_result(ty) } else { "" }
     if declaration.declared_effects == .Val(entries) {

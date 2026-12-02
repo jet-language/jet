@@ -2,6 +2,8 @@
 // No string round-trip or Rust compiler parser is involved.
 use {
     jet_foundation.[
+        NameTable,
+        ast_name_text,
         CModule,
         CModuleKind,
         ExternFn,
@@ -15,6 +17,11 @@ use {
         ASTTables,
         ast_expr_ident,
         ast_expr_kind,
+        name_empty,
+        NAME_ABI,
+        NAME_UNDO,
+        NAME_EMIT_ASYNC,
+        NAME_UNSUBSCRIBE,
     ]
     jet_lexer.[
         TOKEN_DOT,
@@ -34,6 +41,8 @@ use {
         TOKEN_SEMI,
         TOKEN_STRING,
         TOKEN_UNIFIED_ARROW,
+        TokenTables,
+        token_name_text,
     ]
 }
 
@@ -46,13 +55,13 @@ parser_foreign_plain_string: fn(state: ^JetParserState, context: String) -> Name
     if token.kind != TOKEN_STRING && token.kind != TOKEN_RAW_STRING {
         parser_add_error(^state, token.span, "expected a plain string {context}", "foreign crate and path names are fixed source text", "write one non-interpolated string literal")
         if token.kind != TOKEN_EOF { parser_bump(^state) }
-        return NamedSpan{name: "", span: token.span}
+        return NamedSpan{name: name_empty(), span: token.span}
     }
     ^_: parser_take_text(^state, false)
     if parser_interpolations(state, token) > 0 {
         parser_add_error(^state, token.span, "foreign strings cannot interpolate", "FFI paths must be known before semantic checking", "write a plain string literal")
     }
-    NamedSpan{name: parser_value(state, token), span: token.span}
+    NamedSpan{name: token.decoded, span: token.span}
 }
 
 parser_parse_extern_rust: fn(state: ^JetParserState) -> Item {
@@ -75,8 +84,9 @@ parser_parse_extern_rust: fn(state: ^JetParserState) -> Item {
 
 parser_parse_c_module: fn(state: ^JetParserState) -> Item {
     marker: parser_parse_marker(^state)
-    kind: if marker.name == "Import" { CModuleKind.Extern } else { CModuleKind.Bindgen }
-    parser_expect(^state, TOKEN_KW_MODULE, "after `#{marker.name}` in a C module declaration")
+    kind: if parser_name_is(state, marker.name, "Import") { CModuleKind.Extern } else { CModuleKind.Bindgen }
+    interp_name_86_0: parser_name_text(state, marker.name)
+    parser_expect(^state, TOKEN_KW_MODULE, "after `#{interp_name_86_0}` in a C module declaration")
     root: parser_expect_name(^state, "after `module` in a C module path")
     root_name: parser_value(state, root)
     if root_name != "c" {
@@ -116,7 +126,8 @@ parser_parse_c_module: fn(state: ^JetParserState) -> Item {
         }
         before: state.position
         lib_name: parser_value(state, lib)
-        function: parser_c_module_callback_metadata(parser_parse_extern_fn(^state, true), lib_name)
+        parsed_ext: parser_parse_extern_fn(^state, true)
+        function: parser_c_module_callback_metadata(state.tables[0], parsed_ext, lib_name)
         functions.push(function)
         if state.position == before {
             token: parser_current(^state)
@@ -125,10 +136,10 @@ parser_parse_c_module: fn(state: ^JetParserState) -> Item {
         }
     }
     close: parser_expect(^state, TOKEN_RBRACE, "to close the C module body")
-    Item.CModule{value: CModule{kind: kind, lib: parser_value(state, lib), path_span: path_span, functions: functions, span: parser_cover(marker.span, close.span)}}
+    Item.CModule{value: CModule{kind: kind, lib: lib.decoded, path_span: path_span, functions: functions, span: parser_cover(marker.span, close.span)}}
 }
 
-parser_c_module_callback_metadata: fn(function: ^^ExternFn, lib: String) -> ExternFn {
+parser_c_module_callback_metadata: fn(tok_tables: TokenTables, function: ^^ExternFn, lib: String) -> ExternFn {
     ^updated: function
     ^has_function_parameter: false
     loop parameter in updated.params {
@@ -145,13 +156,13 @@ parser_c_module_callback_metadata: fn(function: ^^ExternFn, lib: String) -> Exte
         .None -> false
     }
     transport: if {
-        has_function_parameter -> if updated.name.starts_with("__jet_native_") { "native-start" } else { "managed" }
-        updated.name == "unsubscribe" && is_task_return -> "managed-close"
-        updated.name == "emit_async" && is_task_return -> "emit-task"
+        has_function_parameter -> if token_name_text(tok_tables, updated.name).starts_with("__jet_native_") { "native-start" } else { "managed" }
+        updated.name == NAME_UNSUBSCRIBE && is_task_return -> "managed-close"
+        updated.name == NAME_EMIT_ASYNC && is_task_return -> "emit-task"
         else -> ""
     }
     if transport == "" { return updated }
-    identity: "{lib}.{updated.name}"
+    identity: "{lib}.{token_name_text(tok_tables, updated.name)}"
     ^digest_bytes: "jet-ffi-callback-plan-v1".bytes()
     digest_bytes.push(U8{0})
     loop byte in identity.bytes() { digest_bytes.push(byte) }
@@ -190,8 +201,8 @@ parser_parse_extern_fn: fn(state: ^JetParserState, allow_missing_semicolon: Bool
         parser_skip_semicolons(^state)
     }
     loop marker in markers {
-        if marker.name == {
-            "ABI" -> {
+        if {
+            marker.name == NAME_ABI -> {
                 if abi != None {
                     parser_foreign_error(^state, marker.span, "a foreign declaration may have only one `#ABI` marker", "the calling convention is one property of one binding", "remove the repeated `#ABI(...)` marker")
                 }
@@ -200,7 +211,7 @@ parser_parse_extern_fn: fn(state: ^JetParserState, allow_missing_semicolon: Bool
                     parser_foreign_error(^state, marker.span, "`ABI` needs an identifier calling convention", "foreign ABI metadata is a fixed name", "write `#ABI(C)` or another identifier")
                 }
             }
-            "Undo" -> {
+            marker.name == NAME_UNDO -> {
                 if undo != None {
                     parser_foreign_error(^state, marker.span, "a foreign declaration may have only one `#Undo` marker", "one binding has one compensating function", "remove the repeated `#Undo(...)` marker")
                 }
@@ -209,7 +220,7 @@ parser_parse_extern_fn: fn(state: ^JetParserState, allow_missing_semicolon: Bool
                     parser_foreign_error(^state, marker.span, "`Undo` needs an identifier function name", "foreign cleanup metadata names one binding", "write `#Undo(inverse)`")
                 }
             }
-            "Close" -> {
+            parser_name_is(state, marker.name, "Close") -> {
                 if close_name != None {
                     parser_foreign_error(^state, marker.span, "a foreign declaration may have only one `#Close` marker", "one returned handle has one close function", "remove the repeated `#Close(...)` marker")
                 }
@@ -258,7 +269,7 @@ parser_parse_extern_fn: fn(state: ^JetParserState, allow_missing_semicolon: Bool
         }
         else -> {}
     }
-    ExternFn{abi: abi, name: parser_value(state, name), name_span: name.span, params: params, return_type: return_type, return_type_span: return_span, rust_path: path.name, rust_path_span: path.span, generated: false, callback_transport: None, callback_plan_digest: None, callback_identity: None, effect_root: None, undo: undo, close: close_name, span: parser_cover(start, end)}
+    ExternFn{abi: abi, name: name.decoded, name_span: name.span, params: params, return_type: return_type, return_type_span: return_span, rust_path: path.name, rust_path_span: path.span, generated: false, callback_transport: None, callback_plan_digest: None, callback_identity: None, effect_root: None, undo: undo, close: close_name, span: parser_cover(start, end)}
 }
 
 parser_foreign_error: fn(state: ^JetParserState, span: Span, what: String, why: String, fix: String) {

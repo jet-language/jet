@@ -5,21 +5,21 @@
 // per slot with `x` naming that slot. Calls in the declaring module are
 // renamed to their arity's function, and the arity functions replace the
 // declaration. A body of any other shape keeps the declaration for E1314.
-use jet_foundation.[AST_NODE_GENERATED, Func, Item, NameTable, Param, ParamZone, Program, Span, Stmt, Type, TypeParam, name_column, name_column_get, name_column_set, name_column_table, name_count, name_find, name_index, name_intern, name_table_sized, ASTTables, StmtNode, ast_expr_ident, ast_expr_kind, ast_stmt_for, ast_stmt_kind, ast_add_expr_ident, Interner, InternerDelta, TypeView, types_make, types_syntax]
+use jet_foundation.[AST_NODE_GENERATED, Func, Item, NameTable, Param, ParamZone, Program, Span, Stmt, Type, TypeParam, name_column, name_column_get, name_column_set, name_column_table, name_count, name_find, name_index, name_intern, name_table_sized, ASTTables, StmtNode, ast_expr_ident, ast_expr_kind, ast_stmt_for, ast_stmt_kind, ast_add_expr_ident, Interner, InternerDelta, TypeView, types_make, types_syntax, ast_name_text]
 
 // Expands `program`'s trait-bounded variadic functions in place; a program
 // without one is left untouched (not copied).
-sema_variadic_bounds_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], program: ^Program) {
+sema_variadic_bounds_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, program: ^Program) {
     ^declared: name_table_sized(2)
     loop item in program.items {
-        if item == .Trait(definition) { ^_: name_intern(^declared, definition.name) }
+        if item == .Trait(definition) { ^_: name_intern(^declared, ast_name_text(ast_names, definition.name)) }
     }
     ^fixed_keys: name_column_table()
     ^fixed: name_column()
     loop item in program.items {
         if item == .Func(function) {
-            if sema_variadic_bound_traits(type_table, ^type_delta, program.tables, function, declared) != None {
-                name_column_set(^fixed_keys, ^fixed, function.name, function.params.len() - 1)
+            if sema_variadic_bound_traits(type_table, ^type_delta, ast_names, program.tables, function, declared) != None {
+                name_column_set(^fixed_keys, ^fixed, ast_name_text(ast_names, function.name), function.params.len() - 1)
             }
         }
     }
@@ -29,18 +29,18 @@ sema_variadic_bounds_expand: fn(type_table: Interner, type_delta: ^[InternerDelt
     ^calls: sema_inline_rewrite_empty()
     calls.variadic_keys = fixed_keys.move()
     calls.variadic = fixed.move()
-    rewritten: [loop item in program.items { sema_inline_rewrite_item(^program.tables, ^calls, item) }]
+    rewritten: [loop item in program.items { sema_inline_rewrite_item(^ast_names, ^program.tables, ^calls, item) }]
     ^expanded: [Item]{}
     loop item in rewritten {
         if item == .Func(function) {
-            if name_column_get(calls.variadic_keys, calls.variadic, function.name) != None {
-                bounds: sema_variadic_bound_traits(type_table, ^type_delta, program.tables, function, declared) ?? [String]{}
+            if name_column_get(calls.variadic_keys, calls.variadic, ast_name_text(ast_names, function.name)) != None {
+                bounds: sema_variadic_bound_traits(type_table, ^type_delta, ast_names, program.tables, function, declared) ?? [String]{}
                 // A function nothing calls is still checked once against its
                 // bounds: its one-argument arity is a generic function, so it
                 // is type-checked but never instantiated (#6449).
-                arities: sema_inline_variadic_arities(calls, function.name) ?? [Int]{1}
+                arities: sema_inline_variadic_arities(calls, ast_name_text(ast_names, function.name)) ?? [Int]{1}
                 loop arity in arities {
-                    expanded.push(Item.Func{value: sema_variadic_bound_specialize(type_table, ^type_delta, ^program.tables, function, bounds, arity)})
+                    expanded.push(Item.Func{value: sema_variadic_bound_specialize(type_table, ^type_delta, ^ast_names, ^program.tables, function, bounds, arity)})
                 }
                 skip
             }
@@ -52,14 +52,14 @@ sema_variadic_bounds_expand: fn(type_table: Interner, type_delta: ^[InternerDelt
 
 // The traits bounding `function`'s trailing variadic, when it is one whose
 // body has the single direct `loop x in parts` shape.
-sema_variadic_bound_traits: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, function: Func, declared: NameTable) -> [String]? {
+sema_variadic_bound_traits: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, declared: NameTable) -> [String]? {
     if function.params.len() == 0 { return None }
     last: function.params[function.params.len() - 1]
     if !last.variadic { return None }
     ^loops: 0
     ^uses: [Span]{}
     loop statement in function.body {
-        sema_function_header_variadic_statement(type_table, ^type_delta, tables, statement, last.name, true, ^loops, ^uses)
+        sema_function_header_variadic_statement(type_table, ^type_delta, ast_names, tables, statement, ast_name_text(ast_names, last.name), true, ^loops, ^uses)
     }
     if loops != 1 || uses.len() > 0 { return None }
     if last.variadic_bound_list == .Val(list) {
@@ -125,12 +125,12 @@ sema_variadic_bound_slot_name: fn(parameter: String, index: Int) -> String {
 
 // The `arity` function of `function`: its fixed parameters, then one slot
 // per argument of its own generic type, and the loop unrolled over them.
-sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, function: Func, bounds: [String], arity: Int) -> Func {
+sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, function: Func, bounds: [String], arity: Int) -> Func {
     last: function.params[function.params.len() - 1]
     ^single_loop_var: String?{None}
     if arity == 1 {
         loop statement in function.body {
-            if sema_variadic_bound_direct_loop(tables, statement, last.name) {
+            if sema_variadic_bound_direct_loop(ast_names, tables, statement, ast_name_text(ast_names, last.name)) {
                 if ast_stmt_kind(tables, statement) == .For {
                     for_view: ast_stmt_for(tables, statement)
                     variable: for_view.var.move()
@@ -138,26 +138,29 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
                     loop index in 0..<(function.params.len() - 1) {
                         if function.params[index].name == variable { collides = true }
                     }
-                    if !collides { single_loop_var = Val(variable) }
+                    if !collides { single_loop_var = Val(ast_name_text(ast_names, variable)) }
                     break
                 }
             }
         }
     }
     ^updated: function
-    updated.name = "{function.name}__va{arity}"
+    interned_name_148_0: name_intern(^ast_names, "{ast_name_text(ast_names, function.name)}__va{arity}")
+    updated.name = interned_name_148_0
     ^params: [Param]{}
     loop index in 0..<(function.params.len() - 1) { params.push(function.params[index]) }
     loop index in 0..<arity {
-        type_name: "{last.name}__Va{index}"
-        slot_name: if index == 0 && single_loop_var == .Val(loop_var) { loop_var } else { sema_variadic_bound_slot_name(last.name, index) }
-        updated.type_params.push(TypeParam{name: type_name, name_span: last.ty_span, bounds: bounds, prep: None})
-        params.push(Param{convention: last.convention, root: false, name: slot_name, name_span: last.name_span, public_label: None, zone: ParamZone.PositionalOnly, ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: type_name})), ty_span: last.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
+        type_name: "{ast_name_text(ast_names, last.name)}__Va{index}"
+        slot_name: if index == 0 && single_loop_var == .Val(loop_var) { loop_var } else { sema_variadic_bound_slot_name(ast_name_text(ast_names, last.name), index) }
+        interned_name_154_0: name_intern(^ast_names, type_name)
+        updated.type_params.push(TypeParam{name: interned_name_154_0, name_span: last.ty_span, bounds: bounds, prep: None})
+        interned_name_155_0: name_intern(^ast_names, slot_name)
+        params.push(Param{convention: last.convention, root: false, name: interned_name_155_0, name_span: last.name_span, public_label: None, zone: ParamZone.PositionalOnly, ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: type_name})), ty_span: last.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
     }
     updated.params = params.move()
     ^body: [Stmt]{}
     loop statement in function.body {
-        if sema_variadic_bound_direct_loop(tables, statement, last.name) {
+        if sema_variadic_bound_direct_loop(ast_names, tables, statement, ast_name_text(ast_names, last.name)) {
             if ast_stmt_kind(tables, statement) == .For {
                 for_view: ast_stmt_for(tables, statement)
                 variable: for_view.var.move()
@@ -165,10 +168,11 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 loop_body: for_view.body.copy()
                 loop index in 0..<arity {
-                    slot_name: if index == 0 && single_loop_var == .Val(loop_var) { loop_var } else { sema_variadic_bound_slot_name(last.name, index) }
+                    slot_name: if index == 0 && single_loop_var == .Val(loop_var) { loop_var } else { sema_variadic_bound_slot_name(ast_name_text(ast_names, last.name), index) }
                     ^slot: sema_inline_rewrite_empty()
-                    sema_inline_value_put(^slot.values, variable, ast_add_expr_ident(^tables, slot_name, variable_span, AST_NODE_GENERATED))
-                    loop unrolled in sema_inline_rewrite_stmts(^tables, ^slot, loop_body) {
+                    interned_name_170_0: name_intern(^ast_names, slot_name)
+                    sema_inline_value_put(^slot.values, ast_name_text(ast_names, variable), ast_add_expr_ident(^tables, interned_name_170_0, variable_span, AST_NODE_GENERATED))
+                    loop unrolled in sema_inline_rewrite_stmts(^ast_names, ^tables, ^slot, loop_body) {
                         body.push(unrolled)
                     }
                 }
@@ -182,7 +186,7 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
 }
 
 // The direct `loop x in parts` statement the shape check counts.
-sema_variadic_bound_direct_loop: fn(tables: ASTTables, statement: StmtNode, name: String) -> Bool {
+sema_variadic_bound_direct_loop: fn(ast_names: NameTable, tables: ASTTables, statement: StmtNode, name: String) -> Bool {
     if ast_stmt_kind(tables, statement) == .For {
         for_view: ast_stmt_for(tables, statement)
         second: for_view.var2
@@ -192,7 +196,7 @@ sema_variadic_bound_direct_loop: fn(tables: ASTTables, statement: StmtNode, name
         if kind == {
             .In(collection, step, _) | .InMut(collection, step, _) -> {
                 if step != None { return false }
-                if ast_expr_kind(tables, collection) == .Ident { return ast_expr_ident(tables, collection).name == name }
+                if ast_expr_kind(tables, collection) == .Ident { return ast_name_text(ast_names, ast_expr_ident(tables, collection).name) == name }
             }
             .Range(_, _, _, _) -> {}
         }

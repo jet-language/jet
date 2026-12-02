@@ -40,7 +40,7 @@ sema_must_use_type: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaPr
 }
 
 sema_must_use_function: fn(call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    symbol: sema_scope_resolve(check.scopes, call.name) ?? return false
+    symbol: sema_scope_resolve(check.scopes, sema_name_text(program, check.context, call.name)) ?? return false
     declaration: sema_scope_resolve_declaration(environment, program, symbol.id) ?? return false
     if declaration == {
         .Func(func) -> func.is_must_use
@@ -68,7 +68,7 @@ sema_must_use_call_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, e
         .Call -> {
             call_view: ast_over_expr_call(tables, check.tables_own, expr)
             call: call_view.call
-            if sema_must_use_function(call, program, environment, check) { return Val(call.name) }
+            if sema_must_use_function(call, program, environment, check) { return Val(sema_name_text(program, check.context, call.name)) }
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
@@ -77,14 +77,14 @@ sema_must_use_call_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, e
             if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
                 name: ident_view.name.move()
-                index: sema_scope_resolve_index(check.scopes, name) ?? return None
+                index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return None
                 ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
                 if type_is_none(ty) { return None }
                 // A resolved receiver type carries its canonical identity
                 // (`module.Name`); the method rows are keyed by its leaf.
                 base: sema_expr_type_base_name(program.registration_graph.interner, type_delta, ty) ?? return None
                 owner: sema_expr_operator_row_name(base)
-                if sema_must_use_method(owner, method, program, environment, check) { return Val("{owner}.{method}") }
+                if sema_must_use_method(owner, sema_name_text(program, check.context, method), program, environment, check) { return Val("{owner}.{sema_name_text(program, check.context, method)}") }
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}

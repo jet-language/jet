@@ -4,6 +4,8 @@
 // the callback argument is tagged with CallArgFlags.shared_access_desugar so
 // retired user-written Shared.read/edit spelling cannot reach this route.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     ASTTables,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -226,9 +228,9 @@ sema_shared_access_host_callback_type: fn(type_table: Interner, type_delta: ^[In
     if shared { types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{inner}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) } else { types_make(type_table, ^type_delta, TypeView.Fn{params: [TypeID]{inner}, ret: result, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}) }
 }
 
-sema_shared_access_expr_ident_is_shared: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_shared_access_expr_ident_is_shared: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, value) != .Ident { return false }
-    index: sema_scope_resolve_index(scopes, ast_over_expr_ident(tables, own, value).name) ?? return false
+    index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, value).name)) ?? return false
     ty: scopes.bindings[index].symbol.ty ?? return false
     sema_shared_access_is_shared_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty))
 }
@@ -242,122 +244,122 @@ SemaSharedReach: enum {
     Locks,
 }
 
-sema_shared_access_expr_list_reaches: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, values: [ExprNode], scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
+sema_shared_access_expr_list_reaches: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, values: [ExprNode], scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
     loop value in values {
-        if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, value, scopes, reach) { return true }
+        if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, value, scopes, reach) { return true }
     }
     false
 }
 
-sema_shared_access_expr_call_args_reach: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, args: [CallArg], scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
+sema_shared_access_expr_call_args_reach: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, args: [CallArg], scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
     loop argument in args {
-        if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, argument.expr, scopes, reach) { return true }
+        if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, argument.expr, scopes, reach) { return true }
     }
     false
 }
 
-sema_shared_access_expr_touches_shared: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
-    sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, value, scopes, .Reads)
+sema_shared_access_expr_touches_shared: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
+    sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, value, scopes, .Reads)
 }
 
 // Whether running `value` may take a cell's lock. Run inside that cell's
 // locked edit, a second lock on it waits forever: the lock is not reentrant.
-sema_shared_access_expr_may_lock: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
-    sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, value, scopes, .Locks)
+sema_shared_access_expr_may_lock: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
+    sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, value, scopes, .Locks)
 }
 
-sema_shared_access_expr_reaches: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
+sema_shared_access_expr_reaches: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, reach: SemaSharedReach) -> Bool {
     if ast_over_expr_kind(tables, own, value) == {
         .Field -> {
             base: ast_over_expr_field(tables, own, value).base
-            if sema_shared_access_expr_ident_is_shared(type_table, ^type_delta, tables, own, base, scopes) { return true }
-            return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, base, scopes, reach)
+            if sema_shared_access_expr_ident_is_shared(type_table, ^type_delta, ast_names, tables, own, base, scopes) { return true }
+            return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, base, scopes, reach)
         }
-        .OptField -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_opt_field(tables, own, value).base, scopes, reach)
+        .OptField -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_opt_field(tables, own, value).base, scopes, reach)
         .Ident -> return false
         .Str -> {
             loop part in ast_over_expr_str(tables, own, value).parts {
-                if part == .Interp(inner, _) && sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach) {
+                if part == .Interp(inner, _) && sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach) {
                     return true
                 }
             }
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ListLit -> return sema_shared_access_expr_list_reaches(type_table, ^type_delta, tables, own, ast_over_expr_list_lit(tables, own, value).elements.copy(), scopes, reach)
+        .ListLit -> return sema_shared_access_expr_list_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_list_lit(tables, own, value).elements.copy(), scopes, reach)
         .MapLit -> {
             loop entry in ast_over_expr_map_lit(tables, own, value).entries {
-                if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, entry.key, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, entry.value, scopes, reach) {
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, entry.key, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, entry.value, scopes, reach) {
                     return true
                 }
             }
         }
-        .MemberSpread -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_member_spread(tables, own, value).base, scopes, reach)
-        .Spread -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_spread(tables, own, value).value, scopes, reach)
-        .Deref -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_deref(tables, own, value).value, scopes, reach)
-        .RawOf -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_raw_of(tables, own, value).value, scopes, reach)
-        .Copy -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_copy(tables, own, value).value, scopes, reach)
-        .Place -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_place(tables, own, value).value, scopes, reach)
-        .Tainted -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_tainted(tables, own, value).value, scopes, reach)
-        .Present -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_present(tables, own, value).value, scopes, reach)
+        .MemberSpread -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_member_spread(tables, own, value).base, scopes, reach)
+        .Spread -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_spread(tables, own, value).value, scopes, reach)
+        .Deref -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_deref(tables, own, value).value, scopes, reach)
+        .RawOf -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_raw_of(tables, own, value).value, scopes, reach)
+        .Copy -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_copy(tables, own, value).value, scopes, reach)
+        .Place -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_place(tables, own, value).value, scopes, reach)
+        .Tainted -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_tainted(tables, own, value).value, scopes, reach)
+        .Present -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_present(tables, own, value).value, scopes, reach)
         .Index -> {
             index_view: ast_over_expr_index(tables, own, value)
-            return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, index_view.base, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, index_view.index, scopes, reach)
+            return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, index_view.base, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, index_view.index, scopes, reach)
         }
         .Slice -> {
             slice: ast_over_expr_slice(tables, own, value)
-            if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, slice.base, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, slice.start, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, slice.end, scopes, reach) {
+            if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, slice.base, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, slice.start, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, slice.end, scopes, reach) {
                 return true
             }
             if slice.range == {
-                .Val(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach)
+                .Val(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach)
                 .None -> {}
             }
         }
         .Range -> {
             range: ast_over_expr_range(tables, own, value)
-            return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, range.start, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, range.end, scopes, reach)
+            return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, range.start, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, range.end, scopes, reach)
         }
-        .Unary -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_unary(tables, own, value).operand, scopes, reach)
+        .Unary -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_unary(tables, own, value).operand, scopes, reach)
         .Binary -> {
             binary: ast_over_expr_binary(tables, own, value)
-            return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, binary.left, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, binary.right, scopes, reach)
+            return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, binary.left, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, binary.right, scopes, reach)
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .CompareChain -> return sema_shared_access_expr_list_reaches(type_table, ^type_delta, tables, own, ast_over_expr_compare_chain(tables, own, value).operands.copy(), scopes, reach)
-        .Call -> return reach == .Locks || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, tables, own, ast_over_expr_call(tables, own, value).call.args, scopes, reach)
+        .CompareChain -> return sema_shared_access_expr_list_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_compare_chain(tables, own, value).operands.copy(), scopes, reach)
+        .Call -> return reach == .Locks || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_call(tables, own, value).call.args, scopes, reach)
         .MethodCall -> {
             method_call: ast_over_expr_method_call(tables, own, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, tables, own, method_call.args.copy(), scopes, reach)
+            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, method_call.args.copy(), scopes, reach)
         }
         .OptMethodCall -> {
             method_call: ast_over_expr_opt_method_call(tables, own, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, tables, own, method_call.args.copy(), scopes, reach)
+            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, method_call.receiver, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, method_call.args.copy(), scopes, reach)
         }
         .StructLit -> {
             loop field in ast_over_expr_struct_lit(tables, own, value).fields {
-                if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, field.value, scopes, reach) { return true }
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, field.value, scopes, reach) { return true }
             }
         }
         .TypedLit -> {
             if ast_over_expr_typed_lit(tables, own, value).body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, field.value, scopes, reach) {
+                        if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, field.value, scopes, reach) {
                             return true
                         }
                     }
                 }
-                .Elements(elements) -> return sema_shared_access_expr_list_reaches(type_table, ^type_delta, tables, own, elements, scopes, reach)
+                .Elements(elements) -> return sema_shared_access_expr_list_reaches(type_table, ^type_delta, ast_names, tables, own, elements, scopes, reach)
                 .Entries(entries) -> {
                     loop entry in entries {
-                        if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, entry.key, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, entry.value, scopes, reach) {
+                        if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, entry.key, scopes, reach) || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, entry.value, scopes, reach) {
                             return true
                         }
                     }
                 }
-                .Value(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach)
+                .Value(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach)
                 .ByteText(_) | .Empty -> {}
             }
             return false
@@ -366,39 +368,39 @@ sema_shared_access_expr_reaches: fn(type_table: Interner, type_delta: ^[Interner
             loop argument in ast_over_expr_enum_lit(tables, own, value).args {
                 if argument == {
                     .Positional(inner) -> {
-                        if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach) { return true }
+                        if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach) { return true }
                     }
                     .Named(_, inner) -> {
-                        if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach) { return true }
+                        if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach) { return true }
                     }
                 }
             }
         }
-        .PatternTest -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_pattern_test(tables, own, value).subject, scopes, reach)
-        .Ok -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_ok(tables, own, value).value, scopes, reach)
-        .Err -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_err(tables, own, value).value, scopes, reach)
+        .PatternTest -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_pattern_test(tables, own, value).subject, scopes, reach)
+        .Ok -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_ok(tables, own, value).value, scopes, reach)
+        .Err -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_err(tables, own, value).value, scopes, reach)
         .Try -> {
             try_view: ast_over_expr_try(tables, own, value)
-            if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, try_view.value, scopes, reach) { return true }
+            if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, try_view.value, scopes, reach) { return true }
             if try_view.context == {
-                .Val(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach)
+                .Val(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach)
                 .None -> {}
             }
         }
         .OrFallback -> {
             or_fallback: ast_over_expr_or_fallback(tables, own, value)
-            if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, or_fallback.value, scopes, reach) { return true }
+            if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, or_fallback.value, scopes, reach) { return true }
             if or_fallback.fallback == {
-                .Value(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, inner, scopes, reach)
+                .Value(inner) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, inner, scopes, reach)
                 .Return(inner, _) -> {
                     if inner == {
-                        .Val(returned) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, returned, scopes, reach)
+                        .Val(returned) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, returned, scopes, reach)
                         .None -> {}
                     }
                 }
                 .Block(_, inner, _) -> {
                     if inner == {
-                        .Val(produced) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, produced, scopes, reach)
+                        .Val(produced) -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, produced, scopes, reach)
                         .None -> {}
                     }
                 }
@@ -407,25 +409,25 @@ sema_shared_access_expr_reaches: fn(type_table: Interner, type_delta: ^[Interner
         }
         .TupleLit -> {
             loop field in ast_over_expr_tuple_lit(tables, own, value).fields {
-                if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, field.value, scopes, reach) { return true }
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, field.value, scopes, reach) { return true }
             }
         }
         .CallValue -> {
             call_value: ast_over_expr_call_value(tables, own, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, call_value.callee, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, tables, own, call_value.args.copy(), scopes, reach)
+            return reach == .Locks || sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, call_value.callee, scopes, reach) || sema_shared_access_expr_call_args_reach(type_table, ^type_delta, ast_names, tables, own, call_value.args.copy(), scopes, reach)
         }
         .PtrFromAddr -> {
             from_addr: ast_over_expr_ptr_from_addr(tables, own, value)
-            return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, from_addr.addr, scopes, reach)
+            return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, from_addr.addr, scopes, reach)
         }
-        .Paren -> return sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, ast_over_expr_paren(tables, own, value).value, scopes, reach)
+        .Paren -> return sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, ast_over_expr_paren(tables, own, value).value, scopes, reach)
         .Pipe -> {
             if reach == .Locks { return true }
             pipe: ast_over_expr_pipe(tables, own, value)
-            if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, pipe.head, scopes, reach) { return true }
+            if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, pipe.head, scopes, reach) { return true }
             loop step in pipe.steps {
-                if sema_shared_access_expr_reaches(type_table, ^type_delta, tables, own, step.value, scopes, reach) { return true }
+                if sema_shared_access_expr_reaches(type_table, ^type_delta, ast_names, tables, own, step.value, scopes, reach) { return true }
             }
         }
         .If -> return reach == .Locks
@@ -449,15 +451,17 @@ sema_shared_access_payload_name: fn(scopes: SemaScopeTable) -> String {
     "{SEMA_SHARED_PAYLOAD_PARAM}_{depth}"
 }
 
-sema_shared_access_payload: fn(own: ^ASTTables, span: Span, name: ^^String) -> ExprNode {
-    ast_add_expr_ident(^own, name, span, AST_NODE_GENERATED)
+sema_shared_access_payload: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, span: Span, name: ^^String) -> ExprNode {
+    id: sema_check_intern_name(ast_names, ^context, name)
+    sema_sync_own_names_from_context(^own, context)
+    ast_add_expr_ident(^own, id, span, AST_NODE_GENERATED)
 }
 
-sema_shared_access_callback: fn(own: ^ASTTables, body: LambdaBody, span: Span, name: String) -> ExprNode {
+sema_shared_access_callback: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, body: LambdaBody, span: Span, name: String) -> ExprNode {
     lambda_meta: ast_empty_lambda_meta()
     lambda: Lambda{
         take_names: [NamedSpan]{},
-        params: [LambdaParam]{LambdaParam{name: name, name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read}},
+        params: [LambdaParam]{LambdaParam{name: sema_check_intern_name(ast_names, ^context, name), name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read}},
         effects: None,
         body: body,
         span: span,
@@ -466,25 +470,25 @@ sema_shared_access_callback: fn(own: ^ASTTables, body: LambdaBody, span: Span, n
     ast_add_expr_lambda(^own, lambda, AST_NODE_GENERATED)
 }
 
-sema_shared_access_call: fn(own: ^ASTTables, handle: ^^ExprNode, method: ^^String, body: LambdaBody, span: Span, name: String) -> ExprNode {
-    callback: sema_shared_access_callback(^own, body, span, name)
+sema_shared_access_call: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ^^ExprNode, method: ^^String, body: LambdaBody, span: Span, name: String) -> ExprNode {
+    callback: sema_shared_access_callback(ast_names, ^own, ^context, body, span, name)
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.shared_access_desugar = true
     argument: CallArg{convention: AccessConvention.Read, expr: callback, span: span, flags: flags, label: None, spread: false}
-    ast_add_expr_method_call(^own, handle, method, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+    ast_add_expr_method_call(^own, handle, sema_check_intern_name(ast_names, ^context, method), span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
 }
 
 // `handle.field` -> the internal locked-read callback. The caller supplies the
 // already checked receiver type so this helper never re-infers or emits a
 // diagnostic while deciding whether the rewrite applies.
-sema_shared_access_desugar_field_read: fn(type_table: Interner, type_delta: [InternerDelta], own: ^ASTTables, handle: ExprNode, field: String, span: Span, receiver_ty: TypeID, scopes: SemaScopeTable) -> ExprNode? {
+sema_shared_access_desugar_field_read: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, field: String, span: Span, receiver_ty: TypeID, scopes: SemaScopeTable) -> ExprNode? {
     if !sema_shared_access_is_shared_type(type_table, type_delta, receiver_ty) { return None }
     name: sema_shared_access_payload_name(scopes)
     // copy: the callback names its payload parameter `name` too
-    payload: sema_shared_access_payload(^own, span, name.copy())
+    payload: sema_shared_access_payload(ast_names, ^own, ^context, span, name.copy())
     // copy: `handle` and `field` are read parameters the caller keeps when it reads no shared cell
-    projection: ast_add_expr_field(^own, payload, field.copy(), span, AST_NODE_GENERATED)
-    Val(sema_shared_access_call(^own, handle.copy(), "read", LambdaBody.Expr{value: projection}, span, name))
+    projection: ast_add_expr_field(^own, payload, sema_check_intern_name(ast_names, ^context, field), span, AST_NODE_GENERATED)
+    Val(sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "read", LambdaBody.Expr{value: projection}, span, name))
 }
 
 // Probe stored place types without checking (and therefore copying) the place.
@@ -498,7 +502,7 @@ sema_shared_access_place_type: fn(type_delta: ^[InternerDelta], tables: ASTTable
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
             name: ident_view.name
-            index: sema_scope_resolve_index(scopes, name) ?? return type_none()
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(program.registration_graph.interner.names, own, name)) ?? return type_none()
             return sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, scopes, index)
         }
         .Field -> {
@@ -508,7 +512,7 @@ sema_shared_access_place_type: fn(type_delta: ^[InternerDelta], tables: ASTTable
             ^owner_ty: sema_shared_access_place_type(^type_delta, tables, own, base, environment, program, ^scopes)
             if type_is_none(owner_ty) { return type_none() }
             if types_view(program.registration_graph.interner, type_delta, owner_ty) == .Shared(inner) { owner_ty = inner }
-            return sema_shared_access_field_type(^type_delta, owner_ty, member, environment, program, ^scopes)
+            return sema_shared_access_field_type(^type_delta, owner_ty, ast_over_name_text(program.registration_graph.interner.names, own, member), environment, program, ^scopes)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, value)
@@ -526,7 +530,7 @@ sema_shared_access_place_type: fn(type_delta: ^[InternerDelta], tables: ASTTable
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {
-            return sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, own, value, environment, scopes)
+            return sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, value, environment, scopes)
         }
     }
     type_none()
@@ -554,10 +558,11 @@ sema_shared_access_field_type: fn(type_delta: ^[InternerDelta], owner_ty: TypeID
     definition: sema_scope_declaration_struct(environment, program, owner_symbol.id) ?? return type_none()
     names: [loop parameter in definition.type_params { parameter.name }]
     loop field in definition.fields {
-        if field.name == member {
+        if sema_program_name_text(program, field.name) == member {
+            name_texts: [loop _n in names { sema_program_name_text(program, _n) }]
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
-            owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner_symbol.module_identity, ty_id, names)
-            return sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type, names, owner_args)
+            owner_type: sema_expression_field_owner_type(^type_delta, environment, program, owner_symbol.module_identity, ty_id, name_texts)
+            return sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, owner_type, name_texts, owner_args)
         }
     }
     type_none()
@@ -565,13 +570,14 @@ sema_shared_access_field_type: fn(type_delta: ^[InternerDelta], owner_ty: TypeID
 
 // Split at the cell, retaining every field/index below it in the edit callback
 // whose payload parameter is `name`.
-sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, value: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> {handle: ExprNode, place: ExprNode, name: String}? {
+sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, value: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable) -> {handle: ExprNode, place: ExprNode, name: String}? {
     ty: sema_shared_access_place_type(^type_delta, tables, own, value, environment, program, ^scopes)
     if !type_is_none(ty) && sema_shared_access_is_shared_type(program.registration_graph.interner, type_delta, ty) {
         known: ty
         name: sema_shared_access_payload_name(scopes)
         // copy: the projected place names the payload `name` the result also carries
-        payload: sema_shared_access_payload(^own, ast_over_expr_span(tables, own, value), name.copy())
+        payload: sema_shared_access_payload(program.registration_graph.interner.names, ^own, ^context, ast_over_expr_span(tables, own, value), name.copy())
+        sema_sync_own_names_from_context(^own, context)
         return Val({handle: value, place: payload, name: name})
     }
     if ast_over_expr_kind(tables, own, value) == {
@@ -581,7 +587,7 @@ sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
             member: field_view.member.move()
             span: field_view.span
             node: field_view.id
-            projected: sema_shared_access_project_place(^type_delta, tables, ^own, base, environment, program, ^scopes) ?? return None
+            projected: sema_shared_access_project_place(^type_delta, tables, ^own, ^context, base, environment, program, ^scopes) ?? return None
             place: ast_add_expr_field(^own, projected.place.move(), member, span, node)
             return Val({handle: projected.handle, place: place, name: projected.name})
         }
@@ -592,14 +598,14 @@ sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
             span: index_view.span
             kind: index_view.kind.move()
             node: index_view.id
-            projected: sema_shared_access_project_place(^type_delta, tables, ^own, base, environment, program, ^scopes) ?? return None
+            projected: sema_shared_access_project_place(^type_delta, tables, ^own, ^context, base, environment, program, ^scopes) ?? return None
             place: ast_add_expr_index(^own, projected.place.move(), index, span, kind, node)
             return Val({handle: projected.handle, place: place, name: projected.name})
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            return sema_shared_access_project_place(^type_delta, tables, ^own, inner, environment, program, ^scopes)
+            return sema_shared_access_project_place(^type_delta, tables, ^own, ^context, inner, environment, program, ^scopes)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {
             return None
@@ -609,8 +615,8 @@ sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
 
 // True when a projected place is the cell's whole value (the place was the
 // `Shared` handle itself).
-sema_shared_access_is_payload: fn(tables: ASTTables, own: ASTTables, place: ExprNode, name: String) -> Bool {
-    ast_over_expr_kind(tables, own, place) == .Ident && ast_over_expr_ident(tables, own, place).name == name
+sema_shared_access_is_payload: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, place: ExprNode, name: String) -> Bool {
+    ast_over_expr_kind(tables, own, place) == .Ident && ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, place).name) == name
 }
 
 // The locked-edit callback spans the whole written place, from its first
@@ -621,13 +627,13 @@ sema_shared_access_is_payload: fn(tables: ASTTables, own: ASTTables, place: Expr
 sema_shared_access_write_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, place: ExprNode, target: LValue, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handle: ExprNode, place: ExprNode, span: Span, name: String}? {
     if target == {
         .Field(base, _, span) -> {
-            projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, base, environment, program, ^check.scopes) ?? return None
+            projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, ^check.context, base, environment, program, ^check.scopes) ?? return None
             field_view: ast_over_expr_field(tables, check.tables_own, place)
             written: ast_add_expr_field(^check.tables_own, projected.place.move(), field_view.member.move(), span, AST_NODE_GENERATED)
             return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name})
         }
         .Index(base, _, span, _) -> {
-            projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, base, environment, program, ^check.scopes) ?? return None
+            projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, ^check.context, base, environment, program, ^check.scopes) ?? return None
             index_view: ast_over_expr_index(tables, check.tables_own, place)
             written: ast_add_expr_index(^check.tables_own, projected.place.move(), index_view.index.move(), span, index_view.kind.move(), AST_NODE_GENERATED)
             return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name})
@@ -649,20 +655,20 @@ sema_shared_access_place_start: fn(tables: ASTTables, own: ASTTables, value: Exp
     }
 }
 
-sema_shared_access_desugar_place_write: fn(own: ^ASTTables, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, span: Span, name: String) -> ExprNode {
+sema_shared_access_desugar_place_write: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, place: ExprNode, op: BinOp?, op_span: Span, value: ExprNode, span: Span, name: String) -> ExprNode {
     // copy: `handle`, `place` and `value` are read parameters the caller keeps
     assignment: ast_add_stmt_assign(^own, place.copy(), op, op_span, value.copy())
-    sema_shared_access_call(^own, handle.copy(), "edit", LambdaBody.Block{body: [Stmt]{assignment}}, span, name)
+    sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "edit", LambdaBody.Block{body: [Stmt]{assignment}}, span, name)
 }
 
 // `handle.place.method(args)` -> the locked-edit callback, so a writing call
 // edits the stored value rather than a read copy of it.
-sema_shared_access_desugar_place_call: fn(type_table: Interner, type_delta: [InternerDelta], own: ^ASTTables, handle: ExprNode, place: ExprNode, place_span: Span, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], span: Span, name: String) -> ExprNode {
+sema_shared_access_desugar_place_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, place: ExprNode, place_span: Span, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], span: Span, name: String) -> ExprNode {
     // copy: the cell, its place and the call's parts are read parameters the caller keeps
     receiver: ast_add_expr_place(^own, place.copy(), PlaceAccess.Write, place_span, AST_NODE_GENERATED)
     // copy: `ast_add_expr_method_call` stores its own `method`; the caller keeps `method`; `ast_add_expr_method_call` stores its own `owner_type_args`; the caller keeps `owner_type_args`; `ast_add_expr_method_call` stores its own `type_args`; the caller keeps `type_args`; `ast_add_expr_method_call` stores its own `args`; the caller keeps `args`.
-    call: ast_add_expr_method_call(^own, receiver, method.copy(), method_span, [loop each_type in owner_type_args.copy() { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args.copy() { types_syntax(type_table, type_delta, each_type) }], args.copy(), AST_NODE_GENERATED)
-    sema_shared_access_call(^own, handle.copy(), "edit", LambdaBody.Expr{value: call}, span, name)
+    call: ast_add_expr_method_call(^own, receiver, sema_check_intern_name(ast_names, ^context, method), method_span, [loop each_type in owner_type_args.copy() { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args.copy() { types_syntax(type_table, type_delta, each_type) }], args.copy(), AST_NODE_GENERATED)
+    sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "edit", LambdaBody.Expr{value: call}, span, name)
 }
 
 // The shared cell a writing call `place.method(…)` edits: the cell handle,
@@ -676,8 +682,8 @@ sema_shared_access_call_place: fn(type_delta: ^[InternerDelta], tables: ASTTable
         access: place_view.access
         place_span: place_view.span
         if access != PlaceAccess.Write { return None }
-        projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, value, environment, program, ^check.scopes) ?? return None
-        if sema_shared_access_is_payload(tables, check.tables_own, projected.place, projected.name) { return None }
+        projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, ^check.context, value, environment, program, ^check.scopes) ?? return None
+        if sema_shared_access_is_payload(program.registration_graph.interner.names, tables, check.tables_own, projected.place, projected.name) { return None }
         return Val({handle: projected.handle, place: projected.place, place_span: place_span, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, value), end: method_span.end}, name: projected.name})
     }
     None
@@ -717,31 +723,33 @@ sema_shared_access_expr_is_plain_read: fn(tables: ASTTables, own: ASTTables, val
 
 // Whether a value of a statement that binds first (SemaSharedBound) binds
 // ahead of the edit: it may lock, or it is a plain read.
-sema_shared_access_binds_first: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
-    sema_shared_access_expr_may_lock(type_table, ^type_delta, tables, own, value, scopes) || sema_shared_access_expr_is_plain_read(tables, own, value)
+sema_shared_access_binds_first: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
+    sema_shared_access_expr_may_lock(type_table, ^type_delta, ast_names, tables, own, value, scopes) || sema_shared_access_expr_is_plain_read(tables, own, value)
 }
 
 // The name a binding ahead of the edit gives `value`
 // (sema_shared_access_binds_first), or None when it runs in the edit.
-sema_shared_access_bind_first: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, value: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
-    if !sema_shared_access_binds_first(type_table, ^type_delta, tables, own, value, scopes) { return None }
-    if sema_shared_access_expr_touches_shared(type_table, ^type_delta, tables, own, value, scopes) { bound.reads = true }
+sema_shared_access_bind_first: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, value: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
+    if !sema_shared_access_binds_first(type_table, ^type_delta, ast_names, tables, own, value, scopes) { return None }
+    if sema_shared_access_expr_touches_shared(type_table, ^type_delta, ast_names, tables, own, value, scopes) { bound.reads = true }
     name: "{SEMA_SHARED_HOISTED_RHS}_{bound.body.len()}"
     span: ast_over_expr_span(tables, own, value)
-    bound.body.push(ast_add_stmt_val(^own, ast_binding(name, span, false, value, None)))
-    Val(ast_add_expr_ident(^own, name, span, AST_NODE_GENERATED))
+    name_id: sema_check_intern_name(ast_names, ^context, name)
+    sema_sync_own_names_from_context(^own, context)
+    bound.body.push(ast_add_stmt_val(^own, ast_binding(name_id, span, false, value, None)))
+    Val(ast_add_expr_ident(^own, name_id, span, AST_NODE_GENERATED))
 }
 
 // `place` with each index bound first as sema_shared_access_bind_first binds
 // it, from its root out; None when none is.
-sema_shared_access_bind_first_place: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, place: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
+sema_shared_access_bind_first_place: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, place: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
     if ast_over_expr_kind(tables, own, place) == .Field {
         field_view: ast_over_expr_field(tables, own, place)
         base: field_view.base
         member: field_view.member.move()
         span: field_view.span
         node: field_view.id
-        bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, tables, ^own, base, ^bound, scopes) ?? return None
+        bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, base, ^bound, scopes) ?? return None
         return Val(ast_add_expr_field(^own, bound_base, member, span, node))
     }
     if ast_over_expr_kind(tables, own, place) == .Index {
@@ -751,8 +759,8 @@ sema_shared_access_bind_first_place: fn(type_table: Interner, type_delta: ^[Inte
         span: index_view.span
         kind: index_view.kind.move()
         node: index_view.id
-        bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, tables, ^own, base, ^bound, scopes)
-        bound_index: sema_shared_access_bind_first(type_table, ^type_delta, tables, ^own, index, ^bound, scopes)
+        bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, base, ^bound, scopes)
+        bound_index: sema_shared_access_bind_first(type_table, ^type_delta, ast_names, tables, ^own, ^context, index, ^bound, scopes)
         if bound_base == None && bound_index == None { return None }
         rebuilt_base: bound_base ?? base
         rebuilt_index: bound_index ?? index
@@ -762,32 +770,32 @@ sema_shared_access_bind_first_place: fn(type_table: Interner, type_delta: ^[Inte
 }
 
 // A writing call's receiver with each index bound first; None when none is.
-sema_shared_access_bind_first_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, receiver: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
+sema_shared_access_bind_first_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, receiver: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
     if ast_over_expr_kind(tables, own, receiver) == .Place {
         place_view: ast_over_expr_place(tables, own, receiver)
         inner: place_view.value
         access: place_view.access
         place_span: place_view.span
         place_node: place_view.id
-        bound_inner: sema_shared_access_bind_first_place(type_table, ^type_delta, tables, ^own, inner, ^bound, scopes) ?? return None
+        bound_inner: sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, inner, ^bound, scopes) ?? return None
         return Val(ast_add_expr_place(^own, bound_inner, access, place_span, place_node))
     }
-    sema_shared_access_bind_first_place(type_table, ^type_delta, tables, ^own, receiver, ^bound, scopes)
+    sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, receiver, ^bound, scopes)
 }
 
 // A written place with each index bound first; None when none is.
-sema_shared_access_bind_first_target: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, place: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
+sema_shared_access_bind_first_target: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, place: ExprNode, bound: ^SemaSharedBound, scopes: SemaScopeTable) -> ExprNode? {
     kind: ast_over_expr_kind(tables, own, place)
     if {
         kind == .Field -> {
             field_view: ast_over_expr_field(tables, own, place)
-            bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, tables, ^own, field_view.base, ^bound, scopes) ?? return None
+            bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, field_view.base, ^bound, scopes) ?? return None
             Val(ast_add_expr_field(^own, bound_base, field_view.member.move(), field_view.span, AST_NODE_GENERATED))
         }
         kind == .Index -> {
             index_view: ast_over_expr_index(tables, own, place)
-            bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, tables, ^own, index_view.base, ^bound, scopes)
-            bound_index: sema_shared_access_bind_first(type_table, ^type_delta, tables, ^own, index_view.index, ^bound, scopes)
+            bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, index_view.base, ^bound, scopes)
+            bound_index: sema_shared_access_bind_first(type_table, ^type_delta, ast_names, tables, ^own, ^context, index_view.index, ^bound, scopes)
             if bound_base == None && bound_index == None { return None }
             base: bound_base ?? index_view.base.move()
             index: bound_index ?? index_view.index.move()
@@ -799,25 +807,25 @@ sema_shared_access_bind_first_target: fn(type_table: Interner, type_delta: ^[Int
 
 // Whether an index of a written target may lock
 // (sema_shared_access_place_locking_index).
-sema_shared_access_target_may_lock: fn(type_table: Interner, type_delta: ^[InternerDelta], target: LValue, scopes: SemaScopeTable, tables: ASTTables, own: ASTTables) -> Bool {
-    if target == .Field(base, _, _) { return sema_shared_access_place_locking_index(type_table, ^type_delta, base, scopes, tables, own) != None }
+sema_shared_access_target_may_lock: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, target: LValue, scopes: SemaScopeTable, tables: ASTTables, own: ASTTables) -> Bool {
+    if target == .Field(base, _, _) { return sema_shared_access_place_locking_index(type_table, ^type_delta, ast_names, base, scopes, tables, own) != None }
     if target == .Index(base, index, _, _) {
-        return sema_shared_access_place_locking_index(type_table, ^type_delta, base, scopes, tables, own) != None || sema_shared_access_expr_may_lock(type_table, ^type_delta, tables, own, index, scopes)
+        return sema_shared_access_place_locking_index(type_table, ^type_delta, ast_names, base, scopes, tables, own) != None || sema_shared_access_expr_may_lock(type_table, ^type_delta, ast_names, tables, own, index, scopes)
     }
     false
 }
 
 // The written span of the first index of `place` that may lock, from its root
 // out (sema_shared_access_written_span).
-sema_shared_access_place_locking_index: fn(type_table: Interner, type_delta: ^[InternerDelta], place: ExprNode, scopes: SemaScopeTable, tables: ASTTables, own: ASTTables) -> Span? {
-    if ast_over_expr_kind(tables, own, place) == .Field { return sema_shared_access_place_locking_index(type_table, ^type_delta, ast_over_expr_field(tables, own, place).base, scopes, tables, own) }
+sema_shared_access_place_locking_index: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, place: ExprNode, scopes: SemaScopeTable, tables: ASTTables, own: ASTTables) -> Span? {
+    if ast_over_expr_kind(tables, own, place) == .Field { return sema_shared_access_place_locking_index(type_table, ^type_delta, ast_names, ast_over_expr_field(tables, own, place).base, scopes, tables, own) }
     if ast_over_expr_kind(tables, own, place) == .Index {
         index_view: ast_over_expr_index(tables, own, place)
         base: index_view.base
         index: index_view.index
-        found: sema_shared_access_place_locking_index(type_table, ^type_delta, base, scopes, tables, own)
+        found: sema_shared_access_place_locking_index(type_table, ^type_delta, ast_names, base, scopes, tables, own)
         if found != None { return found }
-        if sema_shared_access_expr_may_lock(type_table, ^type_delta, tables, own, index, scopes) { return Val(sema_shared_access_written_span(tables, own, index)) }
+        if sema_shared_access_expr_may_lock(type_table, ^type_delta, ast_names, tables, own, index, scopes) { return Val(sema_shared_access_written_span(tables, own, index)) }
     }
     None
 }
@@ -850,40 +858,40 @@ sema_shared_access_place_call_bound: fn(type_delta: ^[InternerDelta], tables: AS
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         args: method_call_view.args.copy()
         node: method_call_view.id
-        place_locks: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Place { sema_shared_access_place_locking_index(program.registration_graph.interner, ^type_delta, ast_over_expr_place(tables, check.tables_own, receiver).value, check.scopes, tables, check.tables_own) != None } else { sema_shared_access_place_locking_index(program.registration_graph.interner, ^type_delta, receiver, check.scopes, tables, check.tables_own) != None }
-        if !place_locks && !sema_shared_access_expr_call_args_reach(program.registration_graph.interner, ^type_delta, tables, check.tables_own, args, check.scopes, .Locks) { return None }
+        place_locks: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Place { sema_shared_access_place_locking_index(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, ast_over_expr_place(tables, check.tables_own, receiver).value, check.scopes, tables, check.tables_own) != None } else { sema_shared_access_place_locking_index(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, receiver, check.scopes, tables, check.tables_own) != None }
+        if !place_locks && !sema_shared_access_expr_call_args_reach(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, args, check.scopes, .Locks) { return None }
         ^start: 0
         if sema_stmt_binding_is_write_place(tables, check.tables_own, receiver) {
             found: sema_shared_access_call_place(^type_delta, tables, receiver, method_span, program, environment, ^check) ?? return None
             start = found.span.start
         } else {
-            if sema_receiver_mark_place_root(tables, check.tables_own, receiver) == None { return None }
+            if sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) == None { return None }
             // copy: the call's own receiver stays read below; the write place owns this one
             place: ast_add_expr_place(^check.tables_own, receiver.copy(), PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
             found: sema_shared_access_call_place(^type_delta, tables, place, method_span, program, environment, ^check) ?? return None
             type_args_id: [loop each_type in type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
             owner_type_args_id: [loop each_type in owner_type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            if !sema_expr_shared_place_call_writes(^type_delta, tables, receiver, method, method_span, owner_type_args_id, type_args_id, args, program, environment, ^check) { return None }
+            if !sema_expr_shared_place_call_writes(^type_delta, tables, receiver, sema_name_text(program, check.context, method), method_span, owner_type_args_id, type_args_id, args, program, environment, ^check) { return None }
             start = found.span.start
         }
         ^bound: SemaSharedBound{body: [Stmt]{}, reads: false, span: Span{start: start, end: ast_over_expr_span(tables, check.tables_own, expr).end}}
-        bound_receiver: sema_shared_access_bind_first_receiver(program.registration_graph.interner, ^type_delta, tables, ^check.tables_own, receiver, ^bound, check.scopes)
+        bound_receiver: sema_shared_access_bind_first_receiver(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check.tables_own, ^check.context, receiver, ^bound, check.scopes)
         ^bound_args: [CallArg]{}
         loop argument in args.move() {
             ^owned: argument
-            if sema_shared_access_bind_first(program.registration_graph.interner, ^type_delta, tables, ^check.tables_own, owned.expr, ^bound, check.scopes) == .Val(name) { owned.expr = name }
+            if sema_shared_access_bind_first(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check.tables_own, ^check.context, owned.expr, ^bound, check.scopes) == .Val(name) { owned.expr = name }
             bound_args.push(owned)
         }
         type_args_id2: [loop each_type in type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
         owner_type_args_id2: [loop each_type in owner_type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-        bound.body.push(sema_shared_access_bound_call(program.registration_graph.interner, type_delta, ^check.tables_own, bound_receiver ?? receiver, method, method_span, owner_type_args_id2, type_args_id2, bound_args, node))
+        bound.body.push(sema_shared_access_bound_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.tables_own, ^check.context, bound_receiver ?? receiver, sema_name_text(program, check.context, method), method_span, owner_type_args_id2, type_args_id2, bound_args, node))
         return Val(bound)
     }
     None
 }
 
-sema_shared_access_bound_call: fn(type_table: Interner, type_delta: [InternerDelta], own: ^ASTTables, receiver: ^^ExprNode, method: ^^String, method_span: Span, owner_type_args: ^^[TypeID], type_args: ^^[TypeID], args: ^^[CallArg], node: Int) -> StmtNode {
-    call: ast_add_expr_method_call(^own, receiver, method, method_span, [loop each_type in owner_type_args { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, node)
+sema_shared_access_bound_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, receiver: ^^ExprNode, method: ^^String, method_span: Span, owner_type_args: ^^[TypeID], type_args: ^^[TypeID], args: ^^[CallArg], node: Int) -> StmtNode {
+    call: ast_add_expr_method_call(^own, receiver, sema_check_intern_name(ast_names, ^context, method), method_span, [loop each_type in owner_type_args { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, node)
     ast_add_stmt_expr(^own, call)
 }
 
@@ -894,17 +902,17 @@ sema_shared_access_bound_call: fn(type_table: Interner, type_delta: [InternerDel
 // larger expression, bound to a name, or returned) can't, so one that may
 // lock is refused, underlined where it is written.
 sema_shared_access_refuse_locking_edit: fn(type_delta: ^[InternerDelta], tables: ASTTables, handle: ExprNode, place: ExprNode, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    ^found: sema_shared_access_place_locking_index(program.registration_graph.interner, ^type_delta, place, check.scopes, tables, check.tables_own)
+    ^found: sema_shared_access_place_locking_index(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, place, check.scopes, tables, check.tables_own)
     if found == None {
         loop argument in args {
-            if sema_shared_access_expr_may_lock(program.registration_graph.interner, ^type_delta, tables, check.tables_own, argument.expr, check.scopes) {
+            if sema_shared_access_expr_may_lock(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, argument.expr, check.scopes) {
                 found = Val(sema_shared_access_written_span(tables, check.tables_own, argument.expr))
                 break
             }
         }
     }
     span: found ?? return
-    cell: sema_ownership_expr_root_name(tables, check.tables_own, handle) ?? "the cell"
+    cell: sema_ownership_expr_root_name(program.registration_graph.interner.names, tables, check.tables_own, handle) ?? "the cell"
     check.diagnostics.push(sema_error("E0229", span, "`{cell}` is locked while this argument runs, and the argument may lock it again", "A writing call on a place inside a cell runs its arguments under the cell's write lock, which is not reentrant; a call or shared read in them that reaches the same cell waits forever", "Bind the argument to a name in a statement before this one (`value: …`) and pass the name; a write that is a statement of its own binds such arguments first"))
 }
 
@@ -912,12 +920,12 @@ sema_shared_access_refuse_locking_edit: fn(type_delta: ^[InternerDelta], tables:
 // that polls a field of a `Shared` handle, with no wait point, sleep, channel
 // receive, or write to the polled field in its body, spins a core. Runs on the
 // parsed condition and body before they are checked.
-sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, body: [StmtNode], scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
     ^poll: ExprNode?{None}
-    ast_visit_expr(tables, own, condition, fn(expression: ExprNode) { sema_shared_access_note_field_read(type_table, ^type_delta, ^poll, tables, own, scopes, expression) })
+    ast_visit_expr(tables, own, condition, fn(expression: ExprNode) { sema_shared_access_note_field_read(type_table, ^type_delta, ast_names, ^poll, tables, own, scopes, expression) })
     polled: poll ?? return
     ^blocking: false
-    ast_visit_body(tables, own, body, fn(expression: ExprNode) { sema_shared_access_note_blocking_call(tables, own, ^blocking, ast_over_expr(tables, own, expression)) }, true)
+    ast_visit_body(tables, own, body, fn(expression: ExprNode) { sema_shared_access_note_blocking_call(ast_names, tables, own, ^blocking, ast_over_expr(tables, own, expression)) }, true)
     if blocking {
         return
     }
@@ -925,7 +933,7 @@ sema_shared_access_lint_busy_wait: fn(type_table: Interner, type_delta: ^[Intern
         field_view: ast_over_expr_field(tables, own, polled)
         base: field_view.base.move()
         member: field_view.member.move()
-        if sema_shared_access_without_parens_name(tables, own, base) == .Val(handle) && sema_shared_access_statements_write_field(tables, own, body, handle, member) {
+        if sema_shared_access_without_parens_name(ast_names, tables, own, base) == .Val(handle) && sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, ast_over_name_text(ast_names, own, member)) {
             return
         }
     }
@@ -951,29 +959,29 @@ sema_shared_access_name_is_shared: fn(type_table: Interner, type_delta: ^[Intern
 }
 
 // A `handle.field` read whose base is a plain `Shared` name: the first poll candidate.
-sema_shared_access_note_field_read: fn(type_table: Interner, type_delta: ^[InternerDelta], poll: ^ExprNode?, tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expression: ExprNode) {
+sema_shared_access_note_field_read: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, poll: ^ExprNode?, tables: ASTTables, own: ASTTables, scopes: SemaScopeTable, expression: ExprNode) {
     if poll != None { return }
     if ast_over_expr_kind(tables, own, expression) == .Field {
         field_view: ast_over_expr_field(tables, own, expression)
         base: field_view.base.move()
-        if sema_shared_access_without_parens_name(tables, own, base) == .Val(name) && sema_shared_access_name_is_shared(type_table, ^type_delta, name, scopes) {
+        if sema_shared_access_without_parens_name(ast_names, tables, own, base) == .Val(name) && sema_shared_access_name_is_shared(type_table, ^type_delta, name, scopes) {
             poll = Val(expression)
         }
     }
 }
 
-sema_shared_access_without_parens_name: fn(tables: ASTTables, own: ASTTables, value: ExprNode) -> String? {
+sema_shared_access_without_parens_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, value) == {
         // copy: `name` is a payload of read parameter `value`; the Val carrier owns this one
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
             name: ident_view.name
-            Val(name.copy())
+            Val(ast_over_name_text(ast_names, own, name.copy()))
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            sema_shared_access_without_parens_name(tables, own, inner)
+            sema_shared_access_without_parens_name(ast_names, tables, own, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -981,23 +989,23 @@ sema_shared_access_without_parens_name: fn(tables: ASTTables, own: ASTTables, va
 
 // A call that can park the loop. A module or receiver call (`time.sleep`,
 // `rx.receive`) counts by its last segment.
-sema_shared_access_note_blocking_call: fn(tables: ASTTables, own: ASTTables, found: ^Bool, expression: ExprNode) {
+sema_shared_access_note_blocking_call: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, found: ^Bool, expression: ExprNode) {
     if ast_over_expr_kind(tables, own, expression) == {
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expression)
             call: call_view.call
-            parts: call.name.split(".").to_list()
+            parts: ast_over_name_text(ast_names, own, call.name).split(".").to_list()
             if sema_shared_access_is_blocking_name(parts[parts.len() - 1]) { found = true }
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expression)
             method: method_call_view.method
-            if sema_shared_access_is_blocking_name(method) { found = true }
+            if sema_shared_access_is_blocking_name(ast_over_name_text(ast_names, own, method)) { found = true }
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expression)
             method: opt_method_call_view.method
-            if sema_shared_access_is_blocking_name(method) { found = true }
+            if sema_shared_access_is_blocking_name(ast_over_name_text(ast_names, own, method)) { found = true }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -1009,142 +1017,142 @@ sema_shared_access_is_blocking_name: fn(name: String) -> Bool {
 
 // An assignment to the polled field, or to any element under the handle, in
 // the body or a nested statement block.
-sema_shared_access_statements_write_field: fn(tables: ASTTables, own: ASTTables, body: [StmtNode], handle: String, field: String) -> Bool {
+sema_shared_access_statements_write_field: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, body: [StmtNode], handle: String, field: String) -> Bool {
     loop statement in body {
-        if sema_shared_access_statement_writes_field(tables, own, statement, handle, field) { return true }
+        if sema_shared_access_statement_writes_field(ast_names, tables, own, statement, handle, field) { return true }
     }
     false
 }
 
-sema_shared_access_statement_writes_field: fn(tables: ASTTables, own: ASTTables, statement: StmtNode, handle: String, field: String) -> Bool {
+sema_shared_access_statement_writes_field: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, handle: String, field: String) -> Bool {
     if ast_over_stmt_kind(tables, own, statement) == {
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, statement)
             target: ast_over_lvalue(tables, own, assign_view.place)
             if target == {
                 .Local(_, _) -> return false
-                .Index(base, _, _, _) -> return sema_shared_access_expr_root_is(tables, own, base, handle)
-                .Field(base, name, _) -> return name == field && sema_shared_access_expr_root_is(tables, own, base, handle)
+                .Index(base, _, _, _) -> return sema_shared_access_expr_root_is(ast_names, tables, own, base, handle)
+                .Field(base, name, _) -> return ast_over_name_text(ast_names, own, name) == field && sema_shared_access_expr_root_is(ast_names, tables, own, base, handle)
             }
         }
         .While -> {
             while_view: ast_over_stmt_while(tables, own, statement)
             body: while_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, statement)
             body: for_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, statement)
             body: loop_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Unsafe -> {
             unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
             body: unsafe_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Impure -> {
             impure_view: ast_over_stmt_impure(tables, own, statement)
             body: impure_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Reactive -> {
             reactive_view: ast_over_stmt_reactive(tables, own, statement)
             body: reactive_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Shield -> {
             shield_view: ast_over_stmt_shield(tables, own, statement)
             body: shield_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, statement)
             body: defer_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Switched -> {
             switched_view: ast_over_stmt_switched(tables, own, statement)
             body: switched_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Region -> {
             region_view: ast_over_stmt_region(tables, own, statement)
             body: region_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Policy -> {
             policy_view: ast_over_stmt_policy(tables, own, statement)
             body: policy_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .TaskGroup -> {
             task_group_view: ast_over_stmt_task_group(tables, own, statement)
             body: task_group_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Layout -> {
             layout_view: ast_over_stmt_layout(tables, own, statement)
             body: layout_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
             body: authority_scope_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
             body: comptime_block_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .ContextBlock -> {
             context_block_view: ast_over_stmt_context_block(tables, own, statement)
             body: context_block_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Live -> {
             live_view: ast_over_stmt_live(tables, own, statement)
             body: live_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .AssumeDet -> {
             assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
             body: assume_det_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, own, statement)
             body: transact_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
             body: scope_member_view.body
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
             step: counted_loop_view.step
             body: counted_loop_view.body
-            if step == .Val(inner) && sema_shared_access_statement_writes_field(tables, own, inner, handle, field) {
+            if step == .Val(inner) && sema_shared_access_statement_writes_field(ast_names, tables, own, inner, handle, field) {
                 return true
             }
-            sema_shared_access_statements_write_field(tables, own, body, handle, field)
+            sema_shared_access_statements_write_field(ast_names, tables, own, body, handle, field)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, statement)
             arms: switch_view.arms
             else_body: switch_view.else_body
             loop arm in arms {
-                if sema_shared_access_statements_write_field(tables, own, arm.body, handle, field) { return true }
+                if sema_shared_access_statements_write_field(ast_names, tables, own, arm.body, handle, field) { return true }
             }
             if else_body == .Val(rest) {
-                return sema_shared_access_statements_write_field(tables, own, rest, handle, field)
+                return sema_shared_access_statements_write_field(ast_names, tables, own, rest, handle, field)
             }
             false
         }
@@ -1153,10 +1161,10 @@ sema_shared_access_statement_writes_field: fn(tables: ASTTables, own: ASTTables,
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
             loop arm in arms {
-                if sema_shared_access_statements_write_field(tables, own, arm.body, handle, field) { return true }
+                if sema_shared_access_statements_write_field(ast_names, tables, own, arm.body, handle, field) { return true }
             }
             if else_body == .Val(rest) {
-                return sema_shared_access_statements_write_field(tables, own, rest, handle, field)
+                return sema_shared_access_statements_write_field(ast_names, tables, own, rest, handle, field)
             }
             false
         }
@@ -1164,9 +1172,9 @@ sema_shared_access_statement_writes_field: fn(tables: ASTTables, own: ASTTables,
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            if sema_shared_access_statements_write_field(tables, own, then_body, handle, field) { return true }
+            if sema_shared_access_statements_write_field(ast_names, tables, own, then_body, handle, field) { return true }
             if else_body == .Val(rest) {
-                return sema_shared_access_statements_write_field(tables, own, rest, handle, field)
+                return sema_shared_access_statements_write_field(ast_names, tables, own, rest, handle, field)
             }
             false
         }
@@ -1174,37 +1182,37 @@ sema_shared_access_statement_writes_field: fn(tables: ASTTables, own: ASTTables,
     }
 }
 
-sema_shared_access_expr_root_is: fn(tables: ASTTables, own: ASTTables, value: ExprNode, name: String) -> Bool {
+sema_shared_access_expr_root_is: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, name: String) -> Bool {
     if ast_over_expr_kind(tables, own, value) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
             candidate: ident_view.name
-            candidate == name
+            ast_over_name_text(ast_names, own, candidate) == name
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            sema_shared_access_expr_root_is(tables, own, inner, name)
+            sema_shared_access_expr_root_is(ast_names, tables, own, inner, name)
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, value)
             base: field_view.base
-            sema_shared_access_expr_root_is(tables, own, base, name)
+            sema_shared_access_expr_root_is(ast_names, tables, own, base, name)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, value)
             base: opt_field_view.base
-            sema_shared_access_expr_root_is(tables, own, base, name)
+            sema_shared_access_expr_root_is(ast_names, tables, own, base, name)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, value)
             base: index_view.base
-            sema_shared_access_expr_root_is(tables, own, base, name)
+            sema_shared_access_expr_root_is(ast_names, tables, own, base, name)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, value)
             base: slice_view.base
-            sema_shared_access_expr_root_is(tables, own, base, name)
+            sema_shared_access_expr_root_is(ast_names, tables, own, base, name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }

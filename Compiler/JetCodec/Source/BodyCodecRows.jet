@@ -25,7 +25,12 @@ use {
         DeclID,
         DeclRow,
         ModuleID,
+        NAME_WELL_KNOWN_COUNT,
+        Name,
         NameTable,
+        ast_name_text,
+        name_empty,
+        name_table_compilation,
         SYMBOL_LOCAL_BIT,
         SymbolID,
         SymbolKind,
@@ -63,6 +68,7 @@ BodyCodecOut: struct {
     string_at: [Int]{[Int]{-1}},
     types: [TypeID]{[TypeID]{}},
     type_at: [U32:Int]{[U32:Int]{}},
+    names: NameTable{name_table_compilation()},
 }
 
 body_codec_out: fn() -> BodyCodecOut {
@@ -88,6 +94,8 @@ BodyCodecIn: struct {
     indexed: Bool{false},
     strings: [String]{[String]{}},
     types: [TypeID]{[TypeID]{}},
+    names: [Name]{[Name]{}},
+    name_table: NameTable{name_table_compilation()},
 }
 
 body_codec_put_uvarint: fn(out: ^BodyCodecOut, value: Int) {
@@ -184,7 +192,7 @@ body_codec_get_bool: fn(bytes: [U8], input: ^BodyCodecIn) -> Bool {
 body_codec_put_string: fn(out: ^BodyCodecOut, value: String) {
     if out.indexed {
         id: name_index(name_intern(^out.string_names, value))
-        if id == out.string_at.len() { out.string_at.push(-1) }
+        loop out.string_at.len() <= id { out.string_at.push(-1) }
         if out.string_at[id] >= 0 {
             body_codec_put_uvarint(^out, out.string_at[id])
             return
@@ -225,6 +233,61 @@ body_codec_get_string: fn(bytes: [U8], input: ^BodyCodecIn) -> String {
 body_codec_malformed: fn(input: ^BodyCodecIn) -> String {
     input.failed = true
     ""
+}
+
+
+// A Name: a well-known id (`< NAME_WELL_KNOWN_COUNT`) inline as `id * 2`; any
+// other in `indexed` mode as its position in `out.strings` times 2 plus 1 (so
+// it shares the unit's string block, resolved once into `input.names` on load),
+// or inline text after `1` when not indexed.
+body_codec_put_name: fn(out: ^BodyCodecOut, value: Name) {
+    idx: name_index(value)
+    if idx < NAME_WELL_KNOWN_COUNT {
+        body_codec_put_uvarint(^out, idx * 2)
+        return
+    }
+    text: ast_name_text(out.names, value)
+    if out.indexed {
+        id: name_index(name_intern(^out.string_names, text))
+        loop out.string_at.len() <= id { out.string_at.push(-1) }
+        if out.string_at[id] >= 0 {
+            body_codec_put_uvarint(^out, out.string_at[id] * 2 + 1)
+            return
+        }
+        position: out.strings.len()
+        out.string_at[id] = position
+        out.strings.push("{text}")
+        body_codec_put_uvarint(^out, position * 2 + 1)
+        return
+    }
+    body_codec_put_uvarint(^out, 1)
+    body_codec_put_string(^out, text)
+}
+
+body_codec_get_name: fn(bytes: [U8], input: ^BodyCodecIn) -> Name {
+    raw: body_codec_get_uvarint(bytes, ^input)
+    if input.failed { return name_empty() }
+    if raw & 1 == 0 {
+        id: raw >> 1
+        if id < NAME_WELL_KNOWN_COUNT { return Name{id: U32{id}} }
+        input.failed = true
+        return name_empty()
+    }
+    if input.indexed {
+        position: raw >> 1
+        if position < input.names.len() {
+            resolved: input.names[position]
+            if name_index(resolved) != 2147483647 { return resolved }
+            input.failed = true
+            return name_empty()
+        }
+        if position < input.strings.len() { return name_intern(^input.name_table, input.strings[position]) }
+        input.failed = true
+        return name_empty()
+    }
+    text: body_codec_get_string(bytes, ^input)
+    if input.failed { return name_empty() }
+    name_intern(^input.name_table, text)
 }
 
 body_codec_put_float: fn(out: ^BodyCodecOut, value: Float) {

@@ -1,6 +1,9 @@
 // Statement switches and guards: guard paths and their coverage, subject and
 // type switches, `through`, and unit `if` branches.
 use jet_foundation.[
+    ast_over_name_text,
+    name_empty,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     BinOp,
@@ -64,7 +67,7 @@ use jet_foundation.[
 
 // The case that none of a value block's trailing `if cond { return … }` guards
 // covers.
-sema_stmt_uncovered_guard_path: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, statements: [StmtNode]) -> String? {
+sema_stmt_uncovered_guard_path: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode]) -> String? {
     ^reversed: [Expr]{}
     ^index: statements.len() - 1
     loop index >= 0 {
@@ -81,8 +84,8 @@ sema_stmt_uncovered_guard_path: fn(type_table: Interner, type_delta: ^[InternerD
         }
         arms: guard_arms ?? break
         loop arm in arms {
-            if !sema_stmt_block_definitely_returns(type_table, ^type_delta, tables, own, arm.body) {
-                return sema_stmt_guard_path(tables, own, reversed)
+            if !sema_stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, arm.body) {
+                return sema_stmt_guard_path(ast_names, tables, own, reversed)
             }
         }
         ^arm_index: arms.len() - 1
@@ -92,10 +95,10 @@ sema_stmt_uncovered_guard_path: fn(type_table: Interner, type_delta: ^[InternerD
         }
         index -= 1
     }
-    sema_stmt_guard_path(tables, own, reversed)
+    sema_stmt_guard_path(ast_names, tables, own, reversed)
 }
 
-sema_stmt_guard_path: fn(tables: ASTTables, own: ASTTables, reversed: [ExprNode]) -> String? {
+sema_stmt_guard_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, reversed: [ExprNode]) -> String? {
     if reversed.len() == 0 { return None }
     ^conds: [Expr]{}
     ^index: reversed.len() - 1
@@ -119,13 +122,13 @@ sema_stmt_guard_path: fn(tables: ASTTables, own: ASTTables, reversed: [ExprNode]
             left: binary_view.left
             right: binary_view.right
             if ast_over_expr_kind(tables, own, left) == .Ident && ast_over_expr_kind(tables, own, right) == .Int {
-                comparison = Val(SemaGuardComparison{op: op, name: ast_over_expr_ident(tables, own, left).name, value: ast_over_expr_int(tables, own, right).value})
+                comparison = Val(SemaGuardComparison{op: op, name: ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, left).name), value: ast_over_expr_int(tables, own, right).value})
             }
             if ast_over_expr_kind(tables, own, left) == .Int && ast_over_expr_kind(tables, own, right) == .Ident {
                 ^flipped: op
                 if op == BinOp.Lt { flipped = BinOp.Gt }
                 if op == BinOp.Gt { flipped = BinOp.Lt }
-                comparison = Val(SemaGuardComparison{op: flipped, name: ast_over_expr_ident(tables, own, right).name, value: ast_over_expr_int(tables, own, left).value})
+                comparison = Val(SemaGuardComparison{op: flipped, name: ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, right).name), value: ast_over_expr_int(tables, own, left).value})
             }
         }
         found: comparison ?? {
@@ -156,7 +159,7 @@ sema_stmt_guard_path: fn(tables: ASTTables, own: ASTTables, reversed: [ExprNode]
         return Val("`{point_name}` is `{point_value}`")
     }
     texts: [loop cond in conds {
-        text: sema_stmt_guard_text(tables, own, cond) ?? return None
+        text: sema_stmt_guard_text(ast_names, tables, own, cond) ?? return None
         "`{text}`"
     }]
     if texts.len() == 1 { return Val("{texts[0]} is false") }
@@ -171,18 +174,18 @@ SemaGuardComparison: struct {
 
 // A guard condition as written. The reference quotes the source text; this
 // spells the same simple forms and gives up (the generic E0114) otherwise.
-sema_stmt_guard_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_stmt_guard_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            Val(name)
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Int -> {
             int_view: ast_over_expr_int(tables, own, expr)
             value: int_view.value
             raw: int_view.raw
-            Val(raw ?? "{value}")
+            Val((if raw != name_empty() { ast_over_name_text(ast_names, own, raw) } else { "{value}" }))
         }
         .Bool -> {
             bool_view: ast_over_expr_bool(tables, own, expr)
@@ -193,20 +196,20 @@ sema_stmt_guard_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> S
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
             member: field_view.member
-            base_text: sema_stmt_guard_text(tables, own, base) ?? return None
-            Val("{base_text}.{member}")
+            base_text: sema_stmt_guard_text(ast_names, tables, own, base) ?? return None
+            Val("{base_text}.{ast_over_name_text(ast_names, own, member)}")
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            inner_text: sema_stmt_guard_text(tables, own, inner) ?? return None
+            inner_text: sema_stmt_guard_text(ast_names, tables, own, inner) ?? return None
             Val("({inner_text})")
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expr)
             op: unary_view.op
             operand: unary_view.operand
-            operand_text: sema_stmt_guard_text(tables, own, operand) ?? return None
+            operand_text: sema_stmt_guard_text(ast_names, tables, own, operand) ?? return None
             prefix: if op == {
                 .Neg -> "-"
                 .Not -> "!"
@@ -220,8 +223,8 @@ sema_stmt_guard_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> S
             left: binary_view.left
             right: binary_view.right
             symbol: sema_stmt_guard_operator(op) ?? return None
-            left_text: sema_stmt_guard_text(tables, own, left) ?? return None
-            right_text: sema_stmt_guard_text(tables, own, right) ?? return None
+            left_text: sema_stmt_guard_text(ast_names, tables, own, left) ?? return None
+            right_text: sema_stmt_guard_text(ast_names, tables, own, right) ?? return None
             Val("{left_text} {symbol} {right_text}")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
@@ -325,9 +328,9 @@ sema_stmt_check_subject_switch: fn(type_delta: ^[InternerDelta], environment_tab
     }
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(environment, program)
-    key: symbol_key_text(SymbolKind.Local, local_module, owner, INTERNAL_TABLE_SUBJECT)
+    key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT))
     id: sema_symbol_id_of(program, ^check.context, key)
-    symbol: Symbol{id: id, kind: SymbolKind.Local, name: INTERNAL_TABLE_SUBJECT, module_identity: environment.module_identity, owner: Val(owner), span: subject_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, init.ty)), visibility: 0}
+    symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), module_identity: environment.module_identity, owner: Val(owner), span: subject_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, init.ty)), visibility: 0}
     // The internal subject lives in the switch's own scope, so nested tables
     // keep their own placeholder without shadowing any user `it` local. A
     // hoisted `.in_place()` write window keeps write access so arm patterns
@@ -337,18 +340,18 @@ sema_stmt_check_subject_switch: fn(type_delta: ^[InternerDelta], environment_tab
     bounds: checked_cost_integer_bounds(program.registration_graph.interner, type_delta, init)
     window: if init.kind == .Borrow(_, borrow_access) { borrow_access == AccessConvention.Write } else { false }
     subject_has_view: window || sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, init.ty)
-    in_place: !window && subject_has_view && sema_expression_source_reads_in_place(environment_tables, check.tables_own, subject, check.scopes)
+    in_place: !window && subject_has_view && sema_expression_source_reads_in_place(program.registration_graph.interner.names, environment_tables, check.tables_own, subject, check.scopes)
     access: if window { AccessConvention.Write } else { AccessConvention.Read }
     sema_ownership_declare_binding(^check.state, symbol, false)
     sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: it_frame, symbol: symbol, key: key, mutable: window, access: access, integer_bounds: bounds, string_view: false, compiler_builtin: false})
-    if in_place { sema_scope_mark_place_alias(^check.scopes, INTERNAL_TABLE_SUBJECT) }
+    if in_place { sema_scope_mark_place_alias(^check.scopes, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT)) }
     // The arms' payload sources are rooted at the internal subject; the
     // subject it holds decides whether a payload moves out of a named place.
-    sema_copy_site_note_subject(^check.state, INTERNAL_TABLE_SUBJECT, subject_span, subject)
+    sema_copy_site_note_subject(^check.state, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), subject_span, subject)
     if subject_has_view {
-        ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, environment_tables, ^check, INTERNAL_TABLE_SUBJECT, subject_span, [Expr]{subject}, access)
+        ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, ^check, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), subject_span, [Expr]{subject}, access)
     }
-    ^it_local: checked_symbol_local(INTERNAL_TABLE_SUBJECT, subject_span, id, init.ty)
+    ^it_local: checked_symbol_local(sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT), subject_span, id, init.ty)
     it_local.generated = true
     it_local.integer_bounds = bounds
     rebound_arms: sema_stmt_rebind_switch_arms(environment_tables, arms, subject_span, local, ^check)
@@ -386,7 +389,7 @@ sema_stmt_check_unit_branch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         // arm may produce a value beside a Unit arm. A form that needs the
         // surrounding type (`()`, a missing `else`, `.Case`, `None`, an
         // inferred literal) still reads Unit.
-        discarded: !sema_stmt_unit_arm_form(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value_expr)
+        discarded: !sema_stmt_unit_arm_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value_expr)
         expected: if discarded { None } else { Val(TYPE_ID_UNIT) }
         fact_start: check.context.call_facts.len()
         checked_value: sema_check_expression(^type_delta, tables, value_expr, expected ?? type_none(), program, environment, ^check)
@@ -425,10 +428,10 @@ sema_stmt_check_unit_branch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 // An arm value that reads the arm's Unit type rather than producing a value
 // of its own: `()`, a missing `else`, or a form that needs the surrounding
 // type (sema_expr_wants_expected_form).
-sema_stmt_unit_arm_form: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+sema_stmt_unit_arm_form: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Unit | .NoElse -> true
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_expr_wants_expected_form(type_table, ^type_delta, tables, own, expr)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> sema_expr_wants_expected_form(type_table, ^type_delta, ast_names, tables, own, expr)
     }
 }
 
@@ -571,8 +574,8 @@ sema_stmt_check_unit_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, exp
                 bound: sema_expression_if_bind_subject(^type_delta, tables, subject, condition, else_value, program, environment, ^check)
                 ^table: SemaStatementResult{value: [TStmt]{}, complete: false}
                 if bound != None {
-                    condition_local: sema_expression_if_rebound_condition(tables, subject, condition, ^check)
-                    chain_local: sema_expression_if_rebound_chain(tables, subject, else_value, ^check)
+                    condition_local: sema_expression_if_rebound_condition(program.registration_graph.interner.names, tables, subject, condition, ^check)
+                    chain_local: sema_expression_if_rebound_chain(program.registration_graph.interner.names, tables, subject, else_value, ^check)
                     table = sema_stmt_check_unit_if_parts(^type_delta, tables, condition_local, then_body, then_value, else_body, chain_local, span, return_type, program, environment, ^check, loop_depth)
                 }
                 if table_it { sema_single_use_leave_scope(^check) }
@@ -584,15 +587,15 @@ sema_stmt_check_unit_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, exp
             }
             // A stable `x == None` test reads as its presence
             // test with the branches swapped, as in the value form.
-            if sema_expression_absent_optional_test(tables, check.tables_own, condition) == .Val(test) {
-                if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, test.name.name)) && sema_expression_if_absent_test_swaps(tables, check.tables_own, else_value, test.name.name) {
+            if sema_expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, condition) == .Val(test) {
+                if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, sema_name_text(program, check.context, test.name.name))) && sema_expression_if_absent_test_swaps(program.registration_graph.interner.names, tables, check.tables_own, else_value, sema_name_text(program, check.context, test.name.name)) {
                     presence: sema_expression_presence_test(test.name, test.span, ^check)
                     return sema_stmt_check_unit_if_parts(^type_delta, tables, presence, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, return_type: return_type, program: program, environment: environment, check: ^check, loop_depth: loop_depth)
                 }
             }
             // `!p` over a binding test reads as `p` with the branches
             // swapped, as in the value form.
-            if sema_expression_negated_binding_test(tables, check.tables_own, condition, else_body, else_value) == .Val(tested) {
+            if sema_expression_negated_binding_test(program.registration_graph.interner.names, tables, check.tables_own, condition, else_body, else_value) == .Val(tested) {
                 return sema_stmt_check_unit_if_parts(^type_delta, tables, tested, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, return_type: return_type, program: program, environment: environment, check: ^check, loop_depth: loop_depth)
             }
             sema_stmt_check_unit_if_parts(^type_delta, tables, condition, then_body, then_value, else_body, else_value, span, return_type, program, environment, ^check, loop_depth)
@@ -616,7 +619,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, subject)
             name: ident_view.name
-            name == "__jet_multi_head_subject"
+            sema_name_is(program, check.context, name, "__jet_multi_head_subject")
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
@@ -643,8 +646,8 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
     // change places.
     subjectless_guard: sema_stmt_refutable_is_subjectless_guard(tables, check.tables_own, subject, span)
     if subjectless_guard && arms.len() == 1 && else_body == .Val(present_body) {
-        if sema_expression_absent_optional_test(tables, check.tables_own, arms[0].cond) == .Val(test) {
-            if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, test.name.name)) {
+        if sema_expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, arms[0].cond) == .Val(test) {
+            if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, sema_name_text(program, check.context, test.name.name))) {
                 presence: sema_expression_presence_test(test.name, test.span, ^check)
                 present_arm: SwitchArm{cond: presence, body: present_body, span: arms[0].span}
                 return sema_stmt_check_switch(^type_delta, tables, subject, [SwitchArm]{present_arm}, Val(arms[0].body), span, return_type, program, environment, ^check, loop_depth)
@@ -655,7 +658,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
     // `if p { b } else { a }`, so `b` holds the names; an `else if` chain after
     // the negated arm moves into the swapped branch whole
     // (sema_stmt_negated_arm_swap).
-    if subjectless_guard && sema_stmt_negated_arm_swap(tables, ^check.tables_own, subject, arms, else_body, span) == .Val(swapped) {
+    if subjectless_guard && sema_stmt_negated_arm_swap(program.registration_graph.interner.names, tables, ^check.tables_own, subject, arms, else_body, span) == .Val(swapped) {
         return sema_stmt_check_switch(^type_delta, tables, subject, swapped.arms, swapped.else_body, span, return_type, program, environment, ^check, loop_depth)
     }
     // An arm for a failure the subject can no longer fail with is left out
@@ -682,7 +685,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
     ^arm_paths: [SemaOwnershipPath]{}
     // A subjectless table with a readiness arm waits on channels and timers;
     // its heads are not Boolean guards.
-    readiness: subjectless_guard && sema_readiness_is_table(program.registration_graph.interner, ^type_delta, tables, check.tables_own, arms)
+    readiness: subjectless_guard && sema_readiness_is_table(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms)
     ^readiness_table: sema_readiness_table_new()
     // The diagnostics mark of the first `#Through` arm: a run-on body is
     // checked again in its own arm, and each finding is reported once.
@@ -742,7 +745,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
         sema_scope_enter(^check.scopes, ^check.state, "if.arm@{arms[arm_index].span.start}")
         sema_expression_declare_condition_bindings(^type_delta, tables, arm_bindings, program, environment, ^check, true)
         if arm_bindings.len() == 0 && ast_over_expr_kind(tables, check.tables_own, subject) == .Ident && ast_over_expr_ident(tables, check.tables_own, subject).name == INTERNAL_TABLE_SUBJECT {
-            if sema_scope_resolve(check.scopes, INTERNAL_TABLE_SUBJECT) == .Val(subject_symbol) {
+            if sema_scope_resolve(check.scopes, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT)) == .Val(subject_symbol) {
                 loop view_index in 0..<check.state.views.len() {
                     if check.state.views[view_index].carrier_id == subject_symbol.id {
                         check.state.views[view_index].active = false
@@ -770,7 +773,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
         if value_tail {
             check.context.value_tail_span = Val(span)
             arm_return_id: if arm_return == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-            ends: if arm_return != None { sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, tables, check.tables_own, arms[arm_index].body, branch.value, arm_return_id, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) } else { sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, tables, check.tables_own, arms[arm_index].body, branch.value, return_type, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) }
+            ends: if arm_return != None { sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms[arm_index].body, branch.value, arm_return_id, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) } else { sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms[arm_index].body, branch.value, return_type, arms[arm_index].span, check.context.function_name, check.scopes, ^check.diagnostics) }
             if !ends { complete = false }
         }
         sema_single_use_leave_scope(^check)
@@ -796,14 +799,14 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
         arm_index += 1
     }
     if subjectless_guard && !readiness {
-        sema_stmt_lint_same_enum_guards(program.registration_graph.interner, type_delta, tables, check.tables_own, arms, conditions, span, ^check.diagnostics)
+        sema_stmt_lint_same_enum_guards(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms, conditions, span, ^check.diagnostics)
     }
     ^else_result: [TStmt]?{None}
     else_fork: sema_ownership_fork(^check.state)
     else_mark: sema_scope_mark(^check.scopes)
     if else_body == .Val(body) {
         if ast_over_expr_kind(tables, check.tables_own, subject) == .Ident && ast_over_expr_ident(tables, check.tables_own, subject).name == INTERNAL_TABLE_SUBJECT {
-            if sema_scope_resolve(check.scopes, INTERNAL_TABLE_SUBJECT) == .Val(subject_symbol) {
+            if sema_scope_resolve(check.scopes, sema_name_text(program, check.context, INTERNAL_TABLE_SUBJECT)) == .Val(subject_symbol) {
                 loop view_index in 0..<check.state.views.len() {
                     if check.state.views[view_index].carrier_id == subject_symbol.id {
                         check.state.views[view_index].active = false
@@ -811,13 +814,13 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
                 }
             }
         }
-        complement: sema_stmt_else_presence_names(program.registration_graph.interner, ^type_delta, tables, check.tables_own, arms, check.scopes)
+        complement: sema_stmt_else_presence_names(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arms, check.scopes)
         if value_tail { check.context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, body) }
         ^checked_else: if complement.len() == 0 { sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "if.else@{span.start}", loop_depth) } else { sema_stmt_check_else_complement(^type_delta, tables, complement, body, span, return_type, program, environment, ^check, loop_depth) }
         if !checked_else.complete { complete = false }
         if value_tail {
             check.context.value_tail_span = Val(span)
-            if !sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, tables, check.tables_own, body, checked_else.value, return_type, span, check.context.function_name, check.scopes, ^check.diagnostics) {
+            if !sema_stmt_check_value_block_end(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body, checked_else.value, return_type, span, check.context.function_name, check.scopes, ^check.diagnostics) {
                 complete = false
             }
         }
@@ -944,13 +947,13 @@ sema_stmt_check_through: fn(type_delta: ^[InternerDelta], tables: ASTTables, arm
     }
     if index + 1 < arms.len() {
         ^names: [BindName]{}
-        ast_visit_expr(tables, check.tables_own, arms[index + 1].cond, fn(value: ExprNode) { sema_stmt_through_bound_names(tables, check.tables_own, ast_over_expr(tables, check.tables_own, value), ^names) })
+        ast_visit_expr(tables, check.tables_own, arms[index + 1].cond, fn(value: ExprNode) { sema_stmt_through_bound_names(program.registration_graph.interner.names, tables, check.tables_own, ast_over_expr(tables, check.tables_own, value), ^names) })
         if names.len() > 0 {
             ^scan: SemaStmtThroughScan{names: [String]{}, found: None}
-            loop bound in names { scan.names.push(bound.name) }
-            ast_visit_body(tables, check.tables_own, arms[index + 1].body, fn(value: ExprNode) { sema_stmt_through_note_read(tables, check.tables_own, ^scan, ast_over_expr(tables, check.tables_own, value)) }, false)
+            loop bound in names { scan.names.push(sema_name_text(program, check.context, bound.name)) }
+            ast_visit_body(tables, check.tables_own, arms[index + 1].body, fn(value: ExprNode) { sema_stmt_through_note_read(program.registration_graph.interner.names, tables, check.tables_own, ^scan, ast_over_expr(tables, check.tables_own, value)) }, false)
             if scan.found == .Val(read) {
-                check.diagnostics.push(sema_error("E1127", read.span, "`{read.name}` is bound by this arm, so an arm before it cannot run on into it", "`#Through` on the arm before runs this body without testing this arm's pattern, so `{read.name}` holds no value then", "remove `#Through` from the arm before, or read the value without the pattern binding"))
+                check.diagnostics.push(sema_error("E1127", read.span, "`{sema_name_text(program, check.context, read.name)}` is bound by this arm, so an arm before it cannot run on into it", "`#Through` on the arm before runs this body without testing this arm's pattern, so `{sema_name_text(program, check.context, read.name)}` holds no value then", "remove `#Through` from the arm before, or read the value without the pattern binding"))
                 return false
             }
         }
@@ -981,8 +984,8 @@ sema_stmt_check_through_body: fn(type_delta: ^[InternerDelta], tables: ASTTables
 }
 
 // The names a pattern test in an arm's head binds.
-sema_stmt_through_bound_names: fn(tables: ASTTables, own: ASTTables, value: ExprNode, names: ^[BindName]) {
-    if ast_over_expr_kind(tables, own, value) == .PatternTest { sema_pattern_test_binding_names(tables, own, ast_over_expr_pattern_test(tables, own, value).pattern, ^names) }
+sema_stmt_through_bound_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, names: ^[BindName]) {
+    if ast_over_expr_kind(tables, own, value) == .PatternTest { sema_pattern_test_binding_names(ast_names, tables, own, ast_over_expr_pattern_test(tables, own, value).pattern, ^names) }
 }
 
 SemaStmtThroughScan: struct {
@@ -990,7 +993,7 @@ SemaStmtThroughScan: struct {
     found: NamedSpan?,
 }
 
-sema_stmt_through_note_read: fn(tables: ASTTables, own: ASTTables, scan: ^SemaStmtThroughScan, value: ExprNode) {
+sema_stmt_through_note_read: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, scan: ^SemaStmtThroughScan, value: ExprNode) {
     if scan.found != None {
         return
     }
@@ -998,7 +1001,7 @@ sema_stmt_through_note_read: fn(tables: ASTTables, own: ASTTables, scan: ^SemaSt
         ident_view: ast_over_expr_ident(tables, own, value)
         name: ident_view.name
         span: ident_view.span
-        if scan.names.contains(name) { scan.found = Val(NamedSpan{name: name, span: span}) }
+        if scan.names.contains(ast_over_name_text(ast_names, own, name)) { scan.found = Val(NamedSpan{name: name, span: span}) }
     }
 }
 
@@ -1024,9 +1027,9 @@ sema_stmt_type_switch_param: fn(tables: ASTTables, subject: ExprNode, program: S
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, subject)
             name: ident_view.name
-            if sema_scope_resolve_index(check.scopes, name) != None { return None }
+            if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) != None { return None }
             loop parameter in environment.generic_params {
-                if parameter.name == name { return Val(name.copy()) }
+                if parameter.name == sema_name_text(program, check.context, name) { return Val(sema_name_text(program, check.context, name.copy())) }
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -1037,7 +1040,12 @@ sema_stmt_type_switch_param: fn(tables: ASTTables, subject: ExprNode, program: S
 // The type an arm head names. `Int -> …` arrives as the value-head test
 // `T == Int`; a head may be a plain name or an alias-qualified one. None for
 // any other head.
-sema_stmt_type_switch_head: fn(tables: ASTTables, own: ASTTables, param: String, condition: ExprNode) -> NamedSpan? {
+SemaTypeSwitchHead: struct {
+    name: String,
+    span: Span,
+}
+
+sema_stmt_type_switch_head: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, param: String, condition: ExprNode) -> SemaTypeSwitchHead? {
     if ast_over_expr_kind(tables, own, condition) == {
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, condition)
@@ -1049,7 +1057,7 @@ sema_stmt_type_switch_head: fn(tables: ASTTables, own: ASTTables, param: String,
                 .Ident -> {
                     ident_view: ast_over_expr_ident(tables, own, left)
                     name: ident_view.name.move()
-                    if name != param { return None }
+                    if ast_over_name_text(ast_names, own, name) != param { return None }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
             }
@@ -1059,7 +1067,7 @@ sema_stmt_type_switch_head: fn(tables: ASTTables, own: ASTTables, param: String,
                     name: ident_view.name.move()
                     span: ident_view.span
                     // copy: the result owns its `name`; `name` is used again below.
-                    return Val(NamedSpan{name: name.copy(), span: span})
+                    return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name.copy()), span: span})
                 }
                 .Field -> {
                     field_view: ast_over_expr_field(tables, own, right)
@@ -1069,7 +1077,7 @@ sema_stmt_type_switch_head: fn(tables: ASTTables, own: ASTTables, param: String,
                     if ast_over_expr_kind(tables, own, base) == .Ident {
                         ident_view_2: ast_over_expr_ident(tables, own, base)
                         alias: ident_view_2.name.move()
-                        return Val(NamedSpan{name: "{alias}.{member}", span: span})
+                        return Val(SemaTypeSwitchHead{name: "{ast_over_name_text(ast_names, own, alias)}.{ast_over_name_text(ast_names, own, member)}", span: span})
                     }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -1101,9 +1109,9 @@ sema_stmt_type_switch_resolve: fn(type_delta: ^[InternerDelta], name: String, en
 // exact type identity of the resolved type. A list arm `[U8]` names the list
 // of that element type.
 sema_stmt_type_switch_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, param: String, condition: ExprNode, earlier: [TypeID], environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> TypeID {
-    element: sema_stmt_type_switch_list_element(tables, own, param, condition)
+    element: sema_stmt_type_switch_list_element(program.registration_graph.interner.names, tables, own, param, condition)
     is_list: element == .Val(_)
-    head: element ?? (sema_stmt_type_switch_head(tables, own, param, condition) ?? {
+    head: element ?? (sema_stmt_type_switch_head(program.registration_graph.interner.names, tables, own, param, condition) ?? {
         diagnostics.push(sema_error("E0119", sema_stmt_type_switch_head_span(tables, own, condition), "a type-table arm must name a type", "`if {param} == {{ … }}` compares the type `{param}`, not a value", "write a type such as `Int`, or `else`"))
         return type_none()
     })
@@ -1126,7 +1134,7 @@ sema_stmt_type_switch_target: fn(type_delta: ^[InternerDelta], tables: ASTTables
 }
 
 // The element name of a list arm `T == [U8]`, or None for any other head.
-sema_stmt_type_switch_list_element: fn(tables: ASTTables, own: ASTTables, param: String, condition: ExprNode) -> NamedSpan? {
+sema_stmt_type_switch_list_element: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, param: String, condition: ExprNode) -> SemaTypeSwitchHead? {
     if ast_over_expr_kind(tables, own, condition) == .Binary {
         binary_view: ast_over_expr_binary(tables, own, condition)
         op: binary_view.op
@@ -1143,7 +1151,7 @@ sema_stmt_type_switch_list_element: fn(tables: ASTTables, own: ASTTables, param:
                 return None
             }
         }
-        if subject != param { return None }
+        if ast_over_name_text(ast_names, own, subject) != param { return None }
         if ast_over_expr_kind(tables, own, right) == .ListLit {
             list_lit_view: ast_over_expr_list_lit(tables, own, right)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -1153,7 +1161,7 @@ sema_stmt_type_switch_list_element: fn(tables: ASTTables, own: ASTTables, param:
                 ident_view_2: ast_over_expr_ident(tables, own, elements[0])
                 name: ident_view_2.name
                 span: ident_view_2.span
-                return Val(NamedSpan{name: name.copy(), span: span})
+                return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name.copy()), span: span})
             }
         }
     }

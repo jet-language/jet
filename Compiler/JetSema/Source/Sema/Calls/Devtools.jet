@@ -4,6 +4,10 @@
 // the package/module/panel identity as the hidden leading ABI strings of Core's
 // source `publish(package, module_name, panel, field, value)`.
 use jet_foundation.[
+    ast_over_name_text,
+    ast_name_text,
+    NameTable,
+    name_empty,
     AST_NODE_GENERATED,
     AccessConvention,
     CallArg,
@@ -41,11 +45,11 @@ sema_call_devtools_is_publish: fn(target: SemaCallDirectTarget, program: SemaPro
 // The checked publication arguments in Core's source parameter order, or None
 // after reporting why the call is not a gated publication.
 sema_call_devtools_publish_args: fn(tables: ASTTables, args: [CallArg], span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg]? {
-    if args.len() != 2 || sema_call_devtools_label(args[0]) != "field" || sema_call_devtools_label(args[1]) != "value" {
+    if args.len() != 2 || sema_call_devtools_label(program.registration_graph.interner.names, args[0]) != "field" || sema_call_devtools_label(program.registration_graph.interner.names, args[1]) != "value" {
         check.diagnostics.push(sema_error("E1404", span, "this published value has no gate", "a published value must name itself with `field:` and `value:`", "write `devtools.publish(field: .state_field, value: <expr>)`"))
         return None
     }
-    field: sema_call_devtools_field_name(tables, check.tables_own, args[0].expr) ?? {
+    field: sema_call_devtools_field_name(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? {
         check.diagnostics.push(sema_error("E1412", args[0].span, "devtools panel `publish` is invalid", "the `field:` argument must be a leading-dot state field selector", "write `field: .state_field` for a field in the marked panel state"))
         return None
     }
@@ -55,10 +59,10 @@ sema_call_devtools_publish_args: fn(tables: ASTTables, args: [CallArg], span: Sp
     }
     // copy: the rebuilt call owns its value argument; the source call keeps its own.
     value: args[1].copy()
-    package_arg: sema_call_devtools_text_arg(^check.tables_own, "package", identity.package, span)
-    module_arg: sema_call_devtools_text_arg(^check.tables_own, "module_name", identity.module_name, span)
-    panel_arg: sema_call_devtools_text_arg(^check.tables_own, "panel", identity.panel, span)
-    field_arg: sema_call_devtools_text_arg(^check.tables_own, "field", field, args[0].span)
+    package_arg: sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "package", identity.package, span)
+    module_arg: sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "module_name", identity.module_name, span)
+    panel_arg: sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "panel", identity.panel, span)
+    field_arg: sema_call_devtools_text_arg(program.registration_graph.interner.names, ^check.tables_own, ^check.context, "field", field, args[0].span)
     [CallArg]{
         package_arg,
         module_arg,
@@ -68,19 +72,19 @@ sema_call_devtools_publish_args: fn(tables: ASTTables, args: [CallArg], span: Sp
     }
 }
 
-sema_call_devtools_label: fn(argument: CallArg) -> String {
-    if argument.label == .Val(label) { return label.name }
+sema_call_devtools_label: fn(ast_names: NameTable, argument: CallArg) -> String {
+    if argument.label == .Val(label) { return ast_name_text(ast_names, label.name) }
     ""
 }
 
 // A lower-case `.field` parses as a bare member chain, an upper-case one as a
 // leading-dot enum literal without payload.
-sema_call_devtools_field_name: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_call_devtools_field_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == .Field {
         field_view: ast_over_expr_field(tables, own, expr)
         base: field_view.base
         member: field_view.member
-        if sema_expr_is_bare_subject(tables, own, base) { return Val(member) }
+        if sema_expr_is_bare_subject(tables, own, base) { return Val(ast_over_name_text(ast_names, own, member)) }
         return None
     }
     if ast_over_expr_kind(tables, own, expr) == .EnumLit {
@@ -89,18 +93,18 @@ sema_call_devtools_field_name: fn(tables: ASTTables, own: ASTTables, expr: ExprN
         variant: enum_lit_view.variant
         payload: enum_lit_view.args
         leading_dot: enum_lit_view.leading_dot
-        if leading_dot && type_name == "" && payload.len() == 0 { return Val(variant) }
+        if leading_dot && type_name == name_empty() && payload.len() == 0 { return Val(ast_over_name_text(ast_names, own, variant)) }
     }
     None
 }
 
-sema_call_devtools_text_arg: fn(tables: ^ASTTables, label: String, text: String, span: Span) -> CallArg {
+sema_call_devtools_text_arg: fn(ast_names: NameTable, tables: ^ASTTables, context: ^SemaCheckContext, label: String, text: String, span: Span) -> CallArg {
     CallArg{
         convention: AccessConvention.Read,
-        expr: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: text}}, span, AST_NODE_GENERATED),
+        expr: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: sema_check_intern_name(ast_names, ^context, text)}}, span, AST_NODE_GENERATED),
         span: span,
         flags: AST_EMPTY_CALL_ARG_FLAGS,
-        label: Val(CallLabel{name: label, span: span}),
+        label: Val(CallLabel{name: sema_check_intern_name(ast_names, ^context, label), span: span}),
         spread: false,
     }
 }
@@ -117,9 +121,9 @@ sema_call_devtools_panel_for_field: fn(program: SemaProgramTables, environment: 
         if graph.modules[module_index].package_identity != package { skip }
         loop item_index in 0..<graph.modules[module_index].program.items.len() {
             if graph.modules[module_index].program.items[item_index] == .Func(function) {
-                if !sema_call_devtools_marks_panel(function) { skip }
+                if !sema_call_devtools_marks_panel(program.registration_graph.interner.names, function) { skip }
                 if !sema_call_devtools_state_declares(graph, package, function, field) { skip }
-                identity: SemaDevtoolsPanelIdentity{package: package.copy(), module_name: graph.modules[module_index].module_path, panel: function.name}
+                identity: SemaDevtoolsPanelIdentity{package: package.copy(), module_name: graph.modules[module_index].module_path, panel: sema_name_text(program, check.context, function.name)}
                 if module_index == caller { return Val(identity) }
                 count += 1
                 found = Val(identity)
@@ -130,9 +134,9 @@ sema_call_devtools_panel_for_field: fn(program: SemaProgramTables, environment: 
     None
 }
 
-sema_call_devtools_marks_panel: fn(function: Func) -> Bool {
+sema_call_devtools_marks_panel: fn(ast_names: NameTable, function: Func) -> Bool {
     loop marker in function.markers {
-        if marker.name == MARKER_DEV_PANEL { return true }
+        if ast_name_text(ast_names, marker.name) == MARKER_DEV_PANEL { return true }
     }
     false
 }
@@ -146,9 +150,9 @@ sema_call_devtools_state_declares: fn(graph: SemaRegistrationGraph, package: Str
             if graph.modules[module_index].package_identity != package { skip }
             loop item_index in 0..<graph.modules[module_index].program.items.len() {
                 if graph.modules[module_index].program.items[item_index] == .Struct(definition) {
-                    if definition.name != state_name { skip }
+                    if sema_graph_name_text(graph, definition.name) != state_name { skip }
                     loop declared in definition.fields {
-                        if declared.name == field { return true }
+                        if sema_graph_name_text(graph, declared.name) == field { return true }
                     }
                 }
             }
@@ -166,42 +170,42 @@ sema_check_devtools_panel: fn(type_delta: ^[InternerDelta], func: Func, environm
     ^marker_span: Span?{None}
     ^marker_valid: true
     loop marker in func.markers {
-        if marker.name != MARKER_DEV_PANEL { skip }
+        if sema_program_name_text(program, marker.name) != MARKER_DEV_PANEL { skip }
         marker_span = Val(marker.span)
         marker_valid = !marker.negated && marker.args.len() == 0
         break
     }
     span: marker_span ?? return
     if !marker_valid {
-        diagnostics.push(sema_devtools_panel_error("E1411", func.name, "`#DevPanel` has no arguments and cannot be negated", "write `#DevPanel` without `!` or marker arguments", span))
+        diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "`#DevPanel` has no arguments and cannot be negated", "write `#DevPanel` without `!` or marker arguments", span))
         return
     }
     if !func.is_pub || func.is_package_pub {
-        diagnostics.push(sema_devtools_panel_error("E1411", func.name, "a devtools panel is a public package entry point", "write `panel: fn(state: State) -> UINode {{ ... }}` outside any `priv module`", func.name_span))
+        diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "a devtools panel is a public package entry point", "write `panel: fn(state: State) -> UINode {{ ... }}` outside any `priv module`", func.name_span))
         return
     }
-    if func.name != "panel" || func.type_params.len() > 0 || func.params.len() != 1 || func.params[0].name != "state" || func.params[0].default != None || func.params[0].variadic {
-        diagnostics.push(sema_devtools_panel_error("E1411", func.name, "a devtools panel must be the public `panel(state: State)` function", "write one non-generic `state` parameter without a default or variadic marker", func.name_span))
+    if !sema_program_name_is(program, func.name, "panel") || func.type_params.len() > 0 || func.params.len() != 1 || !sema_program_name_is(program, func.params[0].name, "state") || func.params[0].default != None || func.params[0].variadic {
+        diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "a devtools panel must be the public `panel(state: State)` function", "write one non-generic `state` parameter without a default or variadic marker", func.name_span))
         return
     }
     return_type: func.return_type ?? {
-        diagnostics.push(sema_devtools_panel_error("E1411", func.name, "a devtools panel must return a `UINode` tree", "declare `UINode` before the function body arrow", func.name_span))
+        diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "a devtools panel must return a `UINode` tree", "declare `UINode` before the function body arrow", func.name_span))
         return
     }
     if return_type != (Type.Named{name: SEMA_CORE_UI_NODE}) {
-        diagnostics.push(sema_devtools_panel_error("E1411", func.name, "a devtools panel returns `{sema_type_show(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, return_type))}` instead of `UINode`", "return the portable `UINode` tree from the panel function", func.return_type_span ?? func.name_span))
+        diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "a devtools panel returns `{sema_type_show(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, return_type))}` instead of `UINode`", "return the portable `UINode` tree from the panel function", func.return_type_span ?? func.name_span))
         return
     }
     if func.params[0].ty == .Named(state_name) {
         found: sema_devtools_package_struct(environment, program, state_name) ?? {
-            diagnostics.push(sema_devtools_panel_error("E1411", func.name, "panel state type `{state_name}` is not a declared struct", "declare `{state_name}: struct` in the same package", func.params[0].ty_span))
+            diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "panel state type `{state_name}` is not a declared struct", "declare `{state_name}: struct` in the same package", func.params[0].ty_span))
             return
         }
         if program.registration_graph.modules[found.module_index].program.items[found.item_index] == .Struct(state) {
             loop field in state.fields {
                 if field.default != None { skip }
                 if field.ty == .Option(_) { skip }
-                diagnostics.push(sema_devtools_panel_error("E1411", func.name, "state field `{field.name}` has neither an absence default nor an optional type", "give `{field.name}` a default value or declare it as `{type_name(field.ty)}?`", field.name_span))
+                diagnostics.push(sema_devtools_panel_error("E1411", sema_program_name_text(program, func.name), "state field `{ast_name_text(program.registration_graph.interner.names, field.name)}` has neither an absence default nor an optional type", "give `{ast_name_text(program.registration_graph.interner.names, field.name)}` a default value or declare it as `{type_name(field.ty)}?`", field.name_span))
             }
         }
     }
@@ -220,7 +224,7 @@ sema_devtools_package_struct: fn(environment: SemaScopeEnvironment, program: Sem
         if graph.modules[module_index].package_identity != package { skip }
         loop item_index in 0..<graph.modules[module_index].program.items.len() {
             if graph.modules[module_index].program.items[item_index] == .Struct(definition) {
-                if definition.name == name { return Val({module_index: module_index, item_index: item_index}) }
+                if sema_program_name_text(program, definition.name) == name { return Val({module_index: module_index, item_index: item_index}) }
             }
         }
     }

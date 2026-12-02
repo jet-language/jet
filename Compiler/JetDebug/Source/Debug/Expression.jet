@@ -4,7 +4,7 @@
 // Jet expression; nothing here has a grammar of its own. Evaluating an
 // expression is the compiler's work (NativeEval.jet).
 use {
-    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, ExprNode, ast_expr_field, ast_expr_ident, ast_expr_index, ast_expr_int, ast_expr_kind, ast_stmt_expr, ast_stmt_kind]
+    jet_foundation.[ASTTables, DIAGNOSTIC_ERROR, ExprNode, NameTable, ast_expr_field, ast_expr_ident, ast_expr_index, ast_expr_int, ast_expr_kind, ast_name_text, ast_stmt_expr, ast_stmt_kind]
     jet_parser.[parse_source]
 }
 
@@ -14,6 +14,7 @@ DEBUG_EXPRESSION_MAX_BYTES: 16384
 // One debugger expression the parser read: the AST tables of its parse and
 // its root node.
 DebugExpression: struct {
+    names: NameTable,
     tables: ASTTables,
     root: ExprNode,
 }
@@ -32,26 +33,26 @@ debug_parse_expression: fn(text: String) -> DebugExpression DebugEvaluationError
     }
     if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(function) && function.body.len() == 1 && ast_stmt_kind(parsed.program.tables, function.body[0]) == .Expr {
         expr: ast_stmt_expr(parsed.program.tables, function.body[0]).expr
-        return Ok(DebugExpression{tables: parsed.program.tables, root: expr})
+        return Ok(DebugExpression{names: parsed.names, tables: parsed.program.tables, root: expr})
     }
     Err(debug_evaluation_error("`{text}` is not one Jet expression"))
 }
 
 // Whether `expr` names a place: a local, a named field of a place, or a
 // place indexed by an integer literal.
-debug_is_place: fn(tables: ASTTables, expr: ExprNode) -> Bool {
+debug_is_place: fn(names: NameTable, tables: ASTTables, expr: ExprNode) -> Bool {
     if ast_expr_kind(tables, expr) == .Ident { return true }
     if ast_expr_kind(tables, expr) == .Field {
         field_view: ast_expr_field(tables, expr)
         base: field_view.base
-        member: field_view.member
+        member: ast_name_text(names, field_view.member)
         first: member.bytes()
-        return first.len() > 0 && (Int{first[0]} < 48 || Int{first[0]} > 57) && debug_is_place(tables, base)
+        return first.len() > 0 && (Int{first[0]} < 48 || Int{first[0]} > 57) && debug_is_place(names, tables, base)
     }
     if ast_expr_kind(tables, expr) == .Index {
         index_view: ast_expr_index(tables, expr)
         if ast_expr_kind(tables, index_view.index) == .Int {
-            return ast_expr_int(tables, index_view.index).value >= 0 && debug_is_place(tables, index_view.base)
+            return ast_expr_int(tables, index_view.index).value >= 0 && debug_is_place(names, tables, index_view.base)
         }
     }
     false
@@ -94,18 +95,18 @@ debug_place: fn(text: String) -> DebugPlace DebugEvaluationError! {
         literal = if ast_expr_kind(parsed.tables, item) == .Int { ast_expr_int(parsed.tables, item).value } else { -1 }
     }
     ^fields: [String]{}
-    root: debug_place_fields(parsed.tables, node, ^fields) ?? return Err(debug_evaluation_error("`{text.trim()}` names no place; a place is a local or a field path under one, with an index at its end or none, as `order.lines[i + 1]`"))
+    root: debug_place_fields(parsed.names, parsed.tables, node, ^fields) ?? return Err(debug_evaluation_error("`{text.trim()}` names no place; a place is a local or a field path under one, with an index at its end or none, as `order.lines[i + 1]`"))
     Ok(DebugPlace{root: root, fields: fields, index: index, literal: literal})
 }
 
 // The fields `node` goes through, outermost first, into `fields`, and the
 // local it starts at; None when it is not a local or a field path under one.
-debug_place_fields: fn(tables: ASTTables, node: ExprNode, fields: ^[String]) -> String? {
-    if ast_expr_kind(tables, node) == .Ident { return Val(ast_expr_ident(tables, node).name) }
+debug_place_fields: fn(names: NameTable, tables: ASTTables, node: ExprNode, fields: ^[String]) -> String? {
+    if ast_expr_kind(tables, node) == .Ident { return Val(ast_name_text(names, ast_expr_ident(tables, node).name)) }
     if ast_expr_kind(tables, node) == .Field {
         field_view: ast_expr_field(tables, node)
-        root: debug_place_fields(tables, field_view.base, ^fields) ?? return None
-        fields.push(field_view.member.move())
+        root: debug_place_fields(names, tables, field_view.base, ^fields) ?? return None
+        fields.push(ast_name_text(names, field_view.member))
         return Val(root)
     }
     None
@@ -113,7 +114,7 @@ debug_place_fields: fn(tables: ASTTables, node: ExprNode, fields: ^[String]) -> 
 
 debug_expression_test_place: fn(text: String) -> Bool {
     expr: debug_parse_expression(text) !! return false
-    debug_is_place(expr.tables, expr.root)
+    debug_is_place(expr.names, expr.tables, expr.root)
 }
 
 #Test("A debugger place is read by the compiler's parser") {

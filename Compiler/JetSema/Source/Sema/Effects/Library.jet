@@ -26,6 +26,9 @@
 // whose row names values of an effect, and not the bare effect, may reach
 // only those values (E0740); every field gets a literal of its type (E0119).
 use jet_foundation.[
+    ast_name_text,
+    NAME_SELF,
+    name_empty,
     EFFECT_VOCABULARY_LEAVES,
     EFFECT_VOCABULARY_ROOTS,
     MARKER_EFFECT,
@@ -92,7 +95,7 @@ SemaLibraryEffect: struct {
     cases: [String],
     kernel: [String],
     // The written `parent: Name` of a package effect.
-    parent: NamedSpan?{None},
+    parent: SemaEffectNamedSpan?{None},
     // The effects it is a kind of, nearest first: each package effect's
     // token, then the open Prelude effect the chain ends at.
     ancestors: [String]{[String]{}},
@@ -162,8 +165,13 @@ SemaEffectAncestry: struct {
 }
 
 // Metadata extracted from an `#Effect(...)` marker on a trait declaration.
+SemaEffectNamedSpan: struct {
+    name: String,
+    span: Span,
+}
+
 SemaEffectTraitMeta: struct {
-    parent: NamedSpan?{None},
+    parent: SemaEffectNamedSpan?{None},
     leaf: String{""},
     access: EffectAccess{EffectAccess.Reads},
     has_explicit_access: Bool{false},
@@ -177,49 +185,49 @@ SemaEffectTraitMeta: struct {
 }
 
 // Returns the `#Effect` marker on `definition`, if any.
-sema_effect_trait_marker: fn(definition: TraitDef) -> Marker? {
+sema_effect_trait_marker: fn(ast_names: NameTable, definition: TraitDef) -> Marker? {
     loop marker in definition.markers {
-        if marker.name == MARKER_EFFECT && !marker.negated { return Val(marker) }
+        if ast_name_text(ast_names, marker.name) == MARKER_EFFECT && !marker.negated { return Val(marker) }
     }
     None
 }
 
 // Extracts an identifier or dotted path expression from a marker argument.
-sema_effect_marker_path_expr: fn(tables: ASTTables, expr: ExprNode) -> NamedSpan? {
+sema_effect_marker_path_expr: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> SemaEffectNamedSpan? {
     if ast_expr_kind(tables, expr) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
             name: ident_view.name
             span: ident_view.span
-            Val(NamedSpan{name: name, span: span})
+            Val(SemaEffectNamedSpan{name: ast_name_text(ast_names, name), span: span})
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             base: field_view.base
             member: field_view.member
             span: field_view.span
-            head: sema_effect_marker_path_expr(tables, base) ?? return None
-            Val(NamedSpan{name: "{head.name}.{member}", span: Span{start: head.span.start, end: span.end}})
+            head: sema_effect_marker_path_expr(ast_names, tables, base) ?? return None
+            Val(SemaEffectNamedSpan{name: "{head.name}.{ast_name_text(ast_names, member)}", span: Span{start: head.span.start, end: span.end}})
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
 }
 
-sema_effect_marker_string_expr: fn(tables: ASTTables, expr: ExprNode) -> String? {
+sema_effect_marker_string_expr: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
     if ast_expr_kind(tables, expr) == .Str && ast_expr_str(tables, expr).parts.len() == 1 {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         parts: ast_expr_str(tables, expr).parts.copy()
-        if parts[0] == .Lit(text) { return Val(text) }
+        if parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
     }
     None
 }
 
 // Extracts `#Effect(...)` metadata from a trait declaration.
-sema_effect_trait_meta: fn(tables: ASTTables, definition: TraitDef) -> SemaEffectTraitMeta? {
-    marker: sema_effect_trait_marker(definition) ?? return None
+sema_effect_trait_meta: fn(ast_names: NameTable, tables: ASTTables, definition: TraitDef) -> SemaEffectTraitMeta? {
+    marker: sema_effect_trait_marker(ast_names, definition) ?? return None
     ^meta: SemaEffectTraitMeta{}
     loop method in definition.methods {
-        if method.params.len() > 0 && method.params[0].name == "self" && method.params[0].convention == AccessConvention.Write {
+        if method.params.len() > 0 && method.params[0].name == NAME_SELF && method.params[0].convention == AccessConvention.Write {
             meta.has_write_receiver = true
         }
     }
@@ -227,18 +235,18 @@ sema_effect_trait_meta: fn(tables: ASTTables, definition: TraitDef) -> SemaEffec
         if index >= marker.arg_labels.len() { skip }
         arg_name: if marker.arg_labels[index] == .Val(written) { written.name } else { skip }
         if marker.args[index] == .Expr(arg_expr) {
-            if arg_name == {
+            if ast_name_text(ast_names, arg_name) == {
                 "parent" -> {
-                    meta.parent = sema_effect_marker_path_expr(tables, arg_expr)
+                    meta.parent = sema_effect_marker_path_expr(ast_names, tables, arg_expr)
                 }
                 "leaf" -> {
-                    if sema_effect_marker_string_expr(tables, arg_expr) == .Val(text) { meta.leaf = text }
+                    if sema_effect_marker_string_expr(ast_names, tables, arg_expr) == .Val(text) { meta.leaf = text }
                 }
                 "action" -> {
-                    if sema_effect_marker_string_expr(tables, arg_expr) == .Val(text) { meta.action = text }
+                    if sema_effect_marker_string_expr(ast_names, tables, arg_expr) == .Val(text) { meta.action = text }
                 }
                 "default" -> {
-                    if sema_effect_marker_path_expr(tables, arg_expr) == .Val(path) { meta.default_provider = path.name }
+                    if sema_effect_marker_path_expr(ast_names, tables, arg_expr) == .Val(path) { meta.default_provider = path.name }
                 }
                 "access" -> {
                     ^access_text: ""
@@ -247,17 +255,17 @@ sema_effect_trait_meta: fn(tables: ASTTables, definition: TraitDef) -> SemaEffec
                             enum_lit_view: ast_expr_enum_lit(tables, arg_expr)
                             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                             variant: enum_lit_view.variant.copy()
-                            access_text = ".{variant}"
+                            access_text = ".{ast_name_text(ast_names, variant)}"
                         }
                         .Field -> {
                             field_view: ast_expr_field(tables, arg_expr)
                             member: field_view.member.move()
-                            access_text = ".{member}"
+                            access_text = ".{ast_name_text(ast_names, member)}"
                         }
                         .Ident -> {
                             ident_view: ast_expr_ident(tables, arg_expr)
                             word: ident_view.name.move()
-                            access_text = ".{word}"
+                            access_text = ".{ast_name_text(ast_names, word)}"
                         }
                         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
                     }
@@ -288,20 +296,20 @@ sema_effect_trait_meta: fn(tables: ASTTables, definition: TraitDef) -> SemaEffec
 
 // `name` is a struct or enum in `items` that implements `Effect`, or a trait
 // marked `#Effect`, and is no Prelude effect.
-sema_library_effect_declared: fn(items: [Item], name: String) -> Bool {
+sema_library_effect_declared: fn(ast_names: NameTable, items: [Item], name: String) -> Bool {
     if EFFECT_VOCABULARY_ROOTS.contains(name) { return false }
     ^typed: false
     ^declared: false
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if definition.name == name { typed = true }
+                if ast_name_text(ast_names, definition.name) == name { typed = true }
             }
             .Enum(definition) -> {
-                if definition.name == name { typed = true }
+                if ast_name_text(ast_names, definition.name) == name { typed = true }
             }
             .Trait(definition) -> {
-                if definition.name == name && sema_effect_trait_marker(definition) != None { return true }
+                if ast_name_text(ast_names, definition.name) == name && sema_effect_trait_marker(ast_names, definition) != None { return true }
             }
             .EffectDecl(declaration) -> {
                 if declaration.name == name { declared = true }
@@ -338,32 +346,32 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if sema_library_effect_declared(items, definition.name) {
-                    ^parent: NamedSpan?{None}
+                if sema_library_effect_declared(graph.interner.names, items, sema_graph_name_text(graph, definition.name)) {
+                    ^parent: SemaEffectNamedSpan?{None}
                     ^explicit_access: false
                     if definition.effect_impl == .Val(declared) {
-                        parent = declared.parent
+                        parent = declared.parent.map(fn(p) { SemaEffectNamedSpan{name: sema_graph_name_text(graph, p.name), span: p.span} })
                         explicit_access = declared.access != None
                     }
-                    fields: [loop field in definition.fields { SemaLibraryEffectField{name: field.name, ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)} }]
-                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: definition.name, cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, definition.name), has_explicit_access: explicit_access})
+                    fields: [loop field in definition.fields { SemaLibraryEffectField{name: sema_graph_name_text(graph, field.name), ty: types_intern_syntax(graph.interner, ^type_delta, field.ty)} }]
+                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [String]{}, kernel: sema_library_effect_kernel_list(definition.cap), parent: parent, fields: fields, access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), has_explicit_access: explicit_access})
                 }
             }
             .Enum(definition) -> {
-                if sema_library_effect_declared(items, definition.name) {
+                if sema_library_effect_declared(graph.interner.names, items, sema_graph_name_text(graph, definition.name)) {
                     ^explicit_access: false
                     if definition.effect_impl == .Val(declared) { explicit_access = declared.access != None }
                     cases: [loop variant in definition.variants { variant.name }]
-                    case_accesses: [loop variant in definition.variants { sema_library_effect_declared_access(items, "{definition.name}.{variant.name}") }]
-                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: definition.name, cases: cases, kernel: sema_library_effect_kernel_list(definition.cap), access: sema_library_effect_declared_access(items, definition.name), case_accesses: case_accesses, has_explicit_access: explicit_access})
+                    case_accesses: [loop variant in definition.variants { sema_library_effect_declared_access(items, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, variant.name)}") }]
+                    effects.push(SemaLibraryEffect{package_identity: package_identity, module_index: module_index, name: sema_graph_name_text(graph, definition.name), cases: [loop _n in cases { sema_graph_name_text(graph, _n) }], kernel: sema_library_effect_kernel_list(definition.cap), access: sema_library_effect_declared_access(items, sema_graph_name_text(graph, definition.name)), case_accesses: case_accesses, has_explicit_access: explicit_access})
                 }
             }
             .Trait(definition) -> {
-                if !EFFECT_VOCABULARY_ROOTS.contains(definition.name) && definition.type_params.len() == 0 {
-                    if sema_effect_trait_meta(tables, definition) == .Val(meta) {
+                if !EFFECT_VOCABULARY_ROOTS.contains(sema_graph_name_text(graph, definition.name)) && definition.type_params.len() == 0 {
+                    if sema_effect_trait_meta(graph.interner.names, tables, definition) == .Val(meta) {
                         ^pkg_id: package_identity
                         ^canon_token: ""
-                        if sema_is_prelude_emit_trait(definition) {
+                        if sema_is_prelude_emit_trait(graph.interner.names, definition) {
                             pkg_id = "core.prelude"
                             if definition.methods.len() > 0 && definition.methods[0].params.len() >= 2 {
                                 ty_id: types_intern_syntax(graph.interner, ^type_delta, definition.methods[0].params[1].ty)
@@ -374,7 +382,7 @@ sema_library_effect_collect: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                         effects.push(SemaLibraryEffect{
                             package_identity: pkg_id,
                             module_index: module_index,
-                            name: definition.name,
+                            name: sema_graph_name_text(graph, definition.name),
                             cases: [String]{},
                             kernel: sema_library_effect_kernel_list(definition.cap),
                             parent: meta.parent,
@@ -498,14 +506,14 @@ sema_library_effect_resolve: fn(effects: ^[SemaLibraryEffect], graph: SemaRegist
 // The parent `written` of the effect `name` declared in module
 // `module_index`: an open Prelude effect, or a package effect that module
 // can name, resolved first.
-sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, states: ^[Int], name: String, written: NamedSpan, module_index: Int) -> SemaLibraryEffectParent {
+sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistrationGraph, states: ^[Int], name: String, written: SemaEffectNamedSpan, module_index: Int) -> SemaLibraryEffectParent {
     if EFFECT_VOCABULARY_ROOTS.contains(sema_effect_root(written.name)) {
         if !sema_library_effect_open_parent(written.name) {
             return sema_library_effect_parent_problem(sema_library_effect_parent_family(name, written))
         }
         return SemaLibraryEffectParent{limit: [String]{written.name}, ancestors: [String]{written.name}, access: effect_vocabulary_access(written.name), problem: None, blocked: false}
     }
-    view: sema_library_effect_view(effects, graph.modules[module_index])
+    view: sema_library_effect_view(graph.interner.names, effects, graph.modules[module_index])
     found: sema_library_effect_find(view, written.name) ?? return sema_library_effect_parent_problem(sema_error("E0758", written.span, "the parent `{written.name}` of `{name}` is no effect", "a package effect is a kind of an open Prelude effect such as `Log`, or of a package effect this module can name", "write `parent: Log`, the name of a package effect, or `alias.Name` for one from an imported package"))
     row: sema_library_effect_row(effects, found.token) ?? return sema_library_effect_parent_problem(sema_library_effect_parent_family(name, written))
     if effects[row].cases.len() > 0 {
@@ -526,7 +534,7 @@ sema_library_effect_parent: fn(effects: ^[SemaLibraryEffect], graph: SemaRegistr
 
 // `e0758`: the parent is an enum family, one of its cases, or a deny-only
 // Prelude effect.
-sema_library_effect_parent_family: fn(name: String, written: NamedSpan) -> Diagnostic {
+sema_library_effect_parent_family: fn(name: String, written: SemaEffectNamedSpan) -> Diagnostic {
     sema_error("E0758", written.span, "the parent `{written.name}` of `{name}` is no open effect", "a package effect is a kind of an open effect, a struct; an enum family such as `FS` or `DB` is already cut into its own cases, and `Panic` and `Mem` are only denied", "make `{name}` a kind of an open effect such as `Log`, or write the family's case in the rows that need it (`-[FS.Read]>`)")
 }
 
@@ -557,7 +565,7 @@ sema_library_effect_add_names: fn(names: ^[SemaLibraryEffectName], prefix: Strin
 
 // The library effect names `source` may write: its own package's bare,
 // Prelude `Emit<T>` bare, and each imported package's under its alias.
-sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrationModule) -> [SemaLibraryEffectName] {
+sema_library_effect_view: fn(ast_names: NameTable, effects: [SemaLibraryEffect], source: SemaRegistrationModule) -> [SemaLibraryEffectName] {
     ^names: [SemaLibraryEffectName]{}
     if effects.len() == 0 { return names }
     loop declared in effects {
@@ -580,10 +588,10 @@ sema_library_effect_view: fn(effects: [SemaLibraryEffect], source: SemaRegistrat
     loop import_row in source.imports {
         if import_row.target_package_identity == source.package_identity { skip }
         alias: import_row.declaration.alias
-        if alias == "" { skip }
+        if alias == name_empty() { skip }
         loop declared in effects {
             if declared.package_identity == import_row.target_package_identity {
-                sema_library_effect_add_names(^names, "{alias}.", declared)
+                sema_library_effect_add_names(^names, "{ast_name_text(ast_names, alias)}.", declared)
             }
         }
     }
@@ -728,26 +736,26 @@ sema_library_effect_list_denial_diagnostic: fn(name: String, entry: String, span
 }
 
 // The `#FX(…)` above each library effect in `items` holds no `!` entry.
-sema_library_effect_check_lists: fn(items: [Item], diagnostics: ^[Diagnostic]) {
+sema_library_effect_check_lists: fn(ast_names: NameTable, items: [Item], diagnostics: ^[Diagnostic]) {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                sema_library_effect_check_list(items, definition.name, definition.cap, ^diagnostics)
+                sema_library_effect_check_list(ast_names, items, ast_name_text(ast_names, definition.name), definition.cap, ^diagnostics)
             }
             .Enum(definition) -> {
-                sema_library_effect_check_list(items, definition.name, definition.cap, ^diagnostics)
+                sema_library_effect_check_list(ast_names, items, ast_name_text(ast_names, definition.name), definition.cap, ^diagnostics)
             }
             .Trait(definition) -> {
-                sema_library_effect_check_list(items, definition.name, definition.cap, ^diagnostics)
+                sema_library_effect_check_list(ast_names, items, ast_name_text(ast_names, definition.name), definition.cap, ^diagnostics)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
 
-sema_library_effect_check_list: fn(items: [Item], name: String, cap: ModuleCap?, diagnostics: ^[Diagnostic]) {
+sema_library_effect_check_list: fn(ast_names: NameTable, items: [Item], name: String, cap: ModuleCap?, diagnostics: ^[Diagnostic]) {
     written: cap ?? return
-    if !sema_library_effect_declared(items, name) {
+    if !sema_library_effect_declared(ast_names, items, name) {
         return
     }
     loop entry in written.entries {

@@ -11,6 +11,10 @@
 // for denial/reachability facts but are deny-only and never become positive
 // grants.
 use jet_foundation.[
+    ast_name_is,
+    ast_name_text,
+    NAME_KW_TRAIT,
+    NAME_TYPE_LOWER,
     EFFECT_VOCABULARY_ROOTS,
     EFFECT_VOCABULARY_ROWS,
     EffectAccess,
@@ -232,6 +236,7 @@ use jet_foundation.[
     types_syntax,
     types_view,
     types_kind,
+    name_empty,
 ]
 
 SemaEffectFunctionSource: struct {
@@ -819,26 +824,26 @@ SemaEffectBodyFacts: struct {
 // The body facts of a function whose body is `body`, its kernel left out.
 // A registration row's declaration may hold no body
 // (sema_registration_function_body reads it from its item).
-sema_effect_body_facts: fn(tables: ASTTables, body: [StmtNode]) -> SemaEffectBodyFacts {
-    ^facts: SemaEffectBodyFacts{fx_regions: sema_authority_fx_regions(tables, body)}
+sema_effect_body_facts: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode]) -> SemaEffectBodyFacts {
+    ^facts: SemaEffectBodyFacts{fx_regions: sema_authority_fx_regions(ast_names, tables, body)}
     sema_effect_collect_statement_spans(tables, body, ^facts)
     facts
 }
 
 // The effect source of `func`, keyed `key`, its body facts `facts`: what its
 // header gives it, with no walk of its body.
-sema_effect_source_from_header: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, func: Func, key: String, facts: ^^SemaEffectBodyFacts) -> SemaEffectFunctionSource {
+sema_effect_source_from_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, func: Func, key: String, facts: ^^SemaEffectBodyFacts) -> SemaEffectFunctionSource {
     owned: facts.move()
     SemaEffectFunctionSource{
         key: key,
-        name: func.name,
+        name: ast_name_text(ast_names, func.name),
         span: func.span,
         name_span: Val(func.name_span),
         declared_effects: func.declared_effects,
         is_pure: func.is_pure,
         is_replayable: func.is_replayable,
         is_unsafe: func.is_unsafe,
-        unsafe_reason: func.unsafe_reason,
+        unsafe_reason: if func.unsafe_reason != name_empty() { Val(ast_name_text(ast_names, func.unsafe_reason)) } else { None },
         unsafe_span: func.unsafe_span,
         replayable_span: func.replayable_span,
         effect_via: func.effect_via,
@@ -846,31 +851,31 @@ sema_effect_source_from_header: fn(type_table: Interner, type_delta: ^[InternerD
         loop_spans: owned.loop_spans.move(),
         assume_det_spans: owned.assume_det_spans.move(),
         transact_spans: owned.transact_spans.move(),
-        memo_span: sema_effect_memo_span(func),
+        memo_span: sema_effect_memo_span(ast_names, func),
         kernel: owned.kernel.move(),
         module_caps: func.module_caps,
-        is_guest_export: sema_function_is_guest_export(tables, func),
-        repeatable: sema_effect_repeatable_spec(type_table, ^type_delta, tables, func),
+        is_guest_export: sema_function_is_guest_export(ast_names, tables, func),
+        repeatable: sema_effect_repeatable_spec(type_table, ^type_delta, ast_names, tables, func),
     }
 }
 
 // Extracts the first `#Repeatable` marker contract from `func.markers`.
-sema_effect_repeatable_spec: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, func: Func) -> SemaEffectRepeatableSpec? {
+sema_effect_repeatable_spec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, func: Func) -> SemaEffectRepeatableSpec? {
     loop marker in func.markers {
-        if marker.negated || marker.name != MARKER_REPEATABLE { skip }
+        if marker.negated || ast_name_text(ast_names, marker.name) != MARKER_REPEATABLE { skip }
         ^has_reason: false
         ^key_calls: [SemaEffectKeyCall]?{None}
         loop (index, argument) in marker.args {
             if argument == .Expr(value) {
                 ^label: ""
                 if index < marker.arg_labels.len() {
-                    if marker.arg_labels[index] == .Val(named) { label = named.name }
+                    if marker.arg_labels[index] == .Val(named) { label = ast_name_text(ast_names, named.name) }
                 }
                 if {
-                    label == "key" -> key_calls = Val(sema_effect_key_calls(type_table, ^type_delta, tables, value))
+                    label == "key" -> key_calls = Val(sema_effect_key_calls(type_table, ^type_delta, ast_names, tables, value))
                     label == "reason" -> has_reason = true
                     label == "" && index == 0 -> has_reason = true
-                    label == "" && index == 1 -> key_calls = Val(sema_effect_key_calls(type_table, ^type_delta, tables, value))
+                    label == "" && index == 1 -> key_calls = Val(sema_effect_key_calls(type_table, ^type_delta, ast_names, tables, value))
                     else -> {}
                 }
             }
@@ -887,12 +892,12 @@ sema_effect_app_job_retry_spec: fn(tables: ASTTables, graph: SemaRegistrationGra
         if !sema_app_marker_is(marker, SEMA_APP_JOB_MARKER, graph, module_identity) { skip }
         ^retries: SEMA_APP_JOB_RETRIES
         ^at_least_once: false
-        if sema_app_marker_arg_at(marker, "retries", 0) == .Val(at) {
+        if sema_app_marker_arg_at(graph.interner.names, marker, "retries", 0) == .Val(at) {
             if marker.args[at] == .Expr(value) {
                 if ast_expr_kind(tables, value) == .Int { retries = ast_expr_int(tables, value).value }
             }
         }
-        if sema_app_marker_arg_at(marker, "at_least_once", 1) == .Val(at) {
+        if sema_app_marker_arg_at(graph.interner.names, marker, "at_least_once", 1) == .Val(at) {
             if marker.args[at] == .Expr(value) {
                 if ast_expr_kind(tables, value) == .Bool { at_least_once = ast_expr_bool(tables, value).value }
             }
@@ -904,10 +909,10 @@ sema_effect_app_job_retry_spec: fn(tables: ASTTables, graph: SemaRegistrationGra
 
 // A comptime callable takes the purity path, so only an ordinary function's
 // first `#Memo` marker is judged by E0938.
-sema_effect_memo_span: fn(func: Func) -> Span? {
+sema_effect_memo_span: fn(ast_names: NameTable, func: Func) -> Span? {
     if func.is_comptime { return None }
     loop marker in func.markers {
-        if marker.name == MARKER_MEMO { return Val(marker.span) }
+        if ast_name_text(ast_names, marker.name) == MARKER_MEMO { return Val(marker.span) }
     }
     None
 }
@@ -1329,9 +1334,9 @@ sema_effect_push_memory_event: fn(nodes: ^[SemaEffectNode], node_index: Int, spa
 
 // The effect source of `func`, keyed `key`, with its body walked for its
 // body facts, its kernel left out.
-sema_effect_source_from_function_key: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, func: Func, key: String) -> SemaEffectFunctionSource {
-    facts: sema_effect_body_facts(tables, func.body)
-    sema_effect_source_from_header(type_table, ^type_delta, tables, func, key, facts)
+sema_effect_source_from_function_key: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, func: Func, key: String) -> SemaEffectFunctionSource {
+    facts: sema_effect_body_facts(ast_names, tables, func.body)
+    sema_effect_source_from_header(type_table, ^type_delta, ast_names, tables, func, key, facts)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -1731,17 +1736,17 @@ sema_effect_via_not_callback: fn(type_table: Interner, type_delta: [InternerDelt
     sema_error("E0748", span, "`-[via {parameter}]>` on `{function.name}` names a parameter that isn't a callback", "`{parameter}` has type `{type_name(types_syntax(type_table, type_delta, ty))}`, not a function type with an effect row", "point `via` at a function parameter, or remove the `via` annotation")
 }
 
-sema_effect_apply_via: fn(type_table: Interner, type_delta: ^[InternerDelta], node: ^SemaEffectNode, function: FnBody, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic]) {
+sema_effect_apply_via: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, node: ^SemaEffectNode, function: FnBody, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic]) {
     via: node.effect_via ?? return
     ^parameter_type: Type?{None}
     loop parameter_index in 0..<function.params.len() {
-        if function.params[parameter_index].name == via.name {
+        if function.params[parameter_index].name == ast_name_text(ast_names, via.name) {
             parameter_type = Val(types_syntax(type_table, type_delta, function.params[parameter_index].ty))
             break
         }
     }
     callback_type: parameter_type ?? {
-        diagnostics.push(sema_effect_via_unknown_parameter(function, via.name, via.span))
+        diagnostics.push(sema_effect_via_unknown_parameter(function, ast_name_text(ast_names, via.name), via.span))
         return
     }
     if callback_type == {
@@ -1783,7 +1788,7 @@ sema_effect_apply_via: fn(type_table: Interner, type_delta: ^[InternerDelta], no
                     // (sema_effect_record_via_arguments); a `^fn` parameter
                     // the body may swap, or one with no symbol, reaches anything.
                     parameter: loop candidate in function.params {
-                        if candidate.name == via.name { break candidate }
+                        if candidate.name == ast_name_text(ast_names, via.name) { break candidate }
                     } ?? return
                     if parameter.convention != AccessConvention.Write && parameter.local.symbol_id != None {
                         node.via_pass = parameter.local.symbol_id
@@ -1795,7 +1800,7 @@ sema_effect_apply_via: fn(type_table: Interner, type_delta: ^[InternerDelta], no
             }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            diagnostics.push(sema_effect_via_not_callback(type_table, type_delta, function, via.name, types_intern_syntax(type_table, ^type_delta, callback_type), via.span))
+            diagnostics.push(sema_effect_via_not_callback(type_table, type_delta, function, ast_name_text(ast_names, via.name), types_intern_syntax(type_table, ^type_delta, callback_type), via.span))
         }
     }
 }
@@ -3198,7 +3203,7 @@ SemaEffectTypeCap: struct {
 // may only narrow the cap, so a declared effect outside it is E0749 too, even
 // when the body doesn't use it. Names were validated once per cap
 // (sema_effect_module_cap_names).
-sema_effect_check_module_cap: fn(nodes: [SemaEffectNode], node_index: Int, solved: [String], cap: SemaEffectModuleCap, notes: [SemaEffectInstanceNote], stack: ^SemaStackWalk, frames: SemaStackFrames, diagnostics: ^[Diagnostic]) {
+sema_effect_check_module_cap: fn(ast_names: NameTable, nodes: [SemaEffectNode], node_index: Int, solved: [String], cap: SemaEffectModuleCap, notes: [SemaEffectInstanceNote], stack: ^SemaStackWalk, frames: SemaStackFrames, diagnostics: ^[Diagnostic]) {
     node: nodes[node_index]
     loop entry in cap.cap.entries {
         if !entry.name.starts_with("!") { skip }
@@ -3217,7 +3222,7 @@ sema_effect_check_module_cap: fn(nodes: [SemaEffectNode], node_index: Int, solve
         if reached.len() == 0 {
             declared: sema_effect_declared_hits(node.declared, effect_name)
             if declared.len() > 0 {
-                diagnostics.push(sema_effect_module_row_denied_diagnostic(node, declared, effect_name, cap))
+                diagnostics.push(sema_effect_module_row_denied_diagnostic(ast_names, node, declared, effect_name, cap))
             }
             skip
         }
@@ -3229,18 +3234,18 @@ sema_effect_check_module_cap: fn(nodes: [SemaEffectNode], node_index: Int, solve
         if sema_effect_root(effect_name) == "Unsafe" {
             unsafe_reach = Val(sema_effect_unsafe_reach(nodes, node_index))
         }
-        diagnostics.push(sema_effect_with_instance_notes(sema_effect_module_denied_diagnostic(node, reached, effect_name, panic_steps, unsafe_reach, cap), notes, reached))
+        diagnostics.push(sema_effect_with_instance_notes(sema_effect_module_denied_diagnostic(ast_names, node, reached, effect_name, panic_steps, unsafe_reach, cap), notes, reached))
     }
     ceiling: sema_effect_cap_ceiling(cap.cap) ?? return
     ^over: sema_effect_uncovered(solved, ceiling)
     if over.len() > 0 {
         over.sort()
-        diagnostics.push(sema_effect_with_instance_notes(sema_effect_module_ceiling_diagnostic(node, over, ceiling, cap), notes, over))
+        diagnostics.push(sema_effect_with_instance_notes(sema_effect_module_ceiling_diagnostic(ast_names, node, over, ceiling, cap), notes, over))
         return
     }
     wider: sema_effect_uncovered(node.declared, ceiling)
     if wider.len() > 0 {
-        diagnostics.push(sema_effect_module_row_ceiling_diagnostic(node, wider, ceiling, cap))
+        diagnostics.push(sema_effect_module_row_ceiling_diagnostic(ast_names, node, wider, ceiling, cap))
     }
 }
 
@@ -3256,16 +3261,16 @@ sema_effect_declared_hits: fn(declared: [String], denied: String) -> [String] {
     hits
 }
 
-sema_effect_module_row_denied_diagnostic: fn(node: SemaEffectNode, declared: [String], denied: String, cap: SemaEffectModuleCap) -> Diagnostic {
+sema_effect_module_row_denied_diagnostic: fn(ast_names: NameTable, node: SemaEffectNode, declared: [String], denied: String, cap: SemaEffectModuleCap) -> Diagnostic {
     name: sema_inline_member_source_name(node.name)
     scope: cap.cap.scope
     owner: cap.cap.owner
     declared_list: sema_effect_show(declared)
-    diagnostic: sema_error(sema_effect_cap_code(cap), node.row_span ?? node.name_span, "`{name}`'s row declares `{declared_list}`, which {scope} `{owner}` denies", "a row written inside a cap may only narrow it; the {scope}'s `#FX(…)` cap denies `{denied}` to {sema_effect_cap_members(cap)}{sema_effect_module_cap_where(cap)}", "drop `{declared_list}` from `{name}`'s row, {sema_effect_cap_move(name, cap)}or drop `!{denied}` from the {scope}'s `#FX(…)` cap")
-    sema_effect_module_cap_report(diagnostic, [String]{name}, cap)
+    diagnostic: sema_error(sema_effect_cap_code(cap), node.row_span ?? node.name_span, "`{name}`'s row declares `{declared_list}`, which {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies", "a row written inside a cap may only narrow it; the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap denies `{denied}` to {sema_effect_cap_members(cap)}{sema_effect_module_cap_where(cap)}", "drop `{declared_list}` from `{name}`'s row, {sema_effect_cap_move(ast_names, name, cap)}or drop `!{denied}` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+    sema_effect_module_cap_report(ast_names, diagnostic, [String]{name}, cap)
 }
 
-sema_effect_module_row_ceiling_diagnostic: fn(node: SemaEffectNode, wider: ^^[String], ceiling: [String], cap: SemaEffectModuleCap) -> Diagnostic {
+sema_effect_module_row_ceiling_diagnostic: fn(ast_names: NameTable, node: SemaEffectNode, wider: ^^[String], ceiling: [String], cap: SemaEffectModuleCap) -> Diagnostic {
     name: sema_inline_member_source_name(node.name)
     scope: cap.cap.scope
     owner: cap.cap.owner
@@ -3273,8 +3278,8 @@ sema_effect_module_row_ceiling_diagnostic: fn(node: SemaEffectNode, wider: ^^[St
     sorted.sort()
     wider_list: sema_effect_show(sorted)
     narrow: if ceiling.len() == 0 { "write `-[]>` as `{name}`'s row" } else { "narrow `{name}`'s row to `{sema_effect_show(ceiling)}`" }
-    diagnostic: sema_error(sema_effect_cap_code(cap), node.row_span ?? node.name_span, "`{name}`'s row declares `{wider_list}`, which {scope} `{owner}`'s `#FX(…)` cap doesn't allow", "a row written inside a cap may only narrow it; the {scope}'s cap allows {sema_effect_cap_allows(ceiling)} in {sema_effect_cap_members(cap)}{sema_effect_module_cap_where(cap)}", "{narrow}, or add `{wider_list}` to the {scope}'s `#FX(…)` cap")
-    sema_effect_module_cap_report(diagnostic, [String]{name}, cap)
+    diagnostic: sema_error(sema_effect_cap_code(cap), node.row_span ?? node.name_span, "`{name}`'s row declares `{wider_list}`, which {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}`'s `#FX(…)` cap doesn't allow", "a row written inside a cap may only narrow it; the {ast_name_text(ast_names, scope)}'s cap allows {sema_effect_cap_allows(ceiling)} in {sema_effect_cap_members(cap)}{sema_effect_module_cap_where(cap)}", "{narrow}, or add `{wider_list}` to the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+    sema_effect_module_cap_report(ast_names, diagnostic, [String]{name}, cap)
 }
 
 // What a cap's ceiling admits, for the reports above: a bare `#FX` admits
@@ -3292,34 +3297,34 @@ sema_effect_module_cap_where: fn(cap: SemaEffectModuleCap) -> String {
 // Who the cap binds: a module's functions, a type's methods or the
 // implementations of a trait's methods.
 sema_effect_cap_members: fn(cap: SemaEffectModuleCap) -> String {
-    if cap.cap.scope == "type" { return "every method of the type" }
-    if cap.cap.scope == "trait" { return "every implementation of the trait's methods" }
+    if cap.cap.scope == NAME_TYPE_LOWER { return "every method of the type" }
+    if cap.cap.scope == NAME_KW_TRAIT { return "every implementation of the trait's methods" }
     "every function inside it"
 }
 
 // A trait's cap binds implementations written in any package, so it is its
 // own code; a module's or a type's is E0749.
 sema_effect_cap_code: fn(cap: SemaEffectModuleCap) -> String {
-    if cap.cap.scope == "trait" { return "E0754" }
+    if cap.cap.scope == NAME_KW_TRAIT { return "E0754" }
     "E0749"
 }
 
 // The fix that moves the function out from under the cap, with its trailing
 // `, `. An implementation of a capped trait's method can't leave the trait.
-sema_effect_cap_move: fn(name: String, cap: SemaEffectModuleCap) -> String {
-    if cap.cap.scope == "trait" { return "" }
-    "move `{name}` out of {cap.cap.scope} `{cap.cap.owner}`, "
+sema_effect_cap_move: fn(ast_names: NameTable, name: String, cap: SemaEffectModuleCap) -> String {
+    if cap.cap.scope == NAME_KW_TRAIT { return "" }
+    "move `{name}` out of {ast_name_text(ast_names, cap.cap.scope)} `{ast_name_text(ast_names, cap.cap.owner)}`, "
 }
 
-sema_effect_module_cap_report: fn(diagnostic: Diagnostic, chain: [String], cap: SemaEffectModuleCap) -> Diagnostic {
+sema_effect_module_cap_report: fn(ast_names: NameTable, diagnostic: Diagnostic, chain: [String], cap: SemaEffectModuleCap) -> Diagnostic {
     ^labeled: diagnostic
     if cap.site == None {
-        labeled = diagnostic_with_label(labeled, cap.cap.span, "{cap.cap.scope} `{cap.cap.owner}` is capped here")
+        labeled = diagnostic_with_label(labeled, cap.cap.span, "{ast_name_text(ast_names, cap.cap.scope)} `{ast_name_text(ast_names, cap.cap.owner)}` is capped here")
     }
-    diagnostic_with_rights(labeled, "invocation", chain, [String]{"{cap.cap.scope} {cap.cap.owner}"}, None)
+    diagnostic_with_rights(labeled, "invocation", chain, [String]{"{ast_name_text(ast_names, cap.cap.scope)} {ast_name_text(ast_names, cap.cap.owner)}"}, None)
 }
 
-sema_effect_module_denied_diagnostic: fn(node: SemaEffectNode, reached: [String], denied: String, panic_steps: [String], unsafe_reach: SemaEffectUnsafeReach?, cap: SemaEffectModuleCap) -> Diagnostic {
+sema_effect_module_denied_diagnostic: fn(ast_names: NameTable, node: SemaEffectNode, reached: [String], denied: String, panic_steps: [String], unsafe_reach: SemaEffectUnsafeReach?, cap: SemaEffectModuleCap) -> Diagnostic {
     name: sema_inline_member_source_name(node.name)
     scope: cap.cap.scope
     owner: cap.cap.owner
@@ -3327,34 +3332,34 @@ sema_effect_module_denied_diagnostic: fn(node: SemaEffectNode, reached: [String]
     where: sema_effect_module_cap_where(cap)
     if sema_effect_root(denied) == "Panic" {
         panic_site: sema_effect_panic_site_name(node, panic_steps)
-        diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` can stop, but {scope} `{owner}` denies Panic", "`{panic_site}` can stop; the {scope}'s `#FX(!Panic)` cap means {members} and every callee it can reach must not stop{where}", "return a fallible result for expected failure, add facts or a `#Pre`/refinement proof for a programmer-error stop, or drop `!Panic` from the {scope}'s `#FX(…)` cap")
-        return sema_effect_module_cap_report(diagnostic, sema_effect_panic_chain(name, panic_steps), cap)
+        diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` can stop, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Panic", "`{panic_site}` can stop; the {ast_name_text(ast_names, scope)}'s `#FX(!Panic)` cap means {members} and every callee it can reach must not stop{where}", "return a fallible result for expected failure, add facts or a `#Pre`/refinement proof for a programmer-error stop, or drop `!Panic` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+        return sema_effect_module_cap_report(ast_names, diagnostic, sema_effect_panic_chain(name, panic_steps), cap)
     }
     if unsafe_reach == .Val(reach) {
         opener: sema_effect_panic_site_name(node, reach.steps)
-        diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches `#Unsafe` code, but {scope} `{owner}` denies Unsafe", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the {scope}'s `#FX(!Unsafe)` cap means {members} and every callee it can reach must stay out of `#Unsafe` code{where}", "remove the `#Unsafe` gate from `{opener}` or stop calling it, {sema_effect_cap_move(name, cap)}or drop `!Unsafe` from the {scope}'s `#FX(…)` cap")
-        return sema_effect_module_cap_report(diagnostic, sema_effect_panic_chain(name, reach.steps), cap)
+        diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches `#Unsafe` code, but {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies Unsafe", "`{opener}` {sema_effect_unsafe_gate_text(reach.gate)}; the {ast_name_text(ast_names, scope)}'s `#FX(!Unsafe)` cap means {members} and every callee it can reach must stay out of `#Unsafe` code{where}", "remove the `#Unsafe` gate from `{opener}` or stop calling it, {sema_effect_cap_move(ast_names, name, cap)}or drop `!Unsafe` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+        return sema_effect_module_cap_report(ast_names, diagnostic, sema_effect_panic_chain(name, reach.steps), cap)
     }
     reached_list: sema_effect_show(reached)
-    diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches the `{reached_list}` effect, which {scope} `{owner}` denies", "the {scope}'s `#FX(…)` cap denies `{denied}` to {members} and every callee it can reach{where}", "remove the call that introduces `{reached_list}`, {sema_effect_cap_move(name, cap)}or drop `!{denied}` from the {scope}'s `#FX(…)` cap")
-    sema_effect_module_cap_report(diagnostic, [String]{name}, cap)
+    diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` reaches the `{reached_list}` effect, which {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}` denies", "the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap denies `{denied}` to {members} and every callee it can reach{where}", "remove the call that introduces `{reached_list}`, {sema_effect_cap_move(ast_names, name, cap)}or drop `!{denied}` from the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap")
+    sema_effect_module_cap_report(ast_names, diagnostic, [String]{name}, cap)
 }
 
-sema_effect_module_ceiling_diagnostic: fn(node: SemaEffectNode, over: [String], ceiling: [String], cap: SemaEffectModuleCap) -> Diagnostic {
+sema_effect_module_ceiling_diagnostic: fn(ast_names: NameTable, node: SemaEffectNode, over: [String], ceiling: [String], cap: SemaEffectModuleCap) -> Diagnostic {
     name: sema_inline_member_source_name(node.name)
     scope: cap.cap.scope
     owner: cap.cap.owner
     over_list: sema_effect_show(over)
-    elsewhere: if cap.cap.scope == "trait" { "remove that work from `{name}`" } else { "move that work out of {scope} `{owner}`" }
-    diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` uses the effect `{over_list}`, which {scope} `{owner}`'s `#FX(…)` cap doesn't allow", "the {scope}'s cap allows {sema_effect_cap_allows(ceiling)} in {sema_effect_cap_members(cap)}, even through a call{sema_effect_module_cap_where(cap)}", "add `{over_list}` to the {scope}'s `#FX(…)` cap, or {elsewhere}")
-    sema_effect_module_cap_report(diagnostic, [String]{name}, cap)
+    elsewhere: if cap.cap.scope == NAME_KW_TRAIT { "remove that work from `{name}`" } else { "move that work out of {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}`" }
+    diagnostic: sema_error(sema_effect_cap_code(cap), node.name_span, "`{name}` uses the effect `{over_list}`, which {ast_name_text(ast_names, scope)} `{ast_name_text(ast_names, owner)}`'s `#FX(…)` cap doesn't allow", "the {ast_name_text(ast_names, scope)}'s cap allows {sema_effect_cap_allows(ceiling)} in {sema_effect_cap_members(cap)}, even through a call{sema_effect_module_cap_where(cap)}", "add `{over_list}` to the {ast_name_text(ast_names, scope)}'s `#FX(…)` cap, or {elsewhere}")
+    sema_effect_module_cap_report(ast_names, diagnostic, [String]{name}, cap)
 }
 
 // A function-typed field of a capped type whose fixed row reaches outside
 // the cap, reported at the field (E0755). Its row runs wherever a method
 // calls the field, so each calling method is E0749 too; this names the
 // field path itself, called or not.
-sema_effect_check_field_rows: fn(type_table: Interner, type_delta: [InternerDelta], module_row: SemaRegistrationModule, caps: [U32:SemaEffectTypeCap], diagnostics: ^[Diagnostic]) {
+sema_effect_check_field_rows: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, module_row: SemaRegistrationModule, caps: [U32:SemaEffectTypeCap], diagnostics: ^[Diagnostic]) {
     loop nominal in module_row.nominals {
         found: caps.get(nominal.symbol.id.id) ?? skip
         cap: SemaEffectModuleCap{cap: found.cap.cap, site: None}
@@ -3381,19 +3386,19 @@ sema_effect_check_field_rows: fn(type_table: Interner, type_delta: [InternerDelt
                 }
             }
             if outside.len() > 0 {
-                diagnostics.push(sema_effect_field_row_diagnostic(field.symbol.name, field.symbol.span, outside, cap))
+                diagnostics.push(sema_effect_field_row_diagnostic(ast_names, field.symbol.name, field.symbol.span, outside, cap))
             }
         }
     }
 }
 
-sema_effect_field_row_diagnostic: fn(name: String, span: Span, outside: ^^[String], cap: SemaEffectModuleCap) -> Diagnostic {
+sema_effect_field_row_diagnostic: fn(ast_names: NameTable, name: String, span: Span, outside: ^^[String], cap: SemaEffectModuleCap) -> Diagnostic {
     ^sorted: outside
     sorted.sort()
     outside_list: sema_effect_show(sorted)
     owner: cap.cap.owner
-    diagnostic: sema_error("E0755", span, "field `{name}`'s row declares `{outside_list}`, which type `{owner}` doesn't allow", "a method that calls `{name}` runs its row, and the type's `#FX(…)` cap bounds every method of the type", "narrow `{name}`'s row to fit the cap, move `{name}` out of type `{owner}`, or widen the type's `#FX(…)` cap")
-    sema_effect_module_cap_report(diagnostic, [String]{name}, cap)
+    diagnostic: sema_error("E0755", span, "field `{name}`'s row declares `{outside_list}`, which type `{ast_name_text(ast_names, owner)}` doesn't allow", "a method that calls `{name}` runs its row, and the type's `#FX(…)` cap bounds every method of the type", "narrow `{name}`'s row to fit the cap, move `{name}` out of type `{ast_name_text(ast_names, owner)}`, or widen the type's `#FX(…)` cap")
+    sema_effect_module_cap_report(ast_names, diagnostic, [String]{name}, cap)
 }
 
 // Each `#FX(…)` cap on a module, generic module, struct, enum or trait
@@ -3460,7 +3465,7 @@ sema_effect_trait_caps: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
         loop item in module_row.declarations {
             if item == .Trait(definition) {
                 cap: definition.cap ?? skip
-                trait_id: sema_type_graph_trait_symbol(^type_delta, graph, module_row.module_identity, definition.name) ?? skip
+                trait_id: sema_type_graph_trait_symbol(^type_delta, graph, module_row.module_identity, sema_graph_name_text(graph, definition.name)) ?? skip
                 site: sema_effect_cap_site(module_row, cap.span)
                 caps[trait_id.id.id] = SemaEffectTypeCap{module_identity: module_row.module_identity, cap: SemaEffectModuleCap{cap: cap, site: Val(site)}}
             }
@@ -3491,11 +3496,11 @@ sema_effect_cap_ceiling: fn(cap: ModuleCap) -> [String]? {
 // trait and spelled as a written row's frame (effect_scope_descriptor), and
 // frames are separated by a blank line. "" when no cap scopes either, so an
 // unscoped cap costs nothing at run time.
-sema_effect_cap_frames: fn(caps: [SemaEffectModuleCap]) -> String {
+sema_effect_cap_frames: fn(ast_names: NameTable, caps: [SemaEffectModuleCap]) -> String {
     ^frames: [String]{}
     loop cap in caps {
         entries: [loop entry in cap.cap.entries { entry.name.copy() }]
-        frame: effect_scope_descriptor("{cap.cap.scope} {cap.cap.owner}", "", false, Val(entries))
+        frame: effect_scope_descriptor("{ast_name_text(ast_names, cap.cap.scope)} {ast_name_text(ast_names, cap.cap.owner)}", "", false, Val(entries))
         if frame != "" { frames.push(frame) }
     }
     frames.join("\n\n")
@@ -3534,7 +3539,7 @@ sema_effect_bind_type_cap: fn(source: ^SemaEffectFunctionSource, caps: [U32:Sema
 // the cap, and each file that file declares takes it too. So does an `#FX(…)`
 // at the head of a file, named after the file. The result is by graph module
 // index, outermost cap first.
-sema_effect_file_module_caps: fn(graph_modules: [SemaRegistrationModule], edges: [SemaRegistrationImportEdge]) -> [[SemaEffectModuleCap]] {
+sema_effect_file_module_caps: fn(ast_names: ^NameTable, graph_modules: [SemaRegistrationModule], edges: [SemaRegistrationImportEdge]) -> [[SemaEffectModuleCap]] {
     ^rows: [U32:Int]{}
     loop (index, module_row) in graph_modules { rows[module_row.module_identity.id] = index }
     ^direct: ([loop _ in graph_modules { [SemaEffectModuleCap]{} }])
@@ -3548,16 +3553,16 @@ sema_effect_file_module_caps: fn(graph_modules: [SemaRegistrationModule], edges:
             source: rows.get(edge.source_module_identity.id) ?? skip
             target: rows.get(edge.target_module_identity.id) ?? skip
             pair: source * graph_modules.len() + target
-            alias: name_index(name_intern(^aliases, edge.declaration.alias))
+            alias: name_index(name_intern(^aliases, ast_name_text(ast_names, edge.declaration.alias)))
             ^taken: seen.get(pair) ?? [Int]{}
             if taken.contains(alias) { skip }
-            if !sema_effect_declares_file_module(graph_modules[source].program.items, edge.declaration.alias) {
+            if !sema_effect_declares_file_module(ast_names, graph_modules[source].program.items, ast_name_text(ast_names, edge.declaration.alias)) {
                 skip
             }
             taken.push(alias)
             seen[pair] = taken
             parents[target].push(source)
-            cap: sema_effect_file_module_cap(graph_modules[source].program.items, edge.declaration.alias) ?? skip
+            cap: sema_effect_file_module_cap(ast_names, graph_modules[source].program.items, ast_name_text(ast_names, edge.declaration.alias)) ?? skip
             direct[target].push(SemaEffectModuleCap{cap: cap.copy(), site: Val(sema_effect_cap_site(graph_modules[source], cap.span))})
         }
     }
@@ -3566,7 +3571,7 @@ sema_effect_file_module_caps: fn(graph_modules: [SemaRegistrationModule], edges:
     ^heads: ([loop _ in graph_modules { false }])
     loop (index, module_row) in graph_modules {
         ^head: module_row.program.file_cap ?? skip
-        head.owner = sema_effect_source_display(sema_source_file_at(module_row.source_segments, module_row.source_file, module_row.source_origin, head.span))
+        head.owner = name_intern(^ast_names, sema_effect_source_display(sema_source_file_at(module_row.source_segments, module_row.source_file, module_row.source_origin, head.span)))
         direct[index].push(SemaEffectModuleCap{cap: head.copy(), site: Val(sema_effect_cap_site(module_row, head.span))})
         heads[index] = true
     }
@@ -3585,18 +3590,18 @@ sema_effect_own_file_caps: fn(caps: [SemaEffectModuleCap], has_head: Bool) -> [S
     own
 }
 
-sema_effect_declares_file_module: fn(items: [Item], name: String) -> Bool {
+sema_effect_declares_file_module: fn(ast_names: NameTable, items: [Item], name: String) -> Bool {
     loop item in items {
-        if item == .CodeModule(definition) && definition.name == name && definition.body == None {
+        if item == .CodeModule(definition) && ast_name_text(ast_names, definition.name) == name && definition.body == None {
             return true
         }
     }
     false
 }
 
-sema_effect_file_module_cap: fn(items: [Item], name: String) -> ModuleCap? {
+sema_effect_file_module_cap: fn(ast_names: NameTable, items: [Item], name: String) -> ModuleCap? {
     loop item in items {
-        if item == .CodeModule(definition) && definition.name == name && definition.body == None {
+        if item == .CodeModule(definition) && ast_name_text(ast_names, definition.name) == name && definition.body == None {
             return definition.cap
         }
     }
@@ -4026,7 +4031,7 @@ sema_effect_publish_diagnostics: fn(all: ^[Diagnostic], source_segments: [SemaSo
 }
 
 // The graph node of `function`.
-sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDelta], function: FnBody, sources: [SemaEffectFunctionSource], source_position: Int?, module_index: Int, library: [SemaLibraryEffectName], symbols: SymbolTable, diagnostics: ^[Diagnostic]) -> SemaEffectNode {
+sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: FnBody, sources: [SemaEffectFunctionSource], source_position: Int?, module_index: Int, library: [SemaLibraryEffectName], symbols: SymbolTable, diagnostics: ^[Diagnostic]) -> SemaEffectNode {
     ^node: SemaEffectNode{
         key: function.key,
         name: function.name,
@@ -4188,7 +4193,7 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         }
     }
     sema_effect_record_callback_libraries(type_table, type_delta, ^node, function, library)
-    if actual.effect_via != None { sema_effect_apply_via(type_table, ^type_delta, ^node, function, library, ^diagnostics) }
+    if actual.effect_via != None { sema_effect_apply_via(type_table, ^type_delta, ast_names, ^node, function, library, ^diagnostics) }
     node
 }
 
@@ -9015,12 +9020,12 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
             cap_frames.push("")
             skip
         }
-        cap_frames.push(sema_effect_cap_frames(caps))
+        cap_frames.push(sema_effect_cap_frames(type_table.names, caps))
         if !module_is_core(nodes[node_index].module_identity) { walks = true }
         ^cap_diagnostics: [Diagnostic]{}
         notes: sema_effect_instance_notes(nodes, solved, nodes[node_index])
         loop cap in caps {
-            sema_effect_check_module_cap(nodes, node_index, solved[node_index], cap, notes, ^stack, frames, ^cap_diagnostics)
+            sema_effect_check_module_cap(type_table.names, nodes, node_index, solved[node_index], cap, notes, ^stack, frames, ^cap_diagnostics)
         }
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, cap_diagnostics)
     }
@@ -9375,18 +9380,18 @@ sema_effect_prepared_empty: fn() -> SemaEffectPrepared {
 }
 
 // Every input module's rows, in input order.
-sema_effect_prepare_modules: fn(type_table: Interner, type_delta: ^[InternerDelta], modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], decls: DeclTable, symbols: SymbolTable) -> SemaEffectPrepared {
+sema_effect_prepare_modules: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], decls: DeclTable, symbols: SymbolTable) -> SemaEffectPrepared {
     ^prepared: sema_effect_prepared_empty()
     loop (input_position, module_row) in inputs {
-        sema_effect_prepare_module(type_table, ^type_delta, ^prepared, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, module_row, input_position, decls, symbols)
+        sema_effect_prepare_module(type_table, ^type_delta, ast_names, ^prepared, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, module_row, input_position, decls, symbols)
     }
     prepared
 }
 
 // Appends the rows of the input module at `input_position`.
-sema_effect_prepare_module: fn(type_table: Interner, type_delta: ^[InternerDelta], prepared: ^SemaEffectPrepared, functions: [FnBody], call_facts: [SemaCallSiteFact], module_row: SemaEffectModuleInput, input_position: Int, decls: DeclTable, symbols: SymbolTable) {
+sema_effect_prepare_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, prepared: ^SemaEffectPrepared, functions: [FnBody], call_facts: [SemaCallSiteFact], module_row: SemaEffectModuleInput, input_position: Int, decls: DeclTable, symbols: SymbolTable) {
     source_index: sema_effect_source_index(module_row.sources)
-    sema_effect_add_module_nodes(type_table, ^type_delta, functions, module_row, input_position, source_index, symbols, ^prepared.nodes, ^prepared.node_keys, ^prepared.diagnostics)
+    sema_effect_add_module_nodes(type_table, ^type_delta, ast_names, functions, module_row, input_position, source_index, symbols, ^prepared.nodes, ^prepared.node_keys, ^prepared.diagnostics)
     loop function in functions {
         row: if decl_table_find(decls, symbols, function.key) == .Val(id) { id.row.index() } else { -1 }
         prepared.node_decls.push(row)
@@ -9413,11 +9418,11 @@ sema_effect_prepared_join: fn(prepared: ^SemaEffectPrepared, part: ^^SemaEffectP
 
 // One graph node per function of the input module `module_index`, in order,
 // and its key in `node_keys` (node order).
-sema_effect_add_module_nodes: fn(type_table: Interner, type_delta: ^[InternerDelta], functions: [FnBody], module_row: SemaEffectModuleInput, module_index: Int, source_index: SemaEffectSourceIndex, symbols: SymbolTable, nodes: ^[SemaEffectNode], node_keys: ^[String], diagnostics: ^[Diagnostic]) {
+sema_effect_add_module_nodes: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, functions: [FnBody], module_row: SemaEffectModuleInput, module_index: Int, source_index: SemaEffectSourceIndex, symbols: SymbolTable, nodes: ^[SemaEffectNode], node_keys: ^[String], diagnostics: ^[Diagnostic]) {
     loop function in functions {
         ^function_diagnostics: [Diagnostic]{}
         node_keys.push(function.key)
-        nodes.push(sema_effect_node_from_source(type_table, ^type_delta, function, module_row.sources, sema_effect_source_position(function, source_index), module_index, module_row.library_effects, symbols, ^function_diagnostics))
+        nodes.push(sema_effect_node_from_source(type_table, ^type_delta, ast_names, function, module_row.sources, sema_effect_source_position(function, source_index), module_index, module_row.library_effects, symbols, ^function_diagnostics))
         sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, function_diagnostics)
     }
 }
@@ -10883,31 +10888,31 @@ sema_effect_key_unstable: fn(calls: [SemaEffectKeyCall], nodes: [SemaEffectNode]
 
 // The calls of key expression `expr` in evaluation order, each before its
 // receiver and arguments (SemaEffectKeyCall).
-sema_effect_key_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode) -> [SemaEffectKeyCall] {
+sema_effect_key_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> [SemaEffectKeyCall] {
     ^calls: [SemaEffectKeyCall]{}
-    sema_effect_key_collect_calls(type_table, ^type_delta, tables, expr, ^calls)
+    sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, expr, ^calls)
     calls
 }
 
-sema_effect_key_collect_args: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], calls: ^[SemaEffectKeyCall]) {
+sema_effect_key_collect_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], calls: ^[SemaEffectKeyCall]) {
     loop arg in args {
-        sema_effect_key_collect_calls(type_table, ^type_delta, tables, arg.expr, ^calls)
+        sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, arg.expr, ^calls)
     }
 }
 
-sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, calls: ^[SemaEffectKeyCall]) {
+sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, calls: ^[SemaEffectKeyCall]) {
     if ast_expr_kind(tables, expr) == {
         .Call -> {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
             ^builtin: String?{None}
             if {
-                call.name == "random" || call.name.starts_with("rand_") || call.name == "uuid" -> { builtin = Val("Rand") }
-                call.name == "now" || call.name == "utc_now" || call.name == "monotonic" -> { builtin = Val("Time") }
+                ast_name_is(ast_names, call.name, "random") || ast_name_text(ast_names, call.name).starts_with("rand_") || ast_name_is(ast_names, call.name, "uuid") -> { builtin = Val("Rand") }
+                ast_name_is(ast_names, call.name, "now") || ast_name_is(ast_names, call.name, "utc_now") || ast_name_text(ast_names, call.name) == "monotonic" -> { builtin = Val("Time") }
                 else -> {}
             }
-            calls.push(SemaEffectKeyCall{name: call.name, span: call.name_span, builtin: builtin})
-            sema_effect_key_collect_args(type_table, ^type_delta, tables, call.args, ^calls)
+            calls.push(SemaEffectKeyCall{name: ast_name_text(ast_names, call.name), span: call.name_span, builtin: builtin})
+            sema_effect_key_collect_args(type_table, ^type_delta, ast_names, tables, call.args, ^calls)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
@@ -10920,14 +10925,14 @@ sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDe
                 ident_view: ast_expr_ident(tables, receiver)
                 alias: ident_view.name.move()
                 if {
-                    alias == "rand" || alias == "random" || method == "random" || method == "uuid" -> { builtin = Val("Rand") }
-                    alias == "time" && (method == "now" || method == "utc_now" || method == "monotonic" || method == "monotonic_ms" || method == "unix_seconds" || method == "unix_millis" || method == "unix_nanos") -> { builtin = Val("Time") }
+                    ast_name_is(ast_names, alias, "rand") || ast_name_is(ast_names, alias, "random") || ast_name_text(ast_names, method) == "random" || ast_name_text(ast_names, method) == "uuid" -> { builtin = Val("Rand") }
+                    ast_name_is(ast_names, alias, "time") && (ast_name_is(ast_names, method, "now") || ast_name_text(ast_names, method) == "utc_now" || ast_name_text(ast_names, method) == "monotonic" || ast_name_text(ast_names, method) == "monotonic_ms" || ast_name_text(ast_names, method) == "unix_seconds" || ast_name_text(ast_names, method) == "unix_millis" || ast_name_is(ast_names, method, "unix_nanos")) -> { builtin = Val("Time") }
                     else -> {}
                 }
             }
-            calls.push(SemaEffectKeyCall{name: method, span: method_span, builtin: builtin})
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, receiver, ^calls)
-            sema_effect_key_collect_args(type_table, ^type_delta, tables, args, ^calls)
+            calls.push(SemaEffectKeyCall{name: ast_name_text(ast_names, method), span: method_span, builtin: builtin})
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, receiver, ^calls)
+            sema_effect_key_collect_args(type_table, ^type_delta, ast_names, tables, args, ^calls)
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expr)
@@ -10935,176 +10940,176 @@ sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDe
             method: opt_method_call_view.method
             method_span: opt_method_call_view.method_span
             args: opt_method_call_view.args
-            calls.push(SemaEffectKeyCall{name: method, span: method_span, builtin: None})
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, receiver, ^calls)
-            sema_effect_key_collect_args(type_table, ^type_delta, tables, args, ^calls)
+            calls.push(SemaEffectKeyCall{name: ast_name_text(ast_names, method), span: method_span, builtin: None})
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, receiver, ^calls)
+            sema_effect_key_collect_args(type_table, ^type_delta, ast_names, tables, args, ^calls)
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, callee, ^calls)
-            sema_effect_key_collect_args(type_table, ^type_delta, tables, args, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, callee, ^calls)
+            sema_effect_key_collect_args(type_table, ^type_delta, ast_names, tables, args, ^calls)
         }
         .Str -> {
             str_view: ast_expr_str(tables, expr)
             parts: str_view.parts
             loop part in parts {
-                if part == .Interp(inner, _) { sema_effect_key_collect_calls(type_table, ^type_delta, tables, inner, ^calls) }
+                if part == .Interp(inner, _) { sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, inner, ^calls) }
             }
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, left, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, right, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, left, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, right, ^calls)
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             operand: unary_view.operand
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Deref -> {
             deref_view: ast_expr_deref(tables, expr)
             operand: deref_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expr)
             operand: copy_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             operand: paren_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Try -> {
             try_view: ast_expr_try(tables, expr)
             operand: try_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             operand: present_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expr)
             operand: ok_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expr)
             operand: err_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             operand: field_view.base
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expr)
             operand: opt_field_view.base
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Spread -> {
             spread_view: ast_expr_spread(tables, expr)
             operand: spread_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls)
         }
         .Index -> {
             index_view: ast_expr_index(tables, expr)
             base: index_view.base
             idx: index_view.index
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, base, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, idx, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, base, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, idx, ^calls)
         }
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expr)
             elements: list_lit_view.elements
-            loop element in elements { sema_effect_key_collect_calls(type_table, ^type_delta, tables, element, ^calls) }
+            loop element in elements { sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, element, ^calls) }
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
-            loop field in fields { sema_effect_key_collect_calls(type_table, ^type_delta, tables, field.value, ^calls) }
+            loop field in fields { sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, field.value, ^calls) }
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
-            loop field in fields { sema_effect_key_collect_calls(type_table, ^type_delta, tables, field.value, ^calls) }
+            loop field in fields { sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, field.value, ^calls) }
         }
         .If -> {
             if_view: ast_expr_if(tables, expr)
             cond: if_view.cond
             then_val: if_view.then_value
             else_val: if_view.else_value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, cond, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, then_val, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, else_val, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, cond, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, then_val, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, else_val, ^calls)
         }
         .Pipe -> {
             pipe_view: ast_expr_pipe(tables, expr)
             head: pipe_view.head
             steps: pipe_view.steps
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, head, ^calls)
-            loop step in steps { sema_effect_key_collect_calls(type_table, ^type_delta, tables, step.value, ^calls) }
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, head, ^calls)
+            loop step in steps { sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, step.value, ^calls) }
         }
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, expr)
             value: or_fallback_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, value, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, value, ^calls)
         }
         .MemberSpread -> {
             member_spread_view: ast_expr_member_spread(tables, expr)
             value: member_spread_view.base
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, value, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, value, ^calls)
         }
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, expr)
             value: tainted_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, value, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, value, ^calls)
         }
         .RawOf -> {
             raw_of_view: ast_expr_raw_of(tables, expr)
             value: raw_of_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, value, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, value, ^calls)
         }
         .Place -> {
             place_view: ast_expr_place(tables, expr)
             value: place_view.value
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, value, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, value, ^calls)
         }
         .Range -> {
             range_view: ast_expr_range(tables, expr)
             start: range_view.start
             end: range_view.end
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, start, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, end, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, start, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, end, ^calls)
         }
         .Slice -> {
             slice_view: ast_expr_slice(tables, expr)
             base: slice_view.base
             start: slice_view.start
             end: slice_view.end
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, base, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, start, ^calls)
-            sema_effect_key_collect_calls(type_table, ^type_delta, tables, end, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, base, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, start, ^calls)
+            sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, end, ^calls)
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expr)
             operands: compare_chain_view.operands
-            loop operand in operands { sema_effect_key_collect_calls(type_table, ^type_delta, tables, operand, ^calls) }
+            loop operand in operands { sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, operand, ^calls) }
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                sema_effect_key_collect_calls(type_table, ^type_delta, tables, entry.key, ^calls)
-                sema_effect_key_collect_calls(type_table, ^type_delta, tables, entry.value, ^calls)
+                sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, entry.key, ^calls)
+                sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, entry.value, ^calls)
             }
         }
         .EnumLit -> {
@@ -11115,7 +11120,7 @@ sema_effect_key_collect_calls: fn(type_table: Interner, type_delta: ^[InternerDe
                     .Positional(value) -> value
                     .Named(_, expr_value) -> expr_value
                 }
-                sema_effect_key_collect_calls(type_table, ^type_delta, tables, inner, ^calls)
+                sema_effect_key_collect_calls(type_table, ^type_delta, ast_names, tables, inner, ^calls)
             }
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .TypedLit | .Absent | .Todo | .NoElse | .PatternTest | .Lambda | .PtrFromAddr | .ComptimeName | .TypeValue -> {}

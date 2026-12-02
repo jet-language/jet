@@ -63,6 +63,8 @@ use {
         ast_stmt_return,
         ast_stmt_val,
         ast_expr_ident,
+        NameTable,
+        ast_name_text,
     ]
     jet_lexer.[TOKEN_COLON, TOKEN_DOT, TOKEN_IDENT, TOKEN_KW_FN, lex, statement_starts]
     jet_parser.[parse_source]
@@ -719,44 +721,44 @@ jet_cli_repl_binding_index: fn(bindings: [JetCLIReplBinding], name: String) -> I
 }
 
 // A session binding of a non-scalar type named by `expr` moves.
-jet_cli_repl_move_ident: fn(session: JetCLIReplSession, tables: ASTTables, expr: ExprNode, moved: ^[String]) {
+jet_cli_repl_move_ident: fn(session: JetCLIReplSession, ast_names: NameTable, tables: ASTTables, expr: ExprNode, moved: ^[String]) {
     if ast_expr_kind(tables, expr) == .Ident {
         ident_view: ast_expr_ident(tables, expr)
-        name: ident_view.name
+        name: ast_name_text(ast_names, ident_view.name)
         index: jet_cli_repl_binding_index(session.bindings, name) ?? return
         scalar: if session.bindings[index].ty == .Val(ty) { jet_cli_repl_scalar(ty) } else { false }
         if !scalar && !moved.contains(name) { moved.push(name.copy()) }
     }
 }
 
-jet_cli_repl_moves_in_args: fn(session: JetCLIReplSession, tables: ASTTables, args: [CallArg], moved: ^[String]) {
+jet_cli_repl_moves_in_args: fn(session: JetCLIReplSession, ast_names: NameTable, tables: ASTTables, args: [CallArg], moved: ^[String]) {
     loop arg in args {
         if arg.convention == AccessConvention.Move {
-            jet_cli_repl_move_ident(session, tables, arg.expr, ^moved)
+            jet_cli_repl_move_ident(session, ast_names, tables, arg.expr, ^moved)
         }
-        jet_cli_repl_moves_in_expr(session, tables, arg.expr, ^moved)
+        jet_cli_repl_moves_in_expr(session, ast_names, tables, arg.expr, ^moved)
     }
 }
 
-jet_cli_repl_moves_in_expr: fn(session: JetCLIReplSession, tables: ASTTables, expr: ExprNode, moved: ^[String]) {
+jet_cli_repl_moves_in_expr: fn(session: JetCLIReplSession, ast_names: NameTable, tables: ASTTables, expr: ExprNode, moved: ^[String]) {
     if ast_expr_kind(tables, expr) == {
         .Call -> {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
-            jet_cli_repl_moves_in_args(session, tables, call.args, ^moved)
+            jet_cli_repl_moves_in_args(session, ast_names, tables, call.args, ^moved)
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
             receiver: method_call_view.receiver
             args: method_call_view.args
-            jet_cli_repl_moves_in_expr(session, tables, receiver, ^moved)
-            jet_cli_repl_moves_in_args(session, tables, args, ^moved)
+            jet_cli_repl_moves_in_expr(session, ast_names, tables, receiver, ^moved)
+            jet_cli_repl_moves_in_args(session, ast_names, tables, args, ^moved)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
 }
 
-jet_cli_repl_moves: fn(session: JetCLIReplSession, tables: ASTTables, body: [StmtNode]) -> [String] {
+jet_cli_repl_moves: fn(session: JetCLIReplSession, ast_names: NameTable, tables: ASTTables, body: [StmtNode]) -> [String] {
     ^moved: [String]{}
     loop stmt in body {
         if ast_stmt_kind(tables, stmt) == {
@@ -765,31 +767,31 @@ jet_cli_repl_moves: fn(session: JetCLIReplSession, tables: ASTTables, body: [Stm
                 binding: val_view.binding.move()
                 if {
                     ast_expr_kind(tables, binding.init) == .Ident -> {
-                        jet_cli_repl_move_ident(session, tables, binding.init, ^moved)
+                        jet_cli_repl_move_ident(session, ast_names, tables, binding.init, ^moved)
                     }
-                    else -> { jet_cli_repl_moves_in_expr(session, tables, binding.init, ^moved) }
+                    else -> { jet_cli_repl_moves_in_expr(session, ast_names, tables, binding.init, ^moved) }
                 }
             }
             .Assign -> {
                 assign_view: ast_stmt_assign(tables, stmt)
                 value: assign_view.value.move()
-                jet_cli_repl_moves_in_expr(session, tables, value, ^moved)
+                jet_cli_repl_moves_in_expr(session, ast_names, tables, value, ^moved)
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, stmt)
                 expr: expr_view.expr.move()
-                jet_cli_repl_moves_in_expr(session, tables, expr, ^moved)
+                jet_cli_repl_moves_in_expr(session, ast_names, tables, expr, ^moved)
             }
             .DeferClose -> {
                 defer_close_view: ast_stmt_defer_close(tables, stmt)
                 close: defer_close_view.close.move()
-                jet_cli_repl_moves_in_expr(session, tables, close, ^moved)
+                jet_cli_repl_moves_in_expr(session, ast_names, tables, close, ^moved)
             }
             .Return -> {
                 return_view: ast_stmt_return(tables, stmt)
                 value: return_view.value.move()
                 if value == .Val(returned) {
-                    jet_cli_repl_moves_in_expr(session, tables, returned, ^moved)
+                    jet_cli_repl_moves_in_expr(session, ast_names, tables, returned, ^moved)
                 }
             }
             .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> {}
@@ -1133,13 +1135,13 @@ jet_cli_repl_is_string: fn(ty: Type?) -> Bool {
 // the statements bind. An echo binds the last statement, the one after the
 // last line break or `;` the parser ends a statement at, so `a(); b` echoes
 // `b`.
-jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLIReplTurnResult Err! {
+jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLIReplTurnResult Err! {
     echo_name: "jet_repl_echo_{session.nonce}_{session.step}"
     starts: statement_starts(lex(check_source.bytes()).tokens)
     last: starts[starts.len() - 1]
     prefix: if echo { "{echo_name}: " } else { "" }
     statement: "{jet_cli_repl_bytes(check_source, 0, last)}{prefix}{jet_cli_repl_bytes(check_source, last, check_source.count_bytes())}"
-    moved: jet_cli_repl_moves(session, tables, body)
+    moved: jet_cli_repl_moves(session, ast_names, tables, body)
     // This turn's new bindings, the last of a name winning; the compile gives
     // their types.
     ^fresh: [JetCLIReplReport]{}
@@ -1147,12 +1149,13 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, tables: ASTTables, body: [St
         if ast_stmt_kind(tables, stmt) == .Val {
             val_view: ast_stmt_val(tables, stmt)
             binding: val_view.binding
-            if binding.name == "__repl_echo__" || moved.contains(binding.name) { skip }
+            bind_name: ast_name_text(ast_names, binding.name)
+            if bind_name == "__repl_echo__" || moved.contains(bind_name) { skip }
             ^kept: [JetCLIReplReport]{}
             loop earlier in fresh {
-                if earlier.name != binding.name { kept.push(earlier) }
+                if earlier.name != bind_name { kept.push(earlier) }
             }
-            kept.push(JetCLIReplReport{name: binding.name, ty: None, mutable: binding.mutable})
+            kept.push(JetCLIReplReport{name: bind_name, ty: None, mutable: binding.mutable})
             fresh = kept
         }
     }
@@ -1338,16 +1341,16 @@ jet_cli_repl_line: fn(session: ^JetCLIReplSession, text: String) -> Bool Err! {
                 .Meta(command, argument) -> return jet_cli_repl_meta(^session, command, argument)!
                 .Item(source) -> jet_cli_repl_item(^session, text, source)!
                 .Import(source) -> jet_cli_repl_import(^session, text, source)!
-                .Stmts(tables, body, suppress, echo, check_source) -> jet_cli_repl_turn(^session, text, tables, body, suppress, echo, check_source)!
+                .Stmts(ast_names, tables, body, suppress, echo, check_source) -> jet_cli_repl_turn(^session, text, ast_names, tables, body, suppress, echo, check_source)!
             }
         }
     }
     !session.exit_requested
 }
 
-jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) Err! {
+jet_cli_repl_turn: fn(session: ^JetCLIReplSession, text: String, ast_names: NameTable, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) Err! {
     session.last_turn_effects = false
-    result: jet_cli_repl_stmts(^session, tables, body, suppress, echo, check_source)!
+    result: jet_cli_repl_stmts(^session, ast_names, tables, body, suppress, echo, check_source)!
     if result == {
         .Interrupted -> {
             jet_cli_repl_write_err(session, "{JET_CLI_REPL_INTERRUPTED}\n")
@@ -1390,7 +1393,7 @@ jet_cli_repl_functions: fn(items: [String]) -> [String] {
     loop item in items {
         parsed: parse_source(item.bytes())
         loop declared in parsed.program.items {
-            if declared == .Func(function) { names.push(function.name) }
+            if declared == .Func(function) { names.push(ast_name_text(parsed.names, function.name)) }
         }
     }
     names
@@ -1439,7 +1442,7 @@ jet_cli_repl_load: fn(session: ^JetCLIReplSession, path: String, run_entry: Bool
     ^has_run: false
     loop item in parsed.program.items {
         if item == .Func(function) {
-            if function.name == "run" { has_run = true }
+            if ast_name_text(parsed.names, function.name) == "run" { has_run = true }
         }
     }
     session.items.push(source)
@@ -1557,9 +1560,10 @@ jet_cli_repl_core_docs: fn(session: JetCLIReplSession, name: String) -> String? 
     member: foundation_byte_text(bytes, dot + 1, bytes.len())
     ^aliased: String?{None}
     loop import in session.imports {
-        loop declared in parse_source(import.bytes()).program.imports {
-            if declared.alias != prefix { skip }
-            if declared.kind == .Module(imported, _) { aliased = Val(imported) }
+        parsed_import: parse_source(import.bytes())
+        loop declared in parsed_import.program.imports {
+            if ast_name_text(parsed_import.names, declared.alias) != prefix { skip }
+            if declared.kind == .Module(imported, _) { aliased = Val(ast_name_text(parsed_import.names, imported)) }
         }
     }
     module_name: aliased ?? prefix
@@ -1571,9 +1575,10 @@ jet_cli_repl_core_docs: fn(session: JetCLIReplSession, name: String) -> String? 
     loop source in jet_cli_builtin_core_rows() {
         if source.module_name != module_name { skip }
         text: source.source()
-        loop item in parse_source(text.bytes()).program.items {
+        parsed_core: parse_source(text.bytes())
+        loop item in parsed_core.program.items {
             if item == .Func(function) {
-                if function.name != member { skip }
+                if ast_name_text(parsed_core.names, function.name) != member { skip }
                 docs: semindex_symbol_source_docs(text, function.span.start)
                 return Val(jet_cli_repl_docs_page("{module_name}.{jet_cli_repl_core_signature(text, function.name_span.start, function.return_type_span)}", docs.summary, module_name, docs.examples))
             }
@@ -1694,9 +1699,9 @@ jet_cli_repl_replay_one: fn(session: ^JetCLIReplSession, index: Int, source: Str
                     session.turns[index].status = JetCLIReplStatus.Error
                     return false
                 }
-                .Stmts(tables, body, suppress, echo, check_source) -> {
+                .Stmts(ast_names, tables, body, suppress, echo, check_source) -> {
                     session.last_turn_effects = false
-                    result: jet_cli_repl_stmts(^session, tables, body, suppress, echo, check_source)!
+                    result: jet_cli_repl_stmts(^session, ast_names, tables, body, suppress, echo, check_source)!
                     if result == {
                         .Interrupted -> {
                             if emit { jet_cli_repl_write_err(session, "{JET_CLI_REPL_INTERRUPTED}\n") }
@@ -2052,8 +2057,8 @@ jet_cli_eval_expression: fn(source: String, color: Bool, json: Bool) -> JetDrive
             failure = Val(JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: diagnostics, report: ""})
         }
         .Accepted(input) -> {
-            if input == .Stmts(tables, body, suppress, echo, check_source) {
-                result: jet_cli_repl_stmts(^session, tables, body, suppress, echo, check_source)!
+            if input == .Stmts(ast_names, tables, body, suppress, echo, check_source) {
+                result: jet_cli_repl_stmts(^session, ast_names, tables, body, suppress, echo, check_source)!
                 if result == {
                     .Done(stdout, stderr, echo_report, shown) -> {
                         output.stdout = stdout

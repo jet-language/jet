@@ -4,6 +4,9 @@
 // not maintain a second registry: module lookup remains SemaScopeTable's job,
 // while cross-module and Core candidates are supplied by Registration.
 use jet_foundation.[
+    NameTable,
+    NAME_SELF,
+    name_empty,
     AccessConvention,
     CallablePolicy,
     CallablePolicyChain,
@@ -361,7 +364,7 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
 
     // Only the callee's type parameters: its declaration is never copied.
     generic_params_source: sema_scope_declaration_function_type_params(program, environment, check, symbol.id)
-    generic_params: sema_inference_type_params(generic_params_source)
+    generic_params: sema_inference_type_params(program.registration_graph.interner.names, generic_params_source)
     if generic_params.len() == 0 {
         if type_args.len() > 0 {
             check.diagnostics.push(sema_call_not_generic_diagnostic(name, span))
@@ -407,7 +410,7 @@ sema_call_header_poisoned: fn(type_delta: ^[InternerDelta], program: SemaProgram
         }
     }
     generic_names: [loop param in type_params { param.name.copy() }]
-    sema_type_names_nothing(^type_delta, graph, row, signature, generic_names)
+    sema_type_names_nothing(^type_delta, graph, row, signature, [loop _n in generic_names { sema_name_text(program, check.context, _n) }])
 }
 
 // A call whose type-argument count doesn't match leaves the callee's type
@@ -419,7 +422,7 @@ sema_call_direct_type_arg_mismatch_signature: fn(type_delta: ^[InternerDelta], n
     nearest: sema_scope_resolve_index(check.scopes, name) ?? return type_none()
     symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
     if symbol.kind != SymbolKind.Function { return type_none() }
-    generic_params: sema_inference_type_params(sema_scope_declaration_function_type_params(program, environment, check, symbol.id))
+    generic_params: sema_inference_type_params(program.registration_graph.interner.names, sema_scope_declaration_function_type_params(program, environment, check, symbol.id))
     if generic_params.len() == 0 || generic_params.len() == type_args.len() { return type_none() }
     if symbol.ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
 }
@@ -506,19 +509,20 @@ sema_call_method_receiver_candidate_type: fn(type_table: Interner, type_delta: [
     sema_call_method_receiver_type(type_table, type_delta, candidate.signature, candidate.receiver_offset)
 }
 
-sema_call_direct_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
+sema_call_direct_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, target: SemaCallDirectTarget, name: String, args: [CallArg], span: Span) -> Bool {
     ^probe: [CallArg]{}
     loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
-    sema_call_bind_direct(type_table, type_delta, tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
+    ^probe_context: sema_check_context_init()
+    sema_call_bind_direct(type_table, type_delta, ast_names, ^probe_context, tables, own, name, target.signature, ^probe, span, ^probe_diagnostics) != None
 }
 
-sema_call_resolve_direct_candidates: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, name: String, args: [CallArg], candidates: [SemaCallDirectTarget], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
+sema_call_resolve_direct_candidates: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, name: String, args: [CallArg], candidates: [SemaCallDirectTarget], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallDirectTarget? {
     if candidates.len() == 0 {
         diagnostics.push(sema_call_unknown_function(name, span))
         return None
     }
-    shape_matches: [loop candidate in candidates if sema_call_direct_shape_matches(type_table, type_delta, tables, own, candidate, name, args, span) { candidate }]
+    shape_matches: [loop candidate in candidates if sema_call_direct_shape_matches(type_table, type_delta, ast_names, tables, own, candidate, name, args, span) { candidate }]
     if {
         shape_matches.len() == 1 -> Val(shape_matches[0])
         shape_matches.len() > 1 -> {
@@ -533,11 +537,12 @@ sema_call_resolve_direct_candidates: fn(type_table: Interner, type_delta: [Inter
     }
 }
 
-sema_call_method_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
+sema_call_method_shape_matches: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, candidate: SemaCallMethodCandidate, method: String, args: [CallArg], span: Span) -> Bool {
     ^probe: [CallArg]{}
     loop arg in args { probe.push(arg.copy()) }
     ^probe_diagnostics: [Diagnostic]{}
-    sema_call_bind_method(type_table, type_delta, tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
+    ^probe_context: sema_check_context_init()
+    sema_call_bind_method(type_table, type_delta, ast_names, ^probe_context, tables, own, method, candidate.signature, candidate.receiver_offset, ^probe, span, ^probe_diagnostics) != None
 }
 
 sema_call_resolve_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver_type: TypeID, method: String, args: [CallArg], span: Span, candidates: [SemaCallMethodCandidate], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallMethodCandidate? {
@@ -555,7 +560,7 @@ sema_call_resolve_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, re
         check.diagnostics.push(sema_call_missing_method_diagnostic(^type_delta, receiver_type, method, args.len(), span, environment, program))
         return None
     }
-    shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(program.registration_graph.interner, type_delta, tables, check.tables_own, candidates[index], method, args, span) { index }]
+    shape_matches: [loop index in receiver_matches if sema_call_method_shape_matches(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, candidates[index], method, args, span) { index }]
     if {
         shape_matches.len() == 1 -> Val(candidates[shape_matches[0]])
         shape_matches.len() > 1 -> {
@@ -634,10 +639,10 @@ sema_call_trait_signature_with_receiver: fn(type_table: Interner, type_delta: ^[
 
 sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, trait_nominal: SemaRegistrationNominal, method: SemaRegistrationTraitMethod, receiver_type: TypeID, type_args: [TypeID], caller_module: ModuleID, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
     if type_args.len() > 0 {
-        diagnostics.push(sema_error("E0119", span, "`{method.declaration.name}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
+        diagnostics.push(sema_error("E0119", span, "`{sema_graph_name_text(graph, method.declaration.name)}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
         return None
     }
-    if method.parameters.len() == 0 || method.declaration.params.len() == 0 || method.declaration.params[0].name != "self" {
+    if method.parameters.len() == 0 || method.declaration.params.len() == 0 || method.declaration.params[0].name != NAME_SELF {
         return None
     }
     // The call's signature is the trait method's registered one, its return
@@ -652,7 +657,7 @@ sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDel
     declared_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, own, caller_module, generic_params)
     signature: sema_call_trait_signature_with_receiver(graph.interner, ^type_delta, declared_signature, receiver_type)
     if type_is_none(signature) { return None }
-    reference: TMethodRef{symbol: method.symbol.id, name: method.declaration.name, mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
+    reference: TMethodRef{symbol: method.symbol.id, name: sema_graph_name_text(graph, method.declaration.name), mangled: false, trait_owner: Val(trait_nominal.symbol.id), operator_identity: None}
     SemaCallMethodCandidate{
         method: reference,
         signature: signature,
@@ -709,7 +714,7 @@ sema_call_trait_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaR
         nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
         if !sema_call_trait_visible(graph, nominal, caller_module, caller_package) { skip }
         loop trait_method in nominal.trait_methods {
-            if trait_method.declaration.name != method { skip }
+            if sema_graph_name_text(graph, trait_method.declaration.name) != method { skip }
             candidate: sema_call_trait_method_candidate_from_registration(^type_delta, graph, nominal, trait_method, resolved_receiver, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
             duplicate: loop existing in candidates {
                 if existing.method.symbol == candidate.method.symbol {
@@ -830,11 +835,11 @@ sema_call_implemented_trait_method_candidates: fn(type_delta: ^[InternerDelta], 
         loop block in sema_registration_item_trait_blocks(item) {
             ^written: false
             loop function in block.methods {
-                if function.name == method { written = true }
+                if sema_graph_name_text(graph, function.name) == method { written = true }
             }
             if written { skip }
-            trait_row: sema_checked_trait_nominal_row(^type_delta, graph, nominal.symbol.module_identity, block.trait_name) ?? skip
-            sema_call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, block.delegation_field != None, receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
+            trait_row: sema_checked_trait_nominal_row(^type_delta, graph, nominal.symbol.module_identity, sema_graph_name_text(graph, block.trait_name)) ?? skip
+            sema_call_unwritten_trait_method_candidates(^type_delta, graph, trait_row, block.delegation_field != name_empty(), receiver_type, method, type_args, caller_module, caller_package, generic_params, span, ^diagnostics, ^candidates)
         }
     }
     candidates
@@ -848,7 +853,7 @@ sema_call_unwritten_trait_method_candidates: fn(type_delta: ^[InternerDelta], gr
         return
     }
     loop trait_method in trait_nominal.trait_methods {
-        if trait_method.declaration.name != method { skip }
+        if sema_graph_name_text(graph, trait_method.declaration.name) != method { skip }
         if !delegated && trait_method.declaration.default_body == .None { skip }
         candidate: sema_call_trait_method_candidate_from_registration(^type_delta, graph, trait_nominal, trait_method, receiver_type, type_args, caller_module, generic_params, span, ^diagnostics) ?? skip
         duplicate: loop existing in candidates {

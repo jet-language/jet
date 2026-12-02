@@ -8,6 +8,8 @@
 // lexical groups, pending joins, and task-lambda boundaries.
 use {
     jet_foundation.[
+        ast_over_name_text,
+        NameTable,
         BodyHandleOp,
         AST_NODE_GENERATED,
         AccessConvention,
@@ -315,8 +317,8 @@ sema_taskgroup_register_spawn: fn(context: ^SemaCheckContext, group_name: String
     )
 }
 
-sema_taskgroup_expression_moved: fn(tables: ASTTables, check: SemaBodyCheck, expression: ExprNode) -> Bool {
-    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
+sema_taskgroup_expression_moved: fn(ast_names: NameTable, tables: ASTTables, check: SemaBodyCheck, expression: ExprNode) -> Bool {
+    places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, expression, check.scopes, check.state)
     loop place in places {
         if sema_ownership_place_moved(check.state, place) != None { return true }
     }
@@ -325,11 +327,12 @@ sema_taskgroup_expression_moved: fn(tables: ASTTables, check: SemaBodyCheck, exp
 
 sema_taskgroup_move_spawn_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     // copy: `name` is a read parameter the caller keeps; the query node owns this one
-    expression: ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
-    if sema_taskgroup_expression_moved(tables, check, expression) {
+    interned_name_313_0: sema_intern_name(program, ^check.context, name)
+    expression: ast_add_expr_ident(^check.tables_own, interned_name_313_0, span, AST_NODE_GENERATED)
+    if sema_taskgroup_expression_moved(program.registration_graph.interner.names, tables, check, expression) {
         return
     }
-    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
+    places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, expression, check.scopes, check.state)
     if places.len() == 0 {
         return
     }
@@ -369,12 +372,11 @@ sema_taskgroup_group_spawn: fn(checked: TExpr) -> Bool {
     false
 }
 
-sema_taskgroup_receiver_ok: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, span: Span, check: ^SemaBodyCheck) -> Bool {
+sema_taskgroup_receiver_ok: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, receiver: ExprNode, span: Span, check: ^SemaBodyCheck) -> Bool {
     name: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
-            value: ident_view.name
-            value
+            sema_check_name_text(ast_names, check.context, ident_view.name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
@@ -423,7 +425,7 @@ sema_taskgroup_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         }
     }
     if args.stack == .Val(expression) {
-        if !sema_taskgroup_check_stack_literal(tables, expression, ^check) { valid = false }
+        if !sema_taskgroup_check_stack_literal(program.registration_graph.interner.names, tables, expression, ^check) { valid = false }
         checked: sema_check_expression(^type_delta, tables, expression, type_none(), program, environment, ^check)
         if checked == {
             .Val(value) -> {
@@ -451,7 +453,8 @@ sema_taskgroup_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         else -> {
             sema_ownership_declare_binding(^check.state, symbol, false)
             // copy: the group frame below keeps `name`; the group reference owns this one
-            group_ident: ast_add_expr_ident(^check.tables_own, name.copy(), name_span, AST_NODE_GENERATED)
+            interned_name_439_0: sema_intern_name(program, ^check.context, name)
+            group_ident: ast_add_expr_ident(^check.tables_own, interned_name_439_0, name_span, AST_NODE_GENERATED)
             named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Group"})
             group_ref: sema_check_expression(^type_delta, tables, group_ident, named_id, program, environment, ^check)
             if group_ref == None { valid = false }
@@ -483,8 +486,8 @@ sema_taskgroup_web_refused: fn(span: Span, program: SemaProgramTables, environme
 // A `stack:` the target cannot supply is a build error: a native target
 // supplies 1 byte to 8 GiB (a web target refuses the whole group). A count
 // only known when the group opens is capped by the runtime instead.
-sema_taskgroup_check_stack_literal: fn(tables: ASTTables, expression: ExprNode, check: ^SemaBodyCheck) -> Bool {
-    bytes: sema_expr_lint_int_constant(tables, check.tables_own, expression, check.scopes) ?? return true
+sema_taskgroup_check_stack_literal: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, check: ^SemaBodyCheck) -> Bool {
+    bytes: sema_expr_lint_int_constant(ast_names, tables, check.tables_own, expression, check.scopes) ?? return true
     if bytes >= 1 && bytes <= SEMA_TASKGROUP_STACK_MAXIMUM { return true }
     check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, expression), "a task-group stack of {bytes} bytes is outside what this target supplies", "a native task stack is 1 byte to 8 GiB (8589934592 bytes)", "ask for 1 to 8589934592 bytes, e.g. `stack: 256 * 1024 * 1024`"))
     false
@@ -619,7 +622,8 @@ sema_taskgroup_task_group_expr: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     ^updated_context: check.context.copy()
     sema_body_check_swap_context(^check, ^updated_context)
     // copy: the group frame keeps its name; the group reference owns this one
-    group_ident: ast_add_expr_ident(^check.tables_own, name.copy(), span, AST_NODE_GENERATED)
+    interned_name_605_0: sema_intern_name(program, ^check.context, name)
+    group_ident: ast_add_expr_ident(^check.tables_own, interned_name_605_0, span, AST_NODE_GENERATED)
     named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Group"})
     group: sema_check_expression(^type_delta, tables, group_ident, named_id, program, environment, ^check)
     sema_body_check_swap_context(^check, ^updated_context)
@@ -658,7 +662,7 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
         // below. Any other task could outlive the cell, so it must take it.
         ^walked: [String]{}
         if !sema_taskgroup_contains_name(lambda.capture_facts.moved, capture.source) && sema_taskgroup_holds_atomic(^type_delta, capture.ty, environment, program, ^walked) {
-            admitted: sema_taskgroup_admit_cell_borrow(tables, ^own, capture, span, scopes, ^state, ^context, ^diagnostics)
+            admitted: sema_taskgroup_admit_cell_borrow(program.registration_graph.interner.names, tables, ^own, capture, span, scopes, ^state, ^context, ^diagnostics)
             if admitted == (Val(false)) { skip }
             if admitted == None {
                 diagnostics.push(sema_error("E1102", span, "`{capture.source}` cannot be shared into this task: it holds an Atomic cell that does not live long enough", "the task holds the cell by address, and a task outside a `task.group` can outlive the block that owns the cell", "spawn the task in a `task.group` the cell outlives, give the cell to the task with `task ^^{capture.source}`, or share it with `Shared{{…}}`"))
@@ -678,13 +682,13 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
         // from, so a `task.group` child borrows that place; the scoped borrow is
         // admitted before any view materialization.
         if (!taken || !type_is_none(window_element)) && !frozen && !(left && writes) {
-            borrowed = sema_taskgroup_admit_capture_borrow(type_delta, program.registration_graph.interner, tables, ^own, capture, lambda.capture_facts, left, span, scopes, ^state, ^context, ^diagnostics)
+            borrowed = sema_taskgroup_admit_capture_borrow(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^own, capture, lambda.capture_facts, left, span, scopes, ^state, ^context, ^diagnostics)
         }
         if left && borrowed == None {
             if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, capture.ty)) == .Shared(_) {
                 sema_expression_lambda_append_name(^lambda.capture_facts.cloned, capture.source)
             } else {
-                if !sema_taskgroup_take_capture(^type_delta, tables, ^own, ^lambda, capture, span, scopes, program, environment, ^state, ^diagnostics) {
+                if !sema_taskgroup_take_capture(^type_delta, tables, ^own, ^context, ^lambda, capture, span, scopes, program, environment, ^state, ^diagnostics) {
                     skip
                 }
                 taken = true
@@ -712,7 +716,7 @@ sema_taskgroup_check_lambda_captures: fn(type_delta: ^[InternerDelta], tables: A
         // What the child has no copy of crosses as the value it would
         // otherwise take, borrowed or not.
         if left { taken = true }
-        problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^own, capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, context)
+        problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^own, capture.source, capture.ty, SemaSendCrossing.TaskCapture, taken, environment, program, scopes, state, ^context)
         if problem == .Val(value) {
             sema_taskgroup_note_detach_problem(^context, value.kind == SemaSendProblemKind.ViewBorrow)
             diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, value, SemaSendCrossing.TaskCapture, span))
@@ -770,11 +774,11 @@ sema_taskgroup_view_element: fn(type_table: Interner, type_delta: [InternerDelta
 
 // `left`: the lambda check left this capture to the spawn (it has no copy
 // of it), so the child borrows the owner's place whatever binds it.
-sema_taskgroup_admit_capture_borrow: fn(type_delta: [InternerDelta], type_table: Interner, tables: ASTTables, own: ^ASTTables, capture: TCapture, facts: TCaptureFacts, left: Bool, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
+sema_taskgroup_admit_capture_borrow: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, capture: TCapture, facts: TCaptureFacts, left: Bool, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
     if !sema_taskgroup_scoped_spawn(context) { return None }
     name: capture.source
     // copy: `capture` is a read parameter the caller keeps; the query node owns this name
-    expression: ast_add_expr_ident(^own, name.copy(), span, AST_NODE_GENERATED)
+    expression: ast_add_expr_ident(^own, sema_check_intern_name(ast_names, ^context, name), span, AST_NODE_GENERATED)
     shared_handle: types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, capture.ty)) == .Shared(_)
     ^place: SemaOwnershipPlace?{None}
     ^window: false
@@ -788,7 +792,7 @@ sema_taskgroup_admit_capture_borrow: fn(type_delta: [InternerDelta], type_table:
         }
     }
     loop view in state.views {
-        if view.active && !view.invalidated && sema_ownership_view_fact_matches_expr(tables, own, view, expression, scopes) {
+        if view.active && !view.invalidated && sema_ownership_view_fact_matches_expr(ast_names, tables, own, view, expression, scopes) {
             place = Val(sema_ownership_place_snapshot(view.source))
             access = view.access
             window = true
@@ -800,7 +804,7 @@ sema_taskgroup_admit_capture_borrow: fn(type_delta: [InternerDelta], type_table:
         binding: scopes.bindings[binding_index]
         lent_parameter: binding.symbol.kind == SymbolKind.Parameter && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write)
         if left || lent_parameter {
-            places: sema_ownership_places_from_expr_in_state(tables, own, expression, scopes, state)
+            places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, expression, scopes, state)
             if places.len() > 0 { place = Val(places[0]) }
             if binding.access == AccessConvention.Write { access = AccessConvention.Write }
             // A zero-refcount Shared cell borrow holds an uncounted pointer to
@@ -820,7 +824,7 @@ sema_taskgroup_admit_capture_borrow: fn(type_delta: [InternerDelta], type_table:
 // A scoped child takes a capture it can neither copy nor borrow, as any task
 // does: the owner gives the value up, so a later use is E0121. A read or
 // write parameter has no value to give (E0120).
-sema_taskgroup_take_capture: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, lambda: ^TLambda, capture: TCapture, span: Span, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, diagnostics: ^[Diagnostic]) -> Bool {
+sema_taskgroup_take_capture: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, lambda: ^TLambda, capture: TCapture, span: Span, scopes: SemaScopeTable, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, diagnostics: ^[Diagnostic]) -> Bool {
     binding_index: sema_scope_resolve_index(scopes, capture.source) ?? return false
     if scopes.bindings[binding_index].symbol.kind == SymbolKind.Parameter && scopes.bindings[binding_index].access != AccessConvention.Move {
         diagnostics.push(sema_expression_lambda_capture_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, true, span))
@@ -828,7 +832,7 @@ sema_taskgroup_take_capture: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     sema_expression_lambda_append_name(^lambda.capture_facts.moved, capture.source)
     // copy: `capture` is a read parameter the caller keeps; the query node owns this name
-    taken: ast_add_expr_ident(^own, capture.source.copy(), span, AST_NODE_GENERATED)
+    taken: ast_add_expr_ident(^own, sema_intern_name(program, ^context, capture.source), span, AST_NODE_GENERATED)
     sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, taken, scopes, "a task that captures it", ^diagnostics)
 }
 
@@ -836,10 +840,10 @@ sema_taskgroup_take_capture: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 // names: admitted as a `task.group` child's read loan, refused (false) for an
 // overlapping write loan, None outside a lexical group or for a cell declared
 // inside it.
-sema_taskgroup_admit_cell_borrow: fn(tables: ASTTables, own: ^ASTTables, capture: TCapture, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
+sema_taskgroup_admit_cell_borrow: fn(ast_names: NameTable, tables: ASTTables, own: ^ASTTables, capture: TCapture, span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool? {
     // copy: `capture` is a read parameter the caller keeps; the query node owns this name
-    cell: ast_add_expr_ident(^own, capture.source.copy(), span, AST_NODE_GENERATED)
-    places: sema_ownership_places_from_expr_in_state(tables, own, cell, scopes, state)
+    cell: ast_add_expr_ident(^own, sema_check_intern_name(ast_names, ^context, capture.source), span, AST_NODE_GENERATED)
+    places: sema_ownership_places_from_expr_in_state(ast_names, tables, own, cell, scopes, state)
     if places.len() == 0 { return None }
     admitted: sema_taskgroup_admit_scoped_borrow(^context, capture.source, places[0], AccessConvention.Read, false, span, scopes, ^diagnostics)
     sema_taskgroup_publish_loans(context, ^state)
@@ -925,7 +929,7 @@ sema_taskgroup_admit_combinator_borrow: fn(context: SemaCheckContext, access: Ac
 // that place races the child's writes. Sequentially a read beside a live
 // write view is fine, which is why this rule belongs to task groups and not
 // to the general view model.
-sema_taskgroup_check_scoped_loan_read: fn(tables: ASTTables, check: ^SemaBodyCheck, expression: ExprNode) {
+sema_taskgroup_check_scoped_loan_read: fn(ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, expression: ExprNode) {
     if check.context.taskgroups.scoped_loan_read_reported {
         return
     }
@@ -937,13 +941,13 @@ sema_taskgroup_check_scoped_loan_read: fn(tables: ASTTables, check: ^SemaBodyChe
         ident_view: ast_over_expr_ident(tables, check.tables_own, expression)
         ident_name: ident_view.name
         ident_span: ident_view.span
-        if sema_scope_resolve_index(check.scopes, ident_name) == .Val(binding_index) {
+        if sema_scope_resolve_index(check.scopes, sema_check_name_text(ast_names, check.context, ident_name)) == .Val(binding_index) {
             symbol: check.scopes.bindings[binding_index].symbol
             if symbol.kind == SymbolKind.Constant {
                 loop held in check.state.group_loans {
                     if held.access == AccessConvention.Write && held.place.root_id == symbol.id {
                         check.context.taskgroups.scoped_loan_read_reported = true
-                        check.diagnostics.push(sema_error("E1101", ident_span, "`{ident_name}` cannot be read while `{held.name}` is lent to a task in `{held.group}`", "`{held.name}` is an exclusive write borrow held by a running child, so reading `{ident_name}` here would race that task's writes", "read `{ident_name}` after the `{held.group}` block ends, pass the value in, or share it with `Shared{{…}}`"))
+                        check.diagnostics.push(sema_error("E1101", ident_span, "`{sema_check_name_text(ast_names, check.context, ident_name)}` cannot be read while `{held.name}` is lent to a task in `{held.group}`", "`{held.name}` is an exclusive write borrow held by a running child, so reading `{sema_check_name_text(ast_names, check.context, ident_name)}` here would race that task's writes", "read `{sema_check_name_text(ast_names, check.context, ident_name)}` after the `{held.group}` block ends, pass the value in, or share it with `Shared{{…}}`"))
                         return
                     }
                 }
@@ -957,7 +961,7 @@ sema_taskgroup_check_scoped_loan_read: fn(tables: ASTTables, check: ^SemaBodyChe
     if !is_place_read {
         return
     }
-    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
+    places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, expression, check.scopes, check.state)
     if places.len() == 0 {
         return
     }
@@ -1126,10 +1130,10 @@ sema_taskgroup_collect_branch_moves: fn(type_delta: ^[InternerDelta], tables: AS
 }
 
 sema_taskgroup_mark_branch_move: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if sema_taskgroup_expression_moved(tables, check, expression) {
+    if sema_taskgroup_expression_moved(program.registration_graph.interner.names, tables, check, expression) {
         return
     }
-    places: sema_ownership_places_from_expr_in_state(tables, check.tables_own, expression, check.scopes, check.state)
+    places: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, expression, check.scopes, check.state)
     if places.len() > 0 {
         ^_: sema_ownership_mark_move(^type_delta, tables, check.tables_own, program, environment, ^check.state, expression, check.scopes, "the task group combinator", ^check.diagnostics)
     }
@@ -1358,7 +1362,7 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 
 // A task form (task_form_of), checked; not handled for any other call.
 sema_taskgroup_check_surface_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    form: task_form_of(receiver, method) ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    form: task_form_of(receiver, sema_intern_name(program, ^check.context, method)) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if form == {
         .Spawn -> sema_taskgroup_check_spawn(^type_delta, tables, args, span, expected, program, environment, ^check)
         .Timeout -> sema_taskgroup_check_timeout(^type_delta, tables, args, span, expected, program, environment, ^check)
@@ -1400,7 +1404,7 @@ sema_taskgroup_check_group_method: fn(type_delta: ^[InternerDelta], environment_
     if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) != TypeView.Named{name: "Group"} {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
-    if !sema_taskgroup_receiver_ok(program.registration_graph.interner, ^type_delta, environment_tables, receiver, span, ^check) {
+    if !sema_taskgroup_receiver_ok(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, environment_tables, receiver, span, ^check) {
         sema_taskgroup_check_discarded_arguments(^type_delta, environment_tables, args, program, environment, ^check)
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -1450,10 +1454,10 @@ sema_taskgroup_check_task_method: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // (E1103).
     if method == "detach" && ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
         name: ast_over_expr_ident(tables, check.tables_own, receiver).name
-        if check.context.taskgroups.detach_view_tasks.contains(name) {
-            check.diagnostics.push(sema_error("E1106", span, "can't detach task `{name}` — it captured a `view` borrow that may not live long enough", "a detached task runs unsupervised and may outlive the caller; a captured `view` would dangle", "pass an owned `copy`, or a `Shared<T>` handle, to the task instead of a `view`"))
-        } else if check.context.taskgroups.detach_unsound_tasks.contains(name) {
-            check.diagnostics.push(sema_error("E1103", span, "can't detach task `{name}` — it captured a value that can't cross a thread boundary", "a detached task runs unsupervised; it must only hold values it owns cleanly", "fix the Jet.ValueNotSendable error at the spawn site first, then `.detach()` is safe"))
+        if check.context.taskgroups.detach_view_tasks.contains(sema_name_text(program, check.context, name)) {
+            check.diagnostics.push(sema_error("E1106", span, "can't detach task `{sema_name_text(program, check.context, name)}` — it captured a `view` borrow that may not live long enough", "a detached task runs unsupervised and may outlive the caller; a captured `view` would dangle", "pass an owned `copy`, or a `Shared<T>` handle, to the task instead of a `view`"))
+        } else if check.context.taskgroups.detach_unsound_tasks.contains(sema_name_text(program, check.context, name)) {
+            check.diagnostics.push(sema_error("E1103", span, "can't detach task `{sema_name_text(program, check.context, name)}` — it captured a value that can't cross a thread boundary", "a detached task runs unsupervised; it must only hold values it owns cleanly", "fix the Jet.ValueNotSendable error at the spawn site first, then `.detach()` is safe"))
         }
     }
     if !sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Move, method, span) {
@@ -1540,7 +1544,7 @@ SemaReadinessTable: struct {
     timers: Int,
 }
 
-sema_readiness_head: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, cond: ExprNode) -> SemaReadinessHead? {
+sema_readiness_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, cond: ExprNode) -> SemaReadinessHead? {
     if ast_over_expr_kind(tables, own, cond) == {
         .TupleLit -> {
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, cond)
@@ -1549,7 +1553,7 @@ sema_readiness_head: fn(type_table: Interner, type_delta: ^[InternerDelta], tabl
             if fields[0].name == parser_select_after_field() {
                 return Val(SemaReadinessHead{kind: SemaReadinessHeadKind.After, binding: "", expr: fields[0].value})
             }
-            Val(SemaReadinessHead{kind: SemaReadinessHeadKind.Receive, binding: fields[0].name, expr: fields[0].value})
+            Val(SemaReadinessHead{kind: SemaReadinessHeadKind.Receive, binding: ast_over_name_text(ast_names, own, fields[0].name), expr: fields[0].value})
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -1557,10 +1561,10 @@ sema_readiness_head: fn(type_table: Interner, type_delta: ^[InternerDelta], tabl
 
 // A subjectless table with any readiness arm is a readiness table, not a table
 // of Boolean guards.
-sema_readiness_is_table: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, arms: [SwitchArm]) -> Bool {
+sema_readiness_is_table: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, arms: [SwitchArm]) -> Bool {
     ^index: 0
     loop index < arms.len() {
-        if sema_readiness_head(type_table, ^type_delta, tables, own, arms[index].cond) != None { return true }
+        if sema_readiness_head(type_table, ^type_delta, ast_names, tables, own, arms[index].cond) != None { return true }
         index += 1
     }
     false
@@ -1582,7 +1586,7 @@ sema_readiness_receiver_payload: fn(type_table: Interner, type_delta: [InternerD
 // `Duration` and records the Time effect.
 sema_readiness_check_head: fn(type_delta: ^[InternerDelta], tables: ASTTables, cond: ExprNode, table: ^SemaReadinessTable, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaConditionBinding? {
     cond_span: ast_over_expr_span(tables, check.tables_own, cond)
-    head: sema_readiness_head(program.registration_graph.interner, ^type_delta, tables, check.tables_own, cond) ?? {
+    head: sema_readiness_head(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, cond) ?? {
         check.diagnostics.push(sema_error("E0112", cond_span, "a readiness table cannot mix channel arms with Boolean guards", "every arm in one readiness table waits on a Receiver<T> or a Duration", "write `value, receiver -> ...` or move the Boolean guard to a separate `if`"))
         table.arms.push(None)
         return None

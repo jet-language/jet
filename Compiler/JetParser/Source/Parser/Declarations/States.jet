@@ -19,6 +19,9 @@ use {
         ast_expr_span,
         ast_expr_struct_lit,
         ast_expr_typed_lit,
+        name_empty,
+        NAME_MARKER_STATES,
+        Name,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -56,7 +59,7 @@ parser_parse_state_section: fn(state: ^JetParserState, type_name_value: String, 
     parser_expect(^state, TOKEN_LBRACE, "`{{` before a state section")
     list: parser_state_list(^state)
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after a state section")
-    StateDecl{is_pub: false, is_package_pub: false, type_name: type_name_value, type_name_span: type_name_span, states: list.states, arrows: list.arrows, groups: list.groups, span: parser_cover(start.span, close.span)}
+    StateDecl{is_pub: false, is_package_pub: false, type_name: parser_intern(^state, type_name_value), type_name_span: type_name_span, states: list.states, arrows: list.arrows, groups: list.groups, span: parser_cover(start.span, close.span)}
 }
 
 ParsedStateList: struct {
@@ -113,7 +116,7 @@ parser_state_list: fn(state: ^JetParserState) -> ParsedStateList {
 
 parser_state_name: fn(state: ^JetParserState, context: String) -> NamedSpan {
     name: parser_expect_name(^state, context)
-    NamedSpan{name: parser_value(state, name), span: name.span}
+    NamedSpan{name: name.decoded, span: name.span}
 }
 
 parser_state_dotted_name: fn(state: ^JetParserState, context: String) -> NamedSpan {
@@ -126,7 +129,7 @@ parser_state_dotted_name: fn(state: ^JetParserState, context: String) -> NamedSp
         name = "{name}.{parser_value(state, part)}"
         end = part.span
     }
-    NamedSpan{name: name, span: parser_cover(first.span, end)}
+    NamedSpan{name: parser_intern(^state, name), span: parser_cover(first.span, end)}
 }
 
 parser_states_record_fields: fn(tables: ASTTables, expr: ExprNode) -> [ExprField]? {
@@ -136,7 +139,7 @@ parser_states_record_fields: fn(tables: ASTTables, expr: ExprNode) -> [ExprField
             type_name: struct_lit_view.type_name
             fields: struct_lit_view.fields
             inferred: struct_lit_view.inferred
-            if inferred && type_name == "" { Val(fields) } else { None }
+            if inferred && type_name == name_empty() { Val(fields) } else { None }
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expr)
@@ -158,7 +161,7 @@ parser_states_member_name: fn(tables: ASTTables, expr: ExprNode) -> NamedSpan? {
             args: enum_lit_view.args
             leading_dot: enum_lit_view.leading_dot
             span: enum_lit_view.span
-            if leading_dot && type_name == "" && args.len() == 0 {
+            if leading_dot && type_name == name_empty() && args.len() == 0 {
                 return Val(NamedSpan{name: variant, span: variant_span ?? span})
             }
             None
@@ -173,7 +176,7 @@ parser_states_member_name: fn(tables: ASTTables, expr: ExprNode) -> NamedSpan? {
     }
 }
 
-parser_states_has_name: fn(states: [NamedSpan], name: String) -> Bool {
+parser_states_has_name: fn(states: [NamedSpan], name: Name) -> Bool {
     loop entry in states {
         if entry.name == name { return true }
     }
@@ -203,7 +206,7 @@ parser_states_list_members: fn(state: ^JetParserState, expr: ExprNode, context: 
 // auto-including target-only states so terminal states do not need empty rows.
 parser_apply_states_marker: fn(state: ^JetParserState, type_name_value: String, type_name_span: Span, existing: ^StateDecl?, markers: [Marker]) {
     loop marker in markers {
-        if marker.name != MARKER_STATES { skip }
+        if marker.name != NAME_MARKER_STATES { skip }
         values: parser_bind_marker_arguments(^state, marker, [String]{"transitions", "groups"}, 1) ?? skip
         transitions_expr: values[0] ?? skip
         fields: parser_states_record_fields(state.ast[0], transitions_expr) ?? {
@@ -238,11 +241,12 @@ parser_apply_states_marker: fn(state: ^JetParserState, type_name_value: String, 
                 [ExprField]{}
             }
             loop gfield in group_fields {
-                members: parser_states_list_members(^state, gfield.value, "in `#States` group `{gfield.name}`")
+                interp_name_244_0: parser_name_text(state, gfield.name)
+                members: parser_states_list_members(^state, gfield.value, "in `#States` group `{interp_name_244_0}`")
                 groups.push(StateGroup{name: NamedSpan{name: gfield.name, span: gfield.name_span}, members: members, span: parser_cover(gfield.name_span, ast_expr_span(state.ast[0], gfield.value))})
             }
         }
-        section: StateDecl{is_pub: false, is_package_pub: false, type_name: type_name_value, type_name_span: type_name_span, states: states, arrows: arrows, groups: groups, span: marker.span}
+        section: StateDecl{is_pub: false, is_package_pub: false, type_name: parser_intern(^state, type_name_value), type_name_span: type_name_span, states: states, arrows: arrows, groups: groups, span: marker.span}
         if existing == {
             .None -> { existing = Val(section) }
             .Val(_) -> parser_report_repeated_state_section(^state, section, type_name_value)

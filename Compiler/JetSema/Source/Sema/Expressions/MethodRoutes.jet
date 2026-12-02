@@ -1,6 +1,7 @@
 // The static and special routes a method call takes before an ordinary
 // method: owner statics, callable fields, and allocator views.
 use jet_foundation.[
+    name_empty,
     TASK_FORM_RECEIVER,
     FAILURE_INTO_ERR_METHOD,
     CallArg,
@@ -41,7 +42,7 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
     if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
         ident_view_3: ast_over_expr_ident(tables, check.tables_own, receiver)
         name: ident_view_3.name
-        if sema_scope_resolve_index(check.scopes, name) == .Val(index) {
+        if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) == .Val(index) {
             kind: check.scopes.bindings[index].symbol.kind
             if kind == SymbolKind.Local || kind == SymbolKind.Parameter {
                 // `.origin()` is retired: a `#Track` binding's origin is the compile-time
@@ -50,7 +51,7 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
                     check.diagnostics.push(sema_error("E0311", method_span, "`.origin()` is retired for tracked values", "a `#Track` binding's origin is a compile-time fact, not a method", "read `value.reflect().origin` in comptime code"))
                     return SemaMethodSpecialCheck{handled: true, value: None}
                 }
-                if name != TASK_FORM_RECEIVER && name != "FieldError" && method != "reflect" {
+                if name != TASK_FORM_RECEIVER && !sema_name_is(program, check.context, name, "FieldError") && method != "reflect" {
                     return SemaMethodSpecialCheck{handled: false, value: None}
                 }
             } else if method == "origin" && args.len() == 0 && check.scopes.bindings[index].origin != None {
@@ -77,13 +78,13 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
-    alias: module_alias ?? ""
+    alias: if module_alias == .Val(a) { sema_name_text(program, check.context, a) } else { "" }
 
     ^owner: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
             name: ident_view.name
-            name
+            sema_name_text(program, check.context, name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
@@ -92,8 +93,8 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
     ^qualified_owner: false
     if alias != "" && sema_expr_core_module_alias_visible(alias, check.scopes) && ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
         leaf: ast_over_expr_field(tables, check.tables_own, receiver).member
-        if sema_call_core_import_module(environment, program, alias) == .Val(module_name) && core_module_has_type(module_name, leaf) {
-            owner = leaf
+        if sema_call_core_import_module(environment, program, sema_name_text(program, check.context, sema_intern_name(program, ^check.context, alias))) == .Val(module_name) && core_module_has_type(module_name, sema_name_text(program, check.context, leaf)) {
+            owner = sema_name_text(program, check.context, leaf)
             qualified_owner = true
         }
     }
@@ -130,10 +131,10 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
         ident_view_3: ast_over_expr_ident(tables, check.tables_own, receiver)
         alias_name: ident_view_3.name
         alias_span: ident_view_3.span
-        if sema_expr_core_module_alias_visible(alias_name, check.scopes) {
-            return sema_call_try_source_module_call(^type_delta, tables, alias_name, alias_span, method, method, type_args, args, method_span, expected, program, environment, ^check)
+        if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias_name), check.scopes) {
+            return sema_call_try_source_module_call(^type_delta, tables, sema_name_text(program, check.context, alias_name), alias_span, method, method, type_args, args, method_span, expected, program, environment, ^check)
         }
-        if sema_call_taken_over_file_member(alias_name, method, method_span, program, environment, check) == .Val(taken) {
+        if sema_call_taken_over_file_member(sema_name_text(program, check.context, alias_name), method, method_span, program, environment, check) == .Val(taken) {
             check.diagnostics.push(taken)
             loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
             return SemaMethodSpecialCheck{handled: true, value: None}
@@ -146,13 +147,13 @@ sema_expr_try_method_static_routes: fn(type_delta: ^[InternerDelta], tables: AST
         alias_view: ast_over_expr_ident(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, receiver).base)
         alias_name: alias_view.name
         alias_span: alias_view.span
-        if sema_expr_core_module_alias_visible(alias_name, check.scopes) && sema_call_source_import_inline_module(program, environment, check, alias_name, submodule) {
-            return sema_call_try_source_module_call(^type_delta, tables, alias_name, alias_span, sema_inline_member_name(submodule, method), "{submodule}.{method}", type_args, args, method_span, expected, program, environment, ^check)
+        if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias_name), check.scopes) && sema_call_source_import_inline_module(program, environment, check, sema_name_text(program, check.context, alias_name), sema_name_text(program, check.context, submodule)) {
+            return sema_call_try_source_module_call(^type_delta, tables, sema_name_text(program, check.context, alias_name), alias_span, sema_inline_member_name(sema_name_text(program, check.context, submodule), method), "{sema_name_text(program, check.context, submodule)}.{method}", type_args, args, method_span, expected, program, environment, ^check)
         }
         // `text.wrap.decorate()`: `text.wrap` is a function the module
         // publishes, and a function has no methods.
-        if sema_expr_core_module_alias_visible(alias_name, check.scopes) && sema_call_module_member_is_function(^type_delta, program, environment, check, alias_name, submodule) {
-            check.diagnostics.push(sema_error("E0311", method_span, "`{method}` isn't a method on this value", "`{alias_name}.{submodule}` is a function, and a function has no methods", "call `{alias_name}.{submodule}(…)` itself, or call an item that `{alias_name}` publishes"))
+        if sema_expr_core_module_alias_visible(sema_name_text(program, check.context, alias_name), check.scopes) && sema_call_module_member_is_function(^type_delta, program, environment, check, sema_name_text(program, check.context, alias_name), sema_name_text(program, check.context, submodule)) {
+            check.diagnostics.push(sema_error("E0311", method_span, "`{method}` isn't a method on this value", "`{sema_name_text(program, check.context, alias_name)}.{sema_name_text(program, check.context, submodule)}` is a function, and a function has no methods", "call `{sema_name_text(program, check.context, alias_name)}.{sema_name_text(program, check.context, submodule)}(…)` itself, or call an item that `{sema_name_text(program, check.context, alias_name)}` publishes"))
             loop argument in args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
@@ -370,20 +371,20 @@ sema_expr_function_field: fn(type_delta: ^[InternerDelta], receiver: TypeID, nam
         loop declaration_index in 0..<environment.declarations.len() {
             if environment.declarations[declaration_index].item == {
                 .Struct(value) -> {
-                    if value.name != definition.name { skip }
+                    if sema_name_text(program, check.context, value.name) != definition.name { skip }
                     loop method in value.methods {
-                        if method.name == method_name { return false }
+                        if sema_name_text(program, check.context, method.name) == method_name { return false }
                     }
                     loop block in value.trait_impls {
                         loop method in block.methods {
-                            if method.name == method_name { return false }
+                            if sema_name_text(program, check.context, method.name) == method_name { return false }
                         }
                     }
                 }
                 .Impl(value) -> {
-                    if value.type_name != definition.name { skip }
+                    if sema_name_text(program, check.context, value.type_name) != definition.name { skip }
                     loop method in value.methods {
-                        if method.name == method_name { return false }
+                        if sema_name_text(program, check.context, method.name) == method_name { return false }
                     }
                 }
                 .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -407,17 +408,17 @@ sema_expr_function_field: fn(type_delta: ^[InternerDelta], receiver: TypeID, nam
             trait_row: sema_call_trait_row_for_symbol(graph, trait_symbol.id) ?? skip
             trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
             loop method in trait_nominal.trait_methods {
-                if method.declaration.name == method_name && (implementation.delegation_field != None || method.declaration.default_body != None) {
+                if sema_name_text(program, check.context, method.declaration.name) == method_name && (implementation.delegation_field != None || method.declaration.default_body != None) {
                     return false
                 }
             }
         }
         if nominal.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
-                trait_row: sema_checked_trait_nominal_row(^type_delta, graph, graph.modules[row.module_index].module_identity, block.trait_name) ?? skip
+                trait_row: sema_checked_trait_nominal_row(^type_delta, graph, graph.modules[row.module_index].module_identity, sema_name_text(program, check.context, block.trait_name)) ?? skip
                 trait_nominal: graph.modules[trait_row.module_index].nominals[trait_row.row]
                 loop method in trait_nominal.trait_methods {
-                    if method.declaration.name == method_name && (block.delegation_field != None || method.declaration.default_body != None) {
+                    if sema_name_text(program, check.context, method.declaration.name) == method_name && (block.delegation_field != name_empty() || method.declaration.default_body != None) {
                         return false
                     }
                 }
@@ -447,10 +448,10 @@ sema_expr_struct_field_callable: fn(type_delta: ^[InternerDelta], receiver: Type
     row: sema_type_resolve_nominal_row_at(^type_delta, graph, receiver, sema_scope_caller_row(environment, graph)) ?? return false
     shape: sema_scope_nominal_struct(graph, row.module_index, row.row) ?? return false
     loop field in shape.fields {
-        if field.name == name {
+        if sema_name_text(program, check.context, field.name) == name {
             names: [loop param in shape.type_params { param.name }]
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
-            declared: sema_expression_field_owner_type(^type_delta, environment, program, graph.modules[row.module_index].module_identity, ty_id, names)
+            declared: sema_expression_field_owner_type(^type_delta, environment, program, graph.modules[row.module_index].module_identity, ty_id, [loop _n in names { sema_name_text(program, check.context, _n) }])
             return sema_call_type_is_function(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, declared, environment, program))
         }
     }
@@ -465,7 +466,7 @@ sema_expr_names_shadowed_callable_field: fn(type_delta: ^[InternerDelta], tables
         field_view: ast_over_expr_field(tables, check.tables_own, receiver)
         member: field_view.member
         if receiver_value.kind == .Field(base, _) {
-            return sema_expr_struct_field_callable(^type_delta, base.ty, member, program, environment, check) && !sema_expr_function_field(^type_delta, base.ty, member, member, program, environment, check)
+            return sema_expr_struct_field_callable(^type_delta, base.ty, sema_name_text(program, check.context, member), program, environment, check) && !sema_expr_function_field(^type_delta, base.ty, sema_name_text(program, check.context, member), sema_name_text(program, check.context, member), program, environment, check)
         }
     }
     false
@@ -479,7 +480,7 @@ sema_expr_allocator_view_receiver: fn(type_delta: ^[InternerDelta], tables: ASTT
         ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
         name: ident_view.name
         span: ident_view.span
-        index: sema_scope_resolve_index_at(check.scopes, name, span) ?? return false
+        index: sema_scope_resolve_index_at(check.scopes, sema_name_text(program, check.context, name), span) ?? return false
         ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
         if type_is_none(ty) { return false }
         return sema_call_memory_allocator_name(program.registration_graph.interner, type_delta, ty) != None
@@ -488,7 +489,7 @@ sema_expr_allocator_view_receiver: fn(type_delta: ^[InternerDelta], tables: ASTT
 }
 
 sema_expr_receiver_has_method_footprint: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    ty: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, receiver, environment, check.scopes)
+    ty: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, environment, check.scopes)
     if type_is_none(ty) { return false }
     // Snapshot: a lone program's methods are its own declarations' (sema_call_local_method_candidates).
     if program.registration_graph.mode == .Snapshot {

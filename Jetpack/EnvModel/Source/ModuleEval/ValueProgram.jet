@@ -15,6 +15,7 @@
 // only the values inside it go to the compiler.
 use {
     jet_foundation.[
+        NameTable, ast_name_text, name_empty, name_table_compilation,
         CtEnumArg,
         CtMapEntry,
         CtValue,
@@ -58,6 +59,7 @@ EnvValueSegment: struct {
 
 // The generated declarations for one source, and what each one computes.
 EnvValueProgram: struct {
+    names: NameTable{name_table_compilation()},
     source: [U8],
     // The source's tokens, which place the end of a call's arguments.
     tokens: [Token],
@@ -81,7 +83,7 @@ EnvValueProgram: struct {
     first: Span?,
 }
 
-envmodel_value_program: fn(source: String, environment: [String:CtValue]) -> EnvValueProgram {
+envmodel_value_program: fn(names: NameTable, source: String, environment: [String:CtValue]) -> EnvValueProgram {
     ^prefix: "ENVMODEL_VALUE_"
     ^tries: 0
     loop source.contains(prefix) {
@@ -89,6 +91,7 @@ envmodel_value_program: fn(source: String, environment: [String:CtValue]) -> Env
         prefix = "ENVMODEL_VALUE{tries}_"
     }
     EnvValueProgram{
+        names: names,
         source: source.bytes(),
         tokens: lexer_without_comments(lex_config(source.bytes()).tokens),
         environment: environment,
@@ -138,7 +141,7 @@ envmodel_value_copy: fn(plan: ^EnvValueProgram, start: Int, end: Int) {
 envmodel_value_headless_record: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     current: envmodel_unparen(tables, expr)
     if ast_expr_kind(tables, current) == .StructLit {
-        return ast_expr_struct_lit(tables, current).type_name == ""
+        return ast_expr_struct_lit(tables, current).type_name == name_empty()
     }
     false
 }
@@ -147,12 +150,12 @@ envmodel_value_headless_record: fn(tables: ASTTables, expr: ExprNode) -> Bool {
 // headless record or enum case, or a list or map literal holding one.
 envmodel_value_structural: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     current: envmodel_unparen(tables, expr)
-    if ast_expr_kind(tables, current) == .StructLit { return ast_expr_struct_lit(tables, current).type_name == "" }
+    if ast_expr_kind(tables, current) == .StructLit { return ast_expr_struct_lit(tables, current).type_name == name_empty() }
     if ast_expr_kind(tables, current) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(tables, current)
-        type_name: enum_lit_view.type_name.move()
+        type_name: enum_lit_view.type_name
         leading_dot: enum_lit_view.leading_dot
-        return leading_dot || type_name == ""
+        return leading_dot || type_name == name_empty()
     }
     if ast_expr_kind(tables, current) == .ListLit {
         list_lit_view: ast_expr_list_lit(tables, current)
@@ -265,10 +268,10 @@ envmodel_value_plan_element: fn(tables: ASTTables, plan: ^EnvValueProgram, expr:
 // The value of `expr` when no program is needed for it: a plain literal, a
 // `$NAME` read, or a read of a module value already known.
 envmodel_value_known: fn(tables: ASTTables, plan: EnvValueProgram, expr: ExprNode, siblings: [String:String], globals: [String:CtValue]) -> CtValue? {
-    if jet_config_plain_literal(tables, expr) == .Val(value) { return Val(value) }
+    if jet_config_plain_literal(plan.names, tables, expr) == .Val(value) { return Val(value) }
     if ast_expr_kind(tables, expr) == .Ident {
         ident_view: ast_expr_ident(tables, expr)
-        name: ident_view.name
+        name: ast_name_text(plan.names, ident_view.name)
         if siblings.get(name) != None { return None }
         if name.starts_with("$") { return Val(plan.environment.get(name) ?? CtValue.Str{value: ""}) }
         return globals.get(name)
@@ -308,18 +311,18 @@ envmodel_value_extent: fn(tables: ASTTables, plan: EnvValueProgram, expr: ExprNo
 // Whether `expr`, copied after a module-level `NAME: `, would read as a type
 // alias: a name or path, or a one-element list or one-entry map of them
 // (`[PORT]`, `[KEY: VALUE]`).
-envmodel_value_reads_as_type: fn(tables: ASTTables, expr: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expr) == .Ident { return !ast_expr_ident(tables, expr).name.starts_with("$") }
-    if ast_expr_kind(tables, expr) == .Field { return envmodel_value_reads_as_type(tables, ast_expr_field(tables, expr).base) }
+envmodel_value_reads_as_type: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> Bool {
+    if ast_expr_kind(tables, expr) == .Ident { return !ast_name_text(ast_names, ast_expr_ident(tables, expr).name).starts_with("$") }
+    if ast_expr_kind(tables, expr) == .Field { return envmodel_value_reads_as_type(ast_names, tables, ast_expr_field(tables, expr).base) }
     if ast_expr_kind(tables, expr) == .ListLit {
         list_lit_view: ast_expr_list_lit(tables, expr)
         values: list_lit_view.elements
-        return values.len() == 1 && envmodel_value_reads_as_type(tables, values[0])
+        return values.len() == 1 && envmodel_value_reads_as_type(ast_names, tables, values[0])
     }
     if ast_expr_kind(tables, expr) == .MapLit {
         map_lit_view: ast_expr_map_lit(tables, expr)
         entries: map_lit_view.entries
-        return entries.len() == 1 && envmodel_value_reads_as_type(tables, entries[0].key) && envmodel_value_reads_as_type(tables, entries[0].value)
+        return entries.len() == 1 && envmodel_value_reads_as_type(ast_names, tables, entries[0].key) && envmodel_value_reads_as_type(ast_names, tables, entries[0].value)
     }
     false
 }
@@ -338,22 +341,23 @@ envmodel_value_leaf: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNod
     }
     generated: if name == "" { envmodel_value_name(^plan) } else { name }
     ^wrap: expect
-    if wrap == "" && (ast_expr_kind(tables, expr) == .ListLit || ast_expr_kind(tables, expr) == .MapLit) && envmodel_value_reads_as_type(tables, expr) {
+    if wrap == "" && (ast_expr_kind(tables, expr) == .ListLit || ast_expr_kind(tables, expr) == .MapLit) && envmodel_value_reads_as_type(plan.names, tables, expr) {
         wrap = ENVMODEL_VALUE_WHOLE
     }
     head: if wrap == "" { "{generated}: " } else { "{generated}: {wrap}(" }
     envmodel_value_append(^plan, head, label_span)
     ^sites: [{span: Span, text: String}]{}
     loop site in comptime_walk_identifiers(tables, tables, expr) {
-        if site.name.starts_with("$") {
-            value: plan.environment.get(site.name) ?? CtValue.Str{value: ""}
-            literal: jet_config_literal(value) ?? return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(site.span), "the environment read `{site.name}` holds a value the module values' program can't spell")})
+        site_name: ast_name_text(plan.names, site.name)
+        if site_name.starts_with("$") {
+            value: plan.environment.get(site_name) ?? CtValue.Str{value: ""}
+            literal: jet_config_literal(value) ?? return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(site.span), "the environment read `{site_name}` holds a value the module values' program can't spell")})
             sites.push({span: site.span, text: literal})
             skip
         }
-        sibling: siblings.get(site.name) ?? skip
+        sibling: siblings.get(site_name) ?? skip
         if sibling == "" {
-            return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(site.span), "`{site.name}` is written in environment syntax, so another field can't read its value")})
+            return Err(EnvModelEvalError{diagnostic: jet_config_eval_diagnostic(Val(site.span), "`{site_name}` is written in environment syntax, so another field can't read its value")})
         }
         sites.push({span: site.span, text: sibling})
     }
@@ -421,18 +425,18 @@ envmodel_value_of: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope)
     if scope.values.get(span.start) == .Val(value) { return Ok(value) }
     if ast_expr_kind(tables, current) == .StructLit {
         struct_lit_view: ast_expr_struct_lit(tables, current)
-        type_name: struct_lit_view.type_name.move()
+        type_name: ast_name_text(scope.names, struct_lit_view.type_name)
         fields: struct_lit_view.fields.copy()
         ^lowered: [NamedCtValue]{}
         loop field in fields {
-            lowered.push(NamedCtValue{name: field.name, value: envmodel_value_of(tables, field.value, scope)!})
+            lowered.push(NamedCtValue{name: ast_name_text(scope.names, field.name), value: envmodel_value_of(tables, field.value, scope)!})
         }
         return Ok(CtValue.Struct{type_name: type_name, fields: lowered})
     }
     if ast_expr_kind(tables, current) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(tables, current)
-        type_name: enum_lit_view.type_name.move()
-        variant: enum_lit_view.variant.move()
+        type_name: ast_name_text(scope.names, enum_lit_view.type_name)
+        variant: ast_name_text(scope.names, enum_lit_view.variant)
         args: enum_lit_view.args.copy()
         ^lowered: [CtEnumArg]{}
         loop arg in args {
@@ -441,7 +445,7 @@ envmodel_value_of: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope)
                     lowered.push(CtEnumArg{label: None, value: envmodel_value_of(tables, value, scope)!})
                 }
                 .Named(label, value) -> {
-                    lowered.push(CtEnumArg{label: Val(label), value: envmodel_value_of(tables, value, scope)!})
+                    lowered.push(CtEnumArg{label: Val(ast_name_text(scope.names, label)), value: envmodel_value_of(tables, value, scope)!})
                 }
             }
         }

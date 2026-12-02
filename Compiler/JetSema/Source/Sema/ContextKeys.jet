@@ -7,6 +7,8 @@
 // sema_stmt_check_context_block), and a task spawned inside sees what its
 // parent set (Runtime Context.jet). IR BuildTransact.jet lowers both.
 use jet_foundation.[
+    ast_name_text,
+    NameTable,
     symbol_table_key,
     CONTEXT_ON_STOP_KEY,
     CONTEXT_PRINT_KEY,
@@ -143,7 +145,7 @@ sema_context_field_key: fn(type_delta: ^[InternerDelta], name: String, program: 
     loop module_index in 0..<graph.modules.len() {
         if graph.modules[module_index].module_name != module_name { skip }
         loop constant in graph.modules[module_index].constants {
-            if constant.symbol.name != name || !sema_context_key_declared(constant.declaration) {
+            if constant.symbol.name != name || !sema_context_key_declared(program.registration_graph.interner.names, constant.declaration) {
                 skip
             }
             ty2: constant.ty
@@ -205,9 +207,9 @@ sema_context_label_key: fn(type_delta: ^[InternerDelta], name: String, program: 
 }
 
 // Whether `declaration` is a `#ContextKey`.
-sema_context_key_declared: fn(declaration: ConstDef) -> Bool {
+sema_context_key_declared: fn(ast_names: NameTable, declaration: ConstDef) -> Bool {
     loop marker in declaration.markers {
-        if marker.name == MARKER_CONTEXT_KEY && !marker.negated { return true }
+        if ast_name_text(ast_names, marker.name) == MARKER_CONTEXT_KEY && !marker.negated { return true }
     }
     false
 }
@@ -217,16 +219,16 @@ sema_context_key_declared: fn(declaration: ConstDef) -> Bool {
 // except the field's own key in the Core module that owns the field
 // (sema_context_field_module), and holds one fixed default, so it is
 // neither mutable nor `#Persist` (E0761).
-sema_context_key_check_declaration: fn(declaration: ConstDef, module_name: String, diagnostics: ^[Diagnostic]) {
-    if !sema_context_key_declared(declaration) {
+sema_context_key_check_declaration: fn(ast_names: NameTable, declaration: ConstDef, module_name: String, diagnostics: ^[Diagnostic]) {
+    if !sema_context_key_declared(ast_names, declaration) {
         return
     }
     name: declaration.name
-    if SEMA_CONTEXT_RESERVED_NAMES.contains(name) && sema_context_field_module(name) != (Val(module_name)) {
-        diagnostics.push(sema_error("E0761", declaration.name_span, "`{name}` is a context field, so it can't be a context key", "`context.{name}` already names the context's own field", "rename the key, e.g. `#ContextKey my_{name}: …`"))
+    if SEMA_CONTEXT_RESERVED_NAMES.contains(ast_name_text(ast_names, name)) && sema_context_field_module(ast_name_text(ast_names, name)) != (Val(module_name)) {
+        diagnostics.push(sema_error("E0761", declaration.name_span, "`{ast_name_text(ast_names, name)}` is a context field, so it can't be a context key", "`context.{ast_name_text(ast_names, name)}` already names the context's own field", "rename the key, e.g. `#ContextKey my_{ast_name_text(ast_names, name)}: …`"))
     }
     if declaration.mutable || declaration.is_persist {
-        diagnostics.push(sema_error("E0761", declaration.name_span, "context key `{name}` can't be mutable", "a key's value is its fixed default; a `#Context` block sets it for its body", "declare it with `:` and set it with `#Context({name}: …)`"))
+        diagnostics.push(sema_error("E0761", declaration.name_span, "context key `{ast_name_text(ast_names, name)}` can't be mutable", "a key's value is its fixed default; a `#Context` block sets it for its body", "declare it with `:` and set it with `#Context({ast_name_text(ast_names, name)}: …)`"))
     }
 }
 
@@ -248,7 +250,7 @@ sema_context_key_symbol: fn(program: SemaProgramTables, symbol: Symbol) -> Bool 
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return false
     loop constant in graph.modules[module_index].constants {
-        if constant.symbol.id == symbol.id { return sema_context_key_declared(constant.declaration) }
+        if constant.symbol.id == symbol.id { return sema_context_key_declared(program.registration_graph.interner.names, constant.declaration) }
     }
     false
 }
@@ -256,14 +258,14 @@ sema_context_key_symbol: fn(program: SemaProgramTables, symbol: Symbol) -> Bool 
 // The `#Context` marker `marker` with only its field arguments: the labels
 // naming keys are checked by sema_stmt_check_context_block, not bound
 // against `Context(allocator:, logger:)`.
-sema_context_marker_fields: fn(marker: Marker) -> Marker {
+sema_context_marker_fields: fn(ast_names: NameTable, marker: Marker) -> Marker {
     // copy: `marker` is the module's rule fact; the bound marker owns its parts.
     ^kept: marker.copy()
     kept.args = [MarkerCallArg]{}
     kept.arg_labels = [CallLabel?]{}
     loop index in 0..<marker.args.len() {
         label: if index < marker.arg_labels.len() { marker.arg_labels[index].copy() } else { CallLabel?{None} }
-        if label == .Val(written) && !sema_context_field_settable(written.name) { skip }
+        if label == .Val(written) && !sema_context_field_settable(ast_name_text(ast_names, written.name)) { skip }
         kept.args.push(marker.args[index].copy())
         kept.arg_labels.push(label)
     }
@@ -301,7 +303,7 @@ sema_context_get: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: 
         ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
         name: ident_view.name
         name_span: ident_view.span
-        root = name
+        root = sema_name_text(program, check.context, name)
         root_span = name_span
     }
     if root == "" || !sema_context_root(^type_delta, root, root_span, program, environment, ^check) { return unhandled }
@@ -316,7 +318,7 @@ sema_context_get: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: 
         return failed
     }
     ^name: ""
-    if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Ident { name = ast_over_expr_ident(tables, check.tables_own, args[0].expr).name }
+    if ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .Ident { name = sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, args[0].expr).name) }
     resolved: if name == "" { SemaContextKey?{None} } else { sema_context_key_resolve(^type_delta, name, program, environment, check) }
     found: resolved ?? {
         // A constant whose value is still being computed while building has

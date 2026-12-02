@@ -40,6 +40,7 @@
 // mapped for them.
 use {
     jet_foundation.[
+        ast_name_text,
         AppliedRuleApplication,
         CallClose,
         CompilerThreads,
@@ -51,6 +52,9 @@ use {
         Func,
         Item,
         ModuleID,
+        NAME_KW_NONE,
+        Name,
+        NameTable,
         ParseResult,
         PolicyDeclaration,
         Program,
@@ -64,6 +68,7 @@ use {
         compiler_threads_partition,
         compiler_threads_single,
         name_count,
+        name_empty,
         name_find,
         name_index,
         name_intern,
@@ -75,8 +80,10 @@ use {
         ast_expr_kind,
         ast_stmt_expr,
         ast_stmt_kind,
+        compiler_take_rows,
+        compiler_transfer_rows,
     ]
-    jet_codec.[BodyCodecIn, body_codec_get_program, body_codec_out, body_codec_put_program]
+    jet_codec.[BodyCodecIn, BodyCodecOut, body_codec_get_program, body_codec_out, body_codec_put_program]
     jet_lexer.[TOKEN_LBRACE, TOKEN_RBRACE, lex_generated_threads]
     jet_parser.[parse_lexed_with_source_threads]
     jet_sema.[SEMA_UNITS_CATALOG, SemaUnitSourceMentions, SemaUnitSuffixMention, SemaUnitsCatalogNames, sema_units_catalog_names, sema_units_source_mentions]
@@ -85,7 +92,9 @@ use {
 // "JTCI" in little-endian byte order.
 JET_DRIVER_CORE_INTERFACE_MAGIC: 0x4943544A
 
-JET_DRIVER_CORE_INTERFACE_VERSION: 5
+JET_DRIVER_CORE_INTERFACE_VERSION: 6
+
+JET_DRIVER_NAME_CHECK: #run { name_find(name_table_compilation(), "check") ?? name_empty() }
 
 // One Core unit's interface rows (see above). `path` and `module_name` are
 // its JetDriverCoreSource row's. `bodies` lists each function body with
@@ -120,6 +129,7 @@ JetDriverCoreInterfaceUnit: struct {
     fragments: [U8]{[U8]{}},
     fragments_at: Int{0},
     mentions: SemaUnitSourceMentions?{None},
+    strings: [String]{[String]{}},
 }
 
 // Where one ready parse sits among its unit's: `size` bytes from byte `at`;
@@ -133,9 +143,15 @@ JetDriverCoreFragment: struct {
 // regions' for its bodies, the held declarations' for those): where the
 // unit's ready parses start in the interface file, and where each of the
 // table's sits among them.
+JetDriverCoreReadyPool: struct {
+    names: [Name]{[Name]{}},
+    strings: [String]{[String]{}},
+}
+
 JetDriverCoreReady: struct {
     at: Int,
     fragments: [JetDriverCoreFragment],
+    pool: JetDriverCoreReadyPool{JetDriverCoreReadyPool{}},
 }
 
 // One ready parse a load read: its program and its size in bytes.
@@ -315,6 +331,8 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
     words: parsed.words.move() ?? jet_driver_unit_no_words()
     ^bodies: parsed.lazy.move()
     if !parsed.from_heads { bodies = jet_driver_core_open_parse(text, threads)!.bodies }
+    ^codec_out: body_codec_out()
+    codec_out.indexed = true
     ^ready: JetDriverCoreReadyWrite{regions: [JetDriverCoreFragment]{}, held: [JetDriverCoreFragment]{}, bytes: [U8]{}, used_import_names: [String]{}}
     ^mentions: SemaUnitSourceMentions?{None}
     if parsed.from_heads {
@@ -322,13 +340,20 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
         // the regions are cut from; should the two disagree, the text
         // parses again, held as the heads were.
         ^held_parse: ParseResult{program: ast_program(), diagnostics: [Diagnostic]{}}
+        ^held_names: name_table_compilation()
         if whole.holds == parsed.holds {
             held_parse = jet_driver_core_whole_parse(whole.parsed.move(), whole.dropped.move(), whole.dropped_at)
+            held_names = loaded.move()
         } else {
             hold: if parsed.holds { Val(JetDriverReachHoldRow{module_name: row.module_name, owned_members: row.owned_members, runtime: row.runtime}) } else { JetDriverReachHoldRow?{None} }
             held_parse = jet_driver_reach_parse_source(jet_driver_core_ready_source(text, threads)!, hold, threads)!.parsed
+            held_names = held_parse.names.move()
+            held_parse.names = name_table_compilation()
         }
-        ready = jet_driver_core_ready_write(row, parsed.parsed.program.items, bodies, words.held, held_parse.move(), open.parsed.move()) !! {
+        ^open_parsed: open.parsed.move()
+        open_names: open_parsed.names.move()
+        open_parsed.names = name_table_compilation()
+        ready = jet_driver_core_ready_write(^codec_out, held_names.move(), open_names.move(), row, parsed.parsed.program.items, bodies, words.held, held_parse.move(), open_parsed.move()) !! {
             made.problem = Val(err.message)
             return
         }
@@ -336,7 +361,8 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
     }
     ^heads: [U8]{}
     if parsed.from_heads && parsed.parsed.diagnostics.len() == 0 {
-        heads = jet_driver_core_heads_bytes(parsed.parsed.program)
+        codec_out.names = own.move()
+        heads = jet_driver_core_heads_bytes(^codec_out, parsed.parsed.program)
     }
     made.units.push(
         JetDriverCoreInterfaceUnit{
@@ -355,6 +381,7 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
             used_import_names: ready.used_import_names.move(),
             fragments: ready.bytes.move(),
             mentions: mentions.move(),
+            strings: codec_out.strings.move(),
         },
     )
 }
@@ -407,7 +434,7 @@ JetDriverCoreReadyWrite: struct {
 // its block spans, else arms and debug sites, as a parse of that span alone
 // gives them (jet_driver_reach_parse_held). A Core text that doesn't parse
 // cleanly, or a held declaration that isn't one item, is the build's error.
-jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], bodies: [Span], held: [JetDriverReachDeclaration], whole: ^^ParseResult, open: ^^ParseResult) -> JetDriverCoreReadyWrite JetDriverCoreInterfaceError! {
+jet_driver_core_ready_write: fn(codec_out: ^BodyCodecOut, whole_names: ^^NameTable, open_names: ^^NameTable, row: JetDriverCoreInterfaceJob, heads: [Item], bodies: [Span], held: [JetDriverReachDeclaration], whole: ^^ParseResult, open: ^^ParseResult) -> JetDriverCoreReadyWrite JetDriverCoreInterfaceError! {
     if jet_driver_has_errors(whole.diagnostics) || jet_driver_has_errors(open.diagnostics) {
         return Err(JetDriverCoreInterfaceError{message: "the Core unit {row.path} does not parse cleanly whole, so its interface has no ready parses"})
     }
@@ -455,14 +482,16 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
         } else if ends.len() == 0 { parts[0].rule_facts.push(fact) }
     }
     ^write: JetDriverCoreReadyWrite{regions: [JetDriverCoreFragment]{}, held: [JetDriverCoreFragment]{}, bytes: [U8]{}, used_import_names: whole.program.used_import_names.move()}
+    codec_out.names = whole_names.move()
     loop (region, part) in parts {
         if !has_body[region] {
             write.regions.push(JetDriverCoreFragment{at: write.bytes.len(), size: 0})
             skip
         }
-        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) !! return Err(err)
+        fragment: jet_driver_core_ready_put(^codec_out, ^write.bytes, part, row.path) !! return Err(err)
         write.regions.push(fragment)
     }
+    codec_out.names = open_names.move()
     loop declaration in held {
         ^part: ast_program()
         loop item in open.program.items {
@@ -486,7 +515,7 @@ jet_driver_core_ready_write: fn(row: JetDriverCoreInterfaceJob, heads: [Item], b
         loop close in open.program.tables.call_closes {
             if close.name_start >= from && close.name_start < to { part.tables.call_closes.push(close) }
         }
-        fragment: jet_driver_core_ready_put(^write.bytes, part, row.path) !! return Err(err)
+        fragment: jet_driver_core_ready_put(^codec_out, ^write.bytes, part, row.path) !! return Err(err)
         write.held.push(fragment)
     }
     Ok(write)
@@ -505,15 +534,22 @@ jet_driver_core_ready_source: fn(text: String, threads: CompilerThreads) -> [U8]
 // the syntax codec, and returns where it sits. A parse that names an id of
 // one compile's own tables, which no other compile reads back, is the
 // build's error.
-jet_driver_core_ready_put: fn(bytes: ^[U8], part: Program, path: String) -> JetDriverCoreFragment JetDriverCoreInterfaceError! {
-    ^out: body_codec_out()
+jet_driver_core_ready_put: fn(out: ^BodyCodecOut, bytes: ^[U8], part: Program, path: String) -> JetDriverCoreFragment JetDriverCoreInterfaceError! {
+    out.bytes = [U8]{}
+    out.symbols = [SymbolID]{}
+    out.decls = [DeclID]{}
+    out.modules = [ModuleID]{}
+    out.symbol_at = [U32:Int]{}
+    out.decl_at = [Int:Int]{}
+    out.module_at = [U32:Int]{}
     body_codec_put_program(^out, part)
     if out.symbols.len() > 0 || out.decls.len() > 0 || out.modules.len() > 0 {
         return Err(JetDriverCoreInterfaceError{message: "a ready parse of the Core unit {path} names one compile's own ids"})
     }
     at: bytes.len()
-    bytes.extend(out.bytes)
-    Ok(JetDriverCoreFragment{at: at, size: out.bytes.len()})
+    size: out.bytes.len()
+    compiler_transfer_rows<U8>(^bytes, ^out.bytes)
+    Ok(JetDriverCoreFragment{at: at, size: size})
 }
 
 // A run of the interface's bytes read into memory of the load's own
@@ -568,6 +604,7 @@ JetDriverCoreReadyPlace: struct {
     size: Int,
     owner: Int,
     slot: Int,
+    pool: JetDriverCoreReadyPool{JetDriverCoreReadyPool{}},
 }
 
 // Where the ready parse at `index` of the table `ready` sits in the
@@ -576,7 +613,7 @@ JetDriverCoreReadyPlace: struct {
 jet_driver_core_ready_place: fn(ready: JetDriverCoreReady?, index: Int, owner: Int) -> JetDriverCoreReadyPlace {
     if ready == .Val(table) {
         if index < table.fragments.len() && table.fragments[index].size > 0 {
-            return JetDriverCoreReadyPlace{at: table.at + table.fragments[index].at, size: table.fragments[index].size, owner: owner, slot: index}
+            return JetDriverCoreReadyPlace{at: table.at + table.fragments[index].at, size: table.fragments[index].size, owner: owner, slot: index, pool: table.pool}
         }
     }
     JetDriverCoreReadyPlace{at: 0, size: 0, owner: owner, slot: index}
@@ -590,6 +627,7 @@ JetDriverCoreReadyRecord: struct {
     found: Bool,
     owner: Int,
     slot: Int,
+    pool: JetDriverCoreReadyPool{JetDriverCoreReadyPool{}},
 }
 
 // One ready parse a load read, with its place's `owner` and `slot`: None
@@ -611,11 +649,11 @@ JetDriverCoreReadyRead: struct {
 // spelling is one String per thread that read it. A load reads its
 // thousands of ready parses this way, where decoding them in turn kept the
 // load's thread busy and the others idle.
-jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window: ^JetDriverCoreInterfaceWindow, places: [JetDriverCoreReadyPlace], threads: CompilerThreads) -> [JetDriverCoreReadyRead] Err! {
+jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window: ^JetDriverCoreInterfaceWindow, places: ^^[JetDriverCoreReadyPlace], threads: CompilerThreads) -> [JetDriverCoreReadyRead] Err! {
     ^records: [JetDriverCoreReadyRecord]{}
     ^weights: [Int]{}
     ^work: 0
-    loop place in places {
+    loop place in places.move() {
         ^bytes: [U8]{}
         ^found: false
         if place.size > 0 {
@@ -628,7 +666,7 @@ jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window
         }
         weights.push(bytes.len())
         work += bytes.len()
-        records.push(JetDriverCoreReadyRecord{bytes: bytes.move(), found: found, owner: place.owner, slot: place.slot})
+        records.push(JetDriverCoreReadyRecord{bytes: bytes.move(), found: found, owner: place.owner, slot: place.slot, pool: place.pool.move()})
     }
     workers: compiler_threads_admit(threads, records.len(), work, JET_DRIVER_CORE_READY_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 { return jet_driver_core_ready_part(records.move()) }
@@ -678,16 +716,19 @@ jet_driver_core_ready_parts: fn(parts: ^[[JetDriverCoreReadyRecord]]) -> [[JetDr
 // reader, each record's bytes gone once decoded.
 jet_driver_core_ready_part: fn(records: ^^[JetDriverCoreReadyRecord]) -> [JetDriverCoreReadyRead] {
     ^decoded: [JetDriverCoreReadyRead]{}
-    ^input: BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+    ^input: BodyCodecIn{at: 0, end: 0, failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, indexed: true}
     loop record in records.move() {
         if !record.found {
             decoded.push(JetDriverCoreReadyRead{owner: record.owner, slot: record.slot, part: None})
             skip
         }
         bytes: record.bytes
+        pool: record.pool.move()
         input.at = 0
         input.end = bytes.len()
         input.failed = false
+        input.names = pool.names.move()
+        input.strings = pool.strings.move()
         program: body_codec_get_program(bytes, ^input)
         if input.failed || input.at != input.end {
             decoded.push(JetDriverCoreReadyRead{owner: record.owner, slot: record.slot, part: None})
@@ -701,20 +742,26 @@ jet_driver_core_ready_part: fn(records: ^^[JetDriverCoreReadyRecord]) -> [JetDri
 // The syntax codec's bytes of `program`, a Core unit's heads, or none when
 // the program names an id of one compile's own tables, which no other
 // compile reads back.
-jet_driver_core_heads_bytes: fn(program: Program) -> [U8] {
-    ^out: body_codec_out()
+jet_driver_core_heads_bytes: fn(out: ^BodyCodecOut, program: Program) -> [U8] {
+    out.bytes = [U8]{}
+    out.symbols = [SymbolID]{}
+    out.decls = [DeclID]{}
+    out.modules = [ModuleID]{}
+    out.symbol_at = [U32:Int]{}
+    out.decl_at = [Int:Int]{}
+    out.module_at = [U32:Int]{}
     body_codec_put_program(^out, program)
     if out.symbols.len() > 0 || out.decls.len() > 0 || out.modules.len() > 0 { return [U8]{} }
-    out.bytes.move()
+    compiler_take_rows<U8>(^out.bytes)
 }
 
 // The program `bytes` (jet_driver_core_heads_bytes) hold, or None when they
 // don't read back as one whole program.
-jet_driver_core_heads_program: fn(bytes: [U8]) -> Program? {
-    ^input: BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}}
+jet_driver_core_heads_program: fn(bytes: [U8], names: ^^[Name], strings: ^^[String]) -> {program: Program?, names: [Name], strings: [String]} {
+    ^input: BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, indexed: true, names: names.move(), strings: strings.move()}
     program: body_codec_get_program(bytes, ^input)
-    if input.failed || input.at != input.end { return None }
-    Val(program)
+    out: if input.failed || input.at != input.end { Program?{None} } else { Val(program) }
+    {program: out, names: input.names.move(), strings: input.strings.move()}
 }
 
 // A Core text parsed whole holding no declaration, its inline package
@@ -939,6 +986,7 @@ jet_driver_core_interface_unit_bytes: fn(unit: JetDriverCoreInterfaceUnit) -> [U
     jet_driver_core_interface_put_fragments(^out, unit.held_parses)
     jet_driver_core_interface_put_strings(^out, unit.used_import_names)
     jet_driver_core_interface_put_mentions(^out, unit.mentions)
+    jet_driver_core_interface_put_strings(^out, unit.strings)
     out
 }
 
@@ -1269,6 +1317,7 @@ jet_driver_core_interface_unit: fn(bytes: [U8], entry: JetDriverCoreInterfaceEnt
     held_parses: jet_driver_core_interface_fragments(bytes, ^cursor)
     used_import_names: jet_driver_core_interface_strings(bytes, ^cursor)
     mentions: jet_driver_core_interface_read_mentions(bytes, ^cursor)
+    strings: jet_driver_core_interface_strings(bytes, ^cursor)
     if cursor.failed || cursor.at != cursor.end || path != entry.path { return None }
     Val(JetDriverCoreInterfaceUnit{
         path: path,
@@ -1286,6 +1335,7 @@ jet_driver_core_interface_unit: fn(bytes: [U8], entry: JetDriverCoreInterfaceEnt
         used_import_names: used_import_names,
         fragments_at: entry.at + entry.size,
         mentions: mentions,
+        strings: strings,
     })
 }
 
@@ -1470,7 +1520,7 @@ jet_driver_core_side_order: fn(own: [Int], restored: [Bool], fresh: [Int]) -> [I
 // unreadable, or of a kept body that didn't come back
 // (jet_driver_core_restore_check). The interface is part of the compiler,
 // so either is a defect of the build.
-jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetDriverCoreLazyModule], modules: ^[JetDriverLoadedModule], window: ^JetDriverCoreInterfaceWindow) -> JetDriverCoreRestore Err! {
+jet_driver_core_restore_bodies: fn(ast_names: NameTable, request: JetDriverCompileRequest, lazy: [JetDriverCoreLazyModule], modules: ^[JetDriverLoadedModule], window: ^JetDriverCoreInterfaceWindow) -> JetDriverCoreRestore Err! {
     ^done: JetDriverCoreRestore{bodies: 0, fragments: 0, fragment_bytes: 0, fragment_reads: 0, problem: None}
     ^plans: [JetDriverCoreRestorePlan]{}
     ^places: [JetDriverCoreReadyPlace]{}
@@ -1506,7 +1556,7 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
     // The regions' ready parses in `places` order, each with its plan and
     // region; popped in that order.
     reads_before: window.reads
-    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, places, request.compiler_threads)!
+    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, places.move(), request.compiler_threads)!
     done.fragment_reads = window.reads - reads_before
     parts.reverse()
     loop (owner, plan) in plans {
@@ -1515,7 +1565,7 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
         ^fresh: ast_program()
         loop parts.len() > 0 && parts[parts.len() - 1].owner == owner {
             read: parts.pop() ?? break
-            part: read.part.move() ?? return jet_driver_core_restore_missing(done, name, modules[row.loaded].program.items, plan.wanted[read.slot])
+            part: read.part.move() ?? return jet_driver_core_restore_missing(ast_names, done, name, modules[row.loaded].program.items, plan.wanted[read.slot])
             done.fragments += 1
             done.fragment_bytes += part.size
             jet_driver_core_restore_join(^fresh, part.program.move(), plan.stripped)
@@ -1526,7 +1576,7 @@ jet_driver_core_restore_bodies: fn(request: JetDriverCompileRequest, lazy: [JetD
         fresh.items = [Item]{}
         loop item in items.move() { jet_driver_core_restore_index(fresh.tables, item, ^funcs, ^sigs) }
         done.bodies += jet_driver_core_restore_items(^modules[row.loaded].program, funcs, sigs)
-        done.problem = jet_driver_core_restore_check(modules[row.loaded], plan.wanted_ends)
+        done.problem = jet_driver_core_restore_check(ast_names, modules[row.loaded], plan.wanted_ends)
         if done.problem != None { return done }
         if {
             row.item_ends.len() > 0 -> {
@@ -1553,9 +1603,9 @@ JetDriverCoreRestorePlan: struct {
 // `done`, stopped on the internal problem of a lazy Core module `name`
 // whose ready parse holding the kept body that ends at `end` is missing or
 // doesn't read back.
-jet_driver_core_restore_missing: fn(done: JetDriverCoreRestore, name: String, items: [Item], end: Int) -> JetDriverCoreRestore {
+jet_driver_core_restore_missing: fn(ast_names: NameTable, done: JetDriverCoreRestore, name: String, items: [Item], end: Int) -> JetDriverCoreRestore {
     ^stopped: done
-    stopped.problem = Val("the Core interface holds no readable parse of the kept function `{jet_driver_core_blank_name(items, end)}` of Core module `{name}`")
+    stopped.problem = Val("the Core interface holds no readable parse of the kept function `{jet_driver_core_blank_name(ast_names, items, end)}` of Core module `{name}`")
     stopped
 }
 
@@ -1616,12 +1666,12 @@ jet_driver_core_stripped: fn(stripped: [Span], at: Int) -> Bool {
 // function left with no body (its text blanked, or a marker line lost so it
 // parsed as another declaration) would check as an empty stub, so the
 // compile stops as an internal compiler error instead.
-jet_driver_core_restore_check: fn(module_row: JetDriverLoadedModule, ends: [Int]) -> String? {
+jet_driver_core_restore_check: fn(ast_names: NameTable, module_row: JetDriverLoadedModule, ends: [Int]) -> String? {
     ^blank: [Int:Bool]{}
     loop item in module_row.program.items { jet_driver_core_blanked_ends(module_row.program.tables, item, ^blank) }
     loop end in ends {
         if blank.get(end) != None {
-            return Val("the restore of Core module `{module_row.module_name}` left its kept function `{jet_driver_core_blank_name(module_row.program.items, end)}` with no body")
+            return Val("the restore of Core module `{module_row.module_name}` left its kept function `{jet_driver_core_blank_name(ast_names, module_row.program.items, end)}` with no body")
         }
     }
     None
@@ -1629,23 +1679,23 @@ jet_driver_core_restore_check: fn(module_row: JetDriverLoadedModule, ends: [Int]
 
 // The name of the function or method of `items` whose span ends at `end`
 // (jet_driver_core_blanked_ends).
-jet_driver_core_blank_name: fn(items: [Item], end: Int) -> String {
+jet_driver_core_blank_name: fn(ast_names: NameTable, items: [Item], end: Int) -> String {
     loop item in items {
-        name: jet_driver_core_item_blank_name(item, end) ?? skip
+        name: jet_driver_core_item_blank_name(ast_names, item, end) ?? skip
         return name
     }
     "?"
 }
 
-jet_driver_core_item_blank_name: fn(item: Item, end: Int) -> String? {
+jet_driver_core_item_blank_name: fn(ast_names: NameTable, item: Item, end: Int) -> String? {
     if item == {
-        .Func(value) -> if value.span.end == end { Val("{value.name}") } else { None }
-        .Struct(value) -> jet_driver_core_method_name(value.methods, value.trait_impls, end)
-        .Enum(value) -> jet_driver_core_method_name(value.methods, value.trait_impls, end)
-        .Impl(value) -> jet_driver_core_method_name(value.methods, [TraitImplBlock]{}, end)
+        .Func(value) -> if value.span.end == end { Val("{ast_name_text(ast_names, value.name)}") } else { None }
+        .Struct(value) -> jet_driver_core_method_name(ast_names, value.methods, value.trait_impls, end)
+        .Enum(value) -> jet_driver_core_method_name(ast_names, value.methods, value.trait_impls, end)
+        .Impl(value) -> jet_driver_core_method_name(ast_names, value.methods, [TraitImplBlock]{}, end)
         .Trait(value) -> {
             loop method in value.methods {
-                if method.span.end == end { return Val("{value.name}.{method.name}") }
+                if method.span.end == end { return Val("{ast_name_text(ast_names, value.name)}.{ast_name_text(ast_names, method.name)}") }
             }
             None
         }
@@ -1653,13 +1703,13 @@ jet_driver_core_item_blank_name: fn(item: Item, end: Int) -> String? {
     }
 }
 
-jet_driver_core_method_name: fn(methods: [Func], blocks: [TraitImplBlock], end: Int) -> String? {
+jet_driver_core_method_name: fn(ast_names: NameTable, methods: [Func], blocks: [TraitImplBlock], end: Int) -> String? {
     loop method in methods {
-        if method.span.end == end { return Val("{method.name}") }
+        if method.span.end == end { return Val("{ast_name_text(ast_names, method.name)}") }
     }
     loop block in blocks {
         loop method in block.methods {
-            if method.span.end == end { return Val("{method.name}") }
+            if method.span.end == end { return Val("{ast_name_text(ast_names, method.name)}") }
         }
     }
     None
@@ -1685,12 +1735,22 @@ jet_driver_core_restore_whole: fn(program: ^Program, fresh: ^^Program, row: JetD
     }
     program.block_spans = spans.move()
     ^arms: fresh.else_arms.move()
-    loop index in row.else_arms..<program.else_arms.len() { arms.push(program.else_arms[index]) }
+    ^old_arms: compiler_take_rows<ElseArmSpan>(^program.else_arms)
+    ^kept_arms: [ElseArmSpan]{}
+    loop old_arms.len() > row.else_arms {
+        if old_arms.pop() == .Val(a) { kept_arms.push(a) }
+    }
+    kept_arms.reverse()
+    compiler_transfer_rows<ElseArmSpan>(^arms, ^kept_arms)
     program.else_arms = arms.move()
     ^sites: fresh.debug_sites.move()
-    loop index in row.debug_sites..<program.debug_sites.len() {
-        sites.push(program.debug_sites[index])
+    ^old_sites: compiler_take_rows<DebugTraceSite>(^program.debug_sites)
+    ^kept_sites: [DebugTraceSite]{}
+    loop old_sites.len() > row.debug_sites {
+        if old_sites.pop() == .Val(st) { kept_sites.push(st) }
     }
+    kept_sites.reverse()
+    compiler_transfer_rows<DebugTraceSite>(^sites, ^kept_sites)
     program.debug_sites = sites.move()
     ^closes: fresh.tables.call_closes.move()
     loop index in row.call_closes..<program.tables.call_closes.len() {
@@ -1824,14 +1884,14 @@ jet_driver_core_blanked_method_ends: fn(tables: ASTTables, methods: [Func], bloc
 // the rule keeps only that `None` until its body comes back.
 jet_driver_core_body_blank: fn(tables: ASTTables, function: Func) -> Bool {
     if function.body.len() == 0 { return true }
-    if !function.marker_check || function.name != "check" || function.body.len() != 1 {
+    if !function.marker_check || function.name != JET_DRIVER_NAME_CHECK || function.body.len() != 1 {
         return false
     }
     if ast_stmt_kind(tables, function.body[0]) == .Expr {
         value: ast_stmt_expr(tables, function.body[0]).expr
         if ast_expr_kind(tables, value) == .EnumLit {
             literal: ast_expr_enum_lit(tables, value)
-            return literal.variant == "None" && literal.span.start == function.span.end
+            return literal.variant == NAME_KW_NONE && literal.span.start == function.span.end
         }
     }
     false

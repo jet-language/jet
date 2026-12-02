@@ -10,6 +10,8 @@
 // the canonical core.host route in codegen, and records its effect row as an
 // intrinsic call fact.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AccessConvention,
     CallArg,
     Diagnostic,
@@ -322,32 +324,32 @@ sema_call_cell_get_or_set: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
 }
 
 // The lambda parameter itself or a chain of field reads from it.
-sema_call_cell_guard_projection_path: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String) -> [String]? {
+sema_call_cell_guard_projection_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, parameter: String) -> [String]? {
     if ast_over_expr_kind(tables, own, expression) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
-            if name == parameter { return Val([String]{}) }
+            if ast_over_name_text(ast_names, own, name) == parameter { return Val([String]{}) }
             None
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expression)
             base: field_view.base
             member: field_view.member
-            ^path: sema_call_cell_guard_projection_path(tables, own, base, parameter) ?? return None
-            path.push(member.copy())
+            ^path: sema_call_cell_guard_projection_path(ast_names, tables, own, base, parameter) ?? return None
+            path.push(ast_over_name_text(ast_names, own, member))
             Val(path)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expression)
             inner: paren_view.value
-            sema_call_cell_guard_projection_path(tables, own, inner, parameter)
+            sema_call_cell_guard_projection_path(ast_names, tables, own, inner, parameter)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
-sema_call_cell_guard_projection: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> [String]? {
+sema_call_cell_guard_projection: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> [String]? {
     if ast_over_expr_kind(tables, own, expression) == {
         .Lambda -> {
             lambda_view: ast_over_expr_lambda(tables, own, expression)
@@ -355,10 +357,10 @@ sema_call_cell_guard_projection: fn(tables: ASTTables, own: ASTTables, expressio
             if lambda.params.len() != 1 { return None }
             // A braced body counts when its only line is the expression.
             if lambda.body == {
-                .Expr(body) -> return sema_call_cell_guard_projection_path(tables, own, body, lambda.params[0].name)
+                .Expr(body) -> return sema_call_cell_guard_projection_path(ast_names, tables, own, body, ast_over_name_text(ast_names, own, lambda.params[0].name))
                 .Block(statements) -> {
                     if statements.len() == 1 && ast_over_stmt_kind(tables, own, statements[0]) == .Expr {
-                        return sema_call_cell_guard_projection_path(tables, own, ast_over_stmt_expr(tables, own, statements[0]).expr, lambda.params[0].name)
+                        return sema_call_cell_guard_projection_path(ast_names, tables, own, ast_over_stmt_expr(tables, own, statements[0]).expr, ast_over_name_text(ast_names, own, lambda.params[0].name))
                     }
                 }
             }
@@ -394,7 +396,7 @@ sema_call_cell_closure: fn(type_delta: ^[InternerDelta], tables: ASTTables, meth
 sema_call_cell_guard_map: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, editable: Bool, inner: TypeID, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     ^projection: [String]?{None}
     if args.len() > 0 {
-        projection = sema_call_cell_guard_projection(tables, check.tables_own, args[0].expr)
+        projection = sema_call_cell_guard_projection(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr)
         if projection == None {
             check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`guard.map` needs a field projection", "a mapped guard must point into the value covered by its original dynamic loan", "write `.map(fn(value) {{ value.field }})`"))
         }
@@ -424,7 +426,7 @@ sema_call_cell_guard_split: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
     ^complete: true
     paths: [loop argument in args {
-        path: sema_call_cell_guard_projection(tables, check.tables_own, argument.expr) ?? {
+        path: sema_call_cell_guard_projection(program.registration_graph.interner.names, tables, check.tables_own, argument.expr) ?? {
             check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, argument.expr), "`guard.split` needs two field projections", "each split guard must point into the value covered by the original dynamic loan", "write `.split(fn(value) {{ value.left }}, fn(value) {{ value.right }})`"))
             complete = false
             skip
@@ -564,7 +566,7 @@ sema_call_pool_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, recei
     params: [SemaCallParam]{sema_call_shared_owner_param(if method == "add" { "value" } else { "id" }, convention, slot)}
     ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Slots.{method}", receiver, AccessConvention.Read, params, ^updated_args, span)
     if !ownership.accepted || !ownership.complete { return failed }
-    if !sema_ownership_check_receiver_write(program.registration_graph.interner, ^type_delta, tables, ^check, receiver, method, params, ast_over_expr_span(tables, check.tables_own, receiver)) {
+    if !sema_ownership_check_receiver_write(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, receiver, method, params, ast_over_expr_span(tables, check.tables_own, receiver)) {
         return failed
     }
     if method == "add" && store.limit != None {

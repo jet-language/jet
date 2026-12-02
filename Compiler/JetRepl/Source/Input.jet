@@ -4,14 +4,14 @@
 // is checked by the compiler on the shared path (`jet repl`, JetCLI
 // Repl.jet); nothing here refuses a feature by name.
 use {
-    jet_foundation.[ASTTables, Diagnostic, DiagnosticLabel, Item, ParseResult, Span, StmtNode, TextEdit, ast_expr_call, ast_expr_kind, ast_stmt_expr, ast_stmt_kind]
+    jet_foundation.[ASTTables, Diagnostic, DiagnosticLabel, Item, NameTable, ParseResult, Span, StmtNode, TextEdit, ast_expr_call, ast_expr_kind, ast_name_text, ast_stmt_expr, ast_stmt_kind]
     jet_lexer.[lex, statement_starts]
     jet_parser.[parse_generated_source, parse_source]
 }
 
 ReplInput: enum {
     Meta(command: String, argument: String?),
-    Stmts(tables: ASTTables, body: [StmtNode], suppress_echo: Bool, echo: Bool, check_source: String),
+    Stmts(names: NameTable, tables: ASTTables, body: [StmtNode], suppress_echo: Bool, echo: Bool, check_source: String),
     Item(source: String),
     Import(source: String),
     Empty,
@@ -60,7 +60,7 @@ repl_rejected: fn(diagnostics: [Diagnostic], offset: Int) -> ReplInputParse {
 // Whether the last statement of `body` is a bare expression, whose value the
 // turn shows (`a(); b` shows `b`). The Prelude's `print` and `eprint` return
 // Unit and show nothing, so their turn builds once, without the echo.
-repl_shows_value: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
+repl_shows_value: fn(names: NameTable, tables: ASTTables, body: [StmtNode]) -> Bool {
     if body.len() == 0 { return false }
     if ast_stmt_kind(tables, body[body.len() - 1]) == .Expr {
         expr_view: ast_stmt_expr(tables, body[body.len() - 1])
@@ -68,7 +68,8 @@ repl_shows_value: fn(tables: ASTTables, body: [StmtNode]) -> Bool {
         if ast_expr_kind(tables, expr) == .Call {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
-            return call.name != "print" && call.name != "eprint"
+            call_name: ast_name_text(names, call.name)
+            return call_name != "print" && call_name != "eprint"
         }
         return true
     }
@@ -124,9 +125,9 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
     wrapper: "{header}__repl__: fn() {{\n"
     plain: parse_generated_source("{wrapper}{plain_input}\n}}\n".bytes())
     plain_body: if plain.diagnostics.len() == 0 { repl_first_function_body(plain.program.items) } else { None }
-    if plain_body == .Val(body) && !repl_shows_value(plain.program.tables, body) {
+    if plain_body == .Val(body) && !repl_shows_value(plain.names, plain.program.tables, body) {
         if body.len() == 0 { return ReplInputParse.Accepted{input: ReplInput.Empty} }
-        return ReplInputParse.Accepted{input: ReplInput.Stmts{tables: plain.program.tables, body: body, suppress_echo: suppress, echo: false, check_source: plain_input}}
+        return ReplInputParse.Accepted{input: ReplInput.Stmts{names: plain.names, tables: plain.program.tables, body: body, suppress_echo: suppress, echo: false, check_source: plain_input}}
     }
     // A bare last expression binds its value, which the turn shows; the
     // statements before it, up to the line break or `;` that ends them, stay
@@ -139,11 +140,11 @@ repl_classify: fn(source: String, step: Int) -> ReplInputParse {
     echo: parse_generated_source("{wrapper}{head}__repl_echo__: {tail}\n}}\n".bytes())
     if echo.diagnostics.len() == 0 && repl_first_function_body(echo.program.items) == .Val(body) {
         if body.len() > 0 {
-            return ReplInputParse.Accepted{input: ReplInput.Stmts{tables: echo.program.tables, body: body, suppress_echo: suppress, echo: true, check_source: plain_input}}
+            return ReplInputParse.Accepted{input: ReplInput.Stmts{names: echo.names, tables: echo.program.tables, body: body, suppress_echo: suppress, echo: true, check_source: plain_input}}
         }
     }
     if plain_body == .Val(body) {
-        return ReplInputParse.Accepted{input: ReplInput.Stmts{tables: plain.program.tables, body: body, suppress_echo: suppress, echo: false, check_source: plain_input}}
+        return ReplInputParse.Accepted{input: ReplInput.Stmts{names: plain.names, tables: plain.program.tables, body: body, suppress_echo: suppress, echo: false, check_source: plain_input}}
     }
     // Input that reads as top-level declarations reports the declaration
     // parse; anything else reports the statement parse.

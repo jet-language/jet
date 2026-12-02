@@ -18,7 +18,10 @@
 // number, so adding or moving a case renumbers no other: a case without one
 // is E1124, and `#Specified` on a type without case numbers is E1125.
 use {
+    jet_lexer.[lex, lexed_sweep_names]
     jet_foundation.[
+        ast_name_is,
+        NameTable,
         Diagnostic,
         EnumDef,
         Func,
@@ -39,13 +42,19 @@ use {
         ast_expr_int,
         ast_expr_kind,
         ast_expr_unary,
+    ast_name_text,
+        name_table_resolve,
+        name_table_merge_resolved,
+        ast_merge_late_names,
     ]
     jet_parser.[
         parse_source,
+        parse_lexed_with_source,
+        parser_line_starts,
     ]
 }
 
-sema_enum_numbers_expand: fn(tables: ASTTables, items: ^[Item], source: String, diagnostics: ^[Diagnostic]) {
+sema_enum_numbers_expand: fn(ast_names: ^NameTable, tables: ASTTables, items: ^[Item], source: String, diagnostics: ^[Diagnostic]) {
     ^reversed: [Item]{}
     loop items.len() > 0 {
         if items.pop() == .Val(item) { reversed.push(item) }
@@ -53,20 +62,20 @@ sema_enum_numbers_expand: fn(tables: ASTTables, items: ^[Item], source: String, 
     loop reversed.len() > 0 {
         item: reversed.pop() ?? break
         if item == .Struct(definition) {
-            if sema_enum_numbers_marker(definition.type_markers, "Specified") == .Val(marker_index) {
-                diagnostics.push(sema_enum_numbers_unnumbered_specified(definition.type_markers[marker_index], "struct `{definition.name}`, which has no cases"))
+            if sema_enum_numbers_marker(ast_names, definition.type_markers, "Specified") == .Val(marker_index) {
+                diagnostics.push(sema_enum_numbers_unnumbered_specified(definition.type_markers[marker_index], "struct `{ast_name_text(ast_names, definition.name)}`, which has no cases"))
             }
             items.push(item)
             skip
         }
         ^generated_methods: [Func]?{None}
         if item == .Enum(definition) {
-            sema_enum_numbers_check_specified(tables, definition, ^diagnostics)
+            sema_enum_numbers_check_specified(ast_names, tables, definition, ^diagnostics)
             if jet_target_layout_enum_backing(definition) == .Val(backing) {
                 // The backing is the `#Layout` marker's argument, so the marker is there.
-                if sema_enum_numbers_marker(definition.type_markers, "Layout") == .Val(layout_index) {
-                    if sema_enum_numbers_checked(tables, definition, definition.type_markers[layout_index], backing, source, ^diagnostics) == .Val(numbers) {
-                        generated_methods = sema_enum_numbers_methods(definition, backing, numbers, ^diagnostics)
+                if sema_enum_numbers_marker(ast_names, definition.type_markers, "Layout") == .Val(layout_index) {
+                    if sema_enum_numbers_checked(ast_names, tables, definition, definition.type_markers[layout_index], backing, source, ^diagnostics) == .Val(numbers) {
+                        generated_methods = sema_enum_numbers_methods(^ast_names, definition, backing, numbers, ^diagnostics)
                     }
                 }
             }
@@ -95,10 +104,10 @@ sema_enum_numbers_expand: fn(tables: ASTTables, items: ^[Item], source: String, 
 
 // E1124 for each case of a `#Specified` enum that states no number, E1125
 // when the enum numbers no case.
-sema_enum_numbers_check_specified: fn(tables: ASTTables, definition: EnumDef, diagnostics: ^[Diagnostic]) {
-    marker_index: sema_enum_numbers_marker(definition.type_markers, "Specified") ?? return
+sema_enum_numbers_check_specified: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef, diagnostics: ^[Diagnostic]) {
+    marker_index: sema_enum_numbers_marker(ast_names, definition.type_markers, "Specified") ?? return
     if jet_target_layout_enum_backing(definition) == None && jet_target_layout_enum_c_tag(definition) == None {
-        diagnostics.push(sema_enum_numbers_unnumbered_specified(definition.type_markers[marker_index], "enum `{definition.name}`, whose cases have no numbers"))
+        diagnostics.push(sema_enum_numbers_unnumbered_specified(definition.type_markers[marker_index], "enum `{ast_name_text(ast_names, definition.name)}`, whose cases have no numbers"))
         return
     }
     ^next_number: 0
@@ -109,7 +118,7 @@ sema_enum_numbers_check_specified: fn(tables: ASTTables, definition: EnumDef, di
             }
             skip
         }
-        diagnostics.push(sema_error("E1124", variant.name_span, "case `{variant.name}` of `{definition.name}` states no number", "`#Specified` makes every case of `{definition.name}` state its number, so adding or moving a case renumbers no other", "write the number: `{variant.name} = {next_number}`"))
+        diagnostics.push(sema_error("E1124", variant.name_span, "case `{ast_name_text(ast_names, variant.name)}` of `{ast_name_text(ast_names, definition.name)}` states no number", "`#Specified` makes every case of `{ast_name_text(ast_names, definition.name)}` state its number, so adding or moving a case renumbers no other", "write the number: `{ast_name_text(ast_names, variant.name)} = {next_number}`"))
         next_number = if next_number == 9223372036854775807 { next_number } else { next_number + 1 }
     }
 }
@@ -118,18 +127,18 @@ sema_enum_numbers_unnumbered_specified: fn(specified: Marker, subject: String) -
     sema_error("E1125", specified.span, "`#Specified` is on {subject}", "`#Specified` makes every case of a numbered enum state its number, and only a `#Layout(U8)`-style or `#Layout(c)` enum numbers its cases", "number the cases with a backing such as `#Layout(U8)`, or remove `#Specified`")
 }
 
-sema_enum_numbers_marker: fn(markers: [Marker], name: String) -> Int? {
+sema_enum_numbers_marker: fn(ast_names: NameTable, markers: [Marker], name: String) -> Int? {
     loop (index, candidate) in markers {
-        if candidate.name == name { return Val(index) }
+        if ast_name_text(ast_names, candidate.name) == name { return Val(index) }
     }
     None
 }
 
 // Every case's number in declaration order, or None after a diagnostic.
 // `marker` is the enum's `#Layout` marker, which names `backing`.
-sema_enum_numbers_checked: fn(tables: ASTTables, definition: EnumDef, marker: Marker, backing: String, source: String, diagnostics: ^[Diagnostic]) -> [Int]? {
+sema_enum_numbers_checked: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef, marker: Marker, backing: String, source: String, diagnostics: ^[Diagnostic]) -> [Int]? {
     if definition.fields.len() > 0 {
-        ^diagnostic: sema_error("E1120", marker.span, "`#Layout({backing})` backs only a payload-free enum, and `{definition.name}` declares shared field `{definition.fields[0].name}`", "a backing type gives each case one number; an enum with shared fields stores data alongside the tag", "remove the shared fields from `{definition.name}`, or remove `#Layout({backing})` and convert with your own methods")
+        ^diagnostic: sema_error("E1120", marker.span, "`#Layout({backing})` backs only a payload-free enum, and `{ast_name_text(ast_names, definition.name)}` declares shared field `{ast_name_text(ast_names, definition.fields[0].name)}`", "a backing type gives each case one number; an enum with shared fields stores data alongside the tag", "remove the shared fields from `{ast_name_text(ast_names, definition.name)}`, or remove `#Layout({backing})` and convert with your own methods")
         if sema_enum_numbers_marker_removal(marker, source) == .Val(edit) {
             diagnostic = diagnostic_with_edit(diagnostic, edit)
         }
@@ -138,7 +147,7 @@ sema_enum_numbers_checked: fn(tables: ASTTables, definition: EnumDef, marker: Ma
     }
     loop variant in definition.variants {
         if !(variant.payload == .Unit) {
-            ^diagnostic: sema_error("E1120", marker.span, "`#Layout({backing})` backs only a payload-free enum, and case `{variant.name}` of `{definition.name}` carries a payload", "a backing type gives each case one number; a case with fields is more than a number", "remove the payload from `{variant.name}`, or remove `#Layout({backing})` and convert with your own methods")
+            ^diagnostic: sema_error("E1120", marker.span, "`#Layout({backing})` backs only a payload-free enum, and case `{ast_name_text(ast_names, variant.name)}` of `{ast_name_text(ast_names, definition.name)}` carries a payload", "a backing type gives each case one number; a case with fields is more than a number", "remove the payload from `{ast_name_text(ast_names, variant.name)}`, or remove `#Layout({backing})` and convert with your own methods")
             if sema_enum_numbers_marker_removal(marker, source) == .Val(edit) {
                 diagnostic = diagnostic_with_edit(diagnostic, edit)
             }
@@ -160,21 +169,21 @@ sema_enum_numbers_checked: fn(tables: ASTTables, definition: EnumDef, marker: Ma
                 number = written
                 if number < least || number > greatest {
                     if first_range < 0 { first_range = diagnostics.len() }
-                    diagnostics.push(sema_error("E1121", ast_expr_span(tables, expression), "case `{variant.name}` is {number}, which `{backing}` can't hold", "`#Layout({backing})` stores every case number of `{definition.name}` as a `{backing}` ({least} to {greatest})", "use a number from {least} to {greatest}, or a wider backing type"))
+                    diagnostics.push(sema_error("E1121", ast_expr_span(tables, expression), "case `{ast_name_text(ast_names, variant.name)}` is {number}, which `{backing}` can't hold", "`#Layout({backing})` stores every case number of `{ast_name_text(ast_names, definition.name)}` as a `{backing}` ({least} to {greatest})", "use a number from {least} to {greatest}, or a wider backing type"))
                     valid = false
                 }
             } else {
-                diagnostics.push(sema_error("E0035", ast_expr_span(tables, expression), "case `{variant.name}` of `{definition.name}` needs a literal number", "`#Layout({backing})` case numbers are checked against `{backing}` and against each other where the enum is declared", "write the number as an integer literal, such as `{variant.name} = {next_number}`"))
+                diagnostics.push(sema_error("E0035", ast_expr_span(tables, expression), "case `{ast_name_text(ast_names, variant.name)}` of `{ast_name_text(ast_names, definition.name)}` needs a literal number", "`#Layout({backing})` case numbers are checked against `{backing}` and against each other where the enum is declared", "write the number as an integer literal, such as `{ast_name_text(ast_names, variant.name)} = {next_number}`"))
                 valid = false
             }
         } else if number > greatest {
             if first_range < 0 { first_range = diagnostics.len() }
-            diagnostics.push(sema_error("E1121", variant.name_span, "case `{variant.name}` counts up to {number}, which `{backing}` can't hold", "a case without a number is one more than the case before it, and `#Layout({backing})` stores numbers from {least} to {greatest}", "give `{variant.name}` a number from {least} to {greatest}, or use a wider backing type"))
+            diagnostics.push(sema_error("E1121", variant.name_span, "case `{ast_name_text(ast_names, variant.name)}` counts up to {number}, which `{backing}` can't hold", "a case without a number is one more than the case before it, and `#Layout({backing})` stores numbers from {least} to {greatest}", "give `{ast_name_text(ast_names, variant.name)}` a number from {least} to {greatest}, or use a wider backing type"))
             valid = false
         }
         loop earlier in 0..<numbers.len() {
             if numbers[earlier] == number {
-                diagnostics.push(sema_error("E1122", variant.name_span, "cases `{definition.variants[earlier].name}` and `{variant.name}` of `{definition.name}` are both {number}", "`{definition.name}.from_int({number})` has to name one case", "give `{variant.name}` a number no other case uses"))
+                diagnostics.push(sema_error("E1122", variant.name_span, "cases `{ast_name_text(ast_names, definition.variants[earlier].name)}` and `{ast_name_text(ast_names, variant.name)}` of `{ast_name_text(ast_names, definition.name)}` are both {number}", "`{ast_name_text(ast_names, definition.name)}.from_int({number})` has to name one case", "give `{ast_name_text(ast_names, variant.name)}` a number no other case uses"))
                 valid = false
                 break
             }
@@ -264,25 +273,25 @@ sema_enum_numbers_literal: fn(tables: ASTTables, expression: ExprNode) -> Int? {
 // itself. `to_int` writes no failure contract, so it can't fail. `from_int`
 // tells a number the backing type can't hold apart from a number it holds
 // that no case has.
-sema_enum_numbers_methods: fn(definition: EnumDef, backing: String, numbers: [Int], diagnostics: ^[Diagnostic]) -> [Func]? {
+sema_enum_numbers_methods: fn(ast_names: ^NameTable, definition: EnumDef, backing: String, numbers: [Int], diagnostics: ^[Diagnostic]) -> [Func]? {
     has_to_int: loop method in definition.methods {
-        if method.name == "to_int" {
+        if ast_name_is(ast_names, method.name, "to_int") {
             break true
         }
     } ?? false
     has_from_int: loop method in definition.methods {
-        if method.name == "from_int" {
+        if ast_name_is(ast_names, method.name, "from_int") {
             break true
         }
     } ?? false
     if has_to_int && has_from_int { return Val([Func]{}) }
-    name: definition.name
+    name: ast_name_text(ast_names, definition.name)
     ^out: [String]{}
     out.push("impl {name} {{\n")
     if !has_to_int {
         out.push("    to_int: fn(self) -> Int {{\n        if self == {{\n")
         loop index in 0..<numbers.len() {
-            out.push("            .{definition.variants[index].name} -> {numbers[index]}\n")
+            out.push("            .{ast_name_text(ast_names, definition.variants[index].name)} -> {numbers[index]}\n")
         }
         out.push("        }}\n    }}\n")
     }
@@ -298,12 +307,17 @@ sema_enum_numbers_methods: fn(definition: EnumDef, backing: String, numbers: [In
         }
         out.push("        if value == {{\n")
         loop index in 0..<numbers.len() {
-            out.push("            {numbers[index]} -> Ok({name}.{definition.variants[index].name})\n")
+            out.push("            {numbers[index]} -> Ok({name}.{ast_name_text(ast_names, definition.variants[index].name)})\n")
         }
         out.push("            else -> Err(\"{{value}} is not a case number of `{name}`\")\n        }}\n    }}\n")
     }
     out.push("}}\n")
-    parsed: parse_source(out.join("").bytes())
+    enum_bytes: out.join("").bytes()
+    ^lexed: lex(enum_bytes)
+    ^resolved: name_table_resolve(ast_names, lexed.tables.names)
+    name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+    lexed_sweep_names(^lexed, resolved.remap)
+    parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(lexed.move(), enum_bytes, parser_line_starts(enum_bytes)))
     if parsed.diagnostics.len() > 0 || parsed.program.items.len() != 1 {
         diagnostics.push(sema_error("E0153", definition.name_span, "enum `{name}` failed to expand its `to_int` and `from_int` methods", "the compiler generates them from the `#Layout` case numbers, and a fragment did not parse", "check the enum declaration for typos; if this persists, file a bug"))
         return None

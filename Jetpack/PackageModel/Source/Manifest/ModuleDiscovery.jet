@@ -3,8 +3,8 @@
 // project `#Job` declarations into the shared job registry.
 use {
     jetpack_foundation.[KW_MODULE, PACKAGE_FILE]
-    jet_foundation.[Diagnostic, Item, JobRegistry, diagnostic_headline]
-    jet_lexer.[lex]
+    jet_foundation.[name_table_compilation, name_table_merge_resolved, name_table_resolve, Diagnostic, Item, JobRegistry, diagnostic_headline]
+    jet_lexer.[lexed_sweep_names, lex]
     jet_parser.[parse_lexed]
 }
 
@@ -74,6 +74,7 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
             return Err(JobDiscoveryError{message: error.message()})
         }
     }
+    ^job_names: name_table_compilation()
     ^job_items: [Item]{}
     loop file in listed {
         file_name: pkg_path_file_name(file.relative)
@@ -90,10 +91,13 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
                 return Err(JobDiscoveryError{message: error.message()})
             }
         }
-        lexed: lex(masked.bytes())
+        ^lexed: lex(masked.bytes())
         if lexed.diagnostics.len() > 0 {
             return Err(JobDiscoveryError{message: "{file.path}: lexer diagnostics: {pkg_diagnostic_headlines(lexed.diagnostics)}"})
         }
+        ^resolved: name_table_resolve(job_names, lexed.tables.names)
+        name_table_merge_resolved(^job_names, lexed.tables.names, ^resolved)
+        lexed_sweep_names(^lexed, resolved.remap)
         parsed: parse_lexed(lexed)
         if parsed.diagnostics.len() > 0 {
             return Err(JobDiscoveryError{message: "{file.path}: parser diagnostics: {pkg_diagnostic_headlines(parsed.diagnostics)}"})
@@ -110,7 +114,7 @@ pkg_discover_jobs_in: fn(root: String) -[FS, Env]> JobRegistry JobDiscoveryError
     if resolver.revalidate_root() == .Err(error) {
         return Err(JobDiscoveryError{message: error.message()})
     }
-    Ok(JobRegistry.from_items(job_items))
+    Ok(JobRegistry.from_items(job_names, job_items))
 }
 
 // The headline of each diagnostic, one per line.

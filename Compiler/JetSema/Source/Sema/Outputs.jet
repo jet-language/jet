@@ -2,6 +2,10 @@
 // existing registration graph; collect owned facts before publishing so no
 // graph read survives a write.
 use jet_foundation.[
+    ast_name_text,
+    NAME_RUN,
+    Name,
+    name_empty,
     ASTTables,
     ConstDef,
     Diagnostic,
@@ -124,15 +128,15 @@ SemaOutputFields: struct {
     rows: [Int]{name_column()},
 }
 
-sema_output_fields: fn(tables: ASTTables, args: [EnumLitArg], span: Span, diagnostics: ^[Diagnostic]) -> SemaOutputFields? {
+sema_output_fields: fn(ast_names: NameTable, tables: ASTTables, args: [EnumLitArg], span: Span, diagnostics: ^[Diagnostic]) -> SemaOutputFields? {
     ^fields: SemaOutputFields{}
     loop (index, arg) in args {
         if arg == .Named(label, value) {
-            if name_column_get(fields.names, fields.rows, label) != None {
-                diagnostics.push(sema_output_error(ast_expr_span(tables, value), "Output field `{label}` is written twice", "one Output field has one checked value", "remove one `{label}:` field"))
+            if name_column_get(fields.names, fields.rows, ast_name_text(ast_names, label)) != None {
+                diagnostics.push(sema_output_error(ast_expr_span(tables, value), "Output field `{ast_name_text(ast_names, label)}` is written twice", "one Output field has one checked value", "remove one `{ast_name_text(ast_names, label)}:` field"))
                 return None
             }
-            name_column_set(^fields.names, ^fields.rows, label, index)
+            name_column_set(^fields.names, ^fields.rows, ast_name_text(ast_names, label), index)
         } else {
             diagnostics.push(sema_output_error(span, "an Output payload uses named fields", "Output facts need stable field names for checking and inspection", "write `.Executable.{{ name: \"app\", entry: run }}`"))
             return None
@@ -153,26 +157,26 @@ sema_output_field: fn(args: [EnumLitArg], index: Int) -> ExprNode? {
     if arg == .Named(_, value) { Val(value.copy()) } else { None }
 }
 
-sema_output_string: fn(tables: ASTTables, value: ExprNode) -> String? {
+sema_output_string: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
     if ast_expr_kind(tables, value) == .Str {
         str_view: ast_expr_str(tables, value)
         if str_view.parts.len() == 1 {
             part: str_view.parts[0]
-            if part == .Lit(text) { return Val(text.copy()) }
+            if part == .Lit(text) { return Val(ast_name_text(ast_names, text.copy())) }
         }
     }
     None
 }
 
-sema_output_path: fn(tables: ASTTables, value: ExprNode) -> {root: String, root_span: Span, members: [ExprMember]}? {
+sema_output_path: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> {root: String, root_span: Span, members: [ExprMember]}? {
     if ast_expr_kind(tables, value) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
-            Val({members: [ExprMember]{}, root: ident_view.name.move(), root_span: ident_view.span})
+            Val({members: [ExprMember]{}, root: ast_name_text(ast_names, ident_view.name), root_span: ident_view.span})
         }
         .Field -> {
             field_view: ast_expr_field(tables, value)
-            ^path: sema_output_path(tables, field_view.base) ?? return None
+            ^path: sema_output_path(ast_names, tables, field_view.base) ?? return None
             path.members.push(ExprMember{name: field_view.member.move(), span: field_view.span})
             Val(path.move())
         }
@@ -199,19 +203,19 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
         ident_view: ast_expr_ident(tables, entry)
         name: ident_view.name
         span: ident_view.span
-        if sema_inline_binding_of(owner.inline_bindings.imports, name) == .Val(binding) {
+        if sema_inline_binding_of(owner.inline_bindings.imports, sema_graph_name_text(graph, name)) == .Val(binding) {
             resolved = sema_registration_lookup_name(graph, owner.module_identity, binding.semantic_name)
-            source_name = Val(name.copy())
-            references.push(sema_output_import_reference(graph, owner, owner.module_identity, name, binding.span, binding.visibility))
+            source_name = Val(sema_graph_name_text(graph, name.copy()))
+            references.push(sema_output_import_reference(graph, owner, owner.module_identity, sema_graph_name_text(graph, name), binding.span, binding.visibility))
         } else {
-            resolved = sema_registration_lookup_name(graph, owner.module_identity, name)
-            if sema_registration_import_binding_named(owner, name) == .Val(binding_row) {
+            resolved = sema_registration_lookup_name(graph, owner.module_identity, sema_graph_name_text(graph, name))
+            if sema_registration_import_binding_named(owner, sema_graph_name_text(graph, name)) == .Val(binding_row) {
                 imported: owner.imports[binding_row.import_index]
                 binding: imported.bindings[binding_row.binding]
-                references.push(sema_output_import_reference(graph, owner, binding.target_module_identity, name, binding.symbol.span, imported.visibility))
+                references.push(sema_output_import_reference(graph, owner, binding.target_module_identity, sema_graph_name_text(graph, name), binding.symbol.span, imported.visibility))
             }
             if resolved == None {
-                exported: sema_registration_resolve_export(^type_delta, graph, declaring_index, name, owner.module_identity, owner.package_identity)
+                exported: sema_registration_resolve_export(^type_delta, graph, declaring_index, sema_graph_name_text(graph, name), owner.module_identity, owner.package_identity)
                 // copy: the resolved symbol owns its texts, while `found` is a payload view of the
                 // export row in the read-only graph, which keeps them.
                 if exported == .Val(found) {
@@ -220,11 +224,11 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             }
         }
         if resolved == None {
-            diagnostics.push(sema_output_error(span, "Output entry `{name}` does not resolve to a function", "an Output entry is an ordinary checked function reference, not a text lookup", "define `{name}: fn(...)`, import it, or update `entry:`"))
+            diagnostics.push(sema_output_error(span, "Output entry `{sema_graph_name_text(graph, name)}` does not resolve to a function", "an Output entry is an ordinary checked function reference, not a text lookup", "define `{sema_graph_name_text(graph, name)}: fn(...)`, import it, or update `entry:`"))
             return None
         }
     } else if entry_kind == .Field {
-        path: sema_output_path(tables, entry) ?? {
+        path: sema_output_path(graph.interner.names, tables, entry) ?? {
             diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry has no resolvable module owner", "qualified function references use one imported or inline module alias", "write `entry: module_name.function`"))
             return None
         }
@@ -237,12 +241,12 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                 return None
             }
             ^registered: SemaRegistrationResolvedSymbol?{None}
-            if sema_inline_target_of(surface.reexports, path.members[0].name) == .Val(target) {
+            if sema_inline_target_of(surface.reexports, sema_graph_name_text(graph, path.members[0].name)) == .Val(target) {
                 // Consume the existing binder's authenticated target, not the
                 // exported spelling as a second invented function identity.
                 if target.qualified {
                     loop imported in owner.imports {
-                        if imported.declaration.alias != target.module_alias || sema_registration_import_is_unqualified(imported.declaration) {
+                        if sema_graph_name_text(graph, imported.declaration.alias) != target.module_alias || sema_registration_import_is_unqualified(imported.declaration) {
                             skip
                         }
                         target_index: sema_registration_module_index(graph, imported.target_module_identity) ?? break
@@ -254,23 +258,23 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                     registered = sema_registration_lookup_name(graph, owner.module_identity, sema_inline_member_name(target.module_alias, target.member))
                 }
             } else {
-                registered = sema_registration_lookup_name(graph, owner.module_identity, sema_inline_member_name(path.root, path.members[0].name))
+                registered = sema_registration_lookup_name(graph, owner.module_identity, sema_inline_member_name(path.root, sema_graph_name_text(graph, path.members[0].name)))
             }
             callable: if registered == .Val(found) { sema_registration_callable_row_of(graph, sema_resolved_id(graph, found)) } else { None }
             if callable == .Val(row) {
                 if row == .Function(module_index, function_index) {
                     ^members: path.members
                     members.reverse()
-                    first_member: members.pop() ?? ExprMember{name: "", span: path.root_span}
-                    return Val(SemaOutputTarget{module_index: module_index, function_index: function_index, source_name: first_member.name, references: references.move()})
+                    first_member: members.pop() ?? ExprMember{name: name_empty(), span: path.root_span}
+                    return Val(SemaOutputTarget{module_index: module_index, function_index: function_index, source_name: sema_graph_name_text(graph, first_member.name), references: references.move()})
                 }
             }
-            diagnostics.push(sema_output_error(path.members[0].span, "module `{path.root}` has no function `{path.members[0].name}`", "Output entries use ordinary module member resolution", "update `entry:` to a function that exists"))
+            diagnostics.push(sema_output_error(path.members[0].span, "module `{path.root}` has no function `{sema_graph_name_text(graph, path.members[0].name)}`", "Output entries use ordinary module member resolution", "update `entry:` to a function that exists"))
             return None
         }
         ^imported_root: Int?{None}
         loop (index, imported) in owner.imports {
-            if imported.declaration.alias != path.root { skip }
+            if sema_graph_name_text(graph, imported.declaration.alias) != path.root { skip }
             if sema_registration_import_is_unqualified(imported.declaration) { skip }
             imported_root = Val(index)
             break
@@ -300,12 +304,12 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             // The original requester is retained through every namespace hop.
             // Otherwise an intermediate module could grant package visibility
             // that the Output's declaring module never possessed.
-            exported: sema_registration_resolve_export(^type_delta, graph, current, member.name, owner.module_identity, owner.package_identity) ?? {
+            exported: sema_registration_resolve_export(^type_delta, graph, current, sema_graph_name_text(graph, member.name), owner.module_identity, owner.package_identity) ?? {
                 names: [loop item in path.members { item.name }]
                 member_path: names.join(".")
-                direct: sema_registration_direct_symbol(graph.modules[current], member.name)
-                if direct != None || sema_output_has_import(graph.modules[current], member.name) {
-                    diagnostics.push(sema_output_error(member.span, "function `{path.root}.{member_path}` is private", "an Output can only invoke code visible from its declaring module", "make `{member.name}: fn` public to this package, or keep the Output beside it"))
+                direct: sema_registration_direct_symbol(graph.interner.names, graph.modules[current], sema_graph_name_text(graph, member.name))
+                if direct != None || sema_output_has_import(graph.interner.names, graph.modules[current], sema_graph_name_text(graph, member.name)) {
+                    diagnostics.push(sema_output_error(member.span, "function `{path.root}.{member_path}` is private", "an Output can only invoke code visible from its declaring module", "make `{sema_graph_name_text(graph, member.name)}: fn` public to this package, or keep the Output beside it"))
                 } else {
                     diagnostics.push(sema_output_error(member.span, "module `{path.root}` has no function `{member_path}`", "Output entries use ordinary module member resolution", "update `entry:` to a function that exists"))
                 }
@@ -323,28 +327,28 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                     // path, which no member-by-member hop spells.
                     last: path.members[path.members.len() - 1]
                     modules: [loop position in index..<path.members.len() - 1 { path.members[position].name.copy() }]
-                    lifted: sema_inline_member_name(modules.join("."), last.name)
+                    lifted: sema_inline_member_name(modules.join("."), sema_graph_name_text(graph, last.name))
                     names: [loop item in path.members { item.name }]
                     member_path: names.join(".")
                     nested_visible: sema_output_nested_modules_visible(graph.modules[current], path.members, index, owner.package_identity)
                     if nested_visible == (Val(true)) {
                         if sema_registration_resolve_export(^type_delta, graph, current, lifted, owner.module_identity, owner.package_identity) == .Val(found) {
-                            references.push(sema_output_import_reference(graph, graph.modules[current], exported.source_module_identity, member.name, exported.symbol.span, exported.visibility))
+                            references.push(sema_output_import_reference(graph, graph.modules[current], exported.source_module_identity, sema_graph_name_text(graph, member.name), exported.symbol.span, exported.visibility))
                             ^members: path.members
-                            last_member: members.pop() ?? ExprMember{name: "", span: path.root_span}
-                            source_name = Val(last_member.name)
+                            last_member: members.pop() ?? ExprMember{name: name_empty(), span: path.root_span}
+                            source_name = Val(sema_graph_name_text(graph, last_member.name))
                             resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: found.symbol}, source_module_identity: found.source_module_identity, target_module_identity: found.source_module_identity, visibility: found.visibility})
                             break
                         }
                     }
-                    if nested_visible == (Val(false)) || sema_registration_direct_symbol(graph.modules[current], lifted) != None {
-                        diagnostics.push(sema_output_error(last.span, "function `{path.root}.{member_path}` is private", "an Output can only invoke code visible from its declaring module", "make each module on `{member_path}` and `{last.name}: fn` visible to this package, or keep the Output beside it"))
+                    if nested_visible == (Val(false)) || sema_registration_direct_symbol(graph.interner.names, graph.modules[current], lifted) != None {
+                        diagnostics.push(sema_output_error(last.span, "function `{path.root}.{member_path}` is private", "an Output can only invoke code visible from its declaring module", "make each module on `{member_path}` and `{sema_graph_name_text(graph, last.name)}: fn` visible to this package, or keep the Output beside it"))
                     } else {
                         diagnostics.push(sema_output_error(last.span, "module `{path.root}` has no function `{member_path}`", "Output entries use ordinary module member resolution", "update `entry:` to a function that exists"))
                     }
                     return None
                 }
-                references.push(sema_output_import_reference(graph, graph.modules[current], exported.source_module_identity, member.name, exported.symbol.span, exported.visibility))
+                references.push(sema_output_import_reference(graph, graph.modules[current], exported.source_module_identity, sema_graph_name_text(graph, member.name), exported.symbol.span, exported.visibility))
                 current = sema_registration_module_index(graph, exported.source_module_identity) ?? return None
             } else {
                 resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: exported.symbol}, source_module_identity: exported.source_module_identity, target_module_identity: exported.source_module_identity, visibility: exported.visibility})
@@ -360,7 +364,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
         return None
     }
     if callable == .Function(module_index, function_index) {
-        return Val(SemaOutputTarget{module_index: module_index, function_index: function_index, source_name: source_name ?? graph.modules[module_index].functions[function_index].declaration.name.copy(), references: references.move()})
+        return Val(SemaOutputTarget{module_index: module_index, function_index: function_index, source_name: source_name ?? sema_graph_name_text(graph, graph.modules[module_index].functions[function_index].declaration.name.copy()), references: references.move()})
     }
     diagnostics.push(sema_output_error(ast_expr_span(tables, entry), "Output entry `{sema_resolved_name(graph, symbol)}` is not an ordinary safe Jet function", "package tools invoke checked Jet functions without granting an FFI or unsafe authority boundary", "wrap the boundary in an ordinary safe Jet function and reference that function"))
     None
@@ -392,9 +396,9 @@ sema_output_nested_modules_visible: fn(module_row: SemaRegistrationModule, membe
     Val(visible)
 }
 
-sema_output_has_import: fn(module_row: SemaRegistrationModule, name: String) -> Bool {
+sema_output_has_import: fn(ast_names: NameTable, module_row: SemaRegistrationModule, name: String) -> Bool {
     loop imported_index in 0..<module_row.imports.len() {
-        if module_row.imports[imported_index].declaration.alias == name { return true }
+        if ast_name_text(ast_names, module_row.imports[imported_index].declaration.alias) == name { return true }
         loop binding in module_row.imports[imported_index].bindings {
             if binding.local == name { return true }
         }
@@ -414,7 +418,7 @@ sema_output_cli_parameter: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
             loop derivation in definition.derives {
-                if derivation.name == "CLI" { return true }
+                if derivation.name == Name{id: U32{246}} { return true }
             }
         }
     }
@@ -487,11 +491,11 @@ sema_output_fact: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph,
     loop parameter in function.parameters {
         params.push(OutputParam{access: parameter.convention, ty: types_syntax(graph.interner, type_delta, parameter.ty.copy())})
     }
-    lowered_name: if module_row.module_identity == graph.entry_module_identity { function.declaration.name.copy() } else { "{module_row.module_name}.{function.declaration.name}" }
+    lowered_name: if module_row.module_identity == graph.entry_module_identity { sema_graph_name_text(graph, function.declaration.name) } else { "{module_row.module_name}.{sema_graph_name_text(graph, function.declaration.name)}" }
     // copy: the ResolvedOutput fact owns its texts. address/output_name are the caller's read
     // parameters, and module_path, source_name and the declaration name/return stay in the
     // read-only graph rows.
-    fact: ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name, semantic_name: function.declaration.name.copy(), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
+    fact: ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name, semantic_name: sema_graph_name_text(graph, function.declaration.name.copy()), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
     target.references.push(sema_name_reference(entry_span, function.symbol, Val(SymbolKind.Function)))
     Val({fact: fact.move(), references: target.references.move()})
 }
@@ -503,8 +507,8 @@ sema_output_default: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
             if definition.ty != (Val(types_syntax(graph.interner, type_delta, types_make(graph.interner, ^type_delta, TypeView.Named{name: "__OutputDefaults"})))) { skip }
             if ast_expr_kind(tables, definition.value) == .StructLit {
                 loop field in ast_expr_struct_lit(tables, definition.value).fields {
-                    if field.name != "run" { skip }
-                    if ast_expr_kind(tables, field.value) == .Ident { return Val(ast_expr_ident(tables, field.value).name) }
+                    if field.name != NAME_RUN { skip }
+                    if ast_expr_kind(tables, field.value) == .Ident { return Val(sema_graph_name_text(graph, ast_expr_ident(tables, field.value).name)) }
                     diagnostics.push(sema_output_error(ast_expr_span(tables, field.value), "default `run` is not an Output address", "defaults use checked Output references, not text or calls", "write `run: output_name`"))
                 }
                 return None
@@ -547,17 +551,17 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
                     variant: enum_view.variant
                     args: enum_view.args
                     span: enum_view.span
-                    kind: sema_output_kind(variant) ?? {
-                        diagnostics.push(sema_output_error(span, "`{variant}` is not an Output kind", "Output has exactly seven ratified kinds", "use one of: Library, Executable, Service, Check, Environment, Image, Bundle"))
+                    kind: sema_output_kind(sema_graph_name_text(graph, variant)) ?? {
+                        diagnostics.push(sema_output_error(span, "`{sema_graph_name_text(graph, variant)}` is not an Output kind", "Output has exactly seven ratified kinds", "use one of: Library, Executable, Service, Check, Environment, Image, Bundle"))
                         skip
                     }
-                    fields: sema_output_fields(tables, args, span, ^diagnostics) ?? skip
+                    fields: sema_output_fields(graph.interner.names, tables, args, span, ^diagnostics) ?? skip
                     name_index: sema_output_field_index(fields, "name") ?? {
                         diagnostics.push(sema_output_error(span, "Output is missing `name:`", "every Output has one stable user-facing name", "add `name: \"...\"`"))
                         skip
                     }
                     name_expr: sema_output_field(args, name_index) ?? skip
-                    output_name: sema_output_string(tables, name_expr) ?? {
+                    output_name: sema_output_string(graph.interner.names, tables, name_expr) ?? {
                         diagnostics.push(sema_output_error(ast_expr_span(tables, name_expr), "Output `name:` must be fixed text", "graph identity cannot depend on runtime interpolation", "write a plain string literal"))
                         skip
                     }
@@ -572,8 +576,8 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
                     ^invalid_field: false
                     loop arg in args {
                         if arg == .Named(label, value) {
-                            if label == "name" || label == "entry" { skip }
-                            diagnostics.push(sema_output_error(ast_expr_span(tables, value), "`{label}:` is not a runnable Output field", "Executable, Service, and Check Outputs contain only their stable name and checked entry reference", "remove `{label}:` from this Output"))
+                            if label == Name{id: U32{239}} || sema_graph_name_is(graph, label, "entry") { skip }
+                            diagnostics.push(sema_output_error(ast_expr_span(tables, value), "`{sema_graph_name_text(graph, label)}:` is not a runnable Output field", "Executable, Service, and Check Outputs contain only their stable name and checked entry reference", "remove `{sema_graph_name_text(graph, label)}:` from this Output"))
                             invalid_field = true
                             break
                         }
@@ -585,7 +589,7 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
                         skip
                     }
                     entry: sema_output_field(args, entry_index) ?? skip
-                    resolved: sema_output_fact(^type_delta, graph, module_index, definition.name, kind, output_name, entry, ^diagnostics) ?? skip
+                    resolved: sema_output_fact(^type_delta, graph, module_index, sema_graph_name_text(graph, definition.name), kind, output_name, entry, ^diagnostics) ?? skip
                     rows.push(SemaOutputRow{module_index: module_index, item_index: item_index, fact: resolved.fact.move(), references: resolved.references.move()})
                 } else {
                     diagnostics.push(sema_output_error(ast_expr_span(tables, definition.value), "Output needs one closed kind", "Output is the closed sum of the seven ratified kinds", "write `.Executable.{{ ... }}`, `.Service.{{ ... }}`, or another Output kind"))
@@ -596,7 +600,7 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
     entry_index: sema_registration_module_index(graph, graph.entry_module_identity) ?? return diagnostics.move()
     ^legacy: Int?{None}
     loop (index, function) in graph.modules[sema_output_run_module_index(graph, entry_index)].functions {
-        if function.declaration.name == "run" {
+        if function.declaration.name == NAME_RUN {
             legacy = Val(index)
             break
         }
@@ -731,7 +735,7 @@ sema_output_legacy_run_contract: fn(type_delta: ^[InternerDelta], graph: SemaReg
     }
     run_index: sema_output_run_module_index(graph, entry_index)
     loop function in graph.modules[run_index].functions {
-        if function.declaration.name == "run" {
+        if function.declaration.name == NAME_RUN {
             ^_: sema_output_entry_contract(^type_delta, graph, run_index, function, "run", OutputKind.Executable, function.declaration.span, sema_output_run_contract_fix(function), ^diagnostics)
             break
         }

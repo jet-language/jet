@@ -13,6 +13,7 @@ use {
         SourceScope,
     ]
     jet_foundation.[
+        NameTable, ast_name_text,
         CtEnumArg,
         CtKey,
         CtMapEntry,
@@ -127,7 +128,7 @@ EnvFieldKind: enum {
 // `Env { … }` stays legal. A non-record value (or the wrong type name) is
 // E0966.
 envmodel_evaluate_env_contribution: fn(tables: ASTTables, value: ExprNode, src: String, scope: ModuleEvalScope, globals: [String:CtValue], source: String) -> EnvCapture EnvModelEvalError! {
-    record: envmodel_record_literal(tables, value) ?? return Err(envmodel_not_a_namespace_literal(TYPE_ENV, ast_expr_span(tables, value)))
+    record: envmodel_record_literal(scope.names, tables, value) ?? return Err(envmodel_not_a_namespace_literal(TYPE_ENV, ast_expr_span(tables, value)))
     if record.type_name != "" && record.type_name != TYPE_ENV {
         return Err(envmodel_wrong_namespace_type(TYPE_ENV, record.type_name, ast_expr_span(tables, value)))
     }
@@ -148,17 +149,19 @@ envmodel_evaluate_env_contribution: fn(tables: ASTTables, value: ExprNode, src: 
 envmodel_plan_env_fields: fn(tables: ASTTables, plan: ^EnvValueProgram, fields: [NamedExpr], globals: [String:CtValue]) EnvModelEvalError! {
     ^siblings: [String:String]{}
     loop field in fields {
-        kind: EnvFieldKind.classify(field.name)
-        if !kind.is_computed() || siblings.get(field.name) != None { skip }
+        fname: ast_name_text(plan.names, field.name)
+        kind: EnvFieldKind.classify(fname)
+        if !kind.is_computed() || siblings.get(fname) != None { skip }
         one_value: (kind == EnvFieldKind.Prompt && envmodel_value_headless_record(tables, field.value)) || !envmodel_value_structural(tables, field.value)
-        siblings[field.name] = if one_value { envmodel_value_name(^plan) } else { "" }
+        siblings[fname] = if one_value { envmodel_value_name(^plan) } else { "" }
     }
     ^planned: [String:Bool]{}
     loop field in fields {
-        kind: EnvFieldKind.classify(field.name)
+        fname: ast_name_text(plan.names, field.name)
+        kind: EnvFieldKind.classify(fname)
         if kind == EnvFieldKind.Packages { skip }
-        generated: if planned.get(field.name) == None { siblings.get(field.name) ?? "" } else { "" }
-        planned[field.name] = true
+        generated: if planned.get(fname) == None { siblings.get(fname) ?? "" } else { "" }
+        planned[fname] = true
         if generated != "" {
             expect: if kind == EnvFieldKind.Prompt && envmodel_value_headless_record(tables, field.value) { "envmodel_expect_prompt" } else { "" }
             envmodel_value_leaf(tables, ^plan, envmodel_unparen(tables, field.value), expect, generated, field.name_span, siblings, globals)!
@@ -184,7 +187,7 @@ envmodel_plan_env_fields: fn(tables: ASTTables, plan: ^EnvValueProgram, fields: 
 
 // envmodel_plan_env_fields for an `env.<name>: { … }` or `Env{ … }` value.
 envmodel_plan_env_contribution: fn(tables: ASTTables, plan: ^EnvValueProgram, value: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(tables, value) == .Val(record) {
+    if envmodel_record_literal(plan.names, tables, value) == .Val(record) {
         if record.type_name != "" && record.type_name != TYPE_ENV {
             return
         }
@@ -209,7 +212,7 @@ envmodel_evaluate_env_fields: fn(tables: ASTTables, fields: [NamedExpr], src: St
         files: [ManagedFile]{},
     }
     loop field in fields {
-        if EnvFieldKind.classify(field.name) == EnvFieldKind.Packages {
+        if EnvFieldKind.classify(ast_name_text(scope.names, field.name)) == EnvFieldKind.Packages {
             extracted: envmodel_extract_packages(tables, field.value, src)!
             loop pkg in extracted.packages { capture.entry.packages.push(pkg) }
             loop adapter in extracted.adapters { capture.adapters.push(adapter) }
@@ -217,7 +220,7 @@ envmodel_evaluate_env_fields: fn(tables: ASTTables, fields: [NamedExpr], src: St
     }
     loop field in fields {
         span: field.name_span
-        if EnvFieldKind.classify(field.name) == {
+        if EnvFieldKind.classify(ast_name_text(scope.names, field.name)) == {
             .Packages -> {}
             .Prompt -> {
                 envmodel_capture_prompt_setting(tables, ^capture.entry, field.value, scope, source)!
@@ -244,10 +247,10 @@ envmodel_evaluate_env_fields: fn(tables: ASTTables, fields: [NamedExpr], src: St
             }
             .Lifecycle -> {
                 value: envmodel_evaluate_lifecycle_value(tables, field.value, scope)!
-                envmodel_lifecycle_from_field(^capture.lifecycle, field.name, value) !! return Err(envmodel_error("E1333", "environment lifecycle declaration is invalid: {err.message}", "lifecycle fields use typed dotenv, unset, job names, hook records, and Git hook paths", "fix the field shape, for example `on_enter: [prepare]`, `dotenv: [\".env\"]`, `git_hooks_path: \"scripts/githooks\"`, or `reload: .Prompt`", Val(span)))
+                envmodel_lifecycle_from_field(^capture.lifecycle, ast_name_text(scope.names, field.name), value) !! return Err(envmodel_error("E1333", "environment lifecycle declaration is invalid: {err.message}", "lifecycle fields use typed dotenv, unset, job names, hook records, and Git hook paths", "fix the field shape, for example `on_enter: [prepare]`, `dotenv: [\".env\"]`, `git_hooks_path: \"scripts/githooks\"`, or `reload: .Prompt`", Val(span)))
             }
             .Setting -> {
-                envmodel_record_setting(^capture.entry, field.name, ast_comptime_value_show(envmodel_value_of(tables, field.value, scope)!), span, source)
+                envmodel_record_setting(^capture.entry, ast_name_text(scope.names, field.name), ast_comptime_value_show(envmodel_value_of(tables, field.value, scope)!), span, source)
             }
         }
     }
@@ -258,20 +261,20 @@ envmodel_evaluate_env_fields: fn(tables: ASTTables, fields: [NamedExpr], src: St
 // identifiers as strings and assemble the EnvModel syntax around the values;
 // every other value is the one envmodel_plan_lifecycle_value generated.
 envmodel_evaluate_lifecycle_value: fn(tables: ASTTables, expr: ExprNode, scope: ModuleEvalScope) -> CtValue EnvModelEvalError! {
-    if envmodel_record_literal(tables, expr) == .Val(record) {
+    if envmodel_record_literal(scope.names, tables, expr) == .Val(record) {
         ^lowered: [NamedCtValue]{}
         loop field in record.fields {
-            lowered.push(NamedCtValue{name: field.name, value: envmodel_evaluate_lifecycle_value(tables, field.value, scope)!})
+            lowered.push(NamedCtValue{name: ast_name_text(scope.names, field.name), value: envmodel_evaluate_lifecycle_value(tables, field.value, scope)!})
         }
         return Ok(CtValue.Struct{type_name: record.type_name, fields: lowered})
     }
     if ast_expr_kind(tables, expr) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
-            name: ident_view.name
+            name: ast_name_text(scope.names, ident_view.name)
             Ok(CtValue.Str{value: name})
         }
-        .Field -> Ok(CtValue.Str{value: envmodel_expression_name(tables, expr)})
+        .Field -> Ok(CtValue.Str{value: envmodel_expression_name(scope.names, tables, expr)})
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expr)
             values: list_lit_view.elements
@@ -281,8 +284,8 @@ envmodel_evaluate_lifecycle_value: fn(tables: ASTTables, expr: ExprNode, scope: 
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expr)
-            type_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
+            type_name: ast_name_text(scope.names, enum_lit_view.type_name)
+            variant: ast_name_text(scope.names, enum_lit_view.variant)
             args: enum_lit_view.args
             ^lowered: [CtEnumArg]{}
             loop arg in args {
@@ -291,7 +294,7 @@ envmodel_evaluate_lifecycle_value: fn(tables: ASTTables, expr: ExprNode, scope: 
                         lowered.push(CtEnumArg{label: None, value: envmodel_evaluate_lifecycle_value(tables, value, scope)!})
                     }
                     .Named(label, value) -> {
-                        lowered.push(CtEnumArg{label: Val(label), value: envmodel_evaluate_lifecycle_value(tables, value, scope)!})
+                        lowered.push(CtEnumArg{label: Val(ast_name_text(scope.names, label)), value: envmodel_evaluate_lifecycle_value(tables, value, scope)!})
                     }
                 }
             }
@@ -322,7 +325,7 @@ envmodel_evaluate_lifecycle_value: fn(tables: ASTTables, expr: ExprNode, scope: 
 // records, enum cases, lists and maps around them are walked, and every
 // other value is generated.
 envmodel_plan_lifecycle_value: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
-    if envmodel_record_literal(tables, expr) == .Val(record) {
+    if envmodel_record_literal(plan.names, tables, expr) == .Val(record) {
         loop field in record.fields { envmodel_plan_lifecycle_value(tables, ^plan, field.value, globals)! }
         return
     }
@@ -384,18 +387,17 @@ envmodel_scalar_ct_key: fn(value: CtValue) -> CtKey? {
 
 // The dotted name an identifier/field path spells; any other expression is
 // named by its start offset.
-envmodel_expression_name: fn(tables: ASTTables, expr: ExprNode) -> String {
+envmodel_expression_name: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String {
     if ast_expr_kind(tables, expr) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
-            name: ident_view.name
-            name
+            ast_name_text(ast_names, ident_view.name)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             base: field_view.base
             member: field_view.member
-            "{envmodel_expression_name(tables, base)}.{member}"
+            "{envmodel_expression_name(ast_names, tables, base)}.{ast_name_text(ast_names, member)}"
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "{ast_expr_span(tables, expr).start}"
     }
@@ -422,25 +424,26 @@ PromptField: enum {
 // written field is recorded as one environment-layer setting at its name.
 envmodel_capture_prompt_setting: fn(tables: ASTTables, entry: ^EntryContribution, value: ExprNode, scope: ModuleEvalScope, source: String) EnvModelEvalError! {
     evaluated: envmodel_value_of(tables, value, scope)!
-    if envmodel_prompt_record_fields(tables, value) == .Val(fields) {
+    if envmodel_prompt_record_fields(scope.names, tables, value) == .Val(fields) {
         ^checked: [String:CtValue]{}
         if evaluated == .Struct(_, values) {
             loop named in values { checked[named.name] = named.value }
         }
         loop field in fields {
             span: field.name_span
-            written: checked.get(field.name) ?? return Err(envmodel_prompt_bad_field(field.name, span))
-            kind: PromptField.parse(field.name) ?? return Err(envmodel_prompt_bad_field(field.name, span))
+            fname: ast_name_text(scope.names, field.name)
+            written: checked.get(fname) ?? return Err(envmodel_prompt_bad_field(fname, span))
+            kind: PromptField.parse(fname) ?? return Err(envmodel_prompt_bad_field(fname, span))
             if kind == {
                 .Label -> {
                     envmodel_record_setting(^entry, ENV_FIELD_PROMPT, ast_comptime_value_show(written), span, source)
                 }
                 .Path -> {
-                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(field.name, ".Short or .Full", span))
+                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(fname, ".Short or .Full", span))
                     envmodel_record_setting(^entry, PROMPT_SETTING_PATH, word, span, source)
                 }
                 .Strip -> {
-                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(field.name, ".On or .Off", span))
+                    word: envmodel_prompt_word(written) ?? return Err(envmodel_prompt_bad_value(fname, ".On or .Off", span))
                     envmodel_record_setting(^entry, PROMPT_SETTING_STRIP, word, span, source)
                 }
             }
@@ -452,8 +455,8 @@ envmodel_capture_prompt_setting: fn(tables: ASTTables, entry: ^EntryContribution
 
 // The fields of `value` written as a prompt record literal (a record whose
 // head envmodel_prompt_record_head takes), or None.
-envmodel_prompt_record_fields: fn(tables: ASTTables, value: ExprNode) -> [ExprField]? {
-    if envmodel_record_literal(tables, envmodel_unparen(tables, value)) == .Val(record) {
+envmodel_prompt_record_fields: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> [ExprField]? {
+    if envmodel_record_literal(ast_names, tables, envmodel_unparen(tables, value)) == .Val(record) {
         if envmodel_prompt_record_head(record.type_name) { return Val(record.fields) }
     }
     None

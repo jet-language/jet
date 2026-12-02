@@ -1,16 +1,16 @@
 // What the graph projection reads off the source and the semantic index:
 // ids, source offsets, titles, value types, and effect badges.
 use {
-    jet_foundation.[ASTTables, BinOp, Binding, ExprNode, Func, LValue, Span, Type, foundation_byte_text, type_name, ast_expr_binary, ast_expr_call, ast_expr_compare_chain, ast_expr_copy, ast_expr_err, ast_expr_float, ast_expr_ident, ast_expr_kind, ast_expr_map_lit, ast_expr_ok, ast_expr_paren, ast_expr_present, ast_expr_try, ast_expr_tuple_lit, ast_expr_unary]
+    jet_foundation.[NameTable, ast_name_text, ASTTables, BinOp, Binding, ExprNode, Func, LValue, Span, Type, foundation_byte_text, type_name, ast_expr_binary, ast_expr_call, ast_expr_compare_chain, ast_expr_copy, ast_expr_err, ast_expr_float, ast_expr_ident, ast_expr_kind, ast_expr_map_lit, ast_expr_ok, ast_expr_paren, ast_expr_present, ast_expr_try, ast_expr_tuple_lit, ast_expr_unary]
     jet_parser.[jfmt_bin_op_spell, jfmt_stmt_span]
     jet_semindex.[SemCallable, SemIndex]
 }
 
 QUERY_SCHEMA_VERSION: 1
 
-graph_id: fn(module_display: String, f: Func) -> String {
+graph_id: fn(ast_names: NameTable, module_display: String, f: Func) -> String {
     file: if module_display.cut_last("/") == .Val(parts) { parts.after } else { module_display }
-    "fn:{file}.{f.name}@{f.name_span.start}-{f.name_span.end}"
+    "fn:{file}.{ast_name_text(ast_names, f.name)}@{f.name_span.start}-{f.name_span.end}"
 }
 
 // `span` widened over the closing parentheses its unbalanced opening ones
@@ -66,18 +66,18 @@ line_after: fn(src: String, offset: Int) -> Int {
     bytes.len()
 }
 
-assignment_title: fn(target: LValue, op: BinOp?) -> String {
+assignment_title: fn(ast_names: NameTable, target: LValue, op: BinOp?) -> String {
     op_text: if op == .Val(value) { "{jfmt_bin_op_spell(value)}=" } else { "=" }
     if target == {
-        .Local(name, _) -> "{name} {op_text}"
+        .Local(name, _) -> "{ast_name_text(ast_names, name)} {op_text}"
         .Index(_, _, _, _) -> "index {op_text}"
-        .Field(_, field, _) -> ".{field} {op_text}"
+        .Field(_, field, _) -> ".{ast_name_text(ast_names, field)} {op_text}"
     }
 }
 
 lvalue_type: fn(g: GraphBuilder, target: LValue) -> String {
     if target == .Local(name, _) {
-        if g.local_types.get(name) == .Val(ty) { return ty }
+        if g.local_types.get(ast_name_text(g.ast_names, name)) == .Val(ty) { return ty }
     }
     "unknown"
 }
@@ -129,7 +129,7 @@ expr_type: fn(g: GraphBuilder, index: SemIndex, expr: ExprNode) -> String {
         .Char -> "Char"
         .Ident -> {
             ident_view: ast_expr_ident(g.tables, expr)
-            name: ident_view.name
+            name: ast_name_text(g.ast_names, ident_view.name)
             ident_type(g, index, name)
         }
         .Binary -> {
@@ -141,7 +141,7 @@ expr_type: fn(g: GraphBuilder, index: SemIndex, expr: ExprNode) -> String {
         .Call -> {
             call_view: ast_expr_call(g.tables, expr)
             call: call_view.call
-            call_ret(index, call.name) ?? "unknown"
+            call_ret(index, ast_name_text(g.ast_names, call.name)) ?? "unknown"
         }
         .Try -> {
             try_view: ast_expr_try(g.tables, expr)
@@ -294,7 +294,7 @@ pure_leaf: fn(tables: ASTTables, expr: ExprNode) -> Bool {
 wire_ident_refs: fn(g: ^GraphBuilder, expr: ExprNode, input_pin: String) {
     if ast_expr_kind(g.tables, expr) == .Ident {
         ident_view: ast_expr_ident(g.tables, expr)
-        name: ident_view.name
+        name: ast_name_text(g.ast_names, ident_view.name)
         span: ident_view.span
         if g.local_pins.get(name) == .Val(pin) {
             add_wire_with_span(^g, pin, input_pin, "data", Val(span))

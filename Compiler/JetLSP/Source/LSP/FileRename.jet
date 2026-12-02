@@ -6,7 +6,7 @@
 // is. The edits apply to the documents as they are before the rename.
 use {
     core.encoding.[Dyn]
-    jet_foundation.[ImportDecl, Span, foundation_byte_text, foundation_json_quote]
+    jet_foundation.[NameTable, ast_name_text, ImportDecl, Span, foundation_byte_text, foundation_json_quote]
     jet_parser.[parse_source]
     jet_driver.[JetDriverSourceDocument, jet_driver_file_import_path]
     jet_pkg_model.[pkg_mask_inline_package_source]
@@ -33,9 +33,10 @@ lsp_will_rename_files_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> 
         own: lsp_rename_row(renames, source.path)
         if own == None && !lsp_may_name_renamed(source.source, renames) { skip }
         ^edits: [String]{}
-        loop import in lsp_source_imports(source.source) {
+        parsed_imports: lsp_source_imports(source.source)
+        loop import in parsed_imports.imports {
             if import.kind == .File(written, span) {
-                new_text: lsp_file_import_text(source, import, written, span, renames, own) ?? skip
+                new_text: lsp_file_import_text(parsed_imports.names, source, import, ast_name_text(parsed_imports.names, written), span, renames, own) ?? skip
                 edits.push("{{\"range\":{lsp_range_json(lsp_byte_span_to_range(source.source, span))},\"newText\":{foundation_json_quote(new_text)}}}")
             }
         }
@@ -92,21 +93,21 @@ lsp_may_name_renamed: fn(text: String, renames: [LSPFileRename]) -> Bool {
 
 // The imports `text` declares; an inline package block is masked first, as
 // the loader does, keeping every byte offset.
-lsp_source_imports: fn(text: String) -> [ImportDecl] {
+lsp_source_imports: fn(text: String) -> {names: NameTable, imports: [ImportDecl]} {
     if pkg_mask_inline_package_source(text) == .Ok(masked) {
         if masked.block != None {
             parsed: parse_source(masked.source.bytes())
-            return parsed.program.imports.move()
+            return {names: parsed.names, imports: parsed.program.imports.move()}
         }
     }
     parsed: parse_source(text.bytes())
-    parsed.program.imports.move()
+    {names: parsed.names, imports: parsed.program.imports.move()}
 }
 
 // The text that replaces the path literal at `span` of a file import, or
 // None when the import keeps naming its file. Only a plain string literal is
 // rewritten. `own` is the row of the rename that moves the importing file.
-lsp_file_import_text: fn(source: JetDriverSourceDocument, import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?) -> String? {
+lsp_file_import_text: fn(ast_names: NameTable, source: JetDriverSourceDocument, import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?) -> String? {
     bytes: source.source.bytes()
     if span.end > bytes.len() || foundation_byte_text(bytes, span.start, span.end) != "\"{written}\"" {
         return None
@@ -116,39 +117,40 @@ lsp_file_import_text: fn(source: JetDriverSourceDocument, import: ImportDecl, wr
     if own == None && moved == None { return None }
     if moved == .Val(row) {
         if target == renames[row].from {
-            return lsp_file_import_from(import, written, span, renames, own, source.path, renames[row].to)
+            return lsp_file_import_from(ast_names, import, written, span, renames, own, source.path, renames[row].to)
         }
-        return lsp_file_import_from(import, written, span, renames, own, source.path, lsp_moved_path(renames[row], target))
+        return lsp_file_import_from(ast_names, import, written, span, renames, own, source.path, lsp_moved_path(renames[row], target))
     }
-    lsp_file_import_from(import, written, span, renames, own, source.path, target)
+    lsp_file_import_from(ast_names, import, written, span, renames, own, source.path, target)
 }
 
 // The import text naming the file `to` from the importing file at `path`,
 // or from where the rename at row `own` moves that file.
-lsp_file_import_from: fn(import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?, path: String, to: String) -> String? {
+lsp_file_import_from: fn(ast_names: NameTable, import: ImportDecl, written: String, span: Span, renames: [LSPFileRename], own: Int?, path: String, to: String) -> String? {
     if own == .Val(row) {
         if path == renames[row].from {
-            return lsp_file_import_path(import, written, span, renames[row].to, to)
+            return lsp_file_import_path(ast_names, import, written, span, renames[row].to, to)
         }
-        return lsp_file_import_path(import, written, span, lsp_moved_path(renames[row], path), to)
+        return lsp_file_import_path(ast_names, import, written, span, lsp_moved_path(renames[row], path), to)
     }
-    lsp_file_import_path(import, written, span, path, to)
+    lsp_file_import_path(ast_names, import, written, span, path, to)
 }
 
 // The import text naming the file `to` from a file at `from`. A name the
 // import took from its path keeps its spelling, written as the import's alias
 // when the new path would name it otherwise. A file that moves out of `.jet`
 // is no longer imported, and is left to the user.
-lsp_file_import_path: fn(import: ImportDecl, written: String, span: Span, from: String, to: String) -> String? {
+lsp_file_import_path: fn(ast_names: NameTable, import: ImportDecl, written: String, span: Span, from: String, to: String) -> String? {
     if !to.ends_with(".jet") { return None }
     ^path: lsp_relative_import(from, to, extension: written.ends_with(".jet"))
     if written.starts_with("./") && !path.starts_with("../") { path = "./{path}" }
     if path == written || path.contains("\"") || path.contains("\\") || path.contains("{") || path.contains("}") {
         return None
     }
+    alias_text: ast_name_text(ast_names, import.alias)
     implicit: import.alias_span.start == span.start && import.alias_span.end == span.end
-    if implicit && !lsp_import_basename_is(path, import.alias) && lsp_valid_identifier(import.alias) {
-        return Val("{import.alias}: \"{path}\"")
+    if implicit && !lsp_import_basename_is(path, alias_text) && lsp_valid_identifier(alias_text) {
+        return Val("{alias_text}: \"{path}\"")
     }
     Val("\"{path}\"")
 }

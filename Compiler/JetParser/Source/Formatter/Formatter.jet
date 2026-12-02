@@ -42,10 +42,16 @@ use {
         classify_identifier,
         diagnostic_registry_row,
         foundation_byte_text,
+        Name,
+        NameTable,
+        ast_name_is,
+        ast_name_text,
+        name_empty,
         name_index,
         name_intern,
         name_start,
         name_table,
+        name_table_compilation,
         type_name,
         ExprNode,
         StmtNode,
@@ -131,6 +137,10 @@ use {
         ast_over_stmt_yield,
         ast_over_lvalue,
         ast_list_owned,
+        NAME_MARKER_NO_PRELUDE,
+        NAME_MARKER_TARGET,
+        NAME_MARKER_HTML,
+        NAME_VAL,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -212,6 +222,7 @@ JetFmtComment: struct {
 }
 
 JetFmt: struct {
+    names: NameTable{name_table_compilation()},
     src: String,
     src_bytes: [U8],
     // Byte offsets of every `\n` in `src`, for line lookups.
@@ -1219,6 +1230,10 @@ jfmt_escape_str_lit: fn(text: String) -> String {
 
 // ---- writer ----
 
+jfmt_name: fn(f: JetFmt, name: Name) -> String { ast_name_text(f.names, name) }
+
+jfmt_write_name: fn(f: ^JetFmt, name: Name) { jfmt_write(^f, ast_name_text(f.names, name)) }
+
 jfmt_write: fn(f: ^JetFmt, text: String) {
     if f.at_line_start && text.len() > 0 { jfmt_write_indent(^f) }
     f.col += jfmt_char_count(text)
@@ -2111,7 +2126,7 @@ jfmt_is_redundant_optional_value: fn(tables: ASTTables, value: ExprNode) -> Bool
         type_name: enum_lit_view.type_name
         variant: enum_lit_view.variant
         args: enum_lit_view.args
-        if type_name.len() == 0 && variant == "Val" && args.len() == 1 {
+        if type_name == name_empty() && variant == NAME_VAL && args.len() == 1 {
             if args[0] == .Positional(inner) { return jfmt_self_typed(tables, inner) }
         }
     }
@@ -2566,15 +2581,15 @@ jfmt_guard_clause_edit: fn(tables: ASTTables, f: JetFmt, function: Func) -[]> Te
         work: if then_leaves { otherwise } else { then_body }
         // The work's bindings move to the body's own scope.
         ^held: [String]{}
-        loop param in function.params { held.push(param.name) }
+        loop param in function.params { held.push(jfmt_name(f, param.name)) }
         loop index in 0..<count - 1 {
-            if ast_stmt_kind(tables, function.body[index]) == .Val { held.push(ast_stmt_val(tables, function.body[index]).binding.name) }
+            if ast_stmt_kind(tables, function.body[index]) == .Val { held.push(jfmt_name(f, ast_stmt_val(tables, function.body[index]).binding.name)) }
         }
         loop statement in work {
             if ast_stmt_kind(tables, statement) == .Defer || ast_stmt_kind(tables, statement) == .DeferClose { return None }
             if ast_stmt_kind(tables, statement) == .Val {
                 binding: ast_stmt_val(tables, statement).binding
-                if binding.pattern != None || held.any(fn(name) { name == binding.name }) {
+                if binding.pattern != None || held.any(fn(name) { name == jfmt_name(f, binding.name) }) {
                     return None
                 }
             }
@@ -2714,7 +2729,7 @@ jfmt_negated_condition: fn(tables: ASTTables, f: JetFmt, cond: ExprNode, end: In
 // whether the value written there must be a postfix-primary expression (a
 // receiver or an operand) or one without a `{` (an `if` header).
 JfmtInlineSlot: struct {
-    name: String,
+    name: Name,
     span: Span,
     primary: Bool{false},
     header: Bool{false},
@@ -2762,7 +2777,7 @@ jfmt_inline_temporary_edits: fn(tables: ASTTables, own: ASTTables, f: JetFmt, st
 }
 
 jfmt_inline_binding_edits: fn(tables: ASTTables, own: ASTTables, f: JetFmt, statement: StmtNode, binding: Binding, following: StmtNode, block_end: Int) -[]> [TextEdit]? {
-    if binding.mutable || binding.markers.len() > 0 || binding.reactive_upgrade || binding.meta != None || binding.pattern != None || binding.ty != None || binding.is_comptime || binding.uninit || binding.arena_view || binding.string_view || binding.name.starts_with("_") {
+    if binding.mutable || binding.markers.len() > 0 || binding.reactive_upgrade || binding.meta != None || binding.pattern != None || binding.ty != None || binding.is_comptime || binding.uninit || binding.arena_view || binding.string_view || jfmt_name(f, binding.name).starts_with("_") {
         return None
     }
     primary_value: jfmt_inline_value_class(tables, own, binding.init) ?? return None
@@ -2794,7 +2809,7 @@ jfmt_inline_binding_edits: fn(tables: ASTTables, own: ASTTables, f: JetFmt, stat
     }
     if newlines != 1 || jfmt_comment_between(f, line_start, next_start) { return None }
     slot: jfmt_first_evaluated(tables, own, following) ?? return None
-    if slot.name != binding.name || !jfmt_only_use_at(f, binding.name, next_start, block_end, slot.span.start) {
+    if slot.name != binding.name || !jfmt_only_use_at(f, jfmt_name(f, binding.name), next_start, block_end, slot.span.start) {
         return None
     }
     value: jfmt_src_text(f, sigil.end, end).trim()
@@ -3062,7 +3077,7 @@ jfmt_newline_offsets: fn(source: [U8]) -> [Int] {
     offsets
 }
 
-jfmt_new: fn(prog: Program, src: String, source_toks: [Token], simplify: Bool) -> JetFmt {
+jfmt_new: fn(names: NameTable, prog: Program, src: String, source_toks: [Token], simplify: Bool) -> JetFmt {
     bytes: src.bytes()
     ^comments: [JetFmtComment]{}
     loop token in source_toks {
@@ -3072,6 +3087,7 @@ jfmt_new: fn(prog: Program, src: String, source_toks: [Token], simplify: Bool) -
     }
     closes: jfmt_brace_closes(source_toks)
     JetFmt{
+        names: names,
         src: src,
         src_bytes: bytes,
         newlines: jfmt_newline_offsets(bytes),
@@ -3217,8 +3233,8 @@ jfmt_fmt_launch_line: fn(f: ^JetFmt) {
 }
 
 // Format a program with its tokens; comments come from the source tokens.
-jfmt_format_program_with_tokens: fn(prog: Program, src: String, source_toks: [Token], simplify: Bool) -> String {
-    ^f: jfmt_new(prog, src, source_toks, simplify)
+jfmt_format_program_with_tokens: fn(names: NameTable, prog: Program, src: String, source_toks: [Token], simplify: Bool) -> String {
+    ^f: jfmt_new(names, prog, src, source_toks, simplify)
     jfmt_format_program_with(prog.tables, ^f, prog)
 }
 
@@ -3232,7 +3248,7 @@ jfmt_format_program_with: fn(tables: ASTTables, f: ^JetFmt, prog: Program) -> St
     has_ordered_file_rules: ordered_file_rules.len() > 0
     ^ordered_file_rules_precede_imports: false
     loop marker in ordered_file_rules {
-        if marker.name == MARKER_NO_PRELUDE { ordered_file_rules_precede_imports = true }
+        if marker.name == NAME_MARKER_NO_PRELUDE { ordered_file_rules_precede_imports = true }
     }
     // The file rules (`#NoPrelude`, `#Target(…)`, `#HTML(…)`) head the file,
     // above its imports, in the order and spelling the author wrote them, as
@@ -3244,7 +3260,7 @@ jfmt_format_program_with: fn(tables: ASTTables, f: ^JetFmt, prog: Program) -> St
         loop application in prog.rule_facts {
             if application.target != None || !jfmt_rule_at(application, RuleSite.File) { skip }
             name: application.marker.name
-            if name == MARKER_NO_PRELUDE || name == MARKER_TARGET || name == MARKER_HTML {
+            if name == NAME_MARKER_NO_PRELUDE || name == NAME_MARKER_TARGET || name == NAME_MARKER_HTML {
                 file_rules.push(application.marker)
             }
         }
@@ -3368,7 +3384,7 @@ jfmt_fmt_trailing_file_markers: fn(tables: ASTTables, f: ^JetFmt, prog: Program,
     loop application in prog.rule_facts {
         if application.target != None || !jfmt_rule_at(application, RuleSite.File) { skip }
         marker: application.marker
-        if marker.name == MARKER_NO_PRELUDE || marker.name == MARKER_TARGET || marker.name == MARKER_HTML {
+        if marker.name == NAME_MARKER_NO_PRELUDE || marker.name == NAME_MARKER_TARGET || marker.name == NAME_MARKER_HTML {
             skip
         }
         if jfmt_trailing_marker_followed(tables, f, prog, ordered_file_rules, marker.span.start) { skip }
@@ -3438,7 +3454,7 @@ jfmt_format_source_in: fn(src: String, simplify_requested: Bool, library: Bool, 
     ^prog: parsed.program
     // The formatter's own items serve declaration lookups only, which
     // `--simplify` leaves alone, so they can be the program as parsed.
-    ^f: jfmt_new(prog, src, lexed.tokens, simplify)
+    ^f: jfmt_new(parsed.names, prog, src, lexed.tokens, simplify)
     // Under `--simplify` each body rewrite is applied before the format and
     // the rewritten source is formatted again, one rewrite at a time, so
     // each reads the program the last one left: a trailing if/else whose
@@ -3501,7 +3517,7 @@ jet_format_redundant_grouping: fn(src: String) -> [Span]? {
     if lexed.diagnostics.len() > 0 { return None }
     parsed: parse_source_layout(source)
     if !jfmt_fmt_parse_accepts(parsed.diagnostics) { return None }
-    ^f: jfmt_new(parsed.program, src, lexed.tokens, false)
+    ^f: jfmt_new(parsed.names, parsed.program, src, lexed.tokens, false)
     f.drop_grouping = true
     ^_: jfmt_format_program_with(parsed.program.tables, ^f, parsed.program)
     // A layout tried and rolled back visits the same parens again.

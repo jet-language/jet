@@ -2,6 +2,7 @@
 // Reports are stable source metadata; reactive handles already own the
 // synchronized runtime representation.
 use jet_foundation.[
+    NameTable,
     Binding,
     MARKER_LOCAL,
     MARKER_SHARED,
@@ -57,32 +58,31 @@ sema_function_reactive_note_upgrade: fn(type_delta: [InternerDelta], type_table:
     }
 }
 
-sema_function_reactive_note_channel: fn(type_delta: [InternerDelta], type_table: Interner, tables: ASTTables, own: ASTTables, context: ^SemaCheckContext, value: ExprNode, ty: TypeID) {
+sema_function_reactive_note_channel: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ASTTables, context: ^SemaCheckContext, value: ExprNode, ty: TypeID) {
     if !sema_function_reactive_handle_type(type_table, type_delta, ty) {
         return
     }
     name: if ast_over_expr_kind(tables, own, value) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
-            name: ident_view.name
-            name
+            sema_check_name_text(ast_names, context, ident_view.name)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> "this value"
     }
     sema_function_reactive_note_upgrade(type_delta, type_table, ^context, name, ty, "channel")
 }
 
-sema_function_reactive_record_binding: fn(type_delta: [InternerDelta], type_table: Interner, context: ^SemaCheckContext, binding: Binding, symbol: Symbol, ty: TypeID) {
+sema_function_reactive_record_binding: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, context: ^SemaCheckContext, binding: Binding, symbol: Symbol, ty: TypeID) {
     ^is_local: false
     ^is_shared: false
     loop marker in binding.markers {
-        if marker.name == MARKER_LOCAL { is_local = true }
-        if marker.name == MARKER_SHARED { is_shared = true }
+        if sema_check_name_text(ast_names, context, marker.name) == MARKER_LOCAL { is_local = true }
+        if sema_check_name_text(ast_names, context, marker.name) == MARKER_SHARED { is_shared = true }
     }
     if is_local { sema_function_reactive_append_unique(^context.reactive_local_ids, symbol.id) }
     if is_shared { sema_function_reactive_append_unique(^context.reactive_shared_ids, symbol.id) }
     if is_shared && sema_function_reactive_handle_type(type_table, type_delta, ty) {
-        sema_function_reactive_note_upgrade(type_delta, type_table, ^context, binding.name, ty, "#Shared pin")
+        sema_function_reactive_note_upgrade(type_delta, type_table, ^context, sema_check_name_text(ast_names, context, binding.name), ty, "#Shared pin")
     }
 }
 

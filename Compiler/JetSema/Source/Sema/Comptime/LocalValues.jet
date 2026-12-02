@@ -30,6 +30,9 @@
 // or that waits for good, leaves nothing ahead, and the landing computes
 // that site as before.
 use jet_foundation.[
+    ast_name_text,
+    NameTable,
+    NAME_UNDERSCORE,
     Func,
     ModuleID,
     Span,
@@ -597,12 +600,12 @@ sema_comptime_local_value_ahead_sources: fn(type_delta: ^[InternerDelta], graph:
         return sources
     }
     loop function in source_module.functions {
-        if function.declaration.is_comptime || function.declaration.is_unsafe || function.declaration.compiler_generated || function.declaration.definition_module != "" || function.declaration.type_params.len() > 0 || sema_function_runtime_policy(function.declaration.markers) != None {
+        if function.declaration.is_comptime || function.declaration.is_unsafe || function.declaration.compiler_generated || function.declaration.definition_module != "" || function.declaration.type_params.len() > 0 || sema_function_runtime_policy(graph.interner.names, function.declaration.markers) != None {
             skip
         }
         function_key: symbol_table_key(graph.symbols, function.symbol.id)
         function_body: sema_registration_function_body(source_module, function)
-        sema_comptime_local_value_ahead_stmts(graph.interner, ^type_delta, source_module.program.tables, ^sources, source_module, function_key, function.declaration, function_body, function_body)
+        sema_comptime_local_value_ahead_stmts(graph.interner, ^type_delta, graph.interner.names, source_module.program.tables, ^sources, source_module, function_key, function.declaration, function_body, function_body)
     }
     sources
 }
@@ -610,44 +613,44 @@ sema_comptime_local_value_ahead_sources: fn(type_delta: ^[InternerDelta], graph:
 // Whether `function` may bind `name`: a parameter or a local of the blocks
 // sema_comptime_local_value_ahead_stmts reads is named so, or a local
 // destructures its value.
-sema_comptime_local_value_ahead_binds: fn(tables: ASTTables, function: Func, function_body: [StmtNode], name: String) -> Bool {
+sema_comptime_local_value_ahead_binds: fn(ast_names: NameTable, tables: ASTTables, function: Func, function_body: [StmtNode], name: String) -> Bool {
     loop parameter in function.params {
-        if parameter.name == name { return true }
+        if ast_name_text(ast_names, parameter.name) == name { return true }
     }
-    sema_comptime_local_value_ahead_declares(tables, function_body, name)
+    sema_comptime_local_value_ahead_declares(ast_names, tables, function_body, name)
 }
 
-sema_comptime_local_value_ahead_declares: fn(tables: ASTTables, body: [StmtNode], name: String) -> Bool {
+sema_comptime_local_value_ahead_declares: fn(ast_names: NameTable, tables: ASTTables, body: [StmtNode], name: String) -> Bool {
     loop statement in body {
         if ast_stmt_kind(tables, statement) == {
             .Val -> {
                 val_view: ast_stmt_val(tables, statement)
                 binding: val_view.binding.move()
-                if binding.pattern != None || binding.name == name { return true }
+                if binding.pattern != None || ast_name_text(ast_names, binding.name) == name { return true }
             }
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: while_view.body.copy()
-                if sema_comptime_local_value_ahead_declares(tables, inner, name) { return true }
+                if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: loop_view.body.copy()
-                if sema_comptime_local_value_ahead_declares(tables, inner, name) { return true }
+                if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: for_view.body.copy()
-                if sema_comptime_local_value_ahead_declares(tables, inner, name) { return true }
+                if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: counted_loop_view.body.copy()
-                if sema_comptime_local_value_ahead_declares(tables, inner, name) { return true }
+                if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
@@ -655,10 +658,10 @@ sema_comptime_local_value_ahead_declares: fn(tables: ASTTables, body: [StmtNode]
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
                 loop arm in arms {
-                    if sema_comptime_local_value_ahead_declares(tables, arm.body, name) { return true }
+                    if sema_comptime_local_value_ahead_declares(ast_names, tables, arm.body, name) { return true }
                 }
                 if else_body == .Val(inner) {
-                    if sema_comptime_local_value_ahead_declares(tables, inner, name) { return true }
+                    if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
                 }
             }
             .Expr -> {
@@ -670,7 +673,7 @@ sema_comptime_local_value_ahead_declares: fn(tables: ASTTables, body: [StmtNode]
                     then_body: if_view.then_body.copy()
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     else_body: if_view.else_body.copy()
-                    if sema_comptime_local_value_ahead_declares(tables, then_body, name) || sema_comptime_local_value_ahead_declares(tables, else_body, name) {
+                    if sema_comptime_local_value_ahead_declares(ast_names, tables, then_body, name) || sema_comptime_local_value_ahead_declares(ast_names, tables, else_body, name) {
                         return true
                     }
                 }
@@ -683,17 +686,17 @@ sema_comptime_local_value_ahead_declares: fn(tables: ASTTables, body: [StmtNode]
 
 // Stages each local of `body` (and the blocks it reads, as
 // sema_comptime_local_value_ahead_declares does) to be computed ahead.
-sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, sources: ^[SemaComptimeItemSource], source_module: SemaRegistrationModule, function_key: String, function: Func, function_body: [StmtNode], body: [StmtNode]) {
+sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, sources: ^[SemaComptimeItemSource], source_module: SemaRegistrationModule, function_key: String, function: Func, function_body: [StmtNode], body: [StmtNode]) {
     loop statement in body {
         if ast_stmt_kind(tables, statement) == {
             .Val -> {
                 val_view: ast_stmt_val(tables, statement)
                 binding: val_view.binding.move()
-                if binding.mutable || binding.name == "_" || binding.pattern != None || binding.ty != None || binding.is_comptime || binding.ct != None || binding.uninit || binding.arena_view || binding.string_view || binding.reactive_upgrade || binding.markers.len() > 0 || binding.meta != None {
+                if binding.mutable || binding.name == NAME_UNDERSCORE || binding.pattern != None || binding.ty != None || binding.is_comptime || binding.ct != None || binding.uninit || binding.arena_view || binding.string_view || binding.reactive_upgrade || binding.markers.len() > 0 || binding.meta != None {
                     skip
                 }
                 ^scan: SemaComptimeLocalValueAheadScan{calls: false, readable: true}
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, binding.init, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, binding.init, function, function_body, ^scan)
                 if !scan.calls || !scan.readable { skip }
                 source_span: ast_expr_span(tables, binding.init)
                 sources.push(
@@ -701,7 +704,7 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
                         module_identity: source_module.module_identity,
                         key: sema_comptime_local_value_ahead_key(source_module.module_identity, function_key, source_span, binding.name_span),
                         destination_key: sema_comptime_local_value_ahead_destination(function_key, source_span, binding.name_span),
-                        name: binding.name,
+                        name: ast_name_text(ast_names, binding.name),
                         source_file: sema_source_file_at(source_module.source_segments, source_module.source_file, source_module.source_origin, source_span),
                         kind: SemaComptimeItemKind.BodyExpression,
                         expression: binding.init,
@@ -718,25 +721,25 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: while_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: loop_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: for_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: counted_loop_view.body.copy()
-                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
+                sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
@@ -744,10 +747,10 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
                 loop arm in arms {
-                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, arm.body)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, arm.body)
                 }
                 if else_body == .Val(inner) {
-                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, inner)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
                 }
             }
             .Expr -> {
@@ -759,8 +762,8 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
                     then_body: if_view.then_body.copy()
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     else_body: if_view.else_body.copy()
-                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, then_body)
-                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, tables, ^sources, source_module, function_key, function, function_body, else_body)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, then_body)
+                    sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, else_body)
                 }
             }
             .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> {}
@@ -776,7 +779,7 @@ SemaComptimeLocalValueAheadScan: struct {
     readable: Bool,
 }
 
-sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, function: Func, function_body: [StmtNode], scan: ^SemaComptimeLocalValueAheadScan) {
+sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, function: Func, function_body: [StmtNode], scan: ^SemaComptimeLocalValueAheadScan) {
     if !scan.readable {
         return
     }
@@ -784,7 +787,7 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
             name: ident_view.name
-            if sema_comptime_local_value_ahead_binds(tables, function, function_body, name) {
+            if sema_comptime_local_value_ahead_binds(ast_names, tables, function, function_body, ast_name_text(ast_names, name)) {
                 scan.readable = false
             }
         }
@@ -792,11 +795,11 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
             scan.calls = true
-            if sema_comptime_local_value_ahead_binds(tables, function, function_body, call.name) {
+            if sema_comptime_local_value_ahead_binds(ast_names, tables, function, function_body, ast_name_text(ast_names, call.name)) {
                 scan.readable = false
             }
             loop argument in call.args {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .MethodCall -> {
@@ -804,9 +807,9 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             receiver: method_call_view.receiver
             args: method_call_view.args
             scan.calls = true
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, receiver, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, receiver, function, function_body, ^scan)
             loop argument in args {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .OptMethodCall -> {
@@ -814,9 +817,9 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
             scan.calls = true
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, receiver, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, receiver, function, function_body, ^scan)
             loop argument in args {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .CallValue -> {
@@ -824,9 +827,9 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             receiver: call_value_view.callee
             args: call_value_view.args
             scan.calls = true
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, receiver, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, receiver, function, function_body, ^scan)
             loop argument in args {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, argument.expr, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, argument.expr, function, function_body, ^scan)
             }
         }
         .TypedLit -> {
@@ -836,22 +839,22 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, field.value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, field.value, function, function_body, ^scan)
                     }
                 }
                 .Elements(elements) -> {
                     loop element in elements {
-                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, element, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, element, function, function_body, ^scan)
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.key, function, function_body, ^scan)
-                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, entry.key, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, entry.value, function, function_body, ^scan)
                     }
                 }
                 .Value(value) -> {
-                    sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, value, function, function_body, ^scan)
+                    sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, value, function, function_body, ^scan)
                 }
                 .ByteText(_) | .Empty -> {}
             }
@@ -861,7 +864,7 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(inner, _) {
-                    sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+                    sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
                 }
             }
         }
@@ -869,97 +872,97 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             list_lit_view: ast_expr_list_lit(tables, expr)
             items: list_lit_view.elements
             loop item in items {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, item, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, item, function, function_body, ^scan)
             }
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expr)
             items: compare_chain_view.operands
             loop item in items {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, item, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, item, function, function_body, ^scan)
             }
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             inner: field_view.base
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expr)
             inner: opt_field_view.base
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expr)
             inner: copy_view.value
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             inner: present_view.value
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expr)
             inner: ok_view.value
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expr)
             inner: err_view.value
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, inner, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, inner, function, function_body, ^scan)
         }
         .Range -> {
             range_view: ast_expr_range(tables, expr)
             left: range_view.start
             right: range_view.end
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, left, function, function_body, ^scan)
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, right, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, left, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, right, function, function_body, ^scan)
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, left, function, function_body, ^scan)
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, right, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, left, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, right, function, function_body, ^scan)
         }
         .Index -> {
             index_view: ast_expr_index(tables, expr)
             left: index_view.base
             right: index_view.index
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, left, function, function_body, ^scan)
-            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, right, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, left, function, function_body, ^scan)
+            sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, right, function, function_body, ^scan)
         }
         .MapLit -> {
             map_lit_view: ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.key, function, function_body, ^scan)
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, entry.value, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, entry.key, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, entry.value, function, function_body, ^scan)
             }
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
             loop field in fields {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, field.value, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, field.value, function, function_body, ^scan)
             }
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
             loop field in fields {
-                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, field.value, function, function_body, ^scan)
+                sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, field.value, function, function_body, ^scan)
             }
         }
         .EnumLit -> {
@@ -968,10 +971,10 @@ sema_comptime_local_value_ahead_expr: fn(type_table: Interner, type_delta: ^[Int
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, value, function, function_body, ^scan)
                     }
                     .Named(_, value) -> {
-                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, tables, value, function, function_body, ^scan)
+                        sema_comptime_local_value_ahead_expr(type_table, ^type_delta, ast_names, tables, value, function, function_body, ^scan)
                     }
                 }
             }

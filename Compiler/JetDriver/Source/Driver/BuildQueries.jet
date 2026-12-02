@@ -1,7 +1,7 @@
 // Read-only fn-build staging: ordinary Driver checking and comptime execution,
 // followed by Core's checked finish. No action or generated-file write occurs.
 use {
-    jet_foundation.[InternerDelta, interner, DIAGNOSTIC_ERROR, CompilerThreads, Diagnostic, DiagnosticFixApplicability, Item, Marker, ModuleID, SourceFile, Span, TComptimeValue, TextEdit, Type, compiler_threads_limit, diagnostic_from_registry, diagnostic_registry_row, diagnostic_sentence_case_line, diagnostic_source_line, diagnostic_source_text, diagnostic_with_source_path, jet_target_layout_item_name, name_find, name_index, name_intern, name_table, name_table_sized, sha256_hex]
+    jet_foundation.[InternerDelta, interner, NameTable, ast_name_text, DIAGNOSTIC_ERROR, CompilerThreads, Diagnostic, DiagnosticFixApplicability, Item, Marker, ModuleID, SourceFile, Span, TComptimeValue, TextEdit, Type, compiler_threads_limit, diagnostic_from_registry, diagnostic_registry_row, diagnostic_sentence_case_line, diagnostic_source_line, diagnostic_source_text, diagnostic_with_source_path, jet_target_layout_item_name, name_find, name_index, name_intern, name_table, name_table_sized, sha256_hex]
     jet_parser.[parse_source]
     jet_eval.[JetEvalConfig, jet_eval_compiler_services_type_table_empty, jet_eval_runtime_config]
     core.build.[BuildGraph, BuildGraphNode, BuildGraphInputDigest]
@@ -305,7 +305,7 @@ jet_driver_build_nodes_under_settings: fn(owned_nodes: ^^[BuildGraphNode], reque
                 text: diagnostic_source_text(source)
                 loop module_index in unit_modules[unit_index] {
                     ^td: [InternerDelta]{}
-                    found: sema_gate_host_reads(interner(), ^td, subject, load.modules[module_index].program)
+                    found: sema_gate_host_reads(interner(), ^td, load.compilation_names, subject, load.modules[module_index].program)
                     loop read in found.move() {
                         value: jet_driver_host_fact_value(request, read.subject)
                         line: if read.span == .Val(span) { diagnostic_source_line(text, span.start) } else { 0 }
@@ -582,7 +582,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
         loaded_module: sources.modules[module_index]
         if loaded_module.package_identity != package { skip }
         loop item in loaded_module.program.items {
-            if item == .Func(function) && jet_driver_item_is_build_entry(item) {
+            if item == .Func(function) && jet_driver_item_is_build_entry(sources.ast_names, item) {
                 site: jet_driver_build_entry_site(loaded_module.path, loaded_module.source, function.span.start)
                 if selected_index >= 0 {
                     ^errors: sources.diagnostics.move()
@@ -717,7 +717,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
         } else {
             None
         }
-        if (problem == None || staged_failed) && jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)! {
+        if (problem == None || staged_failed) && jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.ast_names, sources.modules)! {
             return jet_driver_build_query_failed(request, errors, ran, true)
         }
         return jet_driver_build_query_stopped(request, errors, ran, staged_failed, build_session_refused(session), problem)
@@ -725,20 +725,20 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     if jet_driver_build_failed_diagnostic(data, span) == .Val(diagnostic) {
         build_session_abort(^session)
         ran.push(diagnostic)
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)!
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.ast_names, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     value: jet_driver_build_session_input(data) ?? {
         build_session_abort(^session)
         ran.push(jet_driver_diagnostic_without_span("E3502", "`build: fn` returns nothing", "a build is the graph its Build context describes", "remove the returned value; configure `b` instead"))
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.modules)!
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, session, sources.ast_names, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     finished: build_session_finish(session.move(), value)
     loop error in finished.diagnostics { ran.push(jet_driver_build_rule_report(error)) }
     plan: finished.plan.move() ?? {
         failed_session: finished.session.move() ?? return jet_driver_build_query_failed(request, errors, ran, staged_failed)
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, failed_session, sources.modules)!
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, failed_session, sources.ast_names, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     // The selected generated modules, owned by the build's package: the
@@ -746,7 +746,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     // (the response's `generated`) load them beside the package's sources.
     ^generated: [JetDriverGeneratedModule]{}
     loop generated_row in build_plan_selected_generated(plan) {
-        row: jet_driver_build_generated_row(generated_row, package, sources.modules) !! {
+        row: jet_driver_build_generated_row(sources.ast_names, generated_row, package, sources.modules) !! {
             ran.push(jet_driver_diagnostic_without_span("E3502", "`meta.rewrite_body` names `{err.name}`, which is no function of its package with a braced body", "a body rewrite replaces the body of one top-level function its package declares", "pass a top-level function with a `{{ … }}` body"))
             skip
         }
@@ -755,7 +755,7 @@ jet_driver_query_build_plan: fn(owned_request: ^^JetDriverCompileRequest, scope:
     ^tidy: [Diagnostic]{}
     jet_driver_build_findings(request.authorized_sources, build_plan_findings(plan), ^ran, ^tidy)
     if jet_driver_has_errors(ran) {
-        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, BuildSession{state: plan.state.move()}, sources.modules)!
+        checked: jet_driver_build_promise_reports(^request, ^errors, staged_failed, generated_only, BuildSession{state: plan.state.move()}, sources.ast_names, sources.modules)!
         return jet_driver_build_query_failed(request, errors, ran, staged_failed || checked)
     }
     if generated_only {
@@ -944,9 +944,9 @@ jet_driver_build_generated_notes: fn(diagnostics: ^[Diagnostic], package: String
 // `errors`. Each unknown name a promised module declares gets its promise
 // note (jet_driver_build_promise_notes). True when `errors` became that
 // check's reports, which follow the build's own (jet_driver_build_query_failed).
-jet_driver_build_promise_reports: fn(request: ^JetDriverCompileRequest, errors: ^[Diagnostic], staged: Bool, generated_only: Bool, session: BuildSession, modules: [JetDriverSourceQueryModule]) -> Bool Err! {
+jet_driver_build_promise_reports: fn(request: ^JetDriverCompileRequest, errors: ^[Diagnostic], staged: Bool, generated_only: Bool, session: BuildSession, ast_names: NameTable, modules: [JetDriverSourceQueryModule]) -> Bool Err! {
     if staged {
-        jet_driver_build_promise_notes(^errors, session, modules)
+        jet_driver_build_promise_notes(^errors, session, ast_names, modules)
         return false
     }
     if generated_only || build_session_promised(session).len() == 0 { return false }
@@ -959,7 +959,7 @@ jet_driver_build_promise_reports: fn(request: ^JetDriverCompileRequest, errors: 
     }
     errors.clear()
     loop report in checked.diagnostics.move() { errors.push(report) }
-    jet_driver_build_promise_notes(^errors, session, modules)
+    jet_driver_build_promise_notes(^errors, session, ast_names, modules)
     true
 }
 
@@ -969,7 +969,7 @@ jet_driver_build_promise_reports: fn(request: ^JetDriverCompileRequest, errors: 
 // note (`detail`), the call that promised the module (its producer) and the
 // function that uses the name (its consumer). A name no promised module
 // declares stays an ordinary unknown name.
-jet_driver_build_promise_notes: fn(diagnostics: ^[Diagnostic], session: BuildSession, modules: [JetDriverSourceQueryModule]) {
+jet_driver_build_promise_notes: fn(diagnostics: ^[Diagnostic], session: BuildSession, ast_names: NameTable, modules: [JetDriverSourceQueryModule]) {
     promised: build_session_promised(session)
     if promised.len() == 0 {
         return
@@ -979,7 +979,7 @@ jet_driver_build_promise_notes: fn(diagnostics: ^[Diagnostic], session: BuildSes
         name: jet_driver_build_unknown_name(diagnostics[index]) ?? skip
         loop row in promised {
             if row.rewrites != None || !jet_driver_build_module_declares(row.source, name) { skip }
-            consumer: jet_driver_build_consumer(diagnostics[index], modules)
+            consumer: jet_driver_build_consumer(ast_names, diagnostics[index], modules)
             diagnostics[index].detail = Val(" Note: {consumer} uses `{name}`, which {build_session_made_by(row)} promised in the generated module `{row.name}`; the build failed before it made that module, so fix the build's report first")
             break
         }
@@ -1015,7 +1015,7 @@ jet_driver_build_unknown_name: fn(diagnostic: Diagnostic) -> String? {
 jet_driver_build_module_declares: fn(source: String, name: String) -> Bool {
     parsed: parse_source(source.bytes())
     loop item in parsed.program.items {
-        if jet_driver_reach_item_name(item) == name || jet_target_layout_item_name(item) == name {
+        if jet_driver_reach_item_name(parsed.names, item) == name || jet_target_layout_item_name(parsed.names, item) == name {
             return true
         }
     }
@@ -1024,7 +1024,7 @@ jet_driver_build_module_declares: fn(source: String, name: String) -> Bool {
 
 // The top-level function whose body holds the report's place, quoted, or
 // "this code" when none does.
-jet_driver_build_consumer: fn(diagnostic: Diagnostic, modules: [JetDriverSourceQueryModule]) -> String {
+jet_driver_build_consumer: fn(ast_names: NameTable, diagnostic: Diagnostic, modules: [JetDriverSourceQueryModule]) -> String {
     path: diagnostic.source_path ?? return "this code"
     span: diagnostic.span ?? return "this code"
     at: span.start + (diagnostic.source_start ?? 0) - (diagnostic.source_offset ?? 0)
@@ -1032,7 +1032,7 @@ jet_driver_build_consumer: fn(diagnostic: Diagnostic, modules: [JetDriverSourceQ
         if loaded.path != path && loaded.physical_path != path { skip }
         loop item in loaded.program.items {
             if item == .Func(function) && function.span.start <= at && at < function.span.end {
-                return "`{function.name}`"
+                return "`{ast_name_text(ast_names, function.name)}`"
             }
         }
     }
@@ -1056,14 +1056,14 @@ JetDriverRewriteMissing: struct {
     name: String,
 }
 
-jet_driver_build_generated_row: fn(row: ^^BuildSessionGeneratedModule, package: String, modules: [JetDriverSourceQueryModule]) -> JetDriverGeneratedModule JetDriverRewriteMissing! {
+jet_driver_build_generated_row: fn(ast_names: NameTable, row: ^^BuildSessionGeneratedModule, package: String, modules: [JetDriverSourceQueryModule]) -> JetDriverGeneratedModule JetDriverRewriteMissing! {
     owned: row.move()
     function: owned.rewrites.move() ?? return Ok(JetDriverGeneratedModule{package_identity: package, name: owned.name.move(), relative_path: owned.path.move(), source: owned.source.move(), authority: owned.authority.move() ?? "", consent: owned.consent.move() ?? ""})
     owner: owned.package.move() ?? package
     loop module_row in modules {
         if module_row.package_identity != owner { skip }
         loop item in module_row.program.items {
-            if item == .Func(declared) && declared.name == function {
+            if item == .Func(declared) && ast_name_text(ast_names, declared.name) == function {
                 bytes: module_row.source.bytes()
                 open: jet_driver_function_body_open(bytes, declared.name_span.end, declared.span.end) ?? return Err(JetDriverRewriteMissing{name: function})
                 head: String.from_bytes(bytes[declared.span.start..<open]) !! return Err(JetDriverRewriteMissing{name: function})
@@ -1220,14 +1220,14 @@ jet_driver_sources_may_mark_profiled: fn(request: JetDriverCompileRequest) -> Bo
 jet_driver_load_marks_profiled: fn(load: JetDriverLoadResult) -> Bool {
     loop package in load.packages {
         loop marker in package.markers {
-            if jet_driver_marker_is_profiled(marker) { return true }
+            if jet_driver_marker_is_profiled(load.compilation_names, marker) { return true }
         }
     }
     loop loaded_module in load.modules {
         loop item in loaded_module.program.items {
             if item == .Func(declared) {
                 loop marker in declared.markers {
-                    if jet_driver_marker_is_profiled(marker) { return true }
+                    if jet_driver_marker_is_profiled(load.compilation_names, marker) { return true }
                 }
             }
         }
@@ -1235,8 +1235,9 @@ jet_driver_load_marks_profiled: fn(load: JetDriverLoadResult) -> Bool {
     false
 }
 
-jet_driver_marker_is_profiled: fn(marker: Marker) -> Bool {
-    marker.name == "Profiled" || marker.name.ends_with(".Profiled")
+jet_driver_marker_is_profiled: fn(ast_names: NameTable, marker: Marker) -> Bool {
+    marker_name: ast_name_text(ast_names, marker.name)
+    marker_name == "Profiled" || marker_name.ends_with(".Profiled")
 }
 
 // The value of the session's `operation` on `args`, a call the build makes
@@ -1354,7 +1355,7 @@ jet_driver_build_profiled: fn(request: ^JetDriverCompileRequest, scope: ^JetDriv
     }
     plan: finished.plan.move() ?? return stopped
     loop generated_row in build_plan_selected_generated(plan) {
-        row: jet_driver_build_generated_row(generated_row, package, sources.modules) !! {
+        row: jet_driver_build_generated_row(sources.ast_names, generated_row, package, sources.modules) !! {
             stopped.diagnostics.push(jet_driver_diagnostic_without_span("E3502", "`#Perf.Profiled` marks `{err.name}`, which is no function of its package with a braced body", "the marker's handler replaces the body of one top-level function its package declares", "mark a top-level function with a `{{ … }}` body"))
             skip
         }
@@ -1401,7 +1402,7 @@ jet_driver_load_has_build: fn(load: JetDriverLoadResult) -> Bool {
     loop loaded_module in load.modules {
         if loaded_module.package_identity != load.modules[entry].package_identity { skip }
         loop item in loaded_module.program.items {
-            if jet_driver_item_is_build_entry(item) { return true }
+            if jet_driver_item_is_build_entry(load.compilation_names, item) { return true }
         }
     }
     false
@@ -1505,8 +1506,8 @@ jet_driver_sources_may_generate: fn(request: JetDriverCompileRequest) -> Bool {
 // elsewhere and `build: fn(b: B)` is not one. A source that doesn't write
 // both words holds none, which jet_driver_entry_package_may_have_build reads
 // without parsing; a change here changes that test too.
-jet_driver_item_is_build_entry: fn(item: Item) -> Bool {
-    if item == .Func(function) && function.name == "build" && function.params.len() == 1 && function.params[0].ty == (Type.Named{name: "Build"}) {
+jet_driver_item_is_build_entry: fn(ast_names: NameTable, item: Item) -> Bool {
+    if item == .Func(function) && ast_name_text(ast_names, function.name) == "build" && function.params.len() == 1 && function.params[0].ty == (Type.Named{name: "Build"}) {
         return true
     }
     false

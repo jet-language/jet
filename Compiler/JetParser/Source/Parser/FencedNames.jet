@@ -494,7 +494,7 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
                 ^value_names: [NamedSpan]{}
                 loop offset in 0..<count {
                     values.push([Token]{parser_fence_int_token(^tables, start + offset, range_span)})
-                    value_names.push(NamedSpan{name: "", span: range_span})
+                    value_names.push(NamedSpan{name: name_empty(), span: range_span})
                 }
                 return ParserFenceEntries{names: FencedNames{span: open_span, names: value_names, range: None}, entries: values, diagnostic: None, budget: used}
             }
@@ -504,7 +504,7 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
             return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(range_span, "a fenced name range needs two numbered names"), used)
         }
         if endpoints_are_names {
-            numbered: parser_fence_numbered_range(token_decoded(tables, content[0]), token_decoded(tables, content[2]), range_span)
+            numbered: parser_fence_numbered_range(^tables, token_decoded(tables, content[0]), token_decoded(tables, content[2]), range_span)
             if numbered.diagnostic == {
                 .Val(diagnostic) -> {
                     if binding_fence {
@@ -514,7 +514,7 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
                 .None -> {
                     ^bytes: 0
                     loop named in numbered.names {
-                        bytes += PARSER_FENCE_TOKEN_BYTES + named.name.len() + named.name.len()
+                        bytes += PARSER_FENCE_TOKEN_BYTES + token_name_text(tables, named.name).len() + token_name_text(tables, named.name).len()
                     }
                     if !parser_fence_reserve(^used, numbered.names.len(), bytes) {
                         return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(range_span, "a fenced name range exceeds the expansion resource budget"), used)
@@ -523,7 +523,7 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
                     ^range_entries: [[Token]]{}
                     ^range_names: [NamedSpan]{}
                     loop named in numbered.names {
-                        range_entries.push([Token]{parser_fence_ident_token(^tables, named.name, named.span)})
+                        range_entries.push([Token]{parser_fence_ident_token(^tables, token_name_text(tables, named.name), named.span)})
                         range_names.push(NamedSpan{name: named.name, span: named.span})
                     }
                     return ParserFenceEntries{names: FencedNames{span: open_span, names: range_names, range: Val(range)}, entries: range_entries, diagnostic: None, budget: used}
@@ -576,13 +576,13 @@ parser_fence_parse_entries: fn(content: [Token], open_span: Span, binding_fence:
             if binding_fence && !seen.add_new(name_index(entry[0].decoded), true) {
                 return parser_fence_entries_failure(open_span, diagnostic_from_registry("E0369", Val(span), "`{name}` appears twice in this fence", "one binding fence must name each generated copy once", "remove the second `{name}` or give it a different name"), used)
             }
-            names.push(NamedSpan{name: name, span: span})
+            names.push(NamedSpan{name: entry[0].decoded, span: span})
             skip
         }
         if binding_fence {
             return parser_fence_entries_failure(open_span, parser_fence_rejected_entry(span, "a binding fence needs plain names separated by commas"), used)
         }
-        names.push(NamedSpan{name: "", span: span})
+        names.push(NamedSpan{name: name_empty(), span: span})
     }
     ParserFenceEntries{names: FencedNames{span: open_span, names: names, range: None}, entries: entries, diagnostic: None, budget: used}
 }
@@ -591,7 +591,7 @@ parser_fence_numbered_range_failure: fn(span: Span, what: String) -> ParserFence
     ParserFenceNumberedRange{names: [NamedSpan]{}, diagnostic: Val(parser_fence_rejected_entry(span, what))}
 }
 
-parser_fence_numbered_range: fn(start: String, end: String, span: Span) -> ParserFenceNumberedRange {
+parser_fence_numbered_range: fn(tables: ^TokenTables, start: String, end: String, span: Span) -> ParserFenceNumberedRange {
     first: parser_fence_numbered_name(start) ?? return parser_fence_numbered_range_failure(span, "the first range endpoint needs a trailing number")
     last: parser_fence_numbered_name(end) ?? return parser_fence_numbered_range_failure(span, "the last range endpoint needs a trailing number")
     if first.prefix != last.prefix || first.number > last.number {
@@ -612,7 +612,7 @@ parser_fence_numbered_range: fn(start: String, end: String, span: Span) -> Parse
         loop byte in prefix_bytes { out.push(byte) }
         loop _ in digits.len()..<width { out.push(U8{48}) }
         loop byte in digits { out.push(byte) }
-        names.push(NamedSpan{name: String.from_bytes(out) !! "", span: span})
+        names.push(NamedSpan{name: token_intern_name(^tables, String.from_bytes(out) !! ""), span: span})
     }
     ParserFenceNumberedRange{names: names, diagnostic: None}
 }

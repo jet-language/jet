@@ -1,6 +1,13 @@
 // `return` statements: the returned value against the declared return and its
 // failure carrier, returned views, and discarded call results.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    NAME_ERR,
+    NAME_KW_NONE,
+    NAME_OK,
+    NAME_VAL,
+    name_empty,
     AST_NODE_GENERATED,
     AccessConvention,
     BinOp,
@@ -88,38 +95,38 @@ sema_stmt_return_is_carrier: fn(type_table: Interner, type_delta: [InternerDelta
     }
 }
 
-sema_stmt_return_known_type: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, environment: SemaScopeEnvironment, scopes: SemaScopeTable) -> TypeID {
+sema_stmt_return_known_type: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, environment: SemaScopeEnvironment, scopes: SemaScopeTable) -> TypeID {
     if ast_over_expr_kind(tables, own, value) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            return sema_stmt_return_known_type(type_table, ^type_delta, tables, own, inner, environment, scopes)
+            return sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, inner, environment, scopes)
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, value)
             inner: tainted_view.value
-            return sema_stmt_return_known_type(type_table, ^type_delta, tables, own, inner, environment, scopes)
+            return sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, inner, environment, scopes)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, value)
             inner: copy_view.value
-            return sema_stmt_return_known_type(type_table, ^type_delta, tables, own, inner, environment, scopes)
+            return sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, inner, environment, scopes)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, value)
             inner: place_view.value
-            return sema_stmt_return_known_type(type_table, ^type_delta, tables, own, inner, environment, scopes)
+            return sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, inner, environment, scopes)
         }
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, value)
             name: ident_view.name
-            index: sema_scope_resolve_index(scopes, name) ?? return type_none()
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return type_none()
             return sema_scope_binding_type(type_table, ^type_delta, environment, scopes, index)
         }
         .Call -> {
             call_view: ast_over_expr_call(tables, own, value)
             call: call_view.call
-            index: sema_scope_resolve_index(scopes, call.name) ?? return type_none()
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, call.name)) ?? return type_none()
             symbol_type: sema_scope_binding_type(type_table, ^type_delta, environment, scopes, index)
             if type_is_none(symbol_type) { return type_none() }
             if types_view(type_table, type_delta, symbol_type) == {
@@ -130,7 +137,7 @@ sema_stmt_return_known_type: fn(type_table: Interner, type_delta: ^[InternerDelt
         .CallValue -> {
             call_value_view: ast_over_expr_call_value(tables, own, value)
             callee: call_value_view.callee
-            callee_ty: sema_stmt_return_known_type(type_table, ^type_delta, tables, own, callee, environment, scopes)
+            callee_ty: sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, callee, environment, scopes)
             if type_is_none(callee_ty) { return type_none() }
             if types_view(type_table, type_delta, callee_ty) == {
                 .Fn(_, ret, _, _, _, _) -> return ret
@@ -144,9 +151,9 @@ sema_stmt_return_known_type: fn(type_table: Interner, type_delta: ^[InternerDelt
             left: binary_view.left
             right: binary_view.right
             if op != BinOp.Mul { return type_none() }
-            left_type: sema_stmt_return_known_type(type_table, ^type_delta, tables, own, left, environment, scopes)
+            left_type: sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, left, environment, scopes)
             if type_is_none(left_type) { return type_none() }
-            right_type: sema_stmt_return_known_type(type_table, ^type_delta, tables, own, right, environment, scopes)
+            right_type: sema_stmt_return_known_type(type_table, ^type_delta, ast_names, tables, own, right, environment, scopes)
             if type_is_none(right_type) { return type_none() }
             return sema_expr_matrix_product_type(type_table, ^type_delta, left_type, right_type)
         }
@@ -221,9 +228,9 @@ sema_stmt_return_expr_is_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTa
                     variant: enum_lit_view.variant
                     args: enum_lit_view.args
                     dot: enum_lit_view.leading_dot
-                    if owner == "" && dot && args.len() == 1 && args[0] == .Positional(_) {
-                        if variant == "Ok" { return true }
-                        if variant == "Err" { return failure_reachable }
+                    if owner == name_empty() && dot && args.len() == 1 && args[0] == .Positional(_) {
+                        if variant == NAME_OK { return true }
+                        if variant == NAME_ERR { return failure_reachable }
                     }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -237,14 +244,14 @@ sema_stmt_return_expr_is_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 .Call -> {
                     call_view: ast_over_expr_call(tables, check.tables_own, value)
                     call: call_view.call
-                    if (call.name == "Ok" || failure_reachable) && sema_expression_contextual_result_call(program.registration_graph.interner, type_delta, call, required, check.scopes) != None {
+                    if (call.name == NAME_OK || failure_reachable) && sema_expression_contextual_result_call(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, call, required, check.scopes) != None {
                         return true
                     }
-                    if failure_reachable && sema_call_default_err_candidate(call, required, check.scopes) {
+                    if failure_reachable && sema_call_default_err_candidate(program.registration_graph.interner.names, call, required, check.scopes) {
                         return true
                     }
-                    if call.name != "Ok" && call.name != "Err" { return false }
-                    if sema_scope_resolve_index(check.scopes, call.name) == .Val(index) {
+                    if call.name != NAME_OK && call.name != NAME_ERR { return false }
+                    if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, call.name)) == .Val(index) {
                         if !sema_scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") {
                             return false
                         }
@@ -263,9 +270,9 @@ sema_stmt_return_expr_is_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTa
                     owner: enum_lit_view.type_name
                     variant: enum_lit_view.variant
                     args: enum_lit_view.args
-                    if owner == "" {
-                        if variant == "None" && args.len() == 0 { return true }
-                        if variant == "Val" && args.len() == 1 && args[0] == .Positional(_) {
+                    if owner == name_empty() {
+                        if variant == NAME_KW_NONE && args.len() == 0 { return true }
+                        if variant == NAME_VAL && args.len() == 1 && args[0] == .Positional(_) {
                             return true
                         }
                     }
@@ -275,13 +282,13 @@ sema_stmt_return_expr_is_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    known_type: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, environment, check.scopes)
+    known_type: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
     if type_is_none(known_type) { return false }
     if sema_stmt_return_types_are_carriers(program.registration_graph.interner, type_delta, known_type, required) { return true }
     // A call root propagates its failure so a `T? E!` callee (`T? Never!`
     // included) meets a `T?` slot with its own `T?` success, inferred against
     // the slot.
-    if types_view(program.registration_graph.interner, type_delta, normalized) == .Option(_) && sema_expression_propagating_call(tables, check.tables_own, value, check.scopes) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, known_type)) == .Result(ok, _) {
+    if types_view(program.registration_graph.interner, type_delta, normalized) == .Option(_) && sema_expression_propagating_call(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, known_type)) == .Result(ok, _) {
         return types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, ok)) == .Option(_)
     }
     false
@@ -347,8 +354,8 @@ sema_stmt_return_if_arms_fit_carrier: fn(type_delta: ^[InternerDelta], tables: A
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Present | .Absent | .Todo | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     if sema_stmt_return_expr_is_carrier(^type_delta, tables, value, return_type, program, environment, check) { return true }
-    if !sema_expression_propagating_call(tables, check.tables_own, value, check.scopes) { return false }
-    known_type: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, environment, check.scopes)
+    if !sema_expression_propagating_call(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes) { return false }
+    known_type: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
     if type_is_none(known_type) { return false }
     required: sema_stmt_return_required_type(return_type)
     // A `T Never!` call has no failure to bring into a fallible carrier, so it
@@ -419,7 +426,7 @@ sema_stmt_return_lift_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, b
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
     if nested { return sema_stmt_return_lift_if_arms(^type_delta, tables, value, return_type, program, environment, ^check) }
-    diverges: sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, body) || (body.len() > 0 && sema_stmt_definitely_returns(program.registration_graph.interner, ^type_delta, tables, check.tables_own, body[body.len() - 1]))
+    diverges: sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) || (body.len() > 0 && sema_stmt_definitely_returns(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body[body.len() - 1]))
     placeholder: if ast_over_expr_kind(tables, check.tables_own, value) == {
         .NoElse | .Todo -> true
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
@@ -514,7 +521,7 @@ sema_stmt_returns_module_call: fn(tables: ASTTables, value: ExprNode, program: S
         .Call -> {
             call_view: ast_over_expr_call(tables, check.tables_own, value)
             call: call_view.call
-            symbol: sema_scope_resolve(check.scopes, call.name) ?? return false
+            symbol: sema_scope_resolve(check.scopes, sema_name_text(program, check.context, call.name)) ?? return false
             symbol.kind == SymbolKind.Function && symbol.module_identity == environment.module_identity
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
@@ -522,7 +529,7 @@ sema_stmt_returns_module_call: fn(tables: ASTTables, value: ExprNode, program: S
 }
 
 priv sema_stmt_check_ok_view_payload: fn(type_delta: ^[InternerDelta], tables: ASTTables, ok_value: ExprNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> {handled: Bool, value: TExpr?} {
-    if sema_stmt_is_bare_range_place(program.registration_graph.interner, ^type_delta, tables, check.tables_own, ok_value, check.scopes, check.state) {
+    if sema_stmt_is_bare_range_place(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ok_value, check.scopes, check.state) {
         // copy: `ok_value` is a read parameter the caller keeps; the read window owns its place
         window: ast_add_expr_place(^check.tables_own, ok_value.copy(), PlaceAccess.Read, ast_over_expr_span(tables, check.tables_own, ok_value), AST_NODE_GENERATED)
         return {handled: true, value: sema_stmt_check_returned_value(^type_delta, tables, window, return_type, program, environment, ^check)}
@@ -537,7 +544,7 @@ priv sema_stmt_check_ok_view_payload: fn(type_delta: ^[InternerDelta], tables: A
 // obligations: the value moves out and its views must outlive the call.
 sema_stmt_check_returned_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if sema_stmt_never_contract_returns_err(^type_delta, tables, value, value, program, environment, ^check) { return None }
-    if sema_ownership_report_lending_view_escape(program.registration_graph.interner, ^type_delta, tables, value, "be returned", ^check) {
+    if sema_ownership_report_lending_view_escape(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, value, "be returned", ^check) {
         // The view-return check still runs on the lent view, whose loan names
         // no stable owner (E2305).
         if sema_stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) {
@@ -554,7 +561,7 @@ sema_stmt_check_returned_value: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     // A returned arena view would outlive the
     // arena, which drops at scope end; `context.scratch` would outlive the
     // borrow of the task's arena.
-    if sema_ownership_report_arena_view_escape(program.registration_graph.interner, ^type_delta, tables, ^check, value, "be returned") { return None }
+    if sema_ownership_report_arena_view_escape(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, value, "be returned") { return None }
     if sema_stmt_context_scratch(^type_delta, tables, value, program, environment, ^check) {
         check.diagnostics.push(sema_ownership_diag_scratch_escape(ast_over_expr_span(tables, check.tables_own, value), "be returned"))
         return None
@@ -562,7 +569,7 @@ sema_stmt_check_returned_value: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     // A bare range place is a read window at a named `View<T>` return boundary,
     // acquired explicitly so the returned type stays a view instead of a
     // materialized list.
-    if sema_stmt_return_is_view_boundary(program.registration_graph.interner, type_delta, return_type) && sema_stmt_is_bare_range_place(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, check.scopes, check.state) {
+    if sema_stmt_return_is_view_boundary(program.registration_graph.interner, type_delta, return_type) && sema_stmt_is_bare_range_place(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.state) {
         // copy: `value` is a read parameter the caller keeps; the read window owns its place
         window: ast_add_expr_place(^check.tables_own, value.copy(), PlaceAccess.Read, ast_over_expr_span(tables, check.tables_own, value), AST_NODE_GENERATED)
         return sema_stmt_check_returned_value(^type_delta, tables, window, return_type, program, environment, ^check)
@@ -581,7 +588,7 @@ sema_stmt_check_returned_value: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             ok_value: ok_view.value
             ok_checked: sema_stmt_check_ok_view_payload(^type_delta, tables, ok_value, return_type, program, environment, ^check)
             if ok_checked.handled { return ok_checked.value }
-        } else if ast_over_expr_kind(tables, check.tables_own, value) == .Call && ast_over_expr_call(tables, check.tables_own, value).call.name == "Ok" && ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
+        } else if ast_over_expr_kind(tables, check.tables_own, value) == .Call && ast_over_expr_call(tables, check.tables_own, value).call.name == NAME_OK && ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
             ok_checked: sema_stmt_check_ok_view_payload(^type_delta, tables, ast_over_expr_call(tables, check.tables_own, value).call.args[0].expr, return_type, program, environment, ^check)
             if ok_checked.handled { return ok_checked.value }
         }
@@ -597,7 +604,7 @@ sema_stmt_check_returned_value: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     returned: sema_stmt_check_return_value(^type_delta, tables, value, return_type, program, environment, ^check)
     check.context.returned_if_span = saved_returned_if
     checked: returned ?? {
-        if !returned_if { sema_stmt_report_ownerless_view_return(program.registration_graph.interner, type_delta, tables, value, return_type, diagnostics_before, ^check) }
+        if !returned_if { sema_stmt_report_ownerless_view_return(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, value, return_type, diagnostics_before, ^check) }
         return None
     }
     if sema_stmt_returns_module_call(tables, value, program, environment, check) {
@@ -636,7 +643,7 @@ SemaReturnedViews: struct {
 sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, checked: TExpr, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaReturnedViews {
     // Classify the value, not the enclosing Result/Option rail.
     returned_success: sema_stmt_return_success_type(program.registration_graph.interner, type_delta, checked.ty)
-    materialized_string_view: sema_string_view_owning_read(program.registration_graph.interner, type_delta, tables, check.tables_own, value, returned_success, check.scopes)
+    materialized_string_view: sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, returned_success, check.scopes)
     // An owning materialization returns new storage, not the source window's
     // provenance. A view return must instead prove its original owner. An
     // `Ok(view)` exit proves its success payload's owners; an `Err(..)` exit
@@ -654,13 +661,13 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
             ok_value: ok_view.value
             recorded_value = ok_value
             recorded_ty = ok_ty
-        } else if ast_over_expr_kind(tables, check.tables_own, value) == .Call && ast_over_expr_call(tables, check.tables_own, value).call.name == "Ok" && ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
+        } else if ast_over_expr_kind(tables, check.tables_own, value) == .Call && ast_over_expr_call(tables, check.tables_own, value).call.name == NAME_OK && ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
             recorded_value = ast_over_expr_call(tables, check.tables_own, value).call.args[0].expr
             recorded_ty = ok_ty
         } else if checked.kind == .Ok(_) || ast_over_expr_kind(tables, check.tables_own, value) == .Place || one_value_window {
             recorded_ty = ok_ty
         } else {
-            known: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, environment, check.scopes)
+            known: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
             if !type_is_none(known) && sema_stmt_view_access(program.registration_graph.interner, type_delta, known) != None { recorded_ty = ok_ty }
         }
     }
@@ -670,11 +677,11 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
         if ast_over_expr_kind(tables, check.tables_own, value) == .Call {
             call_view: ast_over_expr_call(tables, check.tables_own, value)
             err_call: call_view.call
-            if err_call.name == "Err" && err_call.args.len() == 1 { failure_exit = true }
+            if err_call.name == NAME_ERR && err_call.args.len() == 1 { failure_exit = true }
         }
     }
     may_hold_view: sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, recorded_ty)
-    valid: materialized_string_view || failure_exit || sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, tables, ^check.tables_own, recorded_value, recorded_ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
+    valid: materialized_string_view || failure_exit || sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, recorded_value, recorded_ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics)
     SemaReturnedViews{valid: valid, keeps_owner: materialized_string_view || one_value_window}
 }
 
@@ -718,8 +725,8 @@ sema_stmt_never_contract_returns_err: fn(type_delta: ^[InternerDelta], tables: A
     if ast_over_expr_kind(tables, check.tables_own, value) == .Call {
         call_view: ast_over_expr_call(tables, check.tables_own, value)
         call: call_view.call
-        if call.name != "Err" || call.args.len() != 1 || call.args[0].label != None { return false }
-        if sema_scope_resolve_index(check.scopes, call.name) == .Val(index) {
+        if call.name != NAME_ERR || call.args.len() != 1 || call.args[0].label != None { return false }
+        if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, call.name)) == .Val(index) {
             if !sema_scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") {
                 return false
             }
@@ -765,11 +772,11 @@ sema_stmt_is_one_value_window: fn(checked: TExpr) -> Bool {
 // A declared `View`/`ViewMut` return is audited before the value's type: a
 // value that reads no place and calls no view-returning function names no
 // owner (E2305), reported ahead of its type error.
-sema_stmt_report_ownerless_view_return: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, value: ExprNode, return_type: TypeID, at: Int, check: ^SemaBodyCheck) {
+sema_stmt_report_ownerless_view_return: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, value: ExprNode, return_type: TypeID, at: Int, check: ^SemaBodyCheck) {
     if at >= check.diagnostics.len() || !sema_stmt_return_success_is_view(type_table, type_delta, return_type) {
         return
     }
-    if sema_stmt_call_return_views_for_expr(tables, check.tables_own, value, check.context).len() > 0 || sema_ownership_places_from_expr_in_state(tables, check.tables_own, value, check.scopes, check.state).len() > 0 {
+    if sema_stmt_call_return_views_for_expr(ast_names, tables, check.tables_own, value, check.context).len() > 0 || sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, value, check.scopes, check.state).len() > 0 {
         return
     }
     check.diagnostics.insert(at, sema_ownership_diag_view_return_boundary(ast_over_expr_span(tables, check.tables_own, value)))
@@ -782,7 +789,7 @@ sema_stmt_report_ownerless_view_return: fn(type_table: Interner, type_delta: [In
 // call's carrier, and a value fits its success. The value stays the
 // callback's result, so its caller still judges it.
 sema_stmt_check_open_callback_return: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_ownership_report_lending_view_escape(program.registration_graph.interner, ^type_delta, tables, value, "be returned", ^check) {
+    if sema_ownership_report_lending_view_escape(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, value, "be returned", ^check) {
         return None
     }
     checked: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check) ?? return None
@@ -885,7 +892,7 @@ sema_stmt_return_owner: fn(context: SemaCheckContext) -> String? {
 sema_stmt_return_probed_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     if !sema_stmt_return_is_carrier(program.registration_graph.interner, type_delta, return_type) { return false }
     required: sema_stmt_return_required_type(return_type)
-    known: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, environment, check.scopes)
+    known: sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
     if !type_is_none(known) {
         // A generic callee declares its result as its own parameter (`-> T`),
         // so only the call's inferred type shows whether it is the carrier.
@@ -953,7 +960,7 @@ sema_stmt_check_return_value_typed: fn(type_delta: ^[InternerDelta], tables: AST
         carrier: sema_check_expression(^type_delta, tables, value, required, program, environment, ^check) ?? return None
         // #3708: a fallible value returned as-is (not an `Ok`/`Err` written
         // here) is this body's own failure source.
-        if !sema_stmt_is_written_carrier(program.registration_graph.interner, type_delta, tables, check.tables_own, value, required, check.scopes) && sema_stmt_type_is_fallible_result(program.registration_graph.interner, type_delta, carrier.ty) {
+        if !sema_stmt_is_written_carrier(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, required, check.scopes) && sema_stmt_type_is_fallible_result(program.registration_graph.interner, type_delta, carrier.ty) {
             check.context.failure_direct_source = true
         }
         return Val(carrier)
@@ -1002,12 +1009,12 @@ sema_stmt_check_return_payload: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         return sema_expr_numeric_literal_conversion(program.registration_graph.interner, type_delta, checked, success, checked.span, line, ^check.diagnostics)
     }
     // A returned string view becomes an owned `String`.
-    if sema_string_view_owning_read(program.registration_graph.interner, type_delta, tables, check.tables_own, value, success, check.scopes) {
+    if sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, success, check.scopes) {
         if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
             ident_view: ast_over_expr_ident(tables, check.tables_own, value)
             name: ident_view.name
             name_span: ident_view.span
-            return sema_string_view_materialize(^type_delta, tables, name, name_span, success, program, environment, ^check)
+            return sema_string_view_materialize(^type_delta, tables, sema_name_text(program, check.context, name), name_span, success, program, environment, ^check)
         }
     }
     sema_check_expression(^type_delta, tables, value, success, program, environment, ^check)
@@ -1056,7 +1063,7 @@ sema_stmt_return_numeric_source: fn(type_delta: ^[InternerDelta], tables: ASTTab
             if type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, left_type), types_syntax(program.registration_graph.interner, type_delta, right_type)) { return left_type }
             type_none()
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value, environment, check.scopes)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_stmt_return_known_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, environment, check.scopes)
     }
 }
 
@@ -1080,18 +1087,18 @@ sema_stmt_type_is_fallible_result: fn(type_table: Interner, type_delta: [Interne
 }
 
 // An `Ok(…)` or `Err(…)` written at this site, through parentheses.
-sema_stmt_is_written_carrier: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, expected: TypeID, scopes: SemaScopeTable) -> Bool {
+sema_stmt_is_written_carrier: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, expected: TypeID, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, value) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            sema_stmt_is_written_carrier(type_table, type_delta, tables, own, inner, expected, scopes)
+            sema_stmt_is_written_carrier(type_table, type_delta, ast_names, tables, own, inner, expected, scopes)
         }
         .Ok | .Err -> true
         .Call -> {
             call_view: ast_over_expr_call(tables, own, value)
             call: call_view.call
-            sema_expression_contextual_result_call(type_table, type_delta, call, expected, scopes) != None || sema_call_default_err_candidate(call, expected, scopes)
+            sema_expression_contextual_result_call(type_table, type_delta, ast_names, call, expected, scopes) != None || sema_call_default_err_candidate(ast_names, call, expected, scopes)
         }
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, value)
@@ -1099,7 +1106,7 @@ sema_stmt_is_written_carrier: fn(type_table: Interner, type_delta: [InternerDelt
             variant: enum_lit_view.variant
             args: enum_lit_view.args
             dot: enum_lit_view.leading_dot
-            owner == "" && dot && (variant == "Ok" || variant == "Err") && args.len() == 1 && args[0] == .Positional(_)
+            owner == name_empty() && dot && (variant == NAME_OK || variant == NAME_ERR) && args.len() == 1 && args[0] == .Positional(_)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -1177,7 +1184,7 @@ sema_stmt_lost_tail_diagnostic: fn(tables: ASTTables, own: ASTTables, function: 
 // no written result it returns nothing, as a named function does, so a value
 // its body ends in is thrown away (L0508) and `square: fn(n: Int) -> Int`
 // writes the result. A failure the body passes up stays inferred.
-sema_stmt_check_stored_lambda_result: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, binding: Binding, init: TExpr, diagnostics: ^[Diagnostic]) {
+sema_stmt_check_stored_lambda_result: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, binding: Binding, init: TExpr, diagnostics: ^[Diagnostic]) {
     if ast_over_expr_kind(tables, own, binding.init) == .Lambda && ast_over_expr_lambda(tables, own, binding.init).lambda.result == None && types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, init.ty)) == .Fn(_, ret, _, _, _, _) {
         lambda: ast_over_expr_lambda(tables, own, binding.init).lambda
         result: ret
@@ -1197,10 +1204,10 @@ sema_stmt_check_stored_lambda_result: fn(type_table: Interner, type_delta: [Inte
             }
         }
         if tail == .Val(last) {
-            diagnostics.push(sema_stmt_lost_tail_diagnostic(tables, own, binding.name, value_type, last))
+            diagnostics.push(sema_stmt_lost_tail_diagnostic(tables, own, ast_over_name_text(ast_names, own, binding.name), value_type, last))
             return
         }
-        diagnostics.push(sema_lint("L0508", lambda.span, "this {value_type} value is thrown away", "`{binding.name}` has no return type, so it returns nothing and the value its body gives back is lost", "if `{binding.name}` should return it, write `-> {value_type}` after its parameter list"))
+        diagnostics.push(sema_lint("L0508", lambda.span, "this {value_type} value is thrown away", "`{ast_over_name_text(ast_names, own, binding.name)}` has no return type, so it returns nothing and the value its body gives back is lost", "if `{ast_over_name_text(ast_names, own, binding.name)}` should return it, write `-> {value_type}` after its parameter list"))
     }
 }
 

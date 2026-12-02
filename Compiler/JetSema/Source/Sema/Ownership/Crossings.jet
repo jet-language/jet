@@ -160,7 +160,7 @@ sema_ownership_crossing_named: fn(type_delta: [InternerDelta], ty: TypeID, nomin
     if nominal.kind == SemaRegistrationNominalKind.Trait {
         return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.TraitValue{name: nominal.symbol.name}))
     }
-    if !cell_only && sema_copy_nominal_declares(nominal, MarkerHook.Local) {
+    if !cell_only && sema_copy_nominal_declares(program.registration_graph.interner.names, nominal, MarkerHook.Local) {
         key: "{sema_scope_module_text(environment, program, nominal.symbol.module_identity)}.{nominal.symbol.name}"
         return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.DeclaredLocal{key: key}))
     }
@@ -244,7 +244,7 @@ sema_ownership_crossing_members: fn(type_delta: [InternerDelta], nominal: SemaRe
                     resolved_m: sema_type_resolve_member_type(^walk.type_delta, program.registration_graph, nominal, field_id)
         instantiated: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^walk.type_delta, resolved_m, bindings)
                     problem: sema_ownership_crossing_type_inner(type_delta, instantiated, crossing, true, strict_callable, cell_only, environment, program, context, ^walk) ?? skip
-                    return Val(sema_ownership_crossing_prepend(nominal.symbol.name, field.name, problem))
+                    return Val(sema_ownership_crossing_prepend(nominal.symbol.name, sema_name_text(program, context, field.name), problem))
                 }
             }
             .Unit -> {}
@@ -281,7 +281,7 @@ sema_ownership_crossing_named_type: fn(type_delta: [InternerDelta], ty: TypeID, 
             loop module_name in modules {
                 if core_identity_is(key, module_name, leaf) { owned = true }
             }
-            if owned && sema_copy_nominal_declares(nominal, MarkerHook.Local) {
+            if owned && sema_copy_nominal_declares(program.registration_graph.interner.names, nominal, MarkerHook.Local) {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.DeclaredLocal{key: key}))
             }
         }
@@ -496,7 +496,7 @@ sema_ownership_crossing_generic_reach: fn(type_delta: [InternerDelta], ty: TypeI
     walk.generic.move()
 }
 
-sema_ownership_crossing_problem_for_name: fn(type_delta: [InternerDelta], tables: ASTTables, own: ^ASTTables, name: String, ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: SemaOwnershipState, context: SemaCheckContext) -> SemaSendabilityProblem? {
+sema_ownership_crossing_problem_for_name: fn(type_delta: [InternerDelta], tables: ASTTables, own: ^ASTTables, name: String, ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, state: SemaOwnershipState, context: ^SemaCheckContext) -> SemaSendabilityProblem? {
     index: sema_scope_resolve_index(scopes, name)
     if index == .Val(binding_index) {
         binding: scopes.bindings[binding_index]
@@ -504,9 +504,9 @@ sema_ownership_crossing_problem_for_name: fn(type_delta: [InternerDelta], tables
             return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
         }
         // copy: `name` is a read parameter the caller keeps; the query node owns this one
-        expr: ast_add_expr_ident(^own, name.copy(), binding.symbol.span, AST_NODE_GENERATED)
+        expr: ast_add_expr_ident(^own, sema_intern_name(program, ^context, name), binding.symbol.span, AST_NODE_GENERATED)
         loop fact_index in 0..<state.views.len() {
-            if state.views[fact_index].active && sema_ownership_view_fact_matches_expr(tables, own, state.views[fact_index], expr, scopes) {
+            if state.views[fact_index].active && sema_ownership_view_fact_matches_expr(program.registration_graph.interner.names, tables, own, state.views[fact_index], expr, scopes) {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
             }
         }
@@ -523,8 +523,8 @@ sema_ownership_crossing_problem_for_expr: fn(type_delta: [InternerDelta], tables
             ident_view: ast_over_expr_ident(tables, check.tables_own, expr)
             name: ident_view.name
             span: ident_view.span
-            if sema_scope_resolve_index_at(check.scopes, name, span) != None {
-                return sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, name, ty, crossing, closure_taken, environment, program, check.scopes, check.state, check.context)
+            if sema_scope_resolve_index_at(check.scopes, sema_name_text(program, check.context, name), span) != None {
+                return sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, sema_name_text(program, check.context, name), ty, crossing, closure_taken, environment, program, check.scopes, check.state, ^check.context)
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -668,7 +668,7 @@ sema_ownership_check_http_handler_callback: fn(type_delta: ^[InternerDelta], tab
             }
             if mutable { skip }
             closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, environment, program, check.scopes, check.state, check.context)
+            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.HTTPHandler, closure_taken, environment, program, check.scopes, check.state, ^check.context)
             if problem == .Val(found) {
                 check.diagnostics.push(sema_ownership_crossing_diagnostic(program.registration_graph.interner, type_delta, capture.source, capture.ty, found, SemaSendCrossing.HTTPHandler, updated_lambda.source_span))
                 valid = false
@@ -722,7 +722,7 @@ sema_ownership_check_managed_foreign_callback: fn(type_delta: ^[InternerDelta], 
             }
             if mutable { skip }
             closure_taken: sema_ownership_crossing_capture_taken(^type_delta, updated_lambda, capture, environment, program, check.context.generic_params)
-            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.InterruptCallback, closure_taken, environment, program, check.scopes, check.state, check.context)
+            problem: sema_ownership_crossing_problem_for_name(type_delta, tables, ^check.tables_own, capture.source, capture.ty, SemaSendCrossing.InterruptCallback, closure_taken, environment, program, check.scopes, check.state, ^check.context)
             if problem == .Val(found) {
                 check.diagnostics.push(sema_ownership_foreign_callback_diagnostic(program.registration_graph.interner, type_delta, Val(capture.source), capture.ty, found, updated_lambda.source_span))
                 valid = false

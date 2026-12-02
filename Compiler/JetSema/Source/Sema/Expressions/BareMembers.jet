@@ -1,6 +1,9 @@
 // Bare member chains: a lower-case `.member` chain with no written subject
 // reads its subject from the expected type.
 use jet_foundation.[
+        ast_over_name_text,
+    NameTable,
+    name_empty,
     AST_NODE_GENERATED,
     AccessConvention,
     INTERNAL_LOOP_ITEM,
@@ -37,7 +40,7 @@ use jet_foundation.[
 
 // The parser's empty receiver `Ident("")` of a lower-case `.member` chain.
 sema_expr_is_bare_subject: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, expr) == .Ident { return ast_over_expr_ident(tables, own, expr).name == "" }
+    if ast_over_expr_kind(tables, own, expr) == .Ident { return ast_over_expr_ident(tables, own, expr).name == name_empty() }
     false
 }
 
@@ -69,31 +72,31 @@ sema_expr_is_inferred_static_call: fn(tables: ASTTables, own: ASTTables, expr: E
     false
 }
 
-sema_expr_bare_member_chain_text: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
+sema_expr_bare_member_chain_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            if name == "" { "" } else { ".member" }
+            if name == name_empty() { "" } else { ".member" }
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
             member: field_view.member
-            "{sema_expr_bare_member_chain_text(tables, own, base)}.{member}"
+            "{sema_expr_bare_member_chain_text(ast_names, tables, own, base)}.{ast_over_name_text(ast_names, own, member)}"
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
-            "{sema_expr_bare_member_chain_text(tables, own, receiver)}.{method}(…)"
+            "{sema_expr_bare_member_chain_text(ast_names, tables, own, receiver)}.{ast_over_name_text(ast_names, own, method)}(…)"
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ".member"
     }
 }
 
 // The chain with its empty receiver named `subject`.
-sema_expr_replace_bare_subject: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, subject: String, check: ^SemaBodyCheck) -> ExprNode {
+sema_expr_replace_bare_subject: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, subject: String, check: ^SemaBodyCheck) -> ExprNode {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         // copy: the rewritten guard is a new owned Expr. A named identifier stays as written, and
         // `expr` is the caller's AST node (a read parameter), which the caller keeps; the empty
@@ -104,7 +107,7 @@ sema_expr_replace_bare_subject: fn(type_table: Interner, type_delta: ^[InternerD
             span: ident_view.span
             node: ident_view.id
             // copy: `ast_add_expr_ident` stores its own `subject`; the caller keeps `subject`; the literal holds its own `expr`; the caller keeps `expr`.
-            if name == "" { ast_add_expr_ident(^check.tables_own, subject.copy(), span, node) } else { expr.copy() }
+            if name == name_empty() { ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, subject), span, node) } else { expr.copy() }
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, check.tables_own, expr)
@@ -112,7 +115,7 @@ sema_expr_replace_bare_subject: fn(type_table: Interner, type_delta: ^[InternerD
             member: field_view.member.move()
             span: field_view.span
             node: field_view.id
-            rebuilt_base: sema_expr_replace_bare_subject(type_table, ^type_delta, tables, base, subject, ^check)
+            rebuilt_base: sema_expr_replace_bare_subject(type_table, ^type_delta, ast_names, tables, base, subject, ^check)
             ast_add_expr_field(^check.tables_own, rebuilt_base, member, span, node)
         }
         .MethodCall -> {
@@ -127,7 +130,7 @@ sema_expr_replace_bare_subject: fn(type_table: Interner, type_delta: ^[InternerD
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             args: method_call_view.args.copy()
             node: method_call_view.id
-            rebuilt_receiver: sema_expr_replace_bare_subject(type_table, ^type_delta, tables, receiver, subject, ^check)
+            rebuilt_receiver: sema_expr_replace_bare_subject(type_table, ^type_delta, ast_names, tables, receiver, subject, ^check)
             type_args_id: [loop each_type in type_args { types_intern_syntax(type_table, ^type_delta, each_type) }]
             owner_type_args_id: [loop each_type in owner_type_args { types_intern_syntax(type_table, ^type_delta, each_type) }]
             ast_add_expr_method_call(^check.tables_own, rebuilt_receiver, method, method_span, [loop each_type in owner_type_args_id { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args_id { types_syntax(type_table, type_delta, each_type) }], args, node)
@@ -142,7 +145,7 @@ sema_expr_replace_bare_subject: fn(type_table: Interner, type_delta: ^[InternerD
 // callable's subject shorthand, the ordinary lambda
 // `(__jet_subject: T) -> __jet_subject.chain`. None when the expectation is no
 // unary callable or a bindingless loop owns the subject.
-sema_expr_subject_shorthand: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, check: ^SemaBodyCheck) -> Lambda? {
+sema_expr_subject_shorthand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expr: ExprNode, expected: TypeID, check: ^SemaBodyCheck) -> Lambda? {
     if check.context.implicit_loop_subject_depth > 0 || !sema_expr_is_bare_member_chain(tables, check.tables_own, expr) {
         return None
     }
@@ -151,7 +154,7 @@ sema_expr_subject_shorthand: fn(type_table: Interner, type_delta: ^[InternerDelt
     if types_view(type_table, type_delta, required) == .Fn(params, _, _, _, _, _) {
         if params.len() != 1 { return None }
         span: ast_over_expr_span(tables, check.tables_own, expr)
-        chain: sema_expr_bare_member_chain_text(tables, check.tables_own, expr)
+        chain: sema_expr_bare_member_chain_text(ast_names, tables, check.tables_own, expr)
         if check.context.subject_shorthand_depth > 0 {
             check.diagnostics.push(sema_lint("L0512", span, "subject shorthand `{chain}` is nested inside another subject shorthand", "implicit subjects become hard to track when shorthand scopes nest", "rewrite it with a named binding: `fn(item) {{ item{chain} }}`"))
         }
@@ -163,8 +166,8 @@ sema_expr_subject_shorthand: fn(type_table: Interner, type_delta: ^[InternerDelt
         // and a name resolves only at or after its declaration, so the
         // parameter starts at the chain's first byte.
         param_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, expr), end: span.end}
-        body_value: sema_expr_replace_bare_subject(type_table, ^type_delta, tables, expr, subject, ^check)
-        return Val(Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{LambdaParam{name: subject, name_span: param_span, ty: Val(types_syntax(type_table, type_delta, params[0])), ty_span: None, convention: AccessConvention.Read}}, effects: None, body: LambdaBody.Expr{value: body_value}, span: span, meta: ast_empty_lambda_meta()})
+        body_value: sema_expr_replace_bare_subject(type_table, ^type_delta, ast_names, tables, expr, subject, ^check)
+        return Val(Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{LambdaParam{name: sema_check_intern_name(ast_names, ^check.context, subject), name_span: param_span, ty: Val(types_syntax(type_table, type_delta, params[0])), ty_span: None, convention: AccessConvention.Read}}, effects: None, body: LambdaBody.Expr{value: body_value}, span: span, meta: ast_empty_lambda_meta()})
     }
     None
 }
@@ -177,14 +180,14 @@ sema_expr_check_bare_member_chain: fn(type_delta: ^[InternerDelta], tables: ASTT
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if check.context.implicit_loop_subject_depth > 0 {
-        replaced: sema_expr_replace_bare_subject(program.registration_graph.interner, ^type_delta, tables, expr, INTERNAL_LOOP_ITEM, ^check)
+        replaced: sema_expr_replace_bare_subject(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, expr, sema_name_text(program, check.context, INTERNAL_LOOP_ITEM), ^check)
         return SemaMethodSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, replaced, expected, program, environment, ^check)}
     }
     required: TypeID{id: expected.id}
     if type_is_none(required) { return SemaMethodSpecialCheck{handled: false, value: None} }
     span: ast_over_expr_span(tables, check.tables_own, expr)
-    chain: sema_expr_bare_member_chain_text(tables, check.tables_own, expr)
-    shorthand: sema_expr_subject_shorthand(program.registration_graph.interner, ^type_delta, tables, expr, expected, ^check)
+    chain: sema_expr_bare_member_chain_text(program.registration_graph.interner.names, tables, check.tables_own, expr)
+    shorthand: sema_expr_subject_shorthand(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, expr, expected, ^check)
     if shorthand == .Val(lambda) {
         check.context.subject_shorthand_depth += 1
         lambda_expr: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)

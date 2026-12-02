@@ -1,6 +1,8 @@
 // Name facts: the declaration and reference rows of a checked program
 // (NameFacts), built across compiler threads.
 use jet_foundation.[
+    ast_name_text,
+    name_empty,
     CompilerThreads,
     module_index,
     module_is_core,
@@ -345,143 +347,143 @@ sema_name_scoped: fn(prefix: String, name: String) -> String {
 
 sema_name_scoped_path: fn(prefix: String, name: String) -> String { "{prefix}.{name}" }
 
-sema_name_add_method: fn(facts: ^NameFacts, module_index_value: Int, owner_name: String, owner_path: String, function: Func) {
-    name: sema_name_scoped(owner_name, function.name)
-    path: sema_name_scoped_path(owner_path, function.name)
+sema_name_add_method: fn(ast_names: NameTable, facts: ^NameFacts, module_index_value: Int, owner_name: String, owner_path: String, function: Func) {
+    name: sema_name_scoped(owner_name, ast_name_text(ast_names, function.name))
+    path: sema_name_scoped_path(owner_path, ast_name_text(ast_names, function.name))
     visibility: sema_name_visibility_flags(function.is_pub, function.is_package_pub)
     sema_name_add_declaration(^facts, module_index_value, name, path, "method", function.name_span, visibility)
 }
 
-sema_name_add_item: fn(facts: ^NameFacts, module_index_value: Int, module_path: String, prefix: String, item: Item) {
+sema_name_add_item: fn(ast_names: NameTable, facts: ^NameFacts, module_index_value: Int, module_path: String, prefix: String, item: Item) {
     if item == {
         .Func(function) -> {
-            name: sema_name_scoped(prefix, function.name)
-            path: sema_name_scoped_path(module_path, function.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, function.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, function.name))
             visibility: sema_name_visibility_flags(function.is_pub, function.is_package_pub)
             sema_name_add_declaration(^facts, module_index_value, name, path, "function", function.name_span, visibility)
         }
         .Struct(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             visibility: sema_name_visibility_flags(definition.is_pub, definition.is_package_pub)
             sema_name_add_declaration(^facts, module_index_value, name, path, "type", definition.name_span, visibility)
             loop field in definition.fields {
-                sema_name_add_declaration(^facts, module_index_value, "{name}.{field.name}", "{path}.{field.name}", "field", field.name_span, sema_name_visibility_flags(field.is_pub, field.is_package_pub))
+                sema_name_add_declaration(^facts, module_index_value, "{name}.{ast_name_text(ast_names, field.name)}", "{path}.{ast_name_text(ast_names, field.name)}", "field", field.name_span, sema_name_visibility_flags(field.is_pub, field.is_package_pub))
             }
             if definition.state != None {
-                state: definition.state ?? StateDecl{is_pub: false, is_package_pub: false, type_name: "", type_name_span: definition.name_span, states: [NamedSpan]{}, span: definition.span}
+                state: definition.state ?? StateDecl{is_pub: false, is_package_pub: false, type_name: name_empty(), type_name_span: definition.name_span, states: [NamedSpan]{}, span: definition.span}
                 state_visibility: sema_name_visibility_flags(state.is_pub, state.is_package_pub)
                 loop value in state.states {
-                    sema_name_add_declaration(^facts, module_index_value, "{name}.State.{value.name}", "{path}.State.{value.name}", "state", value.span, state_visibility)
+                    sema_name_add_declaration(^facts, module_index_value, "{name}.State.{ast_name_text(ast_names, value.name)}", "{path}.State.{ast_name_text(ast_names, value.name)}", "state", value.span, state_visibility)
                 }
             }
             loop method in definition.methods {
-                sema_name_add_method(^facts, module_index_value, name, path, method)
+                sema_name_add_method(ast_names, ^facts, module_index_value, name, path, method)
             }
             loop block in definition.trait_impls {
                 loop method in block.methods {
-                    sema_name_add_method(^facts, module_index_value, name, path, method)
+                    sema_name_add_method(ast_names, ^facts, module_index_value, name, path, method)
                 }
             }
         }
         .Enum(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             visibility: sema_name_visibility_flags(definition.is_pub, definition.is_package_pub)
             sema_name_add_declaration(^facts, module_index_value, name, path, "type", definition.name_span, visibility)
             loop variant in definition.variants {
-                sema_name_add_declaration(^facts, module_index_value, "{name}.{variant.name}", "{path}.{variant.name}", "variant", variant.name_span, visibility)
+                sema_name_add_declaration(^facts, module_index_value, "{name}.{ast_name_text(ast_names, variant.name)}", "{path}.{ast_name_text(ast_names, variant.name)}", "variant", variant.name_span, visibility)
             }
             loop method in definition.methods {
-                sema_name_add_method(^facts, module_index_value, name, path, method)
+                sema_name_add_method(ast_names, ^facts, module_index_value, name, path, method)
             }
             loop block in definition.trait_impls {
                 loop method in block.methods {
-                    sema_name_add_method(^facts, module_index_value, name, path, method)
+                    sema_name_add_method(ast_names, ^facts, module_index_value, name, path, method)
                 }
             }
         }
         .Distinct(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "type", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
         }
         .TypeAlias(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "type", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
         }
         .UnitFamily(_) -> {}
         .Trait(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             visibility: sema_name_visibility_flags(definition.is_pub, definition.is_package_pub)
             sema_name_add_declaration(^facts, module_index_value, name, path, "trait", definition.name_span, visibility)
             loop method in definition.methods {
-                sema_name_add_declaration(^facts, module_index_value, "{name}.{method.name}", "{path}.{method.name}", "method", method.name_span, visibility)
+                sema_name_add_declaration(^facts, module_index_value, "{name}.{ast_name_text(ast_names, method.name)}", "{path}.{ast_name_text(ast_names, method.name)}", "method", method.name_span, visibility)
             }
         }
         .Tag(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "tag", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
         }
         .Impl(definition) -> {
-            owner: sema_name_scoped(prefix, definition.type_name)
-            owner_path: sema_name_scoped_path(module_path, definition.type_name)
+            owner: sema_name_scoped(prefix, ast_name_text(ast_names, definition.type_name))
+            owner_path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.type_name))
             loop method in definition.methods {
-                sema_name_add_method(^facts, module_index_value, owner, owner_path, method)
+                sema_name_add_method(ast_names, ^facts, module_index_value, owner, owner_path, method)
             }
             loop associated in definition.assoc_type_impls {
-                sema_name_add_declaration(^facts, module_index_value, "{owner}.{associated.name}", "{owner_path}.{associated.name}", "associated_type", associated.span, NameVisibility.Private)
+                sema_name_add_declaration(^facts, module_index_value, "{owner}.{ast_name_text(ast_names, associated.name)}", "{owner_path}.{ast_name_text(ast_names, associated.name)}", "associated_type", associated.span, NameVisibility.Private)
             }
         }
         .Const(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "const", definition.name_span, NameVisibility.Private)
         }
         .ExternRust(block) -> {
             loop function in block.functions {
-                name: sema_name_scoped(prefix, function.name)
-                path: sema_name_scoped_path(module_path, function.name)
+                name: sema_name_scoped(prefix, ast_name_text(ast_names, function.name))
+                path: sema_name_scoped_path(module_path, ast_name_text(ast_names, function.name))
                 sema_name_add_declaration(^facts, module_index_value, name, path, "extern", function.name_span, NameVisibility.Private)
             }
         }
         .CModule(c_module) -> {
             loop function in c_module.functions {
-                name: sema_name_scoped(prefix, function.name)
-                path: sema_name_scoped_path(module_path, function.name)
+                name: sema_name_scoped(prefix, ast_name_text(ast_names, function.name))
+                path: sema_name_scoped_path(module_path, ast_name_text(ast_names, function.name))
                 sema_name_add_declaration(^facts, module_index_value, name, path, "extern", function.name_span, NameVisibility.Public)
             }
         }
         .CodeModule(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             ^kind: "file_module"
             if definition.body != None { kind = "module" }
             sema_name_add_declaration(^facts, module_index_value, name, path, kind, definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
             if definition.body != None {
                 body: definition.body ?? [Item]{}
-                loop nested in body { sema_name_add_item(^facts, module_index_value, path, name, nested) }
+                loop nested in body { sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested) }
             }
         }
         .GenericModule(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "module", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
             loop nested in definition.body {
-                sema_name_add_item(^facts, module_index_value, path, name, nested)
+                sema_name_add_item(ast_names, ^facts, module_index_value, path, name, nested)
             }
         }
         .ModuleAlias(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "module", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
         }
         .ProtocolDecl(definition) -> {
-            name: sema_name_scoped(prefix, definition.name)
-            path: sema_name_scoped_path(module_path, definition.name)
+            name: sema_name_scoped(prefix, ast_name_text(ast_names, definition.name))
+            path: sema_name_scoped_path(module_path, ast_name_text(ast_names, definition.name))
             sema_name_add_declaration(^facts, module_index_value, name, path, "protocol", definition.name_span, sema_name_visibility_flags(definition.is_pub, definition.is_package_pub))
         }
         .EffectDecl(_) | .Test(_) | .Module(_) | .ErrorConv(_) | .Migration(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -525,13 +527,13 @@ sema_name_add_alias: fn(facts: ^NameFacts, module_index_value: Int, name: String
 
 // Parser/load projection: share declaration and display-path writers with the
 // checked projection, but never register types or inspect callable bodies.
-sema_name_loaded_facts: fn(modules: [NameModule], programs: [Program], aliases: [NameAlias], structure: [StructureFact]) -> NameFacts {
+sema_name_loaded_facts: fn(ast_names: NameTable, modules: [NameModule], programs: [Program], aliases: [NameAlias], structure: [StructureFact]) -> NameFacts {
     ^facts: NameFacts{modules: modules, declarations: [], aliases: aliases, references: [], structure_facts: structure}
     loop (index, program) in programs {
         loop item in program.items {
-            sema_name_add_item(^facts, index, modules[index].path, "", item)
+            sema_name_add_item(ast_names, ^facts, index, modules[index].path, "", item)
         }
-        sema_name_add_display_paths(^facts, index, modules[index].path, program.items)
+        sema_name_add_display_paths(ast_names, ^facts, index, modules[index].path, program.items)
     }
     facts.declarations = sema_name_first_declarations(facts.declarations.move())
     facts.aliases = sema_name_first_aliases(facts.aliases.move())
@@ -555,20 +557,20 @@ sema_name_part_facts: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         checked: modules[module_index_value]
         sema_name_add_tree_declarations(^facts, module_index_value, source.module_path, checked.declarations)
         loop item in source.program.items {
-            sema_name_add_item(^facts, module_index_value, source.module_path, "", item)
+            sema_name_add_item(graph.interner.names, ^facts, module_index_value, source.module_path, "", item)
         }
-        sema_name_add_display_paths(^facts, module_index_value, source.module_path, source.program.items)
+        sema_name_add_display_paths(graph.interner.names, ^facts, module_index_value, source.module_path, source.program.items)
         loop import in source.imports {
             target_index: sema_registration_cached_module_index(graph, import.target_module_identity, ^module_indices)
             ^target_name: module_text(graph.module_table, import.target_module_identity)
             if target_index != None { target_name = graph.modules[target_index].module_name }
             target_alias: import.declaration.alias
             if import.declaration.kind == {
-                .File(path, _) -> { target_name = path }
-                .Module(name, _) -> { target_name = name }
-                .Unqualified(module_alias, _, _, _, _) -> target_name = module_alias
+                .File(path, _) -> { target_name = sema_graph_name_text(graph, path) }
+                .Module(name, _) -> { target_name = sema_graph_name_text(graph, name) }
+                .Unqualified(module_alias, _, _, _, _) -> target_name = sema_graph_name_text(graph, module_alias)
             }
-            sema_name_add_alias(^facts, module_index_value, target_alias, target_name, target_index, import.declaration.alias_span, import.visibility)
+            sema_name_add_alias(^facts, module_index_value, sema_graph_name_text(graph, target_alias), target_name, target_index, import.declaration.alias_span, import.visibility)
             if import.declaration.kind == {
                 .Unqualified(_, _, _, _, _) -> {
                     loop binding in import.bindings {

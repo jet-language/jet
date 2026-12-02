@@ -2,6 +2,7 @@
 // Reactive subscriptions are recorded by lambda checking; these helpers only
 // construct the native operation and preserve its ordinary call/effect facts.
 use jet_foundation.[
+    NameTable,
     AST_NODE_GENERATED,
     BodyHandleOp,
     AccessConvention,
@@ -298,7 +299,7 @@ sema_reactive_checked_handle_args: fn(type_delta: ^[InternerDelta], tables: ASTT
         params.push(sema_reactive_method_parameter("value", sema_reactive_element_type(program.registration_graph.interner, type_delta, receiver_type, owner, TYPE_ID_INT), AccessConvention.Move))
     }
     ^checked_args: args
-    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
+    binding: sema_call_bind_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "{owner}.{method}", params, ^checked_args, span, ^check.diagnostics) ?? {
         ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return None
     }
@@ -358,9 +359,9 @@ sema_ui_handle_interactive_role: fn(tables: ASTTables, expr: ExprNode, program: 
                 .Ident -> {
                     ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
                     alias: ident_view.name.move()
-                    if !sema_ui_handle_imported_ui_alias(alias, program, environment, check) { return None }
-                    if method == "aria_role_button" { return Val("button") }
-                    if method == "aria_role_text_input" { return Val("text input") }
+                    if !sema_ui_handle_imported_ui_alias(sema_name_text(program, check.context, alias), program, environment, check) { return None }
+                    if sema_name_is(program, check.context, method, "aria_role_button") { return Val("button") }
+                    if sema_name_is(program, check.context, method, "aria_role_text_input") { return Val("text input") }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
             }
@@ -387,7 +388,7 @@ sema_call_core_ui_focus_group_lint: fn(tables: ASTTables, args: [CallArg], span:
                         method: method_call_view.method.move()
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                         call_args: method_call_view.args.copy()
-                        if method != "node_role" || call_args.len() != 4 { skip }
+                        if !sema_name_is(program, check.context, method, "node_role") || call_args.len() != 4 { skip }
                         alias: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
                             .Ident -> {
                                 ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
@@ -396,9 +397,9 @@ sema_call_core_ui_focus_group_lint: fn(tables: ASTTables, args: [CallArg], span:
                             }
                             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
                         } ?? skip
-                        if !sema_ui_handle_imported_ui_alias(alias, program, environment, check) { skip }
+                        if !sema_ui_handle_imported_ui_alias(sema_name_text(program, check.context, alias), program, environment, check) { skip }
                         if sema_ui_handle_interactive_role(tables, call_args[3].expr, program, environment, check) == None { skip }
-                        label: sema_comptime_input_literal(tables, check.tables_own, call_args[0].expr) ?? skip
+                        label: sema_comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, call_args[0].expr) ?? skip
                         if label == "" { skip }
                         ^duplicate: false
                         loop existing in labels {
@@ -452,7 +453,7 @@ sema_ui_handle_callback_param: fn(name: String, label: String, ty: TypeID, span:
 
 // The callback is an ordinary `() -> { … }` argument; an
 // unlabeled lambda after the positional params fills the callback slot.
-sema_ui_handle_bind_callback_args: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, member: String, args: [CallArg], span: Span, callback_label: String, params: [SemaCallParam], diagnostics: ^[Diagnostic]) -> [CallArg]? {
+sema_ui_handle_bind_callback_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, member: String, args: [CallArg], span: Span, callback_label: String, params: [SemaCallParam], diagnostics: ^[Diagnostic]) -> [CallArg]? {
     ^normalized: args
     ^positional: 0
     loop param in params {
@@ -460,9 +461,9 @@ sema_ui_handle_bind_callback_args: fn(type_table: Interner, type_delta: [Interne
     }
     last: normalized.len() - 1
     if last >= positional && normalized[last].label == None && ast_over_expr_kind(tables, own, normalized[last].expr) == .Lambda {
-        normalized[last].label = Val(CallLabel{name: callback_label, span: normalized[last].span})
+        normalized[last].label = Val(CallLabel{name: sema_check_intern_name(ast_names, ^context, callback_label), span: normalized[last].span})
     }
-    ^_: sema_call_bind_args(type_table, type_delta, tables, own, "core.ui.{member}", params, ^normalized, span, ^diagnostics) ?? return None
+    ^_: sema_call_bind_args(type_table, type_delta, ast_names, ^context, tables, own, "core.ui.{member}", params, ^normalized, span, ^diagnostics) ?? return None
     Val(normalized)
 }
 
@@ -471,7 +472,7 @@ sema_ui_handle_typed_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, ar
 }
 
 sema_ui_handle_optional_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, arg: CallArg, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if sema_expression_absent_none(tables, check.tables_own, arg.expr) {
+    if sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, arg.expr) {
         return Val(sema_node(program.registration_graph.interner, ^check.context, types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: ty}), NodeKind.Absent, arg.span))
     }
     value: sema_ui_handle_typed_arg(^type_delta, tables, arg, ty, program, environment, ^check) ?? return None
@@ -493,12 +494,12 @@ sema_ui_handle_button: fn(type_delta: ^[InternerDelta], tables: ASTTables, args:
         sema_ui_handle_callback_param("label", "label", types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}), span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
         sema_ui_handle_callback_param("on_click", "on_click", sema_ui_handle_callback_type(program.registration_graph.interner, ^type_delta, [TypeID]{}), span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
     }
-    bound: sema_ui_handle_bind_callback_args(program.registration_graph.interner, type_delta, tables, check.tables_own, "button", args, span, "on_click", params, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    bound: sema_ui_handle_bind_callback_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "button", args, span, "on_click", params, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if bound.len() != 4 {
         ^_: sema_reactive_infer_args(^type_delta, tables, bound, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    if sema_expression_absent_none(tables, check.tables_own, bound[3].expr) {
+    if sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, bound[3].expr) {
         check.diagnostics.push(sema_error("E2910", span, "`button` with a shortcut or label needs its click lambda", "the shortcut and accessible label belong to the click form, whose handler is the `fn() {{ … }}` argument after them", "write `ui.button(\"Save\", shortcut: …, fn() {{ save() }})`"))
         ^_: sema_reactive_infer_args(^type_delta, tables, args, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
@@ -533,7 +534,7 @@ sema_ui_handle_text_input: fn(type_delta: ^[InternerDelta], tables: ASTTables, a
         sema_ui_handle_callback_param("on_drop", "on_drop", on_drop_opt, span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
         sema_ui_handle_callback_param("on_change", "on_change", on_change_opt, span, AccessConvention.Move, ParamZone.LabelOnly, Val(ast_add_expr_absent(^check.tables_own, span, AST_NODE_GENERATED))),
     }
-    bound: sema_ui_handle_bind_callback_args(program.registration_graph.interner, type_delta, tables, check.tables_own, "text_input", args, span, "on_drop", params, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
+    bound: sema_ui_handle_bind_callback_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, "text_input", args, span, "on_drop", params, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     if bound.len() != 4 {
         ^_: sema_reactive_infer_args(^type_delta, tables, bound, program, environment, ^check)
         return SemaDirectSpecialCheck{handled: true, value: None}
@@ -541,8 +542,8 @@ sema_ui_handle_text_input: fn(type_delta: ^[InternerDelta], tables: ASTTables, a
     state_value: sema_ui_handle_typed_arg(^type_delta, tables, bound[0], TYPE_ID_STRING, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     ime_value: sema_ui_handle_typed_arg(^type_delta, tables, bound[1], ime_ty, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_UI_NODE})
-    on_drop_absent: sema_expression_absent_none(tables, check.tables_own, bound[2].expr)
-    on_change_absent: sema_expression_absent_none(tables, check.tables_own, bound[3].expr)
+    on_drop_absent: sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, bound[2].expr)
+    on_change_absent: sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, bound[3].expr)
     if on_drop_absent && on_change_absent {
         value: sema_call_core_source(^type_delta, "core.ui", "text_input", [TExpr]{state_value, ime_value}, result_type, false, span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
         return SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}

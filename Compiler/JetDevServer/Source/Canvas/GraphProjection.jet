@@ -5,7 +5,7 @@ use {
     jet_ast: jet_foundation
     jet_canvas.[Projection, canvas_graph_projection, json_bool, json_optional_str, json_str, json_strs, snippet, span_json]
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[ASTTables, DerivationRecord, ExprNode, Func, ImportDecl, Item, NameDeclaration, NameLedger, Span, TraitDef, TraitMethodSig, ast_expr_field, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_visit_body, derivation_record_json, foundation_byte_text, name_facts_leaf, name_ledger_display_path, name_ledger_display_path_at, name_ledger_visible, type_name]
+    jet_foundation.[NameTable, ast_name_text, name_empty, ASTTables, DerivationRecord, ExprNode, Func, ImportDecl, Item, NameDeclaration, NameLedger, Span, TraitDef, TraitMethodSig, ast_expr_field, ast_expr_kind, ast_expr_method_call, ast_expr_paren, ast_expr_span, ast_visit_body, derivation_record_json, foundation_byte_text, name_facts_leaf, name_ledger_display_path, name_ledger_display_path_at, name_ledger_visible, type_name]
     jet_semindex.[SemAnchor, SemDef, SemIndex, SemOutput, SemRef, SemStateGraph]
 }
 
@@ -191,30 +191,30 @@ canvas_game_fact_json: fn(fact: CanvasGameFact) -> String {
 // source order.
 canvas_game_facts: fn(source_id: String, src: String, entry_module: JetDriverDocModule) -> [CanvasGameFact] {
     ^facts: [CanvasGameFact]{}
-    collect_game_items(entry_module.tables, entry_module.items, source_id, src, ^facts)
+    collect_game_items(entry_module.ast_names, entry_module.tables, entry_module.items, source_id, src, ^facts)
     facts.sort_by(fn(left: CanvasGameFact, right: CanvasGameFact) { (left.source_span.start <=> right.source_span.start).then(left.source_span.end <=> right.source_span.end) })
     facts
 }
 
-collect_game_items: fn(tables: ASTTables, items: [Item], source_id: String, src: String, out: ^[CanvasGameFact]) {
+collect_game_items: fn(ast_names: NameTable, tables: ASTTables, items: [Item], source_id: String, src: String, out: ^[CanvasGameFact]) {
     loop item in items {
         if {
             item == .Func(function) -> {
-                ast_visit_body(tables, tables, function.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+                ast_visit_body(tables, tables, function.body, fn(expression: ExprNode) { note_game_call(ast_names, tables, ^out, source_id, src, expression) }, true)
             }
             item == .Struct(structure) -> {
                 loop method in structure.methods {
-                    ast_visit_body(tables, tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+                    ast_visit_body(tables, tables, method.body, fn(expression: ExprNode) { note_game_call(ast_names, tables, ^out, source_id, src, expression) }, true)
                 }
             }
             item == .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    ast_visit_body(tables, tables, method.body, fn(expression: ExprNode) { note_game_call(tables, ^out, source_id, src, expression) }, true)
+                    ast_visit_body(tables, tables, method.body, fn(expression: ExprNode) { note_game_call(ast_names, tables, ^out, source_id, src, expression) }, true)
                 }
             }
             item == .CodeModule(module_value) -> {
                 if module_value.body == .Val(body) {
-                    collect_game_items(tables, body, source_id, src, ^out)
+                    collect_game_items(ast_names, tables, body, source_id, src, ^out)
                 }
             }
         }
@@ -223,11 +223,11 @@ collect_game_items: fn(tables: ASTTables, items: [Item], source_id: String, src:
 
 // Records `expression` when it is `….assets.image(path)`,
 // `….assets.sound(path)` or `.component<T>()` / `.component(value)`.
-note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String, src: String, expression: ExprNode) {
+note_game_call: fn(ast_names: NameTable, tables: ASTTables, out: ^[CanvasGameFact], source_id: String, src: String, expression: ExprNode) {
     if ast_expr_kind(tables, expression) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, expression)
         receiver: method_call_view.receiver
-        method: method_call_view.method
+        method: ast_name_text(ast_names, method_call_view.method)
         method_span: method_call_view.method_span
         owner_type_args: method_call_view.owner_type_args
         type_args: method_call_view.type_args
@@ -238,7 +238,7 @@ note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String,
         ^value_source: ""
         ^field_span: Span?{None}
         if {
-            (method == "image" || method == "sound") && game_assets_receiver(tables, receiver) -> {
+            (method == "image" || method == "sound") && game_assets_receiver(ast_names, tables, receiver) -> {
                 if args.len() == 0 {
                     return
                 }
@@ -287,9 +287,9 @@ note_game_call: fn(tables: ASTTables, out: ^[CanvasGameFact], source_id: String,
     }
 }
 
-game_assets_receiver: fn(tables: ASTTables, expr: ExprNode) -> Bool {
-    if ast_expr_kind(tables, expr) == .Field { return ast_expr_field(tables, expr).member == "assets" }
-    if ast_expr_kind(tables, expr) == .Paren { return game_assets_receiver(tables, ast_expr_paren(tables, expr).value) }
+game_assets_receiver: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> Bool {
+    if ast_expr_kind(tables, expr) == .Field { return ast_name_text(ast_names, ast_expr_field(tables, expr).member) == "assets" }
+    if ast_expr_kind(tables, expr) == .Paren { return game_assets_receiver(ast_names, tables, ast_expr_paren(tables, expr).value) }
     false
 }
 
@@ -363,43 +363,46 @@ output_fact_json: fn(output: SemOutput) -> String {
 
 collect_module_interfaces: fn(doc_module: JetDriverDocModule, out: ^[String], name_ledger: NameLedger?{None}) {
     ledger: name_ledger ?? return
-    collect_interface_facts(doc_module.items, ^out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, ledger)
+    collect_interface_facts(doc_module.ast_names, doc_module.items, ^out, "", doc_module.source, doc_module.name_module_index, doc_module.alias, ledger)
 }
 
 // `scope` is the enclosing code modules' dotted prefix, `""` at the top.
-collect_interface_facts: fn(items: [Item], out: ^[String], scope: String, src: String, module_index: Int, module_alias: String, ledger: NameLedger) {
+collect_interface_facts: fn(ast_names: NameTable, items: [Item], out: ^[String], scope: String, src: String, module_index: Int, module_alias: String, ledger: NameLedger) {
     loop item in items {
         if {
             item == .Trait(definition) -> {
-                out.push(trait_fact_json(src, definition, source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)))
+                out.push(trait_fact_json(ast_names, src, definition, source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, definition.name), definition.name_span, scope)))
             }
             item == .Impl(implementation) -> {
-                if implementation.trait_name == .Val(trait_name) && !implementation.is_generated_serde {
-                    type_path: source_item_path(ledger, module_index, module_alias, implementation.type_name, implementation.type_span, scope)
-                    trait_path: source_item_path(ledger, module_index, module_alias, trait_name, implementation.trait_span ?? implementation.type_span, scope)
-                    out.push(trait_impl_fact_json(type_path, trait_path, implementation.methods, implementation.assoc_type_impls, implementation.delegation_field, implementation.type_span))
+                if implementation.trait_name != name_empty() && !implementation.is_generated_serde {
+                    type_path: source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, implementation.type_name), implementation.type_span, scope)
+                    trait_path: source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, implementation.trait_name), implementation.trait_span ?? implementation.type_span, scope)
+                    deleg: if implementation.delegation_field != name_empty() { Val(ast_name_text(ast_names, implementation.delegation_field)) } else { String?{None} }
+                    out.push(trait_impl_fact_json(ast_names, type_path, trait_path, implementation.methods, implementation.assoc_type_impls, deleg, implementation.type_span))
                 }
             }
             item == .Struct(structure) -> {
                 loop block in structure.trait_impls {
                     if block.compiler_generated { skip }
-                    type_path: source_item_path(ledger, module_index, module_alias, structure.name, structure.name_span, scope)
-                    trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
-                    out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
+                    type_path: source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, structure.name), structure.name_span, scope)
+                    trait_path: source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, block.trait_name), block.trait_span, scope)
+                    deleg: if block.delegation_field != name_empty() { Val(ast_name_text(ast_names, block.delegation_field)) } else { String?{None} }
+                    out.push(trait_impl_fact_json(ast_names, type_path, trait_path, block.methods, block.assoc_type_impls, deleg, block.trait_span))
                 }
             }
             item == .Enum(definition) -> {
                 loop block in definition.trait_impls {
                     if block.compiler_generated { skip }
-                    type_path: source_item_path(ledger, module_index, module_alias, definition.name, definition.name_span, scope)
-                    trait_path: source_item_path(ledger, module_index, module_alias, block.trait_name, block.trait_span, scope)
-                    out.push(trait_impl_fact_json(type_path, trait_path, block.methods, block.assoc_type_impls, block.delegation_field, block.trait_span))
+                    type_path: source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, definition.name), definition.name_span, scope)
+                    trait_path: source_item_path(ledger, module_index, module_alias, ast_name_text(ast_names, block.trait_name), block.trait_span, scope)
+                    deleg: if block.delegation_field != name_empty() { Val(ast_name_text(ast_names, block.delegation_field)) } else { String?{None} }
+                    out.push(trait_impl_fact_json(ast_names, type_path, trait_path, block.methods, block.assoc_type_impls, deleg, block.trait_span))
                 }
             }
             item == .CodeModule(module_value) -> {
                 if module_value.body == .Val(body) {
-                    nested_scope: "{scope}{module_value.name}."
-                    collect_interface_facts(body, ^out, nested_scope, src, module_index, module_alias, ledger)
+                    nested_scope: "{scope}{ast_name_text(ast_names, module_value.name)}."
+                    collect_interface_facts(ast_names, body, ^out, nested_scope, src, module_index, module_alias, ledger)
                 }
             }
         }
@@ -432,18 +435,18 @@ path_scope: fn(path: String) -> String {
     if path.cut_last(".") == .Val(parts) { parts.before } else { "" }
 }
 
-trait_fact_json: fn(src: String, definition: TraitDef, display_path: String) -> String {
-    associated_types: [loop entry in definition.assoc_types { json_str(entry.name) }]
-    methods: [loop method in definition.methods { trait_method_json(src, method) }]
+trait_fact_json: fn(ast_names: NameTable, src: String, definition: TraitDef, display_path: String) -> String {
+    associated_types: [loop entry in definition.assoc_types { json_str(ast_name_text(ast_names, entry.name)) }]
+    methods: [loop method in definition.methods { trait_method_json(ast_names, src, method) }]
     "{{\"kind\":\"trait_interface\",\"trait\":{json_str(name_facts_leaf(display_path))},\"scope\":{json_str(path_scope(display_path))},\"associated_types\":[{associated_types.join(",")}],\"methods\":[{methods.join(",")}],\"source_span\":{span_json(definition.name_span)},\"authoring\":[\"create_trait_impl\",\"jump_trait_to_impls\",\"palette_trait_methods\"]}}"
 }
 
-trait_method_json: fn(src: String, method: TraitMethodSig) -> String {
+trait_method_json: fn(ast_names: NameTable, src: String, method: TraitMethodSig) -> String {
     ^effects: [String]{}
     if method.declared_effects == .Val(row) {
         loop entry in row { effects.push(json_str(entry.name)) }
     }
-    "{{\"name\":{json_str(method.name)},\"signature\":{json_str(trait_method_signature(src, method))},\"required\":{json_bool(method.default_body == None)},\"default\":{json_bool(method.default_body != None)},\"pure\":{json_bool(method.is_pure)},\"effects\":[{effects.join(",")}],\"source_span\":{span_json(method.span)}}}"
+    "{{\"name\":{json_str(ast_name_text(ast_names, method.name))},\"signature\":{json_str(trait_method_signature(src, method))},\"required\":{json_bool(method.default_body == None)},\"default\":{json_bool(method.default_body != None)},\"pure\":{json_bool(method.is_pure)},\"effects\":[{effects.join(",")}],\"source_span\":{span_json(method.span)}}}"
 }
 
 // The requirement as its trait writes it: the source of the signature, up
@@ -456,9 +459,9 @@ trait_method_signature: fn(src: String, method: TraitMethodSig) -> String {
     text
 }
 
-trait_impl_fact_json: fn(type_path: String, trait_path: String, methods: [Func], associated: [jet_ast.NamedType], delegation_field: String?, span: Span) -> String {
-    method_names: [loop method in methods { json_str(method.name) }]
-    associated_types: [loop entry in associated { json_str(entry.name) }]
+trait_impl_fact_json: fn(ast_names: NameTable, type_path: String, trait_path: String, methods: [Func], associated: [jet_ast.NamedType], delegation_field: String?, span: Span) -> String {
+    method_names: [loop method in methods { json_str(ast_name_text(ast_names, method.name)) }]
+    associated_types: [loop entry in associated { json_str(ast_name_text(ast_names, entry.name)) }]
     "{{\"kind\":\"trait_impl\",\"type\":{json_str(type_path)},\"trait\":{json_str(name_facts_leaf(trait_path))},\"scope\":{json_str(path_scope(trait_path))},\"methods\":[{method_names.join(",")}],\"associated_types\":[{associated_types.join(",")}],\"delegation_field\":{json_optional_str(delegation_field)},\"source_span\":{span_json(span)},\"diagnostic_affordance\":\"surface_missing_trait_members\"}}"
 }
 
@@ -469,7 +472,7 @@ event_dispatcher_facts: fn(path: String, source: String, modules: [JetDriverDocM
     position: canvas_event_module(path, source, modules) ?? return facts
     doc_module: modules[position]
     src: doc_module.source
-    aliases: event_module_aliases(doc_module.imports)
+    aliases: event_module_aliases(doc_module.ast_names, doc_module.imports)
     loop call in index.calls {
         if call.module_path != doc_module.path { skip }
         call_source_span: event_call_span(src, call.span) ?? call.span
@@ -503,11 +506,12 @@ canvas_event_module: fn(path: String, source: String, modules: [JetDriverDocModu
 }
 
 // The names the module imports `core.event` under.
-event_module_aliases: fn(imports: [ImportDecl]) -> [String] {
+event_module_aliases: fn(ast_names: NameTable, imports: [ImportDecl]) -> [String] {
     ^aliases: [String]{}
     loop import in imports {
-        if import.kind == .Module(name, _) && name == "core.event" && import.alias != "" && !aliases.contains(import.alias) {
-            aliases.push(import.alias)
+        alias_text: ast_name_text(ast_names, import.alias)
+        if import.kind == .Module(name, _) && ast_name_text(ast_names, name) == "core.event" && alias_text != "" && !aliases.contains(alias_text) {
+            aliases.push(alias_text)
         }
     }
     aliases

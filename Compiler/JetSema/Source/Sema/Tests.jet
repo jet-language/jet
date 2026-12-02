@@ -1,4 +1,7 @@
 use jet_foundation.[
+    name_empty,
+    ast_name_text,
+    NameTable,
     Diagnostic,
     FnBody,
     Func,
@@ -18,6 +21,9 @@ use jet_foundation.[
     types_intern_syntax,
     types_syntax,
     types_view,
+    delta_name_intern,
+    interner_fork_delta,
+    delta_name_text,
 ]
 
 // Why the property-test runner can't synthesize values of `ty`, written in
@@ -53,7 +59,7 @@ sema_property_struct_ungeneratable: fn(type_delta: ^[InternerDelta], graph: Sema
                 ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
                 reason: sema_property_param_ungeneratable(^type_delta, graph, row.module_index, ty_id, ^seen) ?? skip
                 ^_: seen.pop()
-                return Val("`{name}.{field.name}`: {reason}")
+                return Val("`{name}.{sema_graph_name_text(graph, field.name)}`: {reason}")
             }
             ^_: seen.pop()
             return None
@@ -120,13 +126,16 @@ sema_test_function_incomplete: fn(reason: String) -> SemaTestFunctionCheckResult
 
 sema_check_test_function: fn(tables: ASTTables, test: TestDef, environment: SemaScopeEnvironment, program: SemaProgramTables, module_scopes: SemaScopeTable, host_hooks: SemaHostServices) -> SemaTestFunctionCheckResult {
     module_name: sema_scope_environment_module_text(environment, program)
-    key: checked_test_artifact_key(module_name, test)
+    key: checked_test_artifact_key(program.registration_graph.interner.names, module_name, test)
     // Registration minted the id (sema_registration_mint_tests).
     owner_id: sema_symbol_find(program, key) ?? return sema_test_function_incomplete("its test `{key}` has no registered id")
     ^scopes: sema_scope_snapshot(module_scopes)
     // Names the synthetic body `__test_<name>`. A runtime stop inside the test
     // names it `test "<name>"` (JetIR ir_build_tests).
-    ^synthetic: ast_func("{sema_test_synthetic_prefix()}{test.name ?? "anonymous"}", test.name_span, test.span)
+    if scopes.type_delta.len() == 0 { scopes.type_delta.push(interner_fork_delta(program.registration_graph.interner)) }
+    ^syn_name_text: "{sema_test_synthetic_prefix()}{sema_program_name_text(program, test.name)}"
+    syn_name: delta_name_intern(program.registration_graph.interner, ^scopes.type_delta[0], syn_name_text)
+    ^synthetic: ast_func(syn_name, test.span, test.span)
     synthetic.params = test.params
     synthetic.pre = test.pre
     synthetic.body = test.body
@@ -136,12 +145,13 @@ sema_check_test_function: fn(tables: ASTTables, test: TestDef, environment: Sema
     ^type_delta: [InternerDelta]{}
     ^registered: false
     loop !registered {
-        ^symbol: sema_item_symbol(program.registration_graph.interner, ^type_delta, tables, Item.Func{value: synthetic}, environment.module_identity, module_name, environment.source_file, environment.source_origin, environment.source_segments) ?? return sema_test_function_incomplete("its synthetic function symbol could not be formed")
-        symbol.id = owner_id
-        fn_sig: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, tables, tables, synthetic, false, key, environment.source_file, environment.source_origin, environment.source_segments)
-        symbol.ty = Val(types_syntax(program.registration_graph.interner, type_delta, fn_sig))
+        fn_sig: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, tables, synthetic, false, key, environment.source_file, environment.source_origin, environment.source_segments)
+        symbol: Symbol{id: owner_id, kind: SymbolKind.Function, name: "{syn_name_text}", module_identity: environment.module_identity, owner: None, span: synthetic.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, fn_sig)), visibility: 0}
         registered = sema_scope_add_module_symbol(^scopes, symbol, key)
-        if !registered { synthetic.name = "{synthetic.name}_" }
+        if !registered {
+            syn_name_text = "{syn_name_text}_"
+            synthetic.name = delta_name_intern(program.registration_graph.interner, ^scopes.type_delta[0], syn_name_text)
+        }
     }
     ^call_facts: [SemaCallSiteFact]{}
     ^comptime_requests: [SemaComptimeRequest]{}
@@ -181,6 +191,6 @@ sema_test_synthetic_prefix: fn() -> String { "__test_" }
 
 // The synthetic function of a `#Test` block. It is marked compiler-generated,
 // but its body is the user's test code.
-sema_test_synthetic_function: fn(func: Func) -> Bool {
-    func.compiler_generated && func.name.starts_with(sema_test_synthetic_prefix())
+sema_test_synthetic_function: fn(ast_names: NameTable, func: Func) -> Bool {
+    func.compiler_generated && ast_name_text(ast_names, func.name).starts_with(sema_test_synthetic_prefix())
 }

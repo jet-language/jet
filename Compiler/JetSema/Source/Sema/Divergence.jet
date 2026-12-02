@@ -11,6 +11,8 @@
 // type; L2421 reads it (sema_lint_inferred_never_return). Core bodies are not
 // solved: their declared `Never` rows are the contract a caller sees.
 use jet_foundation.[
+    NAME_PANIC,
+    NameTable,
     BinOp,
     CallArg,
     CompilerThreads,
@@ -105,6 +107,7 @@ use jet_foundation.[
     ast_list_owned,
     InternerDelta,
     interner,
+    ast_name_text,
 ]
 
 // One body's ways out: a path reaches the next statement (`normal`), returns
@@ -249,7 +252,7 @@ SemaDivergenceWalked: struct {
 
 // Walks function `row` of graph module `module_index` against the set so far.
 sema_divergence_walk: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, row: Int) -> SemaDivergenceWalked {
-    ^scope: SemaDivergenceScope{module_index: module_index, locals: sema_divergence_param_names(graph.modules[module_index].functions[row].declaration.params), consulted: [U32]{}}
+    ^scope: SemaDivergenceScope{module_index: module_index, locals: sema_divergence_param_names(graph.interner.names, graph.modules[module_index].functions[row].declaration.params), consulted: [U32]{}}
     flow: sema_divergence_body(^type_delta, graph, ^scope, sema_registration_function_body(graph.modules[module_index], graph.modules[module_index].functions[row]))
     SemaDivergenceWalked{diverges: sema_divergence_definitely(flow), consulted: scope.consulted.move()}
 }
@@ -278,8 +281,8 @@ sema_divergence_function_diverges: fn(graph: SemaRegistrationGraph, id: SymbolID
     graph.diverging_functions.get(id.id) != None
 }
 
-sema_divergence_param_names: fn(params: [Param]) -> [String] {
-    names: [loop param in params { param.name.copy() }]
+sema_divergence_param_names: fn(ast_names: NameTable, params: [Param]) -> [String] {
+    names: [loop param in params { ast_name_text(ast_names, param.name) }]
     names
 }
 
@@ -614,7 +617,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
             method_view: ast_expr_method_call(graph.modules[owner].program.tables, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             flow: sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, method_view.receiver), sema_divergence_args(^type_delta, graph, ^scope, method_view.args.copy()))
-            if flow.normal && sema_divergence_member_call_diverges(graph, ^scope, method_view.receiver, method_view.method) {
+            if flow.normal && sema_divergence_member_call_diverges(graph, ^scope, method_view.receiver, sema_graph_name_text(graph, method_view.method)) {
                 return sema_divergence_stop(flow.move())
             }
             flow
@@ -629,7 +632,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         .Call -> {
             call: ast_expr_call(graph.modules[owner].program.tables, value).call
             args: sema_divergence_args(^type_delta, graph, ^scope, call.args)
-            if call.name == "panic" || sema_divergence_call_diverges(graph, ^scope, call.name) {
+            if call.name == NAME_PANIC || sema_divergence_call_diverges(graph, ^scope, sema_graph_name_text(graph, call.name)) {
                 return sema_divergence_stop(args.move())
             }
             args
@@ -749,7 +752,7 @@ sema_divergence_call_diverges: fn(graph: SemaRegistrationGraph, scope: ^SemaDive
 sema_divergence_member_call_diverges: fn(graph: SemaRegistrationGraph, scope: ^SemaDivergenceScope, receiver: ExprNode, member: String) -> Bool {
     owner: scope.module_index
     if ast_expr_kind(graph.modules[owner].program.tables, receiver) == .Ident {
-        return sema_divergence_alias_call_diverges(graph, ^scope, ast_expr_ident(graph.modules[owner].program.tables, receiver).name, member)
+        return sema_divergence_alias_call_diverges(graph, ^scope, sema_graph_name_text(graph, ast_expr_ident(graph.modules[owner].program.tables, receiver).name), member)
     }
     false
 }

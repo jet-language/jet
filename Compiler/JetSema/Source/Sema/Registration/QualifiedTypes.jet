@@ -9,6 +9,7 @@
 // canonical key, so every copy of a symbol (an import binding, a package
 // name) carries types that resolve in whichever module checks a use of it.
 use jet_foundation.[
+    ast_name_text,
     CompilerThreads,
     ModuleID,
     NameTable,
@@ -253,7 +254,7 @@ sema_registration_module_qualified_keys: fn(type_delta: ^[InternerDelta], graph:
     identity: graph.modules[module_index].module_identity
     loop name in names {
         if sema_registration_canonical_spelling(graph, name) { skip }
-        if !name.contains(".") && (!sema_registration_bare_user_type(graph, module_index, identity, name) || sema_registration_module_spells_parameter(graph.modules[module_index], name)) {
+        if !name.contains(".") && (!sema_registration_bare_user_type(graph, module_index, identity, name) || sema_registration_module_spells_parameter(graph.interner.names, graph.modules[module_index], name)) {
             skip
         }
         written: types_make(graph.interner, ^type_delta, TypeView.Named{name: name})
@@ -288,38 +289,38 @@ sema_registration_bare_user_type: fn(graph: SemaRegistrationGraph, module_index:
 
 // Whether one of the module's generic parameters, impl conditions or
 // associated types is spelled `name`.
-sema_registration_module_spells_parameter: fn(module_row: SemaRegistrationModule, name: String) -> Bool {
+sema_registration_module_spells_parameter: fn(ast_names: NameTable, module_row: SemaRegistrationModule, name: String) -> Bool {
     loop function in module_row.functions {
-        if sema_registration_function_spells_parameter(function, name) { return true }
+        if sema_registration_function_spells_parameter(ast_names, function, name) { return true }
     }
     loop nominal in module_row.nominals {
         loop parameter in nominal.generic_params {
             if parameter.name == name { return true }
         }
         loop method in nominal.methods {
-            if sema_registration_function_spells_parameter(method, name) { return true }
+            if sema_registration_function_spells_parameter(ast_names, method, name) { return true }
         }
     }
     loop implementation in module_row.impls {
         loop method in implementation.methods {
-            if sema_registration_function_spells_parameter(method, name) { return true }
+            if sema_registration_function_spells_parameter(ast_names, method, name) { return true }
         }
         loop associated in implementation.associated_type_impls {
-            if associated.name == name { return true }
+            if ast_name_text(ast_names, associated.name) == name { return true }
         }
         loop associated in implementation.associated_types {
-            if associated.declaration.name == name { return true }
+            if ast_name_text(ast_names, associated.declaration.name) == name { return true }
         }
     }
     false
 }
 
-sema_registration_function_spells_parameter: fn(function: SemaRegistrationFunction, name: String) -> Bool {
+sema_registration_function_spells_parameter: fn(ast_names: NameTable, function: SemaRegistrationFunction, name: String) -> Bool {
     loop parameter in function.generic_params {
         if parameter.name == name { return true }
     }
     loop condition in function.impl_conditions {
-        if condition.name == name { return true }
+        if ast_name_text(ast_names, condition.name) == name { return true }
     }
     false
 }

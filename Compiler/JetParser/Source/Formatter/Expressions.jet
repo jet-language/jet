@@ -124,6 +124,11 @@ use {
         ast_over_stmt_return,
         ast_over_stmt_switch,
         ast_over_stmt_yield,
+        NAME_ERR,
+        NAME_SHARED,
+        ast_name_is,
+        name_empty,
+        Name,
     ]
     jet_lexer.[
         TOKEN_COLON,
@@ -239,6 +244,7 @@ jfmt_trim_start_bytes: fn(bytes: [U8], start: Int) -> Int {
 // A copy of the writer state with no source, for rendering a type to text.
 jfmt_scratch: fn(f: JetFmt) -> JetFmt {
     JetFmt{
+        names: f.names,
         src: "",
         src_bytes: [U8]{},
         newlines: [Int]{},
@@ -1242,11 +1248,11 @@ jfmt_fmt_record_fields: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fields
             if multiline { jfmt_newline(^f) } else { jfmt_write(^f, ", ") }
         }
         if multiline { jfmt_emit_leading(^f, field.name_span.start) }
-        if field.name == "..." {
+        if ast_name_is(f.names, field.name, "...") {
             jfmt_write(^f, "...")
             jfmt_fmt_expr(tables, own, ^f, field.value, JFMT_PREC_OR_FALLBACK)
         } else {
-            jfmt_write(^f, field.name)
+            jfmt_write(^f, jfmt_name(f, field.name))
             if !jfmt_shorthand_field(tables, own, field) {
                 jfmt_write(^f, ": ")
                 if multiline { jfmt_emit_leading(^f, ast_over_expr_span(tables, own, field.value).start) }
@@ -1278,7 +1284,7 @@ jfmt_is_record_body: fn(tables: ASTTables, own: ASTTables, f: JetFmt, value: Exp
     if ast_over_expr_kind(tables, own, value) != .StructLit { return false }
     struct_view: ast_over_expr_struct_lit(tables, own, value)
     fields: struct_view.fields
-    if !struct_view.inferred || struct_view.type_name != "" { return false }
+    if !struct_view.inferred || struct_view.type_name != name_empty() { return false }
     if !jfmt_value_was_braced(tables, own, f, value) { return true }
     if jfmt_braced_value_has_outer_comment(tables, own, f, value) { return false }
     if fields.len() >= 2 { return true }
@@ -1379,7 +1385,7 @@ jfmt_fmt_err_constructor: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fiel
     if multiline { jfmt_newline(^f) }
     ^first: true
     loop field in fields {
-        if field.name != "message" { skip }
+        if !ast_name_is(f.names, field.name, "message") { skip }
         jfmt_fmt_expr(tables, own, ^f, field.value, JFMT_PREC_OR_FALLBACK)
         if multiline {
             jfmt_write(^f, ",")
@@ -1391,7 +1397,7 @@ jfmt_fmt_err_constructor: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fiel
     labels: [String]{"code", "cause"}
     loop label in labels {
         loop field in fields {
-            if field.name != label { skip }
+            if jfmt_name(f, field.name) != label { skip }
             if ast_over_expr_kind(tables, own, field.value) == .Present {
                 present_view: ast_over_expr_present(tables, own, field.value)
                 value: present_view.value
@@ -1475,11 +1481,11 @@ jfmt_fmt_typed_lit: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, head: Type
                     if multiline { jfmt_newline(^f) } else { jfmt_write(^f, ", ") }
                 }
                 if multiline { jfmt_emit_leading(^f, field.name_span.start) }
-                if field.name == "..." {
+                if ast_name_is(f.names, field.name, "...") {
                     jfmt_write(^f, "...")
                     jfmt_fmt_expr(tables, own, ^f, field.value, JFMT_PREC_OR_FALLBACK)
                 } else {
-                    jfmt_write(^f, field.name)
+                    jfmt_write(^f, jfmt_name(f, field.name))
                     if !jfmt_shorthand_field(tables, own, field) {
                         jfmt_write(^f, ": ")
                         if multiline { jfmt_emit_leading(^f, ast_over_expr_span(tables, own, field.value).start) }
@@ -1606,7 +1612,7 @@ jfmt_fmt_enum_lit: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, enum_type_n
         if arg == {
             .Positional(value) -> { jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK) }
             .Named(label, value) -> {
-                jfmt_write(^f, label)
+                jfmt_write(^f, jfmt_name(f, label))
                 jfmt_write(^f, ": ")
                 jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
@@ -1617,14 +1623,14 @@ jfmt_fmt_enum_lit: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, enum_type_n
     jfmt_write(^f, if braces { "}}" } else { ")" })
 }
 
-jfmt_fmt_method_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg]) {
+jfmt_fmt_method_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiver: ExprNode, method: Name, method_span: Span, owner_type_args: [Type], type_args: [Type], args: [CallArg]) {
     // A `Shared{value}` cell prints as written, with `<T>` when the owner
     // type is written. A written `Shared.new(value)` call stays a call: its
     // value is passed, not moved into the cell.
     if ast_over_expr_kind(tables, own, receiver) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, receiver)
         name: ident_view.name
-        if name == "Shared" && method == "new" && args.len() == 1 && args[0].flags.shared_operand {
+        if name == NAME_SHARED && ast_name_is(f.names, method, "new") && args.len() == 1 && args[0].flags.shared_operand {
             jfmt_write(^f, "Shared")
             if owner_type_args.len() == 1 {
                 jfmt_write(^f, "<")
@@ -1647,7 +1653,7 @@ jfmt_fmt_method_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiver
     if list_type_owner { jfmt_fmt_type(^f, owner_type_args[0]) } else {
         jfmt_fmt_expr(tables, own, ^f, receiver, JFMT_PREC_POSTFIX)
     }
-    jfmt_fmt_method_suffix(tables, own, ^f, ast_over_expr_span(tables, own, receiver).end, !list_type_owner, method, method_span, owner_type_args, type_args, args)
+    jfmt_fmt_method_suffix(tables, own, ^f, ast_over_expr_span(tables, own, receiver).end, !list_type_owner, jfmt_name(f, method), method_span, owner_type_args, type_args, args)
 }
 
 // A method call after its receiver, which ends at `receiver_end`: the owner
@@ -1699,7 +1705,7 @@ jfmt_fmt_joined_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, base: Ex
     // is no `Shared`, task or list-type receiver, and ends where its method
     // span ends.
     jfmt_fmt_joined_call(tables, own, ^f, base, calls, count - 1, JFMT_PREC_POSTFIX)
-    jfmt_fmt_method_suffix(tables, own, ^f, ast_over_expr_span(tables, own, calls[count - 2]).end, true, method, method_span, owner_type_args, type_args, args)
+    jfmt_fmt_method_suffix(tables, own, ^f, ast_over_expr_span(tables, own, calls[count - 2]).end, true, jfmt_name(f, method), method_span, owner_type_args, type_args, args)
 }
 
 // Inside a `Layout{…}` element (jfmt_fmt_layout_stmt), `name.h/v("box",
@@ -1722,9 +1728,9 @@ jfmt_fmt_layout_anchor: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiv
     if !jfmt_layout_open(f) || !(method == "h" || method == "v") || args.len() != 2 { return false }
     layout_index: f.layout_names.len() - 1
     receiver_word: parser_ident_view(tables, own, receiver) ?? return false
-    if receiver_word.name != f.layout_names[layout_index] { return false }
-    box_text: jfmt_single_str_lit(tables, own, args[0].expr) ?? return false
-    anchor_text: jfmt_single_str_lit(tables, own, args[1].expr) ?? return false
+    if jfmt_name(f, receiver_word.name) != f.layout_names[layout_index] { return false }
+    box_text: jfmt_single_str_lit(f.names, tables, own, args[0].expr) ?? return false
+    anchor_text: jfmt_single_str_lit(f.names, tables, own, args[1].expr) ?? return false
     shown: if box_text == f.layout_names[layout_index] { "self" } else { box_text }
     jfmt_write(^f, if pipe_value_is_name(shown) || f.pipe_names.contains(shown) { "<>" } else { shown })
     jfmt_fmt_field_suffix(^f, receiver_word.span.end, anchor_text, method_span)
@@ -1825,7 +1831,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             value: int_view.value
             span: int_view.span
             raw: int_view.raw
-            spelling: jfmt_int_literal_spelling(f, span, value, raw)
+            spelling: jfmt_int_literal_spelling(f, span, value, jfmt_name(f, raw))
             jfmt_write(^f, spelling)
         }
         .Float -> {
@@ -1833,7 +1839,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             value: float_view.value
             span: float_view.span
             raw: float_view.raw
-            spelling: jfmt_float_literal_spelling(f, span, value, raw)
+            spelling: jfmt_float_literal_spelling(f, span, value, jfmt_name(f, raw))
             jfmt_write(^f, spelling)
         }
         // `500ms` — no space between number and suffix.
@@ -1841,8 +1847,8 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             unit_lit_view: ast_over_expr_unit_lit(tables, own, expr)
             raw: unit_lit_view.raw
             suffix: unit_lit_view.suffix
-            jfmt_write(^f, raw)
-            jfmt_write(^f, suffix)
+            jfmt_write(^f, jfmt_name(f, raw))
+            jfmt_write(^f, jfmt_name(f, suffix))
         }
         .Bool -> {
             bool_view: ast_over_expr_bool(tables, own, expr)
@@ -1857,7 +1863,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
         .Char -> {
             char_view: ast_over_expr_char(tables, own, expr)
             value: char_view.value
-            jfmt_write(^f, jfmt_fmt_char(value))
+            jfmt_write(^f, jfmt_fmt_char(jfmt_name(f, value)))
         }
         .ListLit -> {
             list_lit_view: ast_over_expr_list_lit(tables, own, expr)
@@ -1884,7 +1890,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             multiline: jfmt_comma_begin(^f, members.len(), source)
             loop (index, member) in members {
                 jfmt_comma_before(^f, index, multiline, member.span.start)
-                jfmt_write(^f, member.name)
+                jfmt_write(^f, jfmt_name(f, member.name))
                 jfmt_comma_after(^f, multiline, member.span.end)
             }
             jfmt_comma_end(^f, multiline, source)
@@ -1910,7 +1916,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
                             if found >= field_start { colon = found }
                         }
                         jfmt_emit_leading(^f, colon)
-                        jfmt_write(^f, field.name)
+                        jfmt_write(^f, jfmt_name(f, field.name))
                         jfmt_write(^f, ": ")
                         jfmt_emit_leading(^f, value_start)
                         jfmt_fmt_expr(tables, own, ^f, field.value, JFMT_PREC_OR_FALLBACK)
@@ -1923,7 +1929,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
                 else -> {
                     loop (index, field) in fields {
                         if index > 0 { jfmt_write(^f, ", ") }
-                        jfmt_write(^f, field.name)
+                        jfmt_write(^f, jfmt_name(f, field.name))
                         jfmt_write(^f, ": ")
                         jfmt_fmt_expr(tables, own, ^f, field.value, JFMT_PREC_OR_FALLBACK)
                     }
@@ -1986,7 +1992,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             }
             jfmt_write(^f, "[")
             ^selector: String?{None}
-            if parser_ident_view(tables, own, index) == .Val(word) { selector = jfmt_layout_selector_name(word.name) }
+            if parser_ident_view(tables, own, index) == .Val(word) { selector = jfmt_layout_selector_name(jfmt_name(f, word.name)) }
             if {
                 selector == .Val(field) -> {
                     jfmt_write(^f, ".")
@@ -2028,7 +2034,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            jfmt_write(^f, if pipe_value_is_name(name) || f.pipe_names.contains(name) { "<>" } else { name })
+            jfmt_write(^f, if pipe_value_is_name(jfmt_name(f, name)) || f.pipe_names.contains(jfmt_name(f, name)) { "<>" } else { jfmt_name(f, name) })
         }
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expr)
@@ -2170,7 +2176,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             field: field_view.member
             span: field_view.span
             jfmt_fmt_expr(tables, own, ^f, base, JFMT_PREC_POSTFIX)
-            jfmt_fmt_field_suffix(^f, ast_over_expr_span(tables, own, base).end, field, span)
+            jfmt_fmt_field_suffix(^f, ast_over_expr_span(tables, own, base).end, jfmt_name(f, field), span)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
@@ -2178,7 +2184,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             member: opt_field_view.member
             jfmt_fmt_expr(tables, own, ^f, base, JFMT_PREC_POSTFIX)
             jfmt_write(^f, "?.")
-            jfmt_write_postfix_member(^f, member)
+            jfmt_write_postfix_member(^f, jfmt_name(f, member))
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expr)
@@ -2188,7 +2194,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             owner_type_args: method_call_view.owner_type_args
             type_args: method_call_view.type_args
             args: method_call_view.args
-            if !jfmt_fmt_layout_anchor(tables, own, ^f, receiver, method, method_span, args) {
+            if !jfmt_fmt_layout_anchor(tables, own, ^f, receiver, jfmt_name(f, method), method_span, args) {
                 jfmt_fmt_method_call(tables, own, ^f, receiver, method, method_span, owner_type_args, type_args, args)
             }
         }
@@ -2202,9 +2208,9 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             args: opt_method_call_view.args
             jfmt_fmt_expr(tables, own, ^f, receiver, JFMT_PREC_POSTFIX)
             jfmt_write(^f, "?.")
-            jfmt_write_postfix_member(^f, method)
+            jfmt_write_postfix_member(^f, jfmt_name(f, method))
             jfmt_fmt_call_type_args(^f, type_args, method_span.end)
-            jfmt_fmt_method_args(tables, own, ^f, method, args, Val(method_span.end))
+            jfmt_fmt_method_args(tables, own, ^f, jfmt_name(f, method), args, Val(method_span.end))
         }
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
@@ -2214,14 +2220,14 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             fields: struct_lit_view.fields
             inferred: struct_lit_view.inferred
             span: struct_lit_view.span
-            if type_name == "Err" {
+            if type_name == NAME_ERR {
                 jfmt_fmt_err_constructor(tables, own, ^f, fields, span)
                 return
             }
             // `Type{ … }` (named) or `{ … }` (inferred).
-            head_dropped: inferred || (f.simplify && jfmt_struct_lit_head_is_redundant(f, type_name, type_args, import_ns))
+            head_dropped: inferred || (f.simplify && jfmt_struct_lit_head_is_redundant(f, jfmt_name(f, type_name), type_args, jfmt_name(f, import_ns)))
             if !head_dropped {
-                jfmt_fmt_named_struct_head(^f, type_name, type_args, import_ns, Val(span))
+                jfmt_fmt_named_struct_head(^f, jfmt_name(f, type_name), type_args, jfmt_name(f, import_ns), Val(span))
             }
             jfmt_fmt_struct_lit_body(tables, own, ^f, fields, span)
         }
@@ -2240,14 +2246,14 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             args: enum_lit_view.args
             leading_dot: enum_lit_view.leading_dot
             span: enum_lit_view.span
-            jfmt_fmt_enum_lit(tables, own, ^f, type_name, variant, variant_span, args, leading_dot, span)
+            jfmt_fmt_enum_lit(tables, own, ^f, jfmt_name(f, type_name), jfmt_name(f, variant), variant_span, args, leading_dot, span)
         }
         // A direct value-fact application.
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             inner: tainted_view.value
             kind: tainted_view.tag
-            fact: kind ?? "Input"
+            fact: if kind != name_empty() { jfmt_name(f, kind) } else { "Input" }
             jfmt_write(^f, "#{fact} ")
             jfmt_fmt_expr(tables, own, ^f, inner, JFMT_PREC_UNARY)
         }
@@ -2374,8 +2380,8 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             alias: ptr_from_addr_view.alias
             elem: ptr_from_addr_view.elem
             addr: ptr_from_addr_view.addr
-            if alias != "" {
-                jfmt_write(^f, alias)
+            if alias != name_empty() {
+                jfmt_write(^f, jfmt_name(f, alias))
                 jfmt_write(^f, ".")
             }
             jfmt_write(^f, "Ptr<")
@@ -2421,7 +2427,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
                 rest.push(step.value.copy())
                 rest_calls.push([ExprNode]{})
                 // copy: the printer's open-name stack keeps the step's name.
-                if index == 0 && !pipe_value_is_name(step.name) { in_place = step.name.copy() }
+                if index == 0 && !pipe_value_is_name(jfmt_name(f, step.name)) { in_place = jfmt_name(f, step.name) }
             }
             if rest.len() == 0 { jfmt_fmt_joined_call(tables, own, ^f, head, head_calls, head_calls.len(), prec) } else {
                 if prec > JFMT_PREC_OR_FALLBACK { jfmt_write(^f, "(") }
@@ -2449,7 +2455,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
         .ComptimeName -> {
             comptime_name_view: ast_over_expr_comptime_name(tables, own, expr)
             name: comptime_name_view.name
-            jfmt_write(^f, name)
+            jfmt_write(^f, jfmt_name(f, name))
         }
         .TypeValue -> {
             type_value_view: ast_over_expr_type_value(tables, own, expr)
@@ -2605,7 +2611,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
             span: for_view.span
             jfmt_write(^f, jfmt_loop_word(kind))
             jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, inner)
-            ^current: if ast_loop_destructures(var, inner) { inner[1..<inner.len()] } else { inner }
+            ^current: if ast_loop_destructures(f.names, var, inner) { inner[1..<inner.len()] } else { inner }
             loop current.len() == 1 {
                 ^nested: false
                 if ast_over_stmt_kind(tables, own, current[0]) == .For {
@@ -2617,7 +2623,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
                     jfmt_write(^f, ", ")
                     jfmt_fmt_for_header(tables, own, ^f, next_var, next_var2, next_kind, next_body)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    current = if ast_loop_destructures(next_var, next_body) { next_body[1..<next_body.len()].copy() } else { next_body }
+                    current = if ast_loop_destructures(f.names, next_var, next_body) { next_body[1..<next_body.len()].copy() } else { next_body }
                     nested = true
                 }
                 if !nested { break }
@@ -2670,12 +2676,12 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
             .BreakLabel -> {
                 break_label_view: ast_over_stmt_break_label(tables, own, route)
                 name: break_label_view.name.move()
-                jfmt_write(^f, if jfmt_is_generated_label(name) { "break" } else { "break({name})" })
+                jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "break" } else { "break({jfmt_name(f, name)})" })
             }
             .ContinueLabel -> {
                 continue_label_view: ast_over_stmt_continue_label(tables, own, route)
                 name: continue_label_view.name.move()
-                jfmt_write(^f, if jfmt_is_generated_label(name) { "skip" } else { "skip({name})" })
+                jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "skip" } else { "skip({jfmt_name(f, name)})" })
             }
             .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
         }
@@ -2684,7 +2690,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
 
 // One `name in source` clause of a loop head; a destructuring head prints
 // its pattern from the generated binding that opens `body`.
-jfmt_fmt_for_header: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: String, var2: NamedSpan?, kind: ForKind, body: [StmtNode]) {
+jfmt_fmt_for_header: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: Name, var2: NamedSpan?, kind: ForKind, body: [StmtNode]) {
     item_mutable: kind == .InMut(_, _, _)
     destructures: jfmt_fmt_loop_head_pattern(tables, own, ^f, var, body)
     if destructures { jfmt_write(^f, " in ") }
@@ -2692,11 +2698,11 @@ jfmt_fmt_for_header: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: Stri
     if !destructures && !(var2 == None && var == INTERNAL_LOOP_ITEM) {
         if var2 != None { jfmt_write(^f, "(") }
         if item_mutable && var2 == None { jfmt_write(^f, "^") }
-        jfmt_write(^f, var)
+        jfmt_write(^f, jfmt_name(f, var))
         if var2 == .Val(second) {
             jfmt_write(^f, ", ")
             if item_mutable { jfmt_write(^f, "^") }
-            jfmt_write(^f, second.name)
+            jfmt_write(^f, jfmt_name(f, second.name))
             jfmt_write(^f, ")")
         }
         jfmt_write(^f, " in ")
@@ -2797,7 +2803,7 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
                 if !first_clause { jfmt_write(^f, ", ") }
                 first_clause = false
                 jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, body)
-                statements: if ast_loop_destructures(var, body) { body[1..<body.len()] } else { body }
+                statements: if ast_loop_destructures(f.names, var, body) { body[1..<body.len()] } else { body }
                 if statements.len() == 1 {
                     if ast_over_stmt_kind(tables, own, statements[0]) == .For {
                         current = statements[0]
@@ -2914,7 +2920,7 @@ jfmt_fmt_lambda: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: Lambd
     jfmt_write(^f, "fn(")
     loop (index, param) in lambda.params {
         if index > 0 { jfmt_write(^f, ", ") }
-        jfmt_write(^f, param.name)
+        jfmt_write(^f, jfmt_name(f, param.name))
         if param.ty == .Val(ty) {
             jfmt_write(^f, ": {jfmt_access_mark(param.convention)}")
             jfmt_fmt_type(^f, ty)
@@ -3001,17 +3007,17 @@ jfmt_fmt_or_fallback: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fallback
         .Break(_) -> { jfmt_write(^f, "break") }
         .Continue(_) -> { jfmt_write(^f, "skip") }
         .BreakLabel(name, _) -> {
-            jfmt_write(^f, if jfmt_is_generated_label(name) { "break" } else { "break({name})" })
+            jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "break" } else { "break({jfmt_name(f, name)})" })
         }
         .ContinueLabel(name, _) -> {
-            jfmt_write(^f, if jfmt_is_generated_label(name) { "skip" } else { "skip({name})" })
+            jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "skip" } else { "skip({jfmt_name(f, name)})" })
         }
     }
 }
 
-jfmt_slot_bind_name: fn(slot: PatSlot) -> String? {
-    if slot == .Bind(name, _) { return Val(name) }
-    None
+jfmt_slot_bind_name: fn(slot: PatSlot) -> Name {
+    if slot == .Bind(name, _) { return name }
+    name_empty()
 }
 
 jfmt_fmt_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, pattern: PatternNode) {
@@ -3026,7 +3032,7 @@ jfmt_fmt_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, pattern: Pat
             // `Name.Case` names the case through its enum, and any other
             // dotless pattern is E0367, which a format refuses.
             if leading_dot { jfmt_write(^f, ".") }
-            jfmt_write(^f, variant)
+            jfmt_write(^f, jfmt_name(f, variant))
             ^named: false
             loop slot in bindings {
                 if slot == {
@@ -3042,8 +3048,8 @@ jfmt_fmt_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, pattern: Pat
                         if index > 0 { jfmt_write(^f, ", ") }
                         if {
                             slot == .Named(field, _, inner) -> {
-                                jfmt_write(^f, field)
-                                if (jfmt_slot_bind_name(inner) ?? "") != field {
+                                jfmt_write(^f, jfmt_name(f, field))
+                                if jfmt_slot_bind_name(inner) != field {
                                     jfmt_write(^f, ": ")
                                     jfmt_fmt_pat_slot(tables, own, ^f, inner)
                                 }
@@ -3067,19 +3073,19 @@ jfmt_fmt_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, pattern: Pat
             present_view: ast_over_pattern_present(tables, own, pattern)
             binding: present_view.binding
             inner: present_view.inner
-            jfmt_fmt_payload_pattern(tables, own, ^f, "Val", binding, inner)
+            jfmt_fmt_payload_pattern(tables, own, ^f, "Val", jfmt_name(f, binding), inner)
         }
         .Ok -> {
             ok_view: ast_over_pattern_ok(tables, own, pattern)
             binding: ok_view.binding
             inner: ok_view.inner
-            jfmt_fmt_payload_pattern(tables, own, ^f, "Ok", binding, inner)
+            jfmt_fmt_payload_pattern(tables, own, ^f, "Ok", jfmt_name(f, binding), inner)
         }
         .Err -> {
             err_view: ast_over_pattern_err(tables, own, pattern)
             binding: err_view.binding
             inner: err_view.inner
-            jfmt_fmt_payload_pattern(tables, own, ^f, "Err", binding, inner)
+            jfmt_fmt_payload_pattern(tables, own, ^f, "Err", jfmt_name(f, binding), inner)
         }
         .Absent -> { jfmt_write(^f, ".None") }
         // Range pattern at arm-head level.
@@ -3104,25 +3110,25 @@ jfmt_fmt_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, pattern: Pat
             fields: struct_view.fields
             rest: struct_view.rest
             type_head: struct_view.type_name
-            if type_head == .Val(head) { jfmt_write(^f, head.name) }
+            if type_head == .Val(head) { jfmt_write(^f, jfmt_name(f, head.name)) }
             jfmt_write(^f, "{{")
             loop (index, field) in fields {
                 if index > 0 { jfmt_write(^f, ", ") }
                 if field == {
                     .Bind(name, _, local, _) -> {
-                        jfmt_write(^f, name)
+                        jfmt_write(^f, jfmt_name(f, name))
                         if name != local {
                             jfmt_write(^f, ": ")
-                            jfmt_write(^f, local)
+                            jfmt_write(^f, jfmt_name(f, local))
                         }
                     }
                     .Value(name, _, value) -> {
-                        jfmt_write(^f, name)
+                        jfmt_write(^f, jfmt_name(f, name))
                         jfmt_write(^f, ": ")
                         jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
                     }
                     .Nested(name, _, inner) -> {
-                        jfmt_write(^f, name)
+                        jfmt_write(^f, jfmt_name(f, name))
                         jfmt_write(^f, ": ")
                         jfmt_fmt_pattern(tables, own, ^f, inner)
                     }
@@ -3146,7 +3152,7 @@ jfmt_fmt_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, pattern: Pat
             if rest == .Val(tail) {
                 if items.len() > 0 { jfmt_write(^f, ", ") }
                 jfmt_write(^f, "..")
-                if tail.name == .Val(name) { jfmt_write(^f, name.name) }
+                if tail.name == .Val(name) { jfmt_write(^f, jfmt_name(f, name.name)) }
             }
             jfmt_write(^f, "]")
         }
@@ -3195,13 +3201,13 @@ jfmt_fmt_payload_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, head
 // One variant payload slot.
 jfmt_fmt_pat_slot: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, slot: PatSlot) {
     if slot == {
-        .Bind(name, _) -> { jfmt_write(^f, name) }
+        .Bind(name, _) -> { jfmt_write(^f, jfmt_name(f, name)) }
         .Wildcard -> { jfmt_write(^f, "_") }
         .Range(lo, hi) -> { jfmt_write(^f, "{lo}..{hi}") }
         .Nested(inner) -> { jfmt_fmt_pattern(tables, own, ^f, inner) }
         .Value(value) -> { jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK) }
         .Named(field, _, inner) -> {
-            jfmt_write(^f, field)
+            jfmt_write(^f, jfmt_name(f, field))
             jfmt_write(^f, ": ")
             jfmt_fmt_pat_slot(tables, own, ^f, inner)
         }
@@ -3220,11 +3226,11 @@ jfmt_fmt_byte_text_parts: fn(f: ^JetFmt, parts: [ByteTextPart]) {
     jfmt_write(^f, "\"")
     loop part in parts {
         if part == {
-            .Lit(text) -> { jfmt_write(^f, jfmt_escape_str_lit(text)) }
+            .Lit(text) -> { jfmt_write(^f, jfmt_escape_str_lit(jfmt_name(f, text))) }
             .Bytes(values) -> {
                 loop value in values { jfmt_write(^f, "\\x{jfmt_hex2(Int{value})}") }
             }
-            .DSL(raw, _, _) -> { jfmt_write(^f, raw) }
+            .DSL(raw, _, _) -> { jfmt_write(^f, jfmt_name(f, raw)) }
         }
     }
     jfmt_write(^f, "\"")
@@ -3270,7 +3276,7 @@ jfmt_fmt_bin_match_parts: fn(f: ^JetFmt, parts: [BinMatchPart]) {
         if part == {
             .Lit(bytes) -> { jfmt_write(^f, jfmt_escape_binary_lit(bytes)) }
             .Hole(name, spec, _) -> {
-                jfmt_write(^f, "{{{name}:")
+                jfmt_write(^f, "{{{jfmt_name(f, name)}:")
                 if spec == {
                     .Rest -> { jfmt_write(^f, "...") }
                     .Bits(width, endian) -> {
@@ -3297,10 +3303,10 @@ jfmt_fmt_str_match_parts: fn(f: ^JetFmt, parts: [StrMatchPart], raw_head: Bool) 
     loop part in parts {
         if part == {
             .Lit(text) -> {
-                jfmt_write(^f, if raw_head { jfmt_escape_typed_head_single_line(text) } else { jfmt_escape_str_lit(text) })
+                jfmt_write(^f, if raw_head { jfmt_escape_typed_head_single_line(jfmt_name(f, text)) } else { jfmt_escape_str_lit(jfmt_name(f, text)) })
             }
             .Hole(name, ty, _) -> {
-                jfmt_write(^f, "{{{name}")
+                jfmt_write(^f, "{{{jfmt_name(f, name)}")
                 if ty == .Val(hole_type) {
                     jfmt_write(^f, ":")
                     jfmt_fmt_type(^f, hole_type)
@@ -3348,9 +3354,9 @@ jfmt_str_match_has_computed_hole: fn(f: JetFmt, span: Span) -> Bool {
 }
 
 jfmt_fmt_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, call: Call) {
-    jfmt_write(^f, call.name)
+    jfmt_write(^f, jfmt_name(f, call.name))
     // `#code { items }` is its item block alone (parser_parse_code_value).
-    if call.name == "#code" && call.args.len() == 1 {
+    if ast_name_is(f.names, call.name, "#code") && call.args.len() == 1 {
         jfmt_fmt_template_block(tables, own, ^f, call.args[0])
         return
     }
@@ -3413,7 +3419,7 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
         jfmt_write(^f, if marker == .Val(head) { "{head} " } else { "task " })
         loop taken in lambda.take_names {
             jfmt_write(^f, jfmt_access_mark(AccessConvention.Move))
-            jfmt_write(^f, taken.name)
+            jfmt_write(^f, jfmt_name(f, taken.name))
             jfmt_write(^f, " ")
         }
         if lambda.body == .Expr(value) {
@@ -3452,7 +3458,7 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, args[0].expr)
             named = true
             loop field in tuple_lit_view.fields.move() {
-                names.push(field.name)
+                names.push(jfmt_name(f, field.name))
                 branches.push(field.value)
             }
         }
@@ -3608,7 +3614,7 @@ jfmt_fmt_call_arg: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, arg: CallAr
     if arg.spread { jfmt_write(^f, "...") }
     // S61: the call-site argument label `name:`.
     if arg.label == .Val(label) {
-        jfmt_write(^f, label.name)
+        jfmt_write(^f, jfmt_name(f, label.name))
         jfmt_write(^f, ": ")
     }
     if arg.mark == .Val(mark) {
@@ -3623,7 +3629,7 @@ jfmt_fmt_call_arg: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, arg: CallAr
 jfmt_fmt_str_raw: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, parts: [StrPart], span: Span) {
     ^text: ""
     loop part in parts {
-        literal: jfmt_str_part_lit(part) ?? {
+        literal: jfmt_str_part_lit(f, part) ?? {
             jfmt_fmt_str(tables, own, ^f, parts)
             return
         }
@@ -3699,8 +3705,8 @@ jfmt_fmt_str_raw: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, parts: [StrP
 // match.
 jfmt_fmt_debug_interp: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, parts: [StrPart], index: Int) -> Int {
     if index + 2 >= parts.len() { return 0 }
-    if jfmt_str_part_lit(parts[index]) == None { return 0 }
-    if (jfmt_str_part_lit(parts[index + 1]) ?? "") != " = " { return 0 }
+    if jfmt_str_part_lit(f, parts[index]) == None { return 0 }
+    if (jfmt_str_part_lit(f, parts[index + 1]) ?? "") != " = " { return 0 }
     if parts[index + 2] == .Interp(value, format) {
         jfmt_write(^f, "{{")
         f.interp_depth += 1
@@ -3714,8 +3720,8 @@ jfmt_fmt_debug_interp: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, parts: 
     0
 }
 
-jfmt_str_part_lit: fn(part: StrPart) -> String? {
-    if part == .Lit(text) { return Val(text) }
+jfmt_str_part_lit: fn(f: JetFmt, part: StrPart) -> String? {
+    if part == .Lit(text) { return Val(jfmt_name(f, text)) }
     None
 }
 
@@ -3753,7 +3759,7 @@ jfmt_fmt_str: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, parts: [StrPart]
             skip
         }
         if parts[index] == {
-            .Lit(text) -> { jfmt_write(^f, jfmt_escape_str_lit(text)) }
+            .Lit(text) -> { jfmt_write(^f, jfmt_escape_str_lit(jfmt_name(f, text))) }
             .Interp(value, format) -> {
                 jfmt_fmt_interp(tables, own, ^f, value, format, parts, index + 1)
                 index += jfmt_selector_computed(format)
@@ -3791,7 +3797,7 @@ jfmt_fmt_typed_head_str_parts: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt,
             skip
         }
         if parts[index] == {
-            .Lit(text) -> { jfmt_write(^f, jfmt_escape_typed_head_single_line(text)) }
+            .Lit(text) -> { jfmt_write(^f, jfmt_escape_typed_head_single_line(jfmt_name(f, text))) }
             .Interp(value, format) -> {
                 jfmt_fmt_interp(tables, own, ^f, value, format, parts, index + 1)
                 index += jfmt_selector_computed(format)
@@ -3814,7 +3820,7 @@ jfmt_fmt_typed_head_str_multiline: fn(tables: ASTTables, own: ASTTables, f: ^Jet
         }
         if parts[index] == {
             .Lit(text) -> {
-                loop (line_index, line) in text.split("\n").to_list() {
+                loop (line_index, line) in jfmt_name(f, text).split("\n").to_list() {
                     if line_index > 0 { jfmt_newline(^f) }
                     jfmt_write(^f, jfmt_escape_typed_head_lit(line))
                 }
@@ -3842,7 +3848,8 @@ jfmt_selector_computed: fn(format: StrSelector?) -> Int {
 // from `next` on.
 jfmt_fmt_str_format: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, format: StrSelector?, parts: [StrPart], next: Int) {
     selector: format ?? return
-    jfmt_write(^f, ":{selector.name}")
+    sel_text: jfmt_name(f, selector.name)
+            jfmt_write(^f, ":{sel_text}")
     ^computed: next
     if selector.args.len() > 0 {
         jfmt_write(^f, "(")
@@ -3850,8 +3857,8 @@ jfmt_fmt_str_format: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, format: S
             if index > 0 { jfmt_write(^f, ", ") }
             if arg == {
                 .Number(value) -> { jfmt_write(^f, "{value}") }
-                .Text(value) -> { jfmt_write(^f, "\"{jfmt_escape_str_lit(value)}\"") }
-                .Word(name) -> { jfmt_write(^f, name) }
+                .Text(value) -> { jfmt_write(^f, "\"{jfmt_escape_str_lit(jfmt_name(f, value))}\"") }
+                .Word(name) -> { jfmt_write(^f, jfmt_name(f, name)) }
                 .Computed -> {
                     jfmt_fmt_selector_part(tables, own, ^f, parts, computed)
                     computed += 1
@@ -3899,7 +3906,7 @@ jfmt_fmt_str_multiline: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, parts:
         }
         if parts[index] == {
             .Lit(text) -> {
-                loop (line_index, line) in text.split("\n").to_list() {
+                loop (line_index, line) in jfmt_name(f, text).split("\n").to_list() {
                     if line_index > 0 { jfmt_newline(^f) }
                     if line.len() > 0 { jfmt_write(^f, jfmt_escape_str_multiline(line)) }
                 }

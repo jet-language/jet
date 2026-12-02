@@ -2,6 +2,9 @@
 // `SemaOwnershipState` and `SemaScopeTable` during `sema_check_statements`.
 // Performs no second ownership analysis and exposes no mutable compiler state.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    NAME_UNDERSCORE,
     AccessConvention,
     LOCAL_OBLIGATIONS_MAX_PER_FUNCTION,
     LocalObligationActiveView,
@@ -48,86 +51,86 @@ SemaLocalObligationTarget: struct {
     access: String,
 }
 
-sema_local_obligation_expr_root: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_local_obligation_expr_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            Val("{name}")
+            Val("{ast_over_name_text(ast_names, own, name)}")
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, expr)
             base: index_view.base
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expr)
             base: slice_view.base
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Deref -> {
             deref_view: ast_over_expr_deref(tables, own, expr)
             base: deref_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expr)
             base: copy_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expr)
             base: place_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             base: paren_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expr)
             base: present_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             base: tainted_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             base: try_view.value
-            sema_local_obligation_expr_root(tables, own, base)
+            sema_local_obligation_expr_root(ast_names, tables, own, base)
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expr)
             receiver: method_call_view.receiver
-            sema_local_obligation_expr_root(tables, own, receiver)
+            sema_local_obligation_expr_root(ast_names, tables, own, receiver)
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
             receiver: opt_method_call_view.receiver
-            sema_local_obligation_expr_root(tables, own, receiver)
+            sema_local_obligation_expr_root(ast_names, tables, own, receiver)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .RawOf | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> None
     }
 }
 
-sema_local_obligation_lvalue_root: fn(tables: ASTTables, own: ASTTables, target: LValue) -> String? {
+sema_local_obligation_lvalue_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, target: LValue) -> String? {
     if target == {
-        .Local(name, _) -> Val("{name}")
-        .Field(base, _, _) | .Index(base, _, _, _) -> sema_local_obligation_expr_root(tables, own, base)
+        .Local(name, _) -> Val("{ast_over_name_text(ast_names, own, name)}")
+        .Field(base, _, _) | .Index(base, _, _, _) -> sema_local_obligation_expr_root(ast_names, tables, own, base)
     }
 }
 
@@ -156,14 +159,14 @@ sema_local_obligation_is_local: fn(scopes: SemaScopeTable, name: String, span: S
     symbol_is_local(sym.id) && (sym.kind == SymbolKind.Local || sym.kind == SymbolKind.Parameter)
 }
 
-sema_local_obligation_expr_target: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, state: SemaOwnershipState, scopes: SemaScopeTable) -> SemaLocalObligationTarget? {
+sema_local_obligation_expr_target: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, state: SemaOwnershipState, scopes: SemaScopeTable) -> SemaLocalObligationTarget? {
     span: ast_over_expr_span(tables, own, expr)
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            if sema_local_obligation_is_local(scopes, name, span) {
-                return Val(SemaLocalObligationTarget{name: "{name}", span: span, access: "read"})
+            if sema_local_obligation_is_local(scopes, ast_over_name_text(ast_names, own, name), span) {
+                return Val(SemaLocalObligationTarget{name: "{ast_over_name_text(ast_names, own, name)}", span: span, access: "read"})
             }
             None
         }
@@ -171,7 +174,7 @@ sema_local_obligation_expr_target: fn(tables: ASTTables, own: ASTTables, expr: E
             place_view: ast_over_expr_place(tables, own, expr)
             inner: place_view.value
             access: place_view.access
-            root: sema_local_obligation_expr_root(tables, own, inner) ?? return None
+            root: sema_local_obligation_expr_root(ast_names, tables, own, inner) ?? return None
             if !sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, inner)) { return None }
             req: if access == {
                 .Write -> "write"
@@ -185,14 +188,14 @@ sema_local_obligation_expr_target: fn(tables: ASTTables, own: ASTTables, expr: E
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            if sema_local_obligation_expr_root(tables, own, receiver) == .Val(root) {
+            if sema_local_obligation_expr_root(ast_names, tables, own, receiver) == .Val(root) {
                 if sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, receiver)) {
-                    req: sema_local_obligation_method_access(method, ast_over_expr_span(tables, own, receiver), state)
+                    req: sema_local_obligation_method_access(ast_over_name_text(ast_names, own, method), ast_over_expr_span(tables, own, receiver), state)
                     return Val(SemaLocalObligationTarget{name: root, span: span, access: req})
                 }
             }
             loop arg in args {
-                if sema_local_obligation_expr_target(tables, own, arg.expr, state, scopes) == .Val(found) {
+                if sema_local_obligation_expr_target(ast_names, tables, own, arg.expr, state, scopes) == .Val(found) {
                     return Val(SemaLocalObligationTarget{name: found.name, span: span, access: found.access})
                 }
             }
@@ -202,9 +205,9 @@ sema_local_obligation_expr_target: fn(tables: ASTTables, own: ASTTables, expr: E
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
             receiver: opt_method_call_view.receiver
             method: opt_method_call_view.method
-            if sema_local_obligation_expr_root(tables, own, receiver) == .Val(root) {
+            if sema_local_obligation_expr_root(ast_names, tables, own, receiver) == .Val(root) {
                 if sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, receiver)) {
-                    req: sema_local_obligation_method_access(method, ast_over_expr_span(tables, own, receiver), state)
+                    req: sema_local_obligation_method_access(ast_over_name_text(ast_names, own, method), ast_over_expr_span(tables, own, receiver), state)
                     return Val(SemaLocalObligationTarget{name: root, span: span, access: req})
                 }
             }
@@ -214,47 +217,47 @@ sema_local_obligation_expr_target: fn(tables: ASTTables, own: ASTTables, expr: E
             call_view: ast_over_expr_call(tables, own, expr)
             call: call_view.call
             loop arg in call.args {
-                if sema_local_obligation_expr_target(tables, own, arg.expr, state, scopes) == .Val(found) {
+                if sema_local_obligation_expr_target(ast_names, tables, own, arg.expr, state, scopes) == .Val(found) {
                     return Val(SemaLocalObligationTarget{name: found.name, span: span, access: found.access})
                 }
             }
-            if sema_local_obligation_is_local(scopes, call.name, span) {
-                return Val(SemaLocalObligationTarget{name: "{call.name}", span: span, access: "read"})
+            if sema_local_obligation_is_local(scopes, ast_over_name_text(ast_names, own, call.name), span) {
+                return Val(SemaLocalObligationTarget{name: "{ast_over_name_text(ast_names, own, call.name)}", span: span, access: "read"})
             }
             None
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
-            root: sema_local_obligation_expr_root(tables, own, base) ?? return None
+            root: sema_local_obligation_expr_root(ast_names, tables, own, base) ?? return None
             if !sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, base)) { return None }
             Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, expr)
             base: index_view.base
-            root: sema_local_obligation_expr_root(tables, own, base) ?? return None
+            root: sema_local_obligation_expr_root(ast_names, tables, own, base) ?? return None
             if !sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, base)) { return None }
             Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expr)
             base: slice_view.base
-            root: sema_local_obligation_expr_root(tables, own, base) ?? return None
+            root: sema_local_obligation_expr_root(ast_names, tables, own, base) ?? return None
             if !sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, base)) { return None }
             Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expr)
             base: copy_view.value
-            root: sema_local_obligation_expr_root(tables, own, base) ?? return None
+            root: sema_local_obligation_expr_root(ast_names, tables, own, base) ?? return None
             if !sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, base)) { return None }
             Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             base: paren_view.value
-            root: sema_local_obligation_expr_root(tables, own, base) ?? return None
+            root: sema_local_obligation_expr_root(ast_names, tables, own, base) ?? return None
             if !sema_local_obligation_is_local(scopes, root, ast_over_expr_span(tables, own, base)) { return None }
             Val(SemaLocalObligationTarget{name: root, span: span, access: "read"})
         }
@@ -457,7 +460,7 @@ sema_local_obligation_capture_binding: fn(check: ^SemaBodyCheck, name: String, s
     )
 }
 
-sema_local_obligation_record_stmt: fn(tables: ASTTables, check: ^SemaBodyCheck, stmt: StmtNode, edge: String, reachable: Bool) {
+sema_local_obligation_record_stmt: fn(ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, stmt: StmtNode, edge: String, reachable: Bool) {
     if check.context.compiler_generated { return }
     if check.context.local_obligations.len() >= LOCAL_OBLIGATIONS_MAX_PER_FUNCTION {
         check.context.local_obligations_truncated = true
@@ -468,15 +471,15 @@ sema_local_obligation_record_stmt: fn(tables: ASTTables, check: ^SemaBodyCheck, 
             val_view: ast_over_stmt_val(tables, check.tables_own, stmt)
             binding: val_view.binding
             if edge == "before" {
-                if sema_local_obligation_expr_target(tables, check.tables_own, binding.init, check.state, check.scopes) == .Val(src) {
+                if sema_local_obligation_expr_target(ast_names, tables, check.tables_own, binding.init, check.state, check.scopes) == .Val(src) {
                     sema_local_obligation_capture_binding(^check, src.name, ast_over_expr_span(tables, check.tables_own, binding.init), "before", src.access, reachable)
                 }
             } else {
-                if binding.name != "_" && binding.pattern == None {
-                    sema_local_obligation_capture_binding(^check, binding.name, binding.name_span, "after", "none", reachable)
+                if binding.name != NAME_UNDERSCORE && binding.pattern == None {
+                    sema_local_obligation_capture_binding(^check, sema_check_name_text(ast_names, check.context, binding.name), binding.name_span, "after", "none", reachable)
                 }
-                if sema_local_obligation_expr_target(tables, check.tables_own, binding.init, check.state, check.scopes) == .Val(src) {
-                    if src.name != binding.name {
+                if sema_local_obligation_expr_target(ast_names, tables, check.tables_own, binding.init, check.state, check.scopes) == .Val(src) {
+                    if src.name != sema_check_name_text(ast_names, check.context, binding.name) {
                         sema_local_obligation_capture_binding(^check, src.name, binding.name_span, "after", src.access, reachable)
                     }
                 }
@@ -487,12 +490,12 @@ sema_local_obligation_record_stmt: fn(tables: ASTTables, check: ^SemaBodyCheck, 
             target: ast_over_lvalue(tables, check.tables_own, assign_view.place)
             expr: assign_view.value
             span: sema_compiler_index_stmt_span(stmt)
-            if sema_local_obligation_lvalue_root(tables, check.tables_own, target) == .Val(root) {
+            if sema_local_obligation_lvalue_root(ast_names, tables, check.tables_own, target) == .Val(root) {
                 sema_local_obligation_capture_binding(^check, root, span, edge, "write", reachable)
             }
             if edge == "after" {
-                if sema_local_obligation_expr_target(tables, check.tables_own, expr, check.state, check.scopes) == .Val(src) {
-                    if sema_local_obligation_lvalue_root(tables, check.tables_own, target) != Val(src.name) {
+                if sema_local_obligation_expr_target(ast_names, tables, check.tables_own, expr, check.state, check.scopes) == .Val(src) {
+                    if sema_local_obligation_lvalue_root(ast_names, tables, check.tables_own, target) != Val(src.name) {
                         sema_local_obligation_capture_binding(^check, src.name, span, "after", src.access, reachable)
                     }
                 }
@@ -501,7 +504,7 @@ sema_local_obligation_record_stmt: fn(tables: ASTTables, check: ^SemaBodyCheck, 
         .Expr -> {
             expr_view: ast_over_stmt_expr(tables, check.tables_own, stmt)
             expr: expr_view.expr
-            if sema_local_obligation_expr_target(tables, check.tables_own, expr, check.state, check.scopes) == .Val(found) {
+            if sema_local_obligation_expr_target(ast_names, tables, check.tables_own, expr, check.state, check.scopes) == .Val(found) {
                 sema_local_obligation_capture_binding(^check, found.name, found.span, edge, found.access, reachable)
             }
         }
@@ -510,7 +513,7 @@ sema_local_obligation_record_stmt: fn(tables: ASTTables, check: ^SemaBodyCheck, 
             value: return_view.value
             span: return_view.span
             if value == .Val(expr) {
-                if sema_local_obligation_expr_target(tables, check.tables_own, expr, check.state, check.scopes) == .Val(found) {
+                if sema_local_obligation_expr_target(ast_names, tables, check.tables_own, expr, check.state, check.scopes) == .Val(found) {
                     sema_local_obligation_capture_binding(^check, found.name, span, edge, "take", reachable)
                 }
             }
@@ -519,7 +522,7 @@ sema_local_obligation_record_stmt: fn(tables: ASTTables, check: ^SemaBodyCheck, 
             defer_close_view: ast_over_stmt_defer_close(tables, check.tables_own, stmt)
             close: defer_close_view.close
             span: defer_close_view.span
-            if sema_local_obligation_expr_root(tables, check.tables_own, close) == .Val(root) {
+            if sema_local_obligation_expr_root(ast_names, tables, check.tables_own, close) == .Val(root) {
                 sema_local_obligation_capture_binding(^check, root, span, edge, "take", reachable)
             }
         }

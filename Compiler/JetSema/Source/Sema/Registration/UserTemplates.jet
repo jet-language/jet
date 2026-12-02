@@ -3,7 +3,14 @@
 // providers (Registration/Derives.jet). Generated items re-enter ordinary
 // registration as written items; nothing is serialized or re-lexed.
 use {
-    jet_foundation.[
+    jet_foundation.[unit_family_distinct_defs, 
+        name_table_compilation,
+        ast_name_text,
+        NameTable,
+        NAME_BUILD,
+        NAME_CAP_SELF,
+        Name,
+        name_empty,
         CallLabel,
         CodeModule,
         CtEnumArg,
@@ -94,6 +101,7 @@ use {
         TypeID, interner_empty,
         interner,
         types_syntax,
+        name_intern,
     ]
     jet_parser.[parse_source, parser_line_starts]
 }
@@ -195,7 +203,7 @@ sema_user_template_type_info: fn(graph: SemaRegistrationGraph, module_index: Int
     ^types: [InternerDelta]{}
     ^info: sema_comptime_reflection_type_info(graph, ^types, graph.modules[module_index].module_identity, owner, sema_user_template_catalog(), [TypeID]{}) ?? return None
     comptime_value_drop_type_id_handles(^info, graph.interner.types.kind.len())
-    if sema_name_type_leaf(graph.modules[module_index].program.items, owner) == owner {
+    if sema_name_type_leaf(graph.interner.names, graph.modules[module_index].program.items, owner) == owner {
         return sema_user_template_ct_value(graph.interner, types, info)
     }
     sema_user_template_ct_value(graph.interner, types, sema_comptime_reflection_with_field(info, "name", TComptimeValue.String{value: owner}))
@@ -208,7 +216,7 @@ sema_user_template_type_info: fn(graph: SemaRegistrationGraph, module_index: Int
 // (sema_user_template_written_markers).
 sema_user_template_function_info: fn(graph: SemaRegistrationGraph, module_index: Int, function: Func, markers: [TComptimeValue]) -> CtValue? {
     ^types: [InternerDelta]{}
-    ^info: sema_comptime_reflection_function_info(graph, ^types, module_index, function, "", function.name, "", graph.modules[module_index], markers, [SemaInferenceBinding]{})
+    ^info: sema_comptime_reflection_function_info(graph, ^types, module_index, function, "", sema_graph_name_text(graph, function.name), "", graph.modules[module_index], markers, [SemaInferenceBinding]{})
     comptime_value_drop_type_id_handles(^info, graph.interner.types.kind.len())
     sema_user_template_ct_value(graph.interner, types, info)
 }
@@ -253,16 +261,16 @@ SemaRootLoopValue: struct {
 
 // The constants of `items` whose values are literal data, in declaration
 // order.
-sema_derive_template_loop_scope: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item]) -> [NamedCtValue] {
+sema_derive_template_loop_scope: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item]) -> [NamedCtValue] {
     ^scope: [NamedCtValue]{}
     loop item in items {
         if item == .Const(definition) {
             ^value: definition.ct
             if value == None {
-                value = sema_derive_static_value(type_table, ^type_delta, tables, SemaDeriveExpansion{scope: scope, failure: None}, definition.value)
+                value = sema_derive_static_value(type_table, ^type_delta, ast_names, tables, SemaDeriveExpansion{scope: scope, failure: None}, definition.value)
             }
             known: value ?? skip
-            scope.push(NamedCtValue{name: definition.name, value: known})
+            scope.push(NamedCtValue{name: ast_name_text(ast_names, definition.name), value: known})
         }
     }
     scope
@@ -270,16 +278,16 @@ sema_derive_template_loop_scope: fn(type_table: Interner, type_delta: ^[Interner
 
 // The module value a root `#loop` over `source` waits on: a constant of
 // `items` outside `scope`, named by the loop's source.
-sema_derive_template_loop_wait: fn(tables: ASTTables, items: [Item], scope: [NamedCtValue], source: ExprNode) -> String? {
+sema_derive_template_loop_wait: fn(ast_names: NameTable, tables: ASTTables, items: [Item], scope: [NamedCtValue], source: ExprNode) -> String? {
     if ast_expr_kind(tables, source) == .Ident {
         ident_view: ast_expr_ident(tables, source)
         name: ident_view.name
         loop known in scope {
-            if known.name == name { return None }
+            if known.name == ast_name_text(ast_names, name) { return None }
         }
         loop item in items {
             if item == .Const(definition) {
-                if definition.name == name { return Val(name) }
+                if definition.name == name { return Val(ast_name_text(ast_names, name)) }
             }
         }
     }
@@ -288,7 +296,7 @@ sema_derive_template_loop_wait: fn(tables: ASTTables, items: [Item], scope: [Nam
 
 // The module values the root `#loop` declarations of `items` wait on, each
 // once.
-sema_derive_template_loop_waits: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, items: [Item]) -> [String] {
+sema_derive_template_loop_waits: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item]) -> [String] {
     ^waits: [String]{}
     has_loop: loop item in items {
         if item == .TemplateLoop(_) {
@@ -296,10 +304,10 @@ sema_derive_template_loop_waits: fn(type_table: Interner, type_delta: ^[Interner
         }
     } ?? false
     if !has_loop { return waits }
-    scope: sema_derive_template_loop_scope(type_table, ^type_delta, tables, items)
+    scope: sema_derive_template_loop_scope(type_table, ^type_delta, ast_names, tables, items)
     loop item in items {
         if item == .TemplateLoop(template) {
-            name: sema_derive_template_loop_wait(tables, items, scope, template.source) ?? skip
+            name: sema_derive_template_loop_wait(ast_names, tables, items, scope, template.source) ?? skip
             seen: loop known in waits {
                 if known == name {
                     break true
@@ -340,7 +348,7 @@ sema_derive_template_loop_value: fn(type_table: Interner, type_delta: [InternerD
 // without a report; after it, a loop whose value could not be computed is
 // E0956.
 // `reserved_pastes` is true only in a Core module (sema_derive_paste_refused).
-sema_derive_expand_template_loops: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^[Item], computed: ^^[NamedCtValue], pending: Bool, reserved_pastes: Bool, diagnostics: ^[Diagnostic]) {
+sema_derive_expand_template_loops: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], computed: ^^[NamedCtValue], pending: Bool, reserved_pastes: Bool, diagnostics: ^[Diagnostic]) {
     has_loop: loop item in items {
         if item == .TemplateLoop(_) {
             break true
@@ -349,19 +357,19 @@ sema_derive_expand_template_loops: fn(type_table: Interner, type_delta: ^[Intern
     if !has_loop {
         return
     }
-    ^scope: sema_derive_template_loop_scope(type_table, ^type_delta, tables, items)
+    ^scope: sema_derive_template_loop_scope(type_table, ^type_delta, ast_names, tables, items)
     loop value in computed { scope.push(value) }
     ^expanded: [Item]{}
     loop item in items {
         if item == .TemplateLoop(template) {
-            if sema_derive_template_loop_wait(tables, items, scope, template.source) == .Val(name) {
+            if sema_derive_template_loop_wait(ast_names, tables, items, scope, template.source) == .Val(name) {
                 if !pending {
                     diagnostics.push(sema_error("E0956", ast_expr_span(tables, template.source), "this `#loop` waits on `{name}`, which the build could not compute", "a root `#loop` over a module value expands once the build has computed that value", "fix the error that stops `{name}` from being computed, or give `{name}` a value written as literal data"))
                 }
                 skip
             }
             body: [DeriveBodyItem]{DeriveBodyItem.Loop{var: template.var, var_span: template.var_span, source: template.source, body: template.body, span: template.span}}
-            generated: sema_derive_expand_template_body(type_table, ^type_delta, ^tables, body, scope, ^diagnostics, reserved_pastes) ?? skip
+            generated: sema_derive_expand_template_body(type_table, ^type_delta, ^ast_names, ^tables, body, scope, ^diagnostics, reserved_pastes) ?? skip
             loop generated_item in generated { expanded.push(generated_item) }
             skip
         }
@@ -380,16 +388,16 @@ sema_derive_expand_template_loops: fn(type_table: Interner, type_delta: ^[Intern
 // declares or imports a type under a size name (`U8: struct`) gets no copy
 // for that size, whose name there is its own type. A list with no family
 // impl comes back as it was.
-sema_derive_expand_family_impls: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^^[Item], imports: [ImportDecl], diagnostics: ^[Diagnostic]) -> [Item] {
+sema_derive_expand_family_impls: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^^[Item], imports: [ImportDecl], diagnostics: ^[Diagnostic]) -> [Item] {
     has_family: loop item in items {
-        if item == .Impl(definition) && foundation_number_family(definition.type_name) {
+        if item == .Impl(definition) && foundation_number_family(ast_name_text(ast_names, definition.type_name)) {
             break true
         }
     } ?? false
     if !has_family { return items.move() }
     ^taken: [String]{}
     loop declaration in imports {
-        loop binding in import_walk_bindings(declaration) { taken.push(binding.local) }
+        loop binding in import_walk_bindings(ast_names, declaration) { taken.push(binding.local) }
     }
     loop item in items {
         if item == .Impl(_) { skip }
@@ -398,21 +406,21 @@ sema_derive_expand_family_impls: fn(type_table: Interner, type_delta: ^[Interner
         if item == .TypeAlias(alias) && alias.target == .Apply(applied, _) && foundation_number_family(applied) {
             skip
         }
-        taken.push(sema_registration_root_name(item))
+        taken.push(sema_registration_root_name(ast_names, item))
     }
     ^expanded: [Item]{}
     loop item in items.move() {
-        if item == .Impl(definition) && foundation_number_family(definition.type_name) && !taken.contains(definition.type_name) {
+        if item == .Impl(definition) && foundation_number_family(ast_name_text(ast_names, definition.type_name)) && !taken.contains(ast_name_text(ast_names, definition.type_name)) {
             ^template: definition
             family: template.type_name
-            template.type_name = "Self"
+            template.type_name = NAME_CAP_SELF
             body: [DeriveBodyItem]{DeriveBodyItem.Item{value: Item.Impl{value: template}}}
             loop alias in FOUNDATION_SIZE_ALIASES {
-                if alias.family != family || taken.contains(alias.name) { skip }
+                if alias.family != ast_name_text(ast_names, family) || taken.contains(alias.name) { skip }
                 // F64 is Float, so its impl is written for `Float`.
                 size: foundation_family_type(alias.family, alias.sizes) ?? skip
                 scope: [NamedCtValue]{NamedCtValue{name: "Self", value: CtValue.Str{value: type_name(size)}}}
-                generated: sema_derive_expand_template_body(type_table, ^type_delta, ^tables, body, scope, ^diagnostics) ?? skip
+                generated: sema_derive_expand_template_body(type_table, ^type_delta, ^ast_names, ^tables, body, scope, ^diagnostics) ?? skip
                 loop generated_item in generated { expanded.push(generated_item) }
             }
             skip
@@ -426,23 +434,23 @@ SEMA_FAMILY_IMPLS_TRAIT: "Halve: trait {{\n    halved: fn(self) -> Self,\n}}\n\n
 
 // The items of `source` after the family impl expansion; None when the
 // source does not parse or the expansion reports anything.
-sema_family_impls_expanded: fn(type_table: Interner, type_delta: ^[InternerDelta], source: String) -> [Item]? {
+sema_family_impls_expanded: fn(type_table: Interner, type_delta: ^[InternerDelta], source: String) -> {names: NameTable, items: [Item]}? {
     ^parsed: parse_source(source.bytes())
     if sema_has_error_since(parsed.diagnostics, 0) { return None }
     ^diagnostics: [Diagnostic]{}
-    items: sema_derive_expand_family_impls(type_table, ^type_delta, ^parsed.program.tables, parsed.program.items.move(), parsed.program.imports, ^diagnostics)
+    items: sema_derive_expand_family_impls(type_table, ^type_delta, ^parsed.names, ^parsed.program.tables, parsed.program.items.move(), parsed.program.imports, ^diagnostics)
     if diagnostics.len() > 0 { return None }
-    Val(items)
+    Val({names: parsed.names, items: items})
 }
 
 // Each impl of `items` as `target -> return type of its first method`
 // (`none` when it has none).
-sema_family_impls_rows: fn(items: [Item]) -> [String] {
+sema_family_impls_rows: fn(ast_names: NameTable, items: [Item]) -> [String] {
     ^rows: [String]{}
     loop item in items {
         if item == .Impl(definition) {
             returned: if definition.methods[0].return_type == .Val(ty) { type_name(ty) } else { "none" }
-            rows.push("{definition.type_name} -> {returned}")
+            rows.push("{ast_name_text(ast_names, definition.type_name)} -> {returned}")
         }
     }
     rows
@@ -452,14 +460,14 @@ sema_family_impls_rows: fn(items: [Item]) -> [String] {
     source: "{SEMA_FAMILY_IMPLS_TRAIT}impl Signed.Halve {{\n    halved: fn(self) -> Self {{ Self{{self}} }}\n}}\n\nimpl IEEE.Halve {{\n    halved: fn(self) -> Self {{ self }}\n}}\n"
     tt: interner()
     ^td: [InternerDelta]{}
-    items: sema_family_impls_expanded(tt, ^td, source) ?? panic("the family impls do not expand cleanly")
-    rows: sema_family_impls_rows(items)
+    expanded: sema_family_impls_expanded(tt, ^td, source) ?? panic("the family impls do not expand cleanly")
+    rows: sema_family_impls_rows(expanded.names, expanded.items)
     assert_eq(rows.len(), 6)
     loop row in
         ["I8 -> I8", "I16 -> I16", "I32 -> I32", "I64 -> I64", "F32 -> F32", "Float -> Float"] {
         assert(rows.contains(row))
     }
-    loop item in items {
+    loop item in expanded.items {
         if item == .Impl(_) { assert(!"{item:Debug}".contains("Self")) }
     }
 }
@@ -468,8 +476,8 @@ sema_family_impls_rows: fn(items: [Item]) -> [String] {
     source: "{SEMA_FAMILY_IMPLS_TRAIT}Signed: struct {{\n    bits: Int,\n}}\n\nimpl Signed.Halve {{\n    halved: fn(self) -> Self {{ self }}\n}}\n"
     tt: interner()
     ^td: [InternerDelta]{}
-    items: sema_family_impls_expanded(tt, ^td, source) ?? panic("the family impls do not expand cleanly")
-    rows: sema_family_impls_rows(items)
+    expanded: sema_family_impls_expanded(tt, ^td, source) ?? panic("the family impls do not expand cleanly")
+    rows: sema_family_impls_rows(expanded.names, expanded.items)
     assert_eq(rows, ["Signed -> Self"])
 }
 
@@ -491,13 +499,15 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         // generated `#Codable` struct registers with its `impl T.Decode` like
         // a written one.
         ^generated: [loop item in written { ast_copy_item(chunk, chunk, item, ^graph.modules[module_index].program.tables) }]
-        sema_derive_expand_builtin_items(graph.interner, ^type_delta, ^graph.modules[module_index].program.tables, ^generated, ^problems, ^graph.modules[module_index].derive_imports)
+        local_types: interner()
+        ^local_delta: [InternerDelta]{}
+        sema_derive_expand_builtin_items(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, ^problems, ^graph.modules[module_index].derive_imports)
         codecs: sema_serde_graph_codecs(^type_delta, graph, generated)
-        sema_serde_expand_builtin_items(graph.interner, ^type_delta, ^graph.modules[module_index].program.tables, ^generated, codecs)
+        sema_serde_expand_builtin_items(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, codecs)
         if !module_is_core(graph.modules[module_index].module_identity) {
-            sema_fork_methods_expand(graph.interner, ^type_delta, ^graph.modules[module_index].program.tables, ^generated)
+            sema_fork_methods_expand(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated)
         }
-        sema_registration_expand_impl_self(graph.interner, ^type_delta, ^generated)
+        sema_registration_expand_impl_self(graph.interner, ^type_delta, graph.interner.names, ^generated)
         row_text: module_text(graph.module_table, graph.modules[module_index].module_identity)
         ^module_row: graph.modules[module_index]
         first_nominal: module_row.nominals.len()
@@ -513,7 +523,14 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
             if item == {
                 .Impl(_) -> {}
                 .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {
-                    ^_: sema_registration_add_root(graph.interner, ^type_delta, ^module_row, row_text, ^graph.symbols, item, source_file, source_origin, source_segments, ^problems, module_row.program.items.len() - 1)
+                    if sema_registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, item, source_file, source_origin, source_segments, ^problems, module_row.program.items.len() - 1) {
+                        if item == .UnitFamily(family) && family.resolved_owner != Val("core.units") {
+                            defs: unit_family_distinct_defs(^graph.interner.names, family)
+                            loop definition in defs {
+                                ^_: sema_registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, Item.Distinct{value: definition}, source_file, source_origin, source_segments, ^problems)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -523,7 +540,7 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         items: module_row.program.items.move()
         module_row.program.items = [Item]{}
         loop item in generated {
-            sema_registration_add_impl(graph.interner, ^type_delta, ^module_row, row_text, ^graph.symbols, item, items, impl_rows, ^problems)
+            sema_registration_add_impl(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, item, items, impl_rows, ^problems)
         }
         module_row.program.items = items.move()
         graph.modules[module_index] = module_row
@@ -592,7 +609,8 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
     loop item in graph.modules[index].program.items {
         if item == {
             .Impl(definition) -> {
-                if definition.trait_name == .Val(trait_name) {
+                if definition.trait_name != name_empty() {
+                    trait_name: sema_graph_name_text(graph, definition.trait_name)
                     if trait_name == "Diagnostic" {
                         // copy: the literal holds its own `module_name`; `module_name` is used again below.
                         reports.push(SemaDeriveReport{module_name: module_name.copy(), definition: definition, module_index: index})
@@ -600,10 +618,10 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
                 }
             }
             .Struct(definition) -> {
-                sema_user_rule_nested_reports(index, module_name, definition.name, definition.name_span, definition.trait_impls, ^reports)
+                sema_user_rule_nested_reports(graph.interner.names, index, module_name, definition.name, definition.name_span, definition.trait_impls, ^reports)
             }
             .Enum(definition) -> {
-                sema_user_rule_nested_reports(index, module_name, definition.name, definition.name_span, definition.trait_impls, ^reports)
+                sema_user_rule_nested_reports(graph.interner.names, index, module_name, definition.name, definition.name_span, definition.trait_impls, ^reports)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -613,24 +631,26 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
     if build_debug_on() {
         declaring: graph.modules[index]
         // copy: the literal holds its own `declaring.source_file`; `declaring` is used again below; the literal holds its own `marker.name`; the caller keeps `marker`.
-        origin = Val(SemaTemplateOrigin{file: declaring.source_file.copy(), line_starts: parser_line_starts(declaring.source.bytes()), rule: marker.name.copy()})
+        origin = Val(SemaTemplateOrigin{file: declaring.source_file.copy(), line_starts: parser_line_starts(declaring.source.bytes()), rule: sema_graph_name_text(graph, marker.name.copy())})
     }
-    Val(SemaUserRule{module_index: index, key: "rule:{index}:{declaration.name}:{declaration.name_span.start}", body: body, reports: reports, generates: sema_user_rule_row_generates(declaration.row), receiver: sema_user_rule_receiver(graph.interner, ^type_delta, tables, graph.modules[index].program.tables, declaration, marker), definition_module: definition_module, origin: origin, reserved_pastes: module_is_core(resolved.declaring_module_identity)})
+    Val(SemaUserRule{module_index: index, key: "rule:{index}:{sema_graph_name_text(graph, declaration.name)}:{declaration.name_span.start}", body: body, reports: reports, generates: sema_user_rule_row_generates(declaration.row), receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, tables, graph.modules[index].program.tables, declaration, marker), definition_module: definition_module, origin: origin, reserved_pastes: module_is_core(resolved.declaring_module_identity)})
 }
 
 // The body of `rule` expanded over `info` in `tables`, a module's chunk:
 // its template is copied there once (`imports`), and the expansion reads
 // that copy. `site` is the marker's span, where a refusal reports.
-sema_user_rule_expand: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, tables: ^ASTTables, imports: ^SemaDeriveImports, rule: SemaUserRule, info: CtValue, site: Span, diagnostics: ^[Diagnostic]) -> [Item]? {
+sema_user_rule_expand: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, tables: ^ASTTables, imports: ^SemaDeriveImports, rule: SemaUserRule, info: CtValue, site: Span, diagnostics: ^[Diagnostic]) -> [Item]? {
     row: sema_derive_template_import(graph.modules[rule.module_index].program.tables, ^tables, ^imports, rule.key, rule.body, rule.reports)
     imports.expansions += 1
-    sema_derive_expand_rule_body(graph.interner, ^type_delta, ^tables, imports.templates[row].body, "target", info, Val(rule.receiver), imports.templates[row].reports, Val(site), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes)
+    local_types: interner()
+    ^local_delta: [InternerDelta]{}
+    sema_derive_expand_rule_body(local_types, ^local_delta, ^graph.interner.names, ^tables, imports.templates[row].body, "target", info, Val(rule.receiver), imports.templates[row].reports, Val(site), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes)
 }
 
 // One use site's argument as a known-time value.
-sema_user_rule_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, argument: MarkerCallArg) -> CtValue? {
+sema_user_rule_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, argument: MarkerCallArg) -> CtValue? {
     if argument == .Expr(expression) {
-        return sema_derive_static_value(type_table, ^type_delta, tables, SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, expression)
+        return sema_derive_static_value(type_table, ^type_delta, ast_names, tables, SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, expression)
     }
     None
 }
@@ -641,7 +661,7 @@ sema_user_rule_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 // takes its written default. A parameter with no known-time value is left out.
 // `tables` are the AST tables of the program `marker` is written in,
 // `declaration_tables` those of the program `declaration` is written in.
-sema_user_rule_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, declaration_tables: ASTTables, declaration: MarkerDecl, marker: Marker) -> CtValue {
+sema_user_rule_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, declaration_tables: ASTTables, declaration: MarkerDecl, marker: Marker) -> CtValue {
     positional: [loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
         index
@@ -649,14 +669,14 @@ sema_user_rule_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     ^fields: [NamedCtValue]{}
     ^next_positional: 0
     loop param in declaration.params {
-        if param.name.starts_with("$") { skip }
+        if ast_name_text(ast_names, param.name).starts_with("$") { skip }
         if param.variadic {
             values: [loop at in next_positional..<positional.len() {
-                value: sema_user_rule_argument(type_table, ^type_delta, tables, marker.args[positional[at]]) ?? skip
+                value: sema_user_rule_argument(type_table, ^type_delta, ast_names, tables, marker.args[positional[at]]) ?? skip
                 value
             }]
             next_positional = positional.len()
-            fields.push(NamedCtValue{name: param.name, value: CtValue.List{values: values}})
+            fields.push(NamedCtValue{name: ast_name_text(ast_names, param.name), value: CtValue.List{values: values}})
             skip
         }
         ^bound: CtValue?{None}
@@ -664,21 +684,21 @@ sema_user_rule_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], 
         loop index in 0..<marker.args.len() {
             if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) && label.name == param.name {
                 labeled = true
-                bound = sema_user_rule_argument(type_table, ^type_delta, tables, marker.args[index])
+                bound = sema_user_rule_argument(type_table, ^type_delta, ast_names, tables, marker.args[index])
                 break
             }
         }
         if !labeled {
             if next_positional < positional.len() {
-                bound = sema_user_rule_argument(type_table, ^type_delta, tables, marker.args[positional[next_positional]])
+                bound = sema_user_rule_argument(type_table, ^type_delta, ast_names, tables, marker.args[positional[next_positional]])
                 next_positional += 1
             } else if param.value == .Val(default) {
-                bound = sema_derive_static_value(type_table, ^type_delta, declaration_tables, SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, default)
+                bound = sema_derive_static_value(type_table, ^type_delta, ast_names, declaration_tables, SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, default)
             }
         }
-        if bound == .Val(value) { fields.push(NamedCtValue{name: param.name, value: value}) }
+        if bound == .Val(value) { fields.push(NamedCtValue{name: ast_name_text(ast_names, param.name), value: value}) }
     }
-    CtValue.Struct{type_name: declaration.name, fields: fields}
+    CtValue.Struct{type_name: ast_name_text(ast_names, declaration.name), fields: fields}
 }
 
 // `Marker.expand`'s row is `Meta.Generate`; a template that writes its own
@@ -696,12 +716,13 @@ sema_user_rule_row_generates: fn(row: [EffectRowEntry]?) -> Bool {
 // `Meta.Code` entry asks for an action above marker expansion (rewriting a
 // body, making a type from text), which only the root build's `Compiler`
 // value performs, so its report points there.
-sema_user_rule_row_check: fn(items: [Item], diagnostics: ^[Diagnostic]) {
-    loop declaration in sema_marker_module_declarations(items, "", false) {
+sema_user_rule_row_check: fn(ast_names: NameTable, items: [Item], diagnostics: ^[Diagnostic]) {
+    loop declared_row in sema_marker_module_declarations(ast_names, items, "", false) {
+        declaration: declared_row.declaration
         entries: declaration.row ?? skip
         loop entry in entries {
             if entry.name == META_GENERATE || entry.name.starts_with("!") { skip }
-            what: "`{entry.name}` in `{declaration.name}`'s template row is outside `Marker.expand`'s row"
+            what: "`{entry.name}` in `{ast_name_text(ast_names, declaration.name)}`'s template row is outside `Marker.expand`'s row"
             if entry.name == "Meta.Code" || entry.name.starts_with("Meta.Code.") {
                 diagnostics.push(sema_error("E0774", entry.span, what, "a marker's template holds no `Compiler` value, and rewriting a body or making a type from text is above marker expansion: only the root build's `Compiler` value does it", "remove `{entry.name}`, and do the change in the root package's `build: fn` through `b.compiler(app)`: `meta.rewrite_body(f, #code {{ ... }})` or `meta.add_struct(...)`"))
                 skip
@@ -715,34 +736,35 @@ sema_user_rule_row_check: fn(items: [Item], diagnostics: ^[Diagnostic]) {
 // `#loop` name in `expand`) may not hide a `use` name of its file or
 // a Prelude name, so the names its code reads mean the same at every marker.
 // A `#NoPrelude` file has no Prelude names to hide.
-sema_user_rule_local_check: fn(imports: [ImportDecl], items: [Item], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
+sema_user_rule_local_check: fn(ast_names: NameTable, imports: [ImportDecl], items: [Item], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
     ^taken: [String]{}
     loop declaration in imports {
-        loop binding in import_walk_bindings(declaration) { taken.push(binding.local) }
+        loop binding in import_walk_bindings(ast_names, declaration) { taken.push(binding.local) }
     }
-    loop declaration in sema_marker_module_declarations(items, "", false) {
+    loop declared_row in sema_marker_module_declarations(ast_names, items, "", false) {
+        declaration: declared_row.declaration
         body: declaration.body ?? skip
-        sema_user_rule_local_names(body, taken, no_prelude, ^diagnostics)
+        sema_user_rule_local_names(ast_names, body, taken, no_prelude, ^diagnostics)
     }
 }
 
-sema_user_rule_local_names: fn(body: [DeriveBodyItem], taken: [String], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
+sema_user_rule_local_names: fn(ast_names: NameTable, body: [DeriveBodyItem], taken: [String], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
     loop body_item in body {
         if body_item == {
             .Stmt(stmt) -> {
                 if stmt == .Val(binding) {
-                    sema_user_rule_local_name(binding.name, binding.name_span, taken, no_prelude, ^diagnostics)
+                    sema_user_rule_local_name(ast_name_text(ast_names, binding.name), binding.name_span, taken, no_prelude, ^diagnostics)
                 }
             }
             .Item(_) -> {}
             .Loop(var, var_span, _, loop_body, _) -> {
-                sema_user_rule_local_name(var, var_span, taken, no_prelude, ^diagnostics)
-                sema_user_rule_local_names(loop_body, taken, no_prelude, ^diagnostics)
+                sema_user_rule_local_name(ast_name_text(ast_names, var), var_span, taken, no_prelude, ^diagnostics)
+                sema_user_rule_local_names(ast_names, loop_body, taken, no_prelude, ^diagnostics)
             }
             .If(_, _, then_body, else_body, _) -> {
-                sema_user_rule_local_names(then_body, taken, no_prelude, ^diagnostics)
+                sema_user_rule_local_names(ast_names, then_body, taken, no_prelude, ^diagnostics)
                 if else_body == .Val(otherwise) {
-                    sema_user_rule_local_names(otherwise, taken, no_prelude, ^diagnostics)
+                    sema_user_rule_local_names(ast_names, otherwise, taken, no_prelude, ^diagnostics)
                 }
             }
         }
@@ -766,14 +788,14 @@ sema_user_rule_row_admits: fn(rule: SemaUserRule, marker: String, span: Span, ex
 
 // A struct's or enum's `impl Diagnostic { … }` written inside its body is the
 // same report as a top-level `impl Name.Diagnostic { … }`.
-sema_user_rule_nested_reports: fn(module_index: Int, module_name: String, owner: String, owner_span: Span, blocks: [TraitImplBlock], reports: ^[SemaDeriveReport]) {
+sema_user_rule_nested_reports: fn(ast_names: NameTable, module_index: Int, module_name: String, owner: Name, owner_span: Span, blocks: [TraitImplBlock], reports: ^[SemaDeriveReport]) {
     loop block in blocks {
-        if block.trait_name != "Diagnostic" { skip }
+        if block.trait_name != Name{id: U32{401}} { skip }
         definition: ImplDef{
             span: block.span ?? owner_span,
-            type_name: owner.copy(),
+            type_name: owner,
             type_span: owner_span,
-            trait_name: Val(block.trait_name),
+            trait_name: block.trait_name,
             trait_span: Val(block.trait_span),
             operator_rhs: block.operator_rhs,
             operator_marker: block.operator_marker,
@@ -790,30 +812,30 @@ sema_user_rule_nested_reports: fn(module_index: Int, module_name: String, owner:
     }
 }
 
-sema_user_rule_existing_span: fn(items: [Item], owner: String, member: String) -> Span? {
+sema_user_rule_existing_span: fn(ast_names: NameTable, items: [Item], owner: String, member: String) -> Span? {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if definition.name == owner {
+                if ast_name_text(ast_names, definition.name) == owner {
                     loop field in definition.fields {
-                        if field.name == member { return Val(field.name_span) }
+                        if ast_name_text(ast_names, field.name) == member { return Val(field.name_span) }
                     }
                     loop method in definition.methods {
-                        if method.name == member { return Val(method.name_span) }
+                        if ast_name_text(ast_names, method.name) == member { return Val(method.name_span) }
                     }
                 }
             }
             .Enum(definition) -> {
-                if definition.name == owner {
+                if ast_name_text(ast_names, definition.name) == owner {
                     loop method in definition.methods {
-                        if method.name == member { return Val(method.name_span) }
+                        if ast_name_text(ast_names, method.name) == member { return Val(method.name_span) }
                     }
                 }
             }
             .Impl(definition) -> {
-                if definition.type_name == owner {
+                if ast_name_text(ast_names, definition.type_name) == owner {
                     loop method in definition.methods {
-                        if method.name == member { return Val(method.name_span) }
+                        if ast_name_text(ast_names, method.name) == member { return Val(method.name_span) }
                     }
                 }
             }
@@ -827,7 +849,7 @@ sema_user_rule_existing_span: fn(items: [Item], owner: String, member: String) -
 // (`owner`) a function written directly in the template is a member of the
 // marked type: the direct members join one impl on `owner`, checked for
 // collisions like a written `impl`. The expanded items move into `generated`.
-sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_span: Span, expanded: ^^[Item], generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_accept: fn(ast_names: ^NameTable, items: [Item], rule: String, owner: String?, owner_span: Span, expanded: ^^[Item], generated: ^[Item], diagnostics: ^[Diagnostic]) {
     ^entries: [Item]{}
     if owner == {
         .Val(type_name) -> {
@@ -838,7 +860,7 @@ sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_spa
                 }
             }
             if members.len() > 0 {
-                entries.push(Item.Impl{value: ImplDef{span: owner_span, type_name: type_name.copy(), type_span: owner_span, trait_name: None, trait_span: None, operator_rhs: None, operator_marker: None, methods: members, delegation_field: None, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: None}})
+                entries.push(Item.Impl{value: ImplDef{span: owner_span, type_name: name_intern(^ast_names, type_name), type_span: owner_span, trait_name: name_empty(), trait_span: None, operator_rhs: None, operator_marker: None, methods: members, delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: false, os_target: name_empty()}})
             }
         }
         .None -> entries = expanded.move()
@@ -847,13 +869,13 @@ sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_spa
         if expanded_item == {
             .Impl(implementation) -> {
                 methods: [loop method in implementation.methods {
-                    ^existing: sema_user_rule_existing_span(items, implementation.type_name, method.name)
+                    ^existing: sema_user_rule_existing_span(ast_names, items, ast_name_text(ast_names, implementation.type_name), ast_name_text(ast_names, method.name))
                     if existing == None {
-                        existing = sema_user_rule_existing_span(generated, implementation.type_name, method.name)
+                        existing = sema_user_rule_existing_span(ast_names, generated, ast_name_text(ast_names, implementation.type_name), ast_name_text(ast_names, method.name))
                     }
                     if existing == .Val(span) {
-                        diagnostic: sema_error("E0105", method.name_span, "generated member `{method.name}` would change or shadow `{method.name}` on `{implementation.type_name}`", "a rule may add a member but cannot change or shadow a written member", "rename the generated member or remove the existing member")
-                        diagnostics.push(diagnostic_with_detail(diagnostic, "generated member `{method.name}` from rule `{rule}` at span {method.name_span.start}..{method.name_span.end}\nexisting member `{implementation.type_name}.{method.name}` at span {span.start}..{span.end}"))
+                        diagnostic: sema_error("E0105", method.name_span, "generated member `{ast_name_text(ast_names, method.name)}` would change or shadow `{ast_name_text(ast_names, method.name)}` on `{ast_name_text(ast_names, implementation.type_name)}`", "a rule may add a member but cannot change or shadow a written member", "rename the generated member or remove the existing member")
+                        diagnostics.push(diagnostic_with_detail(diagnostic, "generated member `{ast_name_text(ast_names, method.name)}` from rule `{rule}` at span {method.name_span.start}..{method.name_span.end}\nexisting member `{ast_name_text(ast_names, implementation.type_name)}.{ast_name_text(ast_names, method.name)}` at span {span.start}..{span.end}"))
                         skip
                     }
                     method
@@ -874,48 +896,48 @@ sema_user_rule_accept: fn(items: [Item], rule: String, owner: String?, owner_spa
 // The rules the items of module `module_index` apply, each expanded in
 // `tables`, the module's chunk, which `imports` copies each rule's template
 // into once (sema_user_rule_expand); the generated items join `generated`.
-sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     loop item in items {
         if item == {
             .Struct(definition) -> {
                 ^type_info: CtValue?{None}
-                sema_user_rule_collect_type(^type_delta, graph, module_index, ^tables, ^imports, definition.name, definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                sema_user_rule_collect_type(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
                 loop field in definition.fields {
-                    sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, definition.name, "fields", field.name, None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
+                    sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "fields", sema_graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop method in definition.methods {
-                    sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, definition.name, "methods", method.name, None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "methods", sema_graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, definition.name, "methods", method.name, None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                        sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "methods", sema_graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                     }
                 }
             }
             .Enum(definition) -> {
                 ^type_info: CtValue?{None}
-                sema_user_rule_collect_type(^type_delta, graph, module_index, ^tables, ^imports, definition.name, definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                sema_user_rule_collect_type(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
                 loop (index, variant) in definition.variants {
-                    sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, definition.name, "cases", variant.name, Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
+                    sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "cases", sema_graph_name_text(graph, variant.name), Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop method in definition.methods {
-                    sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, definition.name, "methods", method.name, None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "methods", sema_graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, definition.name, "methods", method.name, None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                        sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), "methods", sema_graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                     }
                 }
             }
             .Impl(implementation) -> {
                 ^type_info: CtValue?{None}
                 loop method in implementation.methods {
-                    sema_user_rule_collect_member(^type_delta, graph, module_index, ^tables, ^imports, implementation.type_name, "methods", method.name, None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    sema_user_rule_collect_member(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, implementation.type_name), "methods", sema_graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
             }
             .CodeModule(code_module) -> {
-                sema_user_rule_collect_code_module(^type_delta, graph, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
+                sema_user_rule_collect_code_module(^type_delta, ^graph, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -929,8 +951,8 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: SemaRegis
                 rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
                 markers: sema_user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, function.markers, ^registry) ?? skip
                 info: sema_user_template_function_info(graph, module_index, function, markers) ?? skip
-                expanded: sema_user_rule_expand(^type_delta, graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
-                if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) {
+                expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
+                if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) {
                     skip
                 }
                 loop expanded_item in expanded { generated.push(expanded_item) }
@@ -943,16 +965,16 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: SemaRegis
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                sema_user_rule_collect_impl(^type_delta, graph, module_index, ^tables, ^imports, implementation.type_name, implementation.markers, ^generated, ^diagnostics)
+                sema_user_rule_collect_impl(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, implementation.type_name), implementation.markers, ^generated, ^diagnostics)
             }
             .Struct(definition) -> {
                 loop block in definition.trait_impls {
-                    sema_user_rule_collect_impl(^type_delta, graph, module_index, ^tables, ^imports, definition.name, block.markers, ^generated, ^diagnostics)
+                    sema_user_rule_collect_impl(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 loop block in definition.trait_impls {
-                    sema_user_rule_collect_impl(^type_delta, graph, module_index, ^tables, ^imports, definition.name, block.markers, ^generated, ^diagnostics)
+                    sema_user_rule_collect_impl(^type_delta, ^graph, module_index, ^tables, ^imports, sema_graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -969,7 +991,7 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: SemaRegis
         if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
         from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
         ^type_info: CtValue?{None}
-        sema_user_rule_collect_impl_marker(^type_delta, graph, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
+        sema_user_rule_collect_impl_marker(^type_delta, ^graph, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
     }
     // A `.Block` rule receives the text inside Jet's closed braces as its
     // `target` value. The rule body can check that text and emit ordinary Jet
@@ -977,11 +999,11 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: SemaRegis
     // text blocks).
     block_spans: graph.modules[module_index].program.block_spans
     ^blocks: [SemaUserTextBlock]{}
-    loop item in items { sema_user_text_blocks_in_item(graph.modules[module_index].program.tables, item, source, block_spans, ^blocks) }
+    loop item in items { sema_user_text_blocks_in_item(graph.interner.names, graph.modules[module_index].program.tables, item, source, block_spans, ^blocks) }
     loop block in blocks {
-        marker: Marker{name: block.name, negated: false, name_span: block.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: block.span, ct: None}
+        marker: Marker{name: name_intern(^graph.interner.names, block.name), negated: false, name_span: block.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: block.span, ct: None}
         rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
-        expanded: sema_user_rule_expand(^type_delta, graph, ^tables, ^imports, rule, CtValue.Str{value: block.text}, block.site, ^diagnostics) ?? skip
+        expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, CtValue.Str{value: block.text}, block.site, ^diagnostics) ?? skip
         if !sema_user_rule_row_admits(rule, block.name, block.site, expanded, ^diagnostics) { skip }
         loop expanded_item in expanded { generated.push(expanded_item) }
     }
@@ -990,16 +1012,16 @@ sema_user_rule_collect_module: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 // A struct's or enum's own rules see its TypeInfo, built once for the type
 // and the rules on its members (`type_info`); a function written directly
 // in such a rule is a member of `owner` (written at `owner_span`).
-sema_user_rule_collect_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, owner_span: Span, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_collect_type: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, owner_span: Span, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     loop marker in markers {
         if marker.negated { skip }
         rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
         if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
         info: type_info ?? skip
-        expanded: sema_user_rule_expand(^type_delta, graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
-        sema_user_rule_accept(items, marker.name, Val(owner), owner_span, expanded.move(), ^generated, ^diagnostics)
+        expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
+        if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
+        sema_user_rule_accept(^graph.interner.names, items, sema_graph_name_text(graph, marker.name), Val(owner), owner_span, expanded.move(), ^generated, ^diagnostics)
     }
 }
 
@@ -1008,16 +1030,16 @@ sema_user_rule_collect_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
 // field, a CaseInfo for a case (found at `at`), a MethodInfo for a method. A
 // member the TypeInfo leaves out (a computed field, a method of a trait impl)
 // sees a handle naming it.
-sema_user_rule_collect_member: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, list: String, member: String, at: Int?, kind: String, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_collect_member: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, list: String, member: String, at: Int?, kind: String, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     loop marker in markers {
         if marker.negated { skip }
         rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
         if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
-        info: sema_user_template_member_info(type_info, list, member, at) ?? sema_user_template_handle(kind, member)
-        expanded: sema_user_rule_expand(^type_delta, graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
-        sema_user_rule_accept(items, marker.name, None, marker.span, expanded.move(), ^generated, ^diagnostics)
+        info: sema_user_template_member_info(type_info, list, member, at) ?? sema_user_template_handle(graph.interner.names, kind, member)
+        expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
+        if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
+        sema_user_rule_accept(^graph.interner.names, items, sema_graph_name_text(graph, marker.name), None, marker.span, expanded.move(), ^generated, ^diagnostics)
     }
 }
 
@@ -1025,7 +1047,7 @@ sema_user_rule_collect_member: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 // for each of its modules: its name and identity, the TypeInfo of each struct
 // and enum, the FunctionInfo of each function written in its body, the
 // module's own written markers and the comments written in it.
-sema_user_rule_collect_code_module: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, code_module: CodeModule, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_collect_code_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, code_module: CodeModule, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
     ^module_info: CtValue?{None}
     loop marker in code_module.markers {
@@ -1035,9 +1057,9 @@ sema_user_rule_collect_code_module: fn(type_delta: ^[InternerDelta], graph: Sema
             module_info = sema_user_template_module_info(graph, module_index, code_module)
         }
         info: module_info ?? skip
-        expanded: sema_user_rule_expand(^type_delta, graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
-        sema_user_rule_accept(items, marker.name, None, marker.span, expanded.move(), ^generated, ^diagnostics)
+        expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
+        if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
+        sema_user_rule_accept(^graph.interner.names, items, sema_graph_name_text(graph, marker.name), None, marker.span, expanded.move(), ^generated, ^diagnostics)
     }
 }
 
@@ -1050,10 +1072,10 @@ sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: I
         loop item in body {
             if item == {
                 .Struct(definition) -> {
-                    types.push(sema_user_template_type_info(graph, module_index, definition.name) ?? sema_user_template_handle("TypeInfo", definition.name))
+                    types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? sema_user_template_handle(graph.interner.names, "TypeInfo", sema_graph_name_text(graph, definition.name)))
                 }
                 .Enum(definition) -> {
-                    types.push(sema_user_template_type_info(graph, module_index, definition.name) ?? sema_user_template_handle("TypeInfo", definition.name))
+                    types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? sema_user_template_handle(graph.interner.names, "TypeInfo", sema_graph_name_text(graph, definition.name)))
                 }
                 .Func(function) -> {
                     function_markers: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, function.markers, ^registry) ?? return None
@@ -1071,8 +1093,8 @@ sema_user_template_module_info: fn(graph: SemaRegistrationGraph, module_index: I
     Val(CtValue.Struct{
         type_name: "ModuleInfo",
         fields: [NamedCtValue]{
-            NamedCtValue{name: "name", value: CtValue.Str{value: code_module.name}},
-            NamedCtValue{name: "identity", value: CtValue.Str{value: "{module_row.module_name}.{code_module.name}"}},
+            NamedCtValue{name: "name", value: CtValue.Str{value: sema_graph_name_text(graph, code_module.name)}},
+            NamedCtValue{name: "identity", value: CtValue.Str{value: "{module_row.module_name}.{sema_graph_name_text(graph, code_module.name)}"}},
             NamedCtValue{name: "types", value: CtValue.List{values: types}},
             NamedCtValue{name: "functions", value: CtValue.List{values: functions}},
             NamedCtValue{name: "markers", value: CtValue.List{values: markers}},
@@ -1100,16 +1122,16 @@ sema_user_template_package_info: fn(graph: SemaRegistrationGraph) -> CtValue? {
         loop item in module_row.program.items {
             if item == {
                 .Struct(definition) -> {
-                    module_types.push(sema_user_template_type_info(graph, module_index, definition.name) ?? return None)
+                    module_types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? return None)
                 }
                 .Enum(definition) -> {
-                    module_types.push(sema_user_template_type_info(graph, module_index, definition.name) ?? return None)
+                    module_types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? return None)
                 }
                 .Distinct(definition) -> {
-                    module_types.push(sema_user_template_type_info(graph, module_index, definition.name) ?? return None)
+                    module_types.push(sema_user_template_type_info(graph, module_index, sema_graph_name_text(graph, definition.name)) ?? return None)
                 }
                 .Func(function) -> {
-                    if function.name == "build" { skip }
+                    if function.name == NAME_BUILD { skip }
                     markers: sema_user_template_written_markers(graph, module_row.module_identity, module_row.program, function.markers, ^registry) ?? return None
                     module_functions.push(sema_user_template_function_info(graph, module_index, function, markers) ?? return None)
                 }
@@ -1173,9 +1195,9 @@ sema_user_rule_expand_package: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
         rule: sema_user_rule_body(^type_delta, graph.build_facts.package_marker_tables[marker_index], graph, graph.entry_module_identity, marker) ?? skip
         if package_info == None { package_info = sema_user_template_package_info(graph) }
         info: package_info ?? skip
-        expanded: sema_user_rule_expand(^type_delta, graph, ^chunk, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
-        if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { skip }
-        sema_user_rule_accept(graph.modules[entry].program.items, marker.name, None, marker.span, expanded.move(), ^generated, ^diagnostics)
+        expanded: sema_user_rule_expand(^type_delta, ^graph, ^chunk, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
+        if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
+        sema_user_rule_accept(^graph.interner.names, graph.modules[entry].program.items, sema_graph_name_text(graph, marker.name), None, marker.span, expanded.move(), ^generated, ^diagnostics)
     }
     loop index in 0..<diagnostics.len() {
         graph.diagnostics.push(diagnostic_with_source_path(diagnostics[index], graph.build_facts.package_manifest, 0))
@@ -1212,33 +1234,33 @@ sema_user_template_member_info: fn(type_info: CtValue?, list: String, member: St
 }
 
 // A reflection handle that carries only a name.
-sema_user_template_handle: fn(kind: String, name: String) -> CtValue {
+sema_user_template_handle: fn(ast_names: NameTable, kind: String, name: String) -> CtValue {
     CtValue.Struct{type_name: kind, fields: [NamedCtValue]{NamedCtValue{name: "name", value: CtValue.Str{value: name}}}}
 }
 
-priv sema_user_rule_collect_impl_marker: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, type_name_value: String, marker: Marker, type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
+priv sema_user_rule_collect_impl_marker: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, type_name_value: String, marker: Marker, type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     if marker.negated { return }
     items: graph.modules[module_index].program.items
     rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? return
     if type_info == None {
         type_info = sema_user_template_type_info(graph, module_index, type_name_value)
         if type_info == None {
-            type_info = Val(sema_user_template_handle("TypeInfo", type_name_value))
+            type_info = Val(sema_user_template_handle(graph.interner.names, "TypeInfo", type_name_value))
         }
     }
     info: type_info ?? return
-    expanded: sema_user_rule_expand(^type_delta, graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? return
-    if !sema_user_rule_row_admits(rule, marker.name, marker.span, expanded, ^diagnostics) { return }
-    sema_user_rule_accept(items, marker.name, Val(type_name_value), marker.span, expanded.move(), ^generated, ^diagnostics)
+    expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? return
+    if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { return }
+    sema_user_rule_accept(^graph.interner.names, items, sema_graph_name_text(graph, marker.name), Val(type_name_value), marker.span, expanded.move(), ^generated, ^diagnostics)
 }
 
 // One impl's markers: each rule body runs over the implementing type's
 // TypeInfo, or over a handle naming the type when the type has no
 // registered declaration here (`impl String -> Err`).
-sema_user_rule_collect_impl: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, type_name_value: String, markers: [Marker], generated: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_user_rule_collect_impl: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, type_name_value: String, markers: [Marker], generated: ^[Item], diagnostics: ^[Diagnostic]) {
     ^type_info: CtValue?{None}
     loop marker in markers {
-        sema_user_rule_collect_impl_marker(^type_delta, graph, module_index, ^tables, ^imports, type_name_value, marker, ^type_info, ^generated, ^diagnostics)
+        sema_user_rule_collect_impl_marker(^type_delta, ^graph, module_index, ^tables, ^imports, type_name_value, marker, ^type_info, ^generated, ^diagnostics)
     }
 }
 
@@ -1315,7 +1337,7 @@ sema_user_text_block_source: fn(tables: ASTTables, source: String, body: [StmtNo
     String.from_bytes(bytes[span.start..<span.end]) !! ""
 }
 
-sema_user_text_blocks_in: fn(tables: ASTTables, statements: [StmtNode], source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
+sema_user_text_blocks_in: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
     loop statement in statements {
         if ast_stmt_kind(tables, statement) == {
             .ScopeMember -> {
@@ -1328,186 +1350,186 @@ sema_user_text_blocks_in: fn(tables: ASTTables, statements: [StmtNode], source: 
                 hash_span: scope_member_view.dot_span
                 span: scope_member_view.span
                 if dsl {
-                    blocks.push(SemaUserTextBlock{name: name, text: sema_user_text_block_source(tables, source, body, block_spans, span), span: span, site: Span{start: hash_span.start, end: name_span.end}})
+                    blocks.push(SemaUserTextBlock{name: ast_name_text(ast_names, name), text: sema_user_text_block_source(tables, source, body, block_spans, span), span: span, site: Span{start: hash_span.start, end: name_span.end}})
                 }
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
-                loop arm in arms { sema_user_text_blocks_in(tables, arm.body, source, block_spans, ^blocks) }
-                if else_body == .Val(body) { sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks) }
+                loop arm in arms { sema_user_text_blocks_in(ast_names, tables, arm.body, source, block_spans, ^blocks) }
+                if else_body == .Val(body) { sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks) }
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: comptime_switch_view.arms.copy()
                 else_body: comptime_switch_view.else_body.move()
-                loop arm in arms { sema_user_text_blocks_in(tables, arm.body, source, block_spans, ^blocks) }
-                if else_body == .Val(body) { sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks) }
+                loop arm in arms { sema_user_text_blocks_in(ast_names, tables, arm.body, source, block_spans, ^blocks) }
+                if else_body == .Val(body) { sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks) }
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 then_body: comptime_if_view.then_body.copy()
                 else_body: comptime_if_view.else_body.move()
-                sema_user_text_blocks_in(tables, then_body, source, block_spans, ^blocks)
-                if else_body == .Val(body) { sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks) }
+                sema_user_text_blocks_in(ast_names, tables, then_body, source, block_spans, ^blocks)
+                if else_body == .Val(body) { sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks) }
             }
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: while_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: for_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: loop_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: counted_loop_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: unsafe_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: impure_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: reactive_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: shield_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: defer_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: switched_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: region_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: policy_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: task_group_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: layout_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: authority_scope_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: comptime_block_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: context_block_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: live_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: assume_det_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: transact_view.body.copy()
-                sema_user_text_blocks_in(tables, body, source, block_spans, ^blocks)
+                sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
         }
     }
 }
 
-sema_user_text_blocks_in_methods: fn(tables: ASTTables, methods: [Func], source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
-    loop method in methods { sema_user_text_blocks_in(tables, method.body, source, block_spans, ^blocks) }
+sema_user_text_blocks_in_methods: fn(ast_names: NameTable, tables: ASTTables, methods: [Func], source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
+    loop method in methods { sema_user_text_blocks_in(ast_names, tables, method.body, source, block_spans, ^blocks) }
 }
 
-sema_user_text_blocks_in_item: fn(tables: ASTTables, item: Item, source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
+sema_user_text_blocks_in_item: fn(ast_names: NameTable, tables: ASTTables, item: Item, source: String, block_spans: [Span], blocks: ^[SemaUserTextBlock]) {
     if item == {
-        .Func(function) -> { sema_user_text_blocks_in(tables, function.body, source, block_spans, ^blocks) }
-        .Test(test) -> { sema_user_text_blocks_in(tables, test.body, source, block_spans, ^blocks) }
+        .Func(function) -> { sema_user_text_blocks_in(ast_names, tables, function.body, source, block_spans, ^blocks) }
+        .Test(test) -> { sema_user_text_blocks_in(ast_names, tables, test.body, source, block_spans, ^blocks) }
         .Impl(implementation) -> {
-            sema_user_text_blocks_in_methods(tables, implementation.methods, source, block_spans, ^blocks)
+            sema_user_text_blocks_in_methods(ast_names, tables, implementation.methods, source, block_spans, ^blocks)
         }
         .Struct(definition) -> {
-            sema_user_text_blocks_in_methods(tables, definition.methods, source, block_spans, ^blocks)
+            sema_user_text_blocks_in_methods(ast_names, tables, definition.methods, source, block_spans, ^blocks)
             loop implementation in definition.trait_impls {
-                sema_user_text_blocks_in_methods(tables, implementation.methods, source, block_spans, ^blocks)
+                sema_user_text_blocks_in_methods(ast_names, tables, implementation.methods, source, block_spans, ^blocks)
             }
         }
         .Enum(definition) -> {
-            sema_user_text_blocks_in_methods(tables, definition.methods, source, block_spans, ^blocks)
+            sema_user_text_blocks_in_methods(ast_names, tables, definition.methods, source, block_spans, ^blocks)
             loop implementation in definition.trait_impls {
-                sema_user_text_blocks_in_methods(tables, implementation.methods, source, block_spans, ^blocks)
+                sema_user_text_blocks_in_methods(ast_names, tables, implementation.methods, source, block_spans, ^blocks)
             }
         }
         .CodeModule(code_module) -> {
             if code_module.body == .Val(body) {
                 loop nested in body {
-                    sema_user_text_blocks_in_item(tables, nested, source, block_spans, ^blocks)
+                    sema_user_text_blocks_in_item(ast_names, tables, nested, source, block_spans, ^blocks)
                 }
             }
         }
@@ -1524,9 +1546,9 @@ sema_user_rule_expand_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
     ^diagnostics: [Diagnostic]{}
     ^chunk: ast_tables()
     ^imports: SemaDeriveImports{}
-    sema_user_rule_row_check(graph.modules[module_index].program.items, ^diagnostics)
-    sema_user_rule_local_check(graph.modules[module_index].program.imports, graph.modules[module_index].program.items, graph.modules[module_index].program.no_prelude, ^diagnostics)
-    sema_user_rule_collect_module(^type_delta, graph, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
+    sema_user_rule_row_check(graph.interner.names, graph.modules[module_index].program.items, ^diagnostics)
+    sema_user_rule_local_check(graph.interner.names, graph.modules[module_index].program.imports, graph.modules[module_index].program.items, graph.modules[module_index].program.no_prelude, ^diagnostics)
+    sema_user_rule_collect_module(^type_delta, ^graph, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
     sema_user_template_register(^type_delta, ^graph, module_index, chunk, imports, generated, diagnostics)
 }
 
@@ -1544,12 +1566,13 @@ sema_marker_checking_setting: fn(name: String) -> Bool {
 // add checked items and reject code, but only the embedded Prelude's own
 // marker rows (Prelude/Markers.jet, read into the rule catalog and never a
 // package module) change checking settings.
-sema_user_rule_tier_check: fn(items: [Item], diagnostics: ^[Diagnostic]) {
-    loop declaration in sema_marker_module_declarations(items, "", false) {
+sema_user_rule_tier_check: fn(ast_names: NameTable, items: [Item], diagnostics: ^[Diagnostic]) {
+    loop declared_row in sema_marker_module_declarations(ast_names, items, "", false) {
+        declaration: declared_row.declaration
         loop param in declaration.params {
-            if !sema_marker_checking_setting(param.name) { skip }
-            key: param.name.slice(1, param.name.len())
-            diagnostics.push(sema_error("E0936", param.name_span, "`{key}` changes how the compiler checks code, so `{declaration.name}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{declaration.name}`'s `impl Marker` block"))
+            if !sema_marker_checking_setting(ast_name_text(ast_names, param.name)) { skip }
+            key: ast_name_text(ast_names, param.name).slice(1, ast_name_text(ast_names, param.name).len())
+            diagnostics.push(sema_error("E0936", param.name_span, "`{key}` changes how the compiler checks code, so `{ast_name_text(ast_names, declaration.name)}` can't set it", "a package marker may read its target, add checked items and reject code; only Jet's Prelude markers change checking settings", "remove `{key}: …` from `{ast_name_text(ast_names, declaration.name)}`'s `impl Marker` block"))
         }
     }
 }
@@ -1566,7 +1589,7 @@ sema_registration_expand_user_templates: fn(type_delta: ^[InternerDelta], graph:
     ^refused: false
     loop module_index in 0..<graph.modules.len() {
         ^problems: [Diagnostic]{}
-        sema_user_rule_tier_check(graph.modules[module_index].program.items, ^problems)
+        sema_user_rule_tier_check(graph.interner.names, graph.modules[module_index].program.items, ^problems)
         if problems.len() > 0 { refused = true }
         loop problem in problems {
             sema_registration_push_graph_diagnostic(^graph, module_index, problem)
@@ -1575,7 +1598,8 @@ sema_registration_expand_user_templates: fn(type_delta: ^[InternerDelta], graph:
     if refused { graph.complete = !sema_registration_blocking_error(graph.diagnostics) }
     ^has_any_rule_body: false
     loop module_row in graph.modules {
-        loop declaration in sema_marker_module_declarations(module_row.program.items, "", false) {
+        loop declared_row in sema_marker_module_declarations(graph.interner.names, module_row.program.items, "", false) {
+            declaration: declared_row.declaration
             if declaration.body != None { has_any_rule_body = true }
         }
     }

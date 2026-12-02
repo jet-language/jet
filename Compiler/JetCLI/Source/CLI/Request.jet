@@ -57,6 +57,8 @@ use {
         build_options_value,
         target_os_native,
         target_os_parse,
+        NameTable,
+        ast_name_text,
     ]
     jet_driver.[
         JetDriverAuthorizedSourceFile,
@@ -1250,8 +1252,8 @@ jet_cli_reach_sources: fn(root: String, entry: String, files: ^[JetDriverAuthori
         carrier: jet_driver_inline_package(source)
         if carrier.found || carrier.error != None { return Ok(false) }
         if source.contains("use") || source.contains("routes") || source.contains("module") || source.contains("build") || source.contains("#App") {
-            if jet_cli_parsed_program(source) == .Val(program) {
-                if !jet_cli_reached_paths(root, relative, program, ^pending) { return Ok(false) }
+            if jet_cli_parsed_program(source) == .Val(parsed) {
+                if !jet_cli_reached_paths(parsed.names, root, relative, parsed.program, ^pending) { return Ok(false) }
             }
         }
         ^at: files.len()
@@ -1269,24 +1271,24 @@ jet_cli_reach_sources: fn(root: String, entry: String, files: ^[JetDriverAuthori
 // The root-relative paths the source at `relative` reaches, onto `pending`
 // (jet_cli_reach_sources); false when one may name any file of the tree: an
 // app route or the build entry.
-jet_cli_reached_paths: fn(root: String, relative: String, program: Program, pending: ^[String]) -[FS]> Bool {
-    if jet_driver_app_route_names(program).len() > 0 { return false }
+jet_cli_reached_paths: fn(ast_names: NameTable, root: String, relative: String, program: Program, pending: ^[String]) -[FS]> Bool {
+    if jet_driver_app_route_names(ast_names, program).len() > 0 { return false }
     ^scoped: [JetDriverScopedImport]{}
-    jet_driver_scoped_imports(program.imports, program.items, "", true, ^scoped)
+    jet_driver_scoped_imports(ast_names, program.imports, program.items, "", true, ^scoped)
     loop row in scoped {
         declaration: row.declaration
         // Core, foreign and versioned imports name no file of the folder.
-        if jet_driver_is_foreign_provider_import(declaration) || jet_driver_core_import_module(declaration) != None || declaration.inline_version != None {
+        if jet_driver_is_foreign_provider_import(ast_names, declaration) || jet_driver_core_import_module(ast_names, declaration) != None || declaration.inline_version != None {
             skip
         }
         if declaration.kind == {
             .File(path, _) -> {
-                resolved: jet_driver_file_import_path(relative, path)
+                resolved: jet_driver_file_import_path(relative, ast_name_text(ast_names, path))
                 if resolved.valid { pending.push(resolved.path) }
             }
             .Module(name, _) -> {
                 ^found: false
-                loop candidate in jet_cli_module_candidates(name) {
+                loop candidate in jet_cli_module_candidates(ast_name_text(ast_names, name)) {
                     candidate_path: jet_cli_authority_path(root, candidate)
                     if cli_files.exists(candidate_path) || cli_files.is_symlink(candidate_path) {
                         pending.push(candidate)
@@ -1299,9 +1301,10 @@ jet_cli_reached_paths: fn(root: String, relative: String, program: Program, pend
         }
     }
     loop item in program.items {
-        if jet_driver_item_is_build_entry(item) { return false }
+        if jet_driver_item_is_build_entry(ast_names, item) { return false }
         if item == .CodeModule(definition) && definition.body == None {
-            candidates: [String]{definition.name.copy(), "{definition.name}/module"}
+            def_name: ast_name_text(ast_names, definition.name)
+            candidates: [String]{def_name.copy(), "{def_name}/module"}
             loop candidate in candidates {
                 resolved: jet_driver_file_import_path(relative, candidate)
                 if resolved.valid { pending.push(resolved.path) }

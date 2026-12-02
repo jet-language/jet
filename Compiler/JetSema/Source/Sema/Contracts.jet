@@ -8,6 +8,9 @@
 // over the call's own value computed while building; a call it fails is
 // heard by the contract rule of Prelude/Rules.jet, which rejects it.
 use jet_foundation.[
+    ast_over_name_is,
+    ast_name_text,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     ModuleID,
@@ -327,40 +330,40 @@ sema_contract_merge_context_delta: fn(source: SemaCheckContext, call_start: Int,
     if source.exact_int_reachable { destination.exact_int_reachable = true }
 }
 
-sema_contract_result_ident_in_call_args: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, args: [CallArg]) -> Span? {
+sema_contract_result_ident_in_call_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, args: [CallArg]) -> Span? {
     loop argument in args {
-        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, argument.expr)
+        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, argument.expr)
         if found != None { return found }
     }
     None
 }
 
-sema_contract_result_ident_in_optional_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode?) -> Span? {
+sema_contract_result_ident_in_optional_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode?) -> Span? {
     if value == {
-        .Val(expression) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+        .Val(expression) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         .None -> None
     }
 }
 
-sema_contract_result_ident_in_lvalue: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: LValue) -> Span? {
+sema_contract_result_ident_in_lvalue: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: LValue) -> Span? {
     if value == {
         .Index(base, index, _, _) -> {
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
             if found != None { return found }
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, index)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, index)
         }
-        .Field(base, _, _) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+        .Field(base, _, _) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         .Local(_, _) -> None
     }
 }
 
-sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: PatternNode) -> Span? {
+sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: PatternNode) -> Span? {
     if ast_over_pattern_kind(tables, own, value) == {
         .Or -> {
             or_view: ast_over_pattern_or(tables, own, value)
             alternatives: or_view.alternatives
             loop alternative in alternatives {
-                found: sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, alternative)
+                found: sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, alternative)
                 if found != None { return found }
             }
             None
@@ -370,11 +373,11 @@ sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[In
             fields: struct_view.fields
             loop field in fields {
                 if field == .Value(_, _, expression) {
-                    found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+                    found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
                     if found != None { return found }
                 }
                 if field == .Nested(_, _, nested) {
-                    found: sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, nested)
+                    found: sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, nested)
                     if found != None { return found }
                 }
             }
@@ -384,7 +387,7 @@ sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[In
             variant_view: ast_over_pattern_variant(tables, own, value)
             slots: variant_view.bindings
             loop slot in slots {
-                found: sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, tables, own, slot)
+                found: sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, ast_names, tables, own, slot)
                 if found != None { return found }
             }
             None
@@ -393,7 +396,7 @@ sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[In
             list_view: ast_over_pattern_list(tables, own, value)
             slots: list_view.items
             loop slot in slots {
-                found: sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, tables, own, slot)
+                found: sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, ast_names, tables, own, slot)
                 if found != None { return found }
             }
             None
@@ -402,9 +405,9 @@ sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[In
             map_view: ast_over_pattern_map(tables, own, value)
             entries: map_view.entries
             loop entry in entries {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, entry.key)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, entry.key)
                 if found != None { return found }
-                slot_found: sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, tables, own, entry.slot)
+                slot_found: sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, ast_names, tables, own, entry.slot)
                 if slot_found != None { return slot_found }
             }
             None
@@ -412,66 +415,66 @@ sema_contract_result_ident_in_pattern: fn(type_table: Interner, type_delta: ^[In
         .Present -> {
             present_view: ast_over_pattern_present(tables, own, value)
             inner: present_view.inner
-            if inner == .Val(nested) { sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, nested) } else { None }
+            if inner == .Val(nested) { sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, nested) } else { None }
         }
         .Ok -> {
             ok_view: ast_over_pattern_ok(tables, own, value)
             inner: ok_view.inner
-            if inner == .Val(nested) { sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, nested) } else { None }
+            if inner == .Val(nested) { sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, nested) } else { None }
         }
         .Err -> {
             err_view: ast_over_pattern_err(tables, own, value)
             inner: err_view.inner
-            if inner == .Val(nested) { sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, nested) } else { None }
+            if inner == .Val(nested) { sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, nested) } else { None }
         }
         .Absent | .Range | .StrMatch | .BinMatch -> None
     }
 }
 
-sema_contract_result_ident_in_pattern_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, slot: PatSlot) -> Span? {
+sema_contract_result_ident_in_pattern_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, slot: PatSlot) -> Span? {
     if slot == {
-        .Value(value) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
-        .Nested(inner) -> sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, inner)
-        .Named(_, _, inner) -> sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, tables, own, inner)
+        .Value(value) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
+        .Nested(inner) -> sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, inner)
+        .Named(_, _, inner) -> sema_contract_result_ident_in_pattern_slot(type_table, ^type_delta, ast_names, tables, own, inner)
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> None
     }
 }
 
-sema_contract_result_ident_in_bind_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: BindPattern?) -> Span? {
+sema_contract_result_ident_in_bind_pattern: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: BindPattern?) -> Span? {
     pattern: value ?? return None
     if pattern == {
         .Refutable(inner, fallback, _, _) -> {
-            found: sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, inner)
+            found: sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, inner)
             if found != None { return found }
-            sema_contract_result_ident_in_fallback(type_table, ^type_delta, tables, own, fallback)
+            sema_contract_result_ident_in_fallback(type_table, ^type_delta, ast_names, tables, own, fallback)
         }
         .Struct(_, _, _, _, _) | .List(_, _) | .Tuple(_, _) -> None
     }
 }
 
-sema_contract_result_ident_in_fallback: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: OrFallback) -> Span? {
+sema_contract_result_ident_in_fallback: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: OrFallback) -> Span? {
     if value == {
-        .Value(expression) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+        .Value(expression) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         .Block(body, expression, _) -> {
-            found: sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            found: sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
             if found != None { return found }
-            sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
-        .Return(expression, _) -> sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, expression)
-        .Panic(_, args) -> sema_contract_result_ident_in_call_args(type_table, ^type_delta, tables, own, args)
+        .Return(expression, _) -> sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, expression)
+        .Panic(_, args) -> sema_contract_result_ident_in_call_args(type_table, ^type_delta, ast_names, tables, own, args)
         .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> None
     }
 }
 
-sema_contract_result_ident_in_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, binding: Binding) -> Span? {
-    ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, binding.init)
+sema_contract_result_ident_in_binding: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, binding: Binding) -> Span? {
+    ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, binding.init)
     if found != None { return found }
-    found = sema_contract_result_ident_in_bind_pattern(type_table, ^type_delta, tables, own, binding.pattern)
+    found = sema_contract_result_ident_in_bind_pattern(type_table, ^type_delta, ast_names, tables, own, binding.pattern)
     if found != None { return found }
     loop marker in binding.markers {
         loop argument in marker.args {
             if argument == .Expr(expression) {
-                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
                 if found != None { return found }
             }
         }
@@ -480,11 +483,11 @@ sema_contract_result_ident_in_binding: fn(type_table: Interner, type_delta: ^[In
         loop field in meta.fields {
             if field == {
                 .Category(expression, _) | .Maturity(expression, _) -> {
-                    found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+                    found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
                     if found != None { return found }
                 }
                 .Unknown(_, expression, _) -> {
-                    found = sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, expression)
+                    found = sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, expression)
                     if found != None { return found }
                 }
                 .Tunable(_) -> {}
@@ -494,43 +497,43 @@ sema_contract_result_ident_in_binding: fn(type_table: Interner, type_delta: ^[In
     None
 }
 
-sema_contract_result_ident_in_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: StmtNode) -> Span? {
+sema_contract_result_ident_in_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: StmtNode) -> Span? {
     if ast_over_stmt_kind(tables, own, value) == {
         .Expr -> {
             expr_view: ast_over_stmt_expr(tables, own, value)
             expression: expr_view.expr
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .Val -> {
             val_view: ast_over_stmt_val(tables, own, value)
             binding: val_view.binding
-            sema_contract_result_ident_in_binding(type_table, ^type_delta, tables, own, binding)
+            sema_contract_result_ident_in_binding(type_table, ^type_delta, ast_names, tables, own, binding)
         }
         .Assign -> {
             assign_view: ast_over_stmt_assign(tables, own, value)
             target: ast_over_lvalue(tables, own, assign_view.place)
             expression: assign_view.value
-            found: sema_contract_result_ident_in_lvalue(type_table, ^type_delta, tables, own, target)
+            found: sema_contract_result_ident_in_lvalue(type_table, ^type_delta, ast_names, tables, own, target)
             if found != None { return found }
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .Return -> {
             return_view: ast_over_stmt_return(tables, own, value)
             expression: return_view.value
-            sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .Yield -> {
             yield_view: ast_over_stmt_yield(tables, own, value)
             expression: yield_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .While -> {
             while_view: ast_over_stmt_while(tables, own, value)
             condition: while_view.cond
             body: while_view.body
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, condition)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, condition)
             if found != None { return found }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .For -> {
             for_view: ast_over_stmt_for(tables, own, value)
@@ -538,110 +541,110 @@ sema_contract_result_ident_in_stmt: fn(type_table: Interner, type_delta: ^[Inter
             body: for_view.body
             found: if kind == {
                 .Range(start, end, step, _) -> {
-                    ^candidate: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, start)
+                    ^candidate: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, start)
                     if candidate != None { return candidate }
-                    candidate = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, end)
+                    candidate = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, end)
                     if candidate != None { return candidate }
-                    sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, step)
+                    sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, step)
                 }
                 .In(collection, step, _) | .InMut(collection, step, _) -> {
-                    candidate: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, collection)
+                    candidate: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, collection)
                     if candidate != None { return candidate }
-                    sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, step)
+                    sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, step)
                 }
             }
             if found != None { return found }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Switch -> {
             switch_view: ast_over_stmt_switch(tables, own, value)
             subject: switch_view.subject
             arms: switch_view.arms
             else_body: switch_view.else_body
-            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, subject)
+            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, subject)
             if found != None { return found }
             loop arm in arms {
-                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, arm.cond)
+                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, arm.cond)
                 if found != None { return found }
-                found = sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, arm.body)
+                found = sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, arm.body)
                 if found != None { return found }
             }
-            if else_body == .Val(else_statements) { sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, else_statements) } else { None }
+            if else_body == .Val(else_statements) { sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, else_statements) } else { None }
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, value)
             subject: comptime_switch_view.subject
             arms: comptime_switch_view.arms
             else_body: comptime_switch_view.else_body
-            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, subject)
+            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, subject)
             if found != None { return found }
             loop arm in arms {
-                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, arm.cond)
+                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, arm.cond)
                 if found != None { return found }
-                found = sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, arm.body)
+                found = sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, arm.body)
                 if found != None { return found }
             }
-            if else_body == .Val(else_statements) { sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, else_statements) } else { None }
+            if else_body == .Val(else_statements) { sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, else_statements) } else { None }
         }
         .BreakValue -> {
             break_value_view: ast_over_stmt_break_value(tables, own, value)
             expression: break_value_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .BreakLabelValue -> {
             break_label_value_view: ast_over_stmt_break_label_value(tables, own, value)
             expression: break_label_value_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .Loop -> {
             loop_view: ast_over_stmt_loop(tables, own, value)
             body: loop_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Reactive -> {
             reactive_view: ast_over_stmt_reactive(tables, own, value)
             body: reactive_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Shield -> {
             shield_view: ast_over_stmt_shield(tables, own, value)
             body: shield_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Defer -> {
             defer_view: ast_over_stmt_defer(tables, own, value)
             body: defer_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Switched -> {
             switched_view: ast_over_stmt_switched(tables, own, value)
             body: switched_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Region -> {
             region_view: ast_over_stmt_region(tables, own, value)
             body: region_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Policy -> {
             policy_view: ast_over_stmt_policy(tables, own, value)
             body: policy_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Layout -> {
             layout_view: ast_over_stmt_layout(tables, own, value)
             body: layout_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Live -> {
             live_view: ast_over_stmt_live(tables, own, value)
             body: live_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .ComptimeBlock -> {
             comptime_block_view: ast_over_stmt_comptime_block(tables, own, value)
             body: comptime_block_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, value)
@@ -649,122 +652,122 @@ sema_contract_result_ident_in_stmt: fn(type_table: Interner, type_delta: ^[Inter
             condition: counted_loop_view.cond
             step: counted_loop_view.step
             body: counted_loop_view.body
-            ^found: sema_contract_result_ident_in_binding(type_table, ^type_delta, tables, own, init)
+            ^found: sema_contract_result_ident_in_binding(type_table, ^type_delta, ast_names, tables, own, init)
             if found != None { return found }
-            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, condition)
+            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, condition)
             if found != None { return found }
             if step == .Val(step_statement) {
-                found = sema_contract_result_ident_in_stmt(type_table, ^type_delta, tables, own, step_statement)
+                found = sema_contract_result_ident_in_stmt(type_table, ^type_delta, ast_names, tables, own, step_statement)
                 if found != None { return found }
             }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Unsafe -> {
             unsafe_view: ast_over_stmt_unsafe(tables, own, value)
             audit_expr: unsafe_view.audit_expr
             body: unsafe_view.body
-            found: sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, audit_expr)
+            found: sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, audit_expr)
             if found != None { return found }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Impure -> {
             impure_view: ast_over_stmt_impure(tables, own, value)
             audit_expr: impure_view.reason_expr
             body: impure_view.body
-            found: sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, audit_expr)
+            found: sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, audit_expr)
             if found != None { return found }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .TaskGroup -> {
             task_group_view: ast_over_stmt_task_group(tables, own, value)
             args: task_group_view.args
             body: task_group_view.body
-            ^found: sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, args.limit)
+            ^found: sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, args.limit)
             if found != None { return found }
-            found = sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, tables, own, args.stack)
+            found = sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, args.stack)
             if found != None { return found }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .AuthorityScope -> {
             authority_scope_view: ast_over_stmt_authority_scope(tables, own, value)
             body: authority_scope_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .Transact -> {
             transact_view: ast_over_stmt_transact(tables, own, value)
             body: transact_view.body
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_over_stmt_comptime_if(tables, own, value)
             condition: comptime_if_view.cond
             then_body: comptime_if_view.then_body
             else_body: comptime_if_view.else_body
-            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, condition)
+            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, condition)
             if found != None { return found }
-            found = sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, then_body)
+            found = sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, then_body)
             if found != None { return found }
-            if else_body == .Val(else_statements) { sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, else_statements) } else { None }
+            if else_body == .Val(else_statements) { sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, else_statements) } else { None }
         }
         .ContextBlock -> {
             context_block_view: ast_over_stmt_context_block(tables, own, value)
             fields: context_block_view.fields
             body: context_block_view.body
             loop field in fields {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, field.value)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, field.value)
                 if found != None { return found }
             }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .AssumeDet -> {
             assume_det_view: ast_over_stmt_assume_det(tables, own, value)
             reason_expr: assume_det_view.reason_expr
             body: assume_det_view.body
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, reason_expr)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, reason_expr)
             if found != None { return found }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .ScopeMember -> {
             scope_member_view: ast_over_stmt_scope_member(tables, own, value)
             args: scope_member_view.args
             body: scope_member_view.body
             loop argument in args {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, argument)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, argument)
                 if found != None { return found }
             }
-            sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+            sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
         }
         .DeferClose -> {
             defer_close_view: ast_over_stmt_defer_close(tables, own, value)
             expression: defer_close_view.close
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, expression)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> None
     }
 }
 
-sema_contract_result_ident_in_statements: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, values: [StmtNode]) -> Span? {
+sema_contract_result_ident_in_statements: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, values: [StmtNode]) -> Span? {
     loop value in values {
-        found: sema_contract_result_ident_in_stmt(type_table, ^type_delta, tables, own, value)
+        found: sema_contract_result_ident_in_stmt(type_table, ^type_delta, ast_names, tables, own, value)
         if found != None { return found }
     }
     None
 }
 
-sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> Span? {
+sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Span? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
             span: ident_view.span
-            if name == "result" { Val(span) } else { None }
+            if ast_over_name_is(ast_names, own, name, "result") { Val(span) } else { None }
         }
         .Str -> {
             str_view: ast_over_expr_str(tables, own, expr)
             parts: str_view.parts
             loop part in parts {
                 if part == .Interp(value, _) {
-                    found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+                    found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
                     if found != None { return found }
                 }
             }
@@ -774,7 +777,7 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             list_lit_view: ast_over_expr_list_lit(tables, own, expr)
             elements: list_lit_view.elements
             loop value in elements {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
                 if found != None { return found }
             }
             None
@@ -782,65 +785,65 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
         .MemberSpread -> {
             member_spread_view: ast_over_expr_member_spread(tables, own, expr)
             base: member_spread_view.base
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Spread -> {
             spread_view: ast_over_expr_spread(tables, own, expr)
             base: spread_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Deref -> {
             deref_view: ast_over_expr_deref(tables, own, expr)
             base: deref_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .RawOf -> {
             raw_of_view: ast_over_expr_raw_of(tables, own, expr)
             base: raw_of_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expr)
             base: copy_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expr)
             base: place_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             base: tainted_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expr)
             base: present_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Ok -> {
             ok_view: ast_over_expr_ok(tables, own, expr)
             base: ok_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Err -> {
             err_view: ast_over_expr_err(tables, own, expr)
             base: err_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             base: paren_view.value
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .MapLit -> {
             map_lit_view: ast_over_expr_map_lit(tables, own, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, entry.key)
+                ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, entry.key)
                 if found != None { return found }
-                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, entry.value)
+                found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, entry.value)
                 if found != None { return found }
             }
             None
@@ -849,9 +852,9 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             index_view: ast_over_expr_index(tables, own, expr)
             base: index_view.base
             index: index_view.index
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
             if found != None { return found }
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, index)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, index)
         }
         .Slice -> {
             slice_view: ast_over_expr_slice(tables, own, expr)
@@ -859,53 +862,53 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             start: slice_view.start
             end: slice_view.end
             range: slice_view.range
-            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
             if found != None { return found }
-            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, start)
+            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, start)
             if found != None { return found }
-            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, end)
+            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, end)
             if found != None { return found }
-            if range == .Val(range_expr) { sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, range_expr) } else { None }
+            if range == .Val(range_expr) { sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, range_expr) } else { None }
         }
         .Range -> {
             range_view: ast_over_expr_range(tables, own, expr)
             start: range_view.start
             end: range_view.end
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, start)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, start)
             if found != None { return found }
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, end)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, end)
         }
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expr)
             call: call_view.call
-            sema_contract_result_ident_in_call_args(type_table, ^type_delta, tables, own, call.args)
+            sema_contract_result_ident_in_call_args(type_table, ^type_delta, ast_names, tables, own, call.args)
         }
         .CallValue -> {
             call_value_view: ast_over_expr_call_value(tables, own, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, callee)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, callee)
             if found != None { return found }
-            sema_contract_result_ident_in_call_args(type_table, ^type_delta, tables, own, args)
+            sema_contract_result_ident_in_call_args(type_table, ^type_delta, ast_names, tables, own, args)
         }
         .Unary -> {
             unary_view: ast_over_expr_unary(tables, own, expr)
             operand: unary_view.operand
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, operand)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, operand)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expr)
             left: binary_view.left
             right: binary_view.right
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, left)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, left)
             if found != None { return found }
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, right)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, right)
         }
         .CompareChain -> {
             compare_chain_view: ast_over_expr_compare_chain(tables, own, expr)
             operands: compare_chain_view.operands
             loop operand in operands {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, operand)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, operand)
                 if found != None { return found }
             }
             None
@@ -913,34 +916,34 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, base)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, base)
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expr)
             receiver: method_call_view.receiver
             args: method_call_view.args
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, receiver)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, receiver)
             if found != None { return found }
-            sema_contract_result_ident_in_call_args(type_table, ^type_delta, tables, own, args)
+            sema_contract_result_ident_in_call_args(type_table, ^type_delta, ast_names, tables, own, args)
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, expr)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, receiver)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, receiver)
             if found != None { return found }
-            sema_contract_result_ident_in_call_args(type_table, ^type_delta, tables, own, args)
+            sema_contract_result_ident_in_call_args(type_table, ^type_delta, ast_names, tables, own, args)
         }
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
             fields: struct_lit_view.fields
             loop field in fields {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, field.value)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, field.value)
                 if found != None { return found }
             }
             None
@@ -951,25 +954,25 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, field.value)
+                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, field.value)
                         if found != None { return found }
                     }
                 }
                 .Elements(elements) -> {
                     loop value in elements {
-                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
                         if found != None { return found }
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        key_found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, entry.key)
+                        key_found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, entry.key)
                         if key_found != None { return key_found }
-                        value_found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, entry.value)
+                        value_found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, entry.value)
                         if value_found != None { return value_found }
                     }
                 }
-                .Value(value) -> return sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+                .Value(value) -> return sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
                 .ByteText(_) | .Empty -> {}
             }
             None
@@ -980,11 +983,11 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             loop argument in args {
                 if argument == {
                     .Positional(value) -> {
-                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
                         if found != None { return found }
                     }
                     .Named(_, value) -> {
-                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+                        found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
                         if found != None { return found }
                     }
                 }
@@ -995,25 +998,25 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             pattern_test_view: ast_over_expr_pattern_test(tables, own, expr)
             subject: pattern_test_view.subject
             pattern: pattern_test_view.pattern
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, subject)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, subject)
             if found != None { return found }
-            sema_contract_result_ident_in_pattern(type_table, ^type_delta, tables, own, pattern)
+            sema_contract_result_ident_in_pattern(type_table, ^type_delta, ast_names, tables, own, pattern)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             value: try_view.value
             context: try_view.context
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
             if found != None { return found }
-            if context == .Val(context_expr) { sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, context_expr) } else { None }
+            if context == .Val(context_expr) { sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, context_expr) } else { None }
         }
         .OrFallback -> {
             or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
             if found != None { return found }
-            sema_contract_result_ident_in_fallback(type_table, ^type_delta, tables, own, fallback)
+            sema_contract_result_ident_in_fallback(type_table, ^type_delta, ast_names, tables, own, fallback)
         }
         .If -> {
             if_view: ast_over_expr_if(tables, own, expr)
@@ -1022,21 +1025,21 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, condition)
+            ^found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, condition)
             if found != None { return found }
-            found = sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, then_body)
+            found = sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, then_body)
             if found != None { return found }
-            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, then_value)
+            found = sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, then_value)
             if found != None { return found }
-            found = sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, else_body)
+            found = sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, else_body)
             if found != None { return found }
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, else_value)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, else_value)
         }
         .TupleLit -> {
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, expr)
             fields: tuple_lit_view.fields
             loop field in fields {
-                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, field.value)
+                found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, field.value)
                 if found != None { return found }
             }
             None
@@ -1045,23 +1048,23 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
             lambda_view: ast_over_expr_lambda(tables, own, expr)
             lambda: lambda_view.lambda
             if lambda.body == {
-                .Expr(value) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, value)
-                .Block(body) -> sema_contract_result_ident_in_statements(type_table, ^type_delta, tables, own, body)
+                .Expr(value) -> sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, value)
+                .Block(body) -> sema_contract_result_ident_in_statements(type_table, ^type_delta, ast_names, tables, own, body)
             }
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: ast_over_expr_ptr_from_addr(tables, own, expr)
             address: ptr_from_addr_view.addr
-            sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, address)
+            sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, address)
         }
         .Pipe -> {
             pipe_view: ast_over_expr_pipe(tables, own, expr)
             head: pipe_view.head
             steps: pipe_view.steps
-            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, head)
+            found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, head)
             if found != None { return found }
             loop step in steps {
-                step_found: sema_contract_result_ident_in_expr(type_table, ^type_delta, tables, own, step.value)
+                step_found: sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, step.value)
                 if step_found != None { return step_found }
             }
             None
@@ -1075,7 +1078,7 @@ sema_contract_result_ident_in_expr: fn(type_table: Interner, type_delta: ^[Inter
 // those reads itself.
 sema_contract_check_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, kind: String, forbid_result: Bool, check_purity: Bool, reads: ^[U32:Bool], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     if forbid_result {
-        if sema_contract_result_ident_in_expr(program.registration_graph.interner, ^type_delta, tables, check.tables_own, expr) == .Val(result_span) {
+        if sema_contract_result_ident_in_expr(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, expr) == .Val(result_span) {
             check.diagnostics.push(sema_error("E0144", result_span, "`result` isn't available in a `#Pre` condition", "`result` names the return value, which only exists once the function has returned — a `#Pre` condition runs at entry, before there is one", "use `result` only in a `#Post` condition"))
             return None
         }
@@ -1315,25 +1318,25 @@ sema_contract_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
     SemaContractDeclaration{complete: complete, post: post, pre: pre, result: result}
 }
 
-sema_contract_method_function_for_item: fn(item: Item, target_key: String, module_identity: String) -> Func? {
+sema_contract_method_function_for_item: fn(ast_names: NameTable, item: Item, target_key: String, module_identity: String) -> Func? {
     if item == {
         .Struct(value) -> {
             loop method in value.methods {
-                if symbol_key_text(SymbolKind.Function, module_identity, value.name, method.name) == target_key {
+                if symbol_key_text(SymbolKind.Function, module_identity, ast_name_text(ast_names, value.name), ast_name_text(ast_names, method.name)) == target_key {
                     return Val(method)
                 }
             }
         }
         .Enum(value) -> {
             loop method in value.methods {
-                if symbol_key_text(SymbolKind.Function, module_identity, value.name, method.name) == target_key {
+                if symbol_key_text(SymbolKind.Function, module_identity, ast_name_text(ast_names, value.name), ast_name_text(ast_names, method.name)) == target_key {
                     return Val(method)
                 }
             }
         }
         .Impl(value) -> {
             loop method in value.methods {
-                if symbol_key_text(SymbolKind.Function, module_identity, value.type_name, method.name) == target_key {
+                if symbol_key_text(SymbolKind.Function, module_identity, ast_name_text(ast_names, value.type_name), ast_name_text(ast_names, method.name)) == target_key {
                     return Val(method)
                 }
             }
@@ -1356,7 +1359,7 @@ sema_contract_function_for_symbol: fn(program: SemaProgramTables, environment: S
                 return Val(value.copy())
             }
         }
-        method: sema_contract_method_function_for_item(environment.declarations[declaration_index].item, target_key, sema_scope_environment_module_text(environment, program))
+        method: sema_contract_method_function_for_item(program.registration_graph.interner.names, environment.declarations[declaration_index].item, target_key, sema_scope_environment_module_text(environment, program))
         if method != None { return method }
     }
     None
@@ -1378,7 +1381,7 @@ SemaContractCalleeFacts: struct {
     param_view_from: [[String]?],
 }
 
-sema_contract_callee_facts: fn(func: Func) -> SemaContractCalleeFacts {
+sema_contract_callee_facts: fn(ast_names: NameTable, func: Func) -> SemaContractCalleeFacts {
     view_from: loop param in func.params {
         if param.declared_view_from_names != None {
             break true
@@ -1388,7 +1391,7 @@ sema_contract_callee_facts: fn(func: Func) -> SemaContractCalleeFacts {
     ^param_view_from: [[String]?]{}
     if view_from {
         loop param in func.params {
-            param_names.push(param.name)
+            param_names.push(ast_name_text(ast_names, param.name))
             param_view_from.push(param.declared_view_from_names)
         }
     }
@@ -1399,7 +1402,7 @@ sema_contract_callee_facts: fn(func: Func) -> SemaContractCalleeFacts {
     SemaContractCalleeFacts{call_checks: call_checks, is_pure: func.is_pure, root_receiver: func.params.len() > 0 && func.params[0].root, param_names: param_names, param_view_from: param_view_from}
 }
 
-sema_contract_call_site_facts_of_func: fn(func: Func) -> SemaContractCalleeFacts? {
+sema_contract_call_site_facts_of_func: fn(ast_names: NameTable, func: Func) -> SemaContractCalleeFacts? {
     ^has_view_from: false
     loop param in func.params {
         if param.declared_view_from_names != None {
@@ -1417,7 +1420,7 @@ sema_contract_call_site_facts_of_func: fn(func: Func) -> SemaContractCalleeFacts
     ^param_view_from: [[String]?]{}
     if has_view_from {
         loop param in func.params {
-            param_names.push(param.name)
+            param_names.push(ast_name_text(ast_names, param.name))
             param_view_from.push(param.declared_view_from_names)
         }
     }
@@ -1429,10 +1432,10 @@ sema_contract_call_site_facts: fn(program: SemaProgramTables, environment: SemaS
     graph: program.registration_graph
     if sema_registration_callable_row_of(graph, target) == .Val(row) {
         if row == {
-            .Function(module_index, index) -> return sema_contract_call_site_facts_of_func(graph.modules[module_index].functions[index].declaration)
+            .Function(module_index, index) -> return sema_contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].functions[index].declaration)
             .Foreign(_, _) -> return None
-            .NominalMethod(module_index, owner, index) -> return sema_contract_call_site_facts_of_func(graph.modules[module_index].nominals[owner].methods[index].declaration)
-            .ImplMethod(module_index, owner, index) -> return sema_contract_call_site_facts_of_func(graph.modules[module_index].impls[owner].methods[index].declaration)
+            .NominalMethod(module_index, owner, index) -> return sema_contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration)
+            .ImplMethod(module_index, owner, index) -> return sema_contract_call_site_facts_of_func(program.registration_graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration)
         }
     }
     sema_contract_function_facts(environment, program, target)
@@ -1441,33 +1444,33 @@ sema_contract_call_site_facts: fn(program: SemaProgramTables, environment: SemaS
 sema_contract_registered_facts: fn(graph: SemaRegistrationGraph, target: SymbolID) -> SemaContractCalleeFacts? {
     row: sema_registration_callable_row_of(graph, target) ?? return None
     if row == {
-        .Function(module_index, index) -> Val(sema_contract_callee_facts(graph.modules[module_index].functions[index].declaration))
+        .Function(module_index, index) -> Val(sema_contract_callee_facts(graph.interner.names, graph.modules[module_index].functions[index].declaration))
         .Foreign(_, _) -> None
-        .NominalMethod(module_index, owner, index) -> Val(sema_contract_callee_facts(graph.modules[module_index].nominals[owner].methods[index].declaration))
-        .ImplMethod(module_index, owner, index) -> Val(sema_contract_callee_facts(graph.modules[module_index].impls[owner].methods[index].declaration))
+        .NominalMethod(module_index, owner, index) -> Val(sema_contract_callee_facts(graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration))
+        .ImplMethod(module_index, owner, index) -> Val(sema_contract_callee_facts(graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration))
     }
 }
 
-sema_contract_method_facts_for_item: fn(item: Item, target_key: String, module_identity: String) -> SemaContractCalleeFacts? {
+sema_contract_method_facts_for_item: fn(ast_names: NameTable, item: Item, target_key: String, module_identity: String) -> SemaContractCalleeFacts? {
     if item == {
         .Struct(value) -> {
             loop method in value.methods {
-                if symbol_key_text(SymbolKind.Function, module_identity, value.name, method.name) == target_key {
-                    return Val(sema_contract_callee_facts(method))
+                if symbol_key_text(SymbolKind.Function, module_identity, ast_name_text(ast_names, value.name), ast_name_text(ast_names, method.name)) == target_key {
+                    return Val(sema_contract_callee_facts(ast_names, method))
                 }
             }
         }
         .Enum(value) -> {
             loop method in value.methods {
-                if symbol_key_text(SymbolKind.Function, module_identity, value.name, method.name) == target_key {
-                    return Val(sema_contract_callee_facts(method))
+                if symbol_key_text(SymbolKind.Function, module_identity, ast_name_text(ast_names, value.name), ast_name_text(ast_names, method.name)) == target_key {
+                    return Val(sema_contract_callee_facts(ast_names, method))
                 }
             }
         }
         .Impl(value) -> {
             loop method in value.methods {
-                if symbol_key_text(SymbolKind.Function, module_identity, value.type_name, method.name) == target_key {
-                    return Val(sema_contract_callee_facts(method))
+                if symbol_key_text(SymbolKind.Function, module_identity, ast_name_text(ast_names, value.type_name), ast_name_text(ast_names, method.name)) == target_key {
+                    return Val(sema_contract_callee_facts(ast_names, method))
                 }
             }
         }
@@ -1487,10 +1490,10 @@ sema_contract_function_facts: fn(environment: SemaScopeEnvironment, program: Sem
     loop declaration_index in 0..<environment.declarations.len() {
         if environment.declarations[declaration_index].symbol_id == target {
             if environment.declarations[declaration_index].item == .Func(value) {
-                return Val(sema_contract_callee_facts(value))
+                return Val(sema_contract_callee_facts(program.registration_graph.interner.names, value))
             }
         }
-        method: sema_contract_method_facts_for_item(environment.declarations[declaration_index].item, target_key, sema_scope_environment_module_text(environment, program))
+        method: sema_contract_method_facts_for_item(program.registration_graph.interner.names, environment.declarations[declaration_index].item, target_key, sema_scope_environment_module_text(environment, program))
         if method != None { return method }
     }
     None
@@ -1562,7 +1565,7 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
         slot: slots[index]
         if slot < 0 || slot >= func.params.len() { return None }
         known: if any_required { sema_expr_comptime_value(args[index].value, check.context) } else { None }
-        ^_: sema_contract_pin_argument(type_delta, environment, program, ^check.context, owner, index, func.params[slot].name, func.params[slot].convention, ^args[index], call_span, ^checked_scopes, ^checked_state, ^bindings)
+        ^_: sema_contract_pin_argument(type_delta, environment, program, ^check.context, owner, index, sema_name_text(program, check.context, func.params[slot].name), func.params[slot].convention, ^args[index], call_span, ^checked_scopes, ^checked_state, ^bindings)
         // A clause decided while building reads each argument the build knows.
         if known == .Val(value) {
             last: checked_scopes.bindings.len() - 1
@@ -1585,7 +1588,7 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
     loop (clause_index, clause) in func.pre {
         // The declaration already reported `result` in this clause (E0144); checking
         // it again here would only add an unknown-name report for the same span.
-        if sema_contract_result_ident_in_expr(program.registration_graph.interner, ^type_delta, tables, check.tables_own, clause.cond) != None {
+        if sema_contract_result_ident_in_expr(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, clause.cond) != None {
             complete = false
             skip
         }
@@ -1624,10 +1627,10 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
     check.context.fresh_expr_ids = fresh_expr_ids
     sema_scope_leave(^checked_scopes, ^check.state)
     sema_body_check_swap_state(^check, ^checked_state)
-    if !sema_contract_rule_hears(^type_delta, tables, "Pre", func.name, failed_pre, target, call_span, program, environment, ^check) {
+    if !sema_contract_rule_hears(^type_delta, tables, "Pre", sema_name_text(program, check.context, func.name), failed_pre, target, call_span, program, environment, ^check) {
         complete = false
     }
-    if !sema_contract_rule_hears(^type_delta, tables, "Post", func.name, failed_post, target, call_span, program, environment, ^check) {
+    if !sema_contract_rule_hears(^type_delta, tables, "Post", sema_name_text(program, check.context, func.name), failed_post, target, call_span, program, environment, ^check) {
         complete = false
     }
     if !complete { return None }
@@ -1749,7 +1752,7 @@ sema_contract_rule: fn(graph: SemaRegistrationGraph, marker: String, callee: Str
     loop rules in graph.modules {
         if rules.source_file != SEMA_PRELUDE_RULE_SOURCE_PATH { skip }
         loop item in rules.program.items {
-            if item == .MarkerDecl(declaration) && declaration.name == marker {
+            if item == .MarkerDecl(declaration) && sema_graph_name_text(graph, declaration.name) == marker {
                 span: declaration.check ?? return None
                 answer: if condition == .Val(value) { sema_comptime_reflection_some(TComptimeValue.Bool{value: value}) } else { sema_comptime_reflection_none(TYPE_ID_BOOL) }
                 fields: [TComptimeField]{

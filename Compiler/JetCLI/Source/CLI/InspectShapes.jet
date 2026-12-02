@@ -34,6 +34,8 @@ use {
         type_name,
         ast_expr_kind,
         ast_expr_str,
+        NameTable,
+        ast_name_text,
     ]
     jet_sema.[sema_checked_rename_case, sema_checked_wire_case, sema_registration_cli_arg_text, sema_serde_items_skips]
 }
@@ -180,21 +182,21 @@ jet_cli_shape_default: fn(value: CtValue) -> JetCLIStatusValue? {
     }
 }
 
-jet_cli_shape_marker: fn(markers: [Marker], name: String) -> Marker? {
+jet_cli_shape_marker: fn(ast_names: NameTable, markers: [Marker], name: String) -> Marker? {
     loop marker in markers {
-        if marker.name == name { return Val(marker) }
+        if ast_name_text(ast_names, marker.name) == name { return Val(marker) }
     }
     None
 }
 
 // The first literal part of a string expression of `tables`.
-jet_cli_shape_static_string: fn(tables: ASTTables, argument: MarkerCallArg) -> String? {
+jet_cli_shape_static_string: fn(ast_names: NameTable, tables: ASTTables, argument: MarkerCallArg) -> String? {
     if argument == .Expr(expression) {
         if ast_expr_kind(tables, expression) == .Str {
             str_view: ast_expr_str(tables, expression)
             parts: str_view.parts
             if parts.len() > 0 {
-                if parts[0] == .Lit(text) { return Val(text) }
+                if parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
             }
         }
     }
@@ -202,16 +204,16 @@ jet_cli_shape_static_string: fn(tables: ASTTables, argument: MarkerCallArg) -> S
 }
 
 // `shape_marker_string`: the first argument, or the argument labeled `label`.
-jet_cli_shape_marker_string: fn(tables: ASTTables, marker: Marker, label: String?) -> String? {
+jet_cli_shape_marker_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, label: String?) -> String? {
     wanted: label ?? {
         if marker.args.len() == 0 { return None }
-        return jet_cli_shape_static_string(tables, marker.args[0])
+        return jet_cli_shape_static_string(ast_names, tables, marker.args[0])
     }
     loop index in 0..<marker.arg_labels.len() {
         if marker.arg_labels[index] == .Val(written) {
-            if written.name == wanted {
+            if ast_name_text(ast_names, written.name) == wanted {
                 if index >= marker.args.len() { return None }
-                return jet_cli_shape_static_string(tables, marker.args[index])
+                return jet_cli_shape_static_string(ast_names, tables, marker.args[index])
             }
         }
     }
@@ -220,28 +222,29 @@ jet_cli_shape_marker_string: fn(tables: ASTTables, marker: Marker, label: String
 
 // `shape_field_names` over `ShapeFieldNames.from_source`; the markers'
 // arguments are nodes of `tables`.
-jet_cli_shape_field_names: fn(tables: ASTTables, structure: StructDef, field: Field) -> TShapeFieldNames {
-    rename: jet_cli_shape_marker(field.serde_markers, "Rename")
+jet_cli_shape_field_names: fn(ast_names: NameTable, tables: ASTTables, structure: StructDef, field: Field) -> TShapeFieldNames {
+    rename: jet_cli_shape_marker(ast_names, field.serde_markers, "Rename")
     ^shared: String?{None}
-    if rename == .Val(marker) { shared = jet_cli_shape_marker_string(tables, marker, None) }
-    text: shared ?? sema_checked_wire_case(sema_checked_rename_case(tables, tables, structure.serde_markers), field.name)
+    if rename == .Val(marker) { shared = jet_cli_shape_marker_string(ast_names, tables, marker, None) }
+    text: shared ?? sema_checked_wire_case(sema_checked_rename_case(ast_names, tables, tables, structure.serde_markers), ast_name_text(ast_names, field.name))
     ^names: TShapeFieldNames{text: text, formats: [TShapeFormatName]{}, args: text.replace("_", "-"), env: jet_cli_shape_env_name(text), db: None, layout: None}
     if rename == .Val(marker) {
         // Each label beyond `#Rename`'s parameters keys a codec format.
         loop label in marker.arg_labels {
             written: label ?? skip
-            if RENAME_PARAMETERS.contains(written.name) { skip }
-            key: jet_cli_shape_marker_string(tables, marker, Val(written.name)) ?? skip
-            names.formats.push(TShapeFormatName{format: written.name, name: key})
+            written_name: ast_name_text(ast_names, written.name)
+            if RENAME_PARAMETERS.contains(written_name) { skip }
+            key: jet_cli_shape_marker_string(ast_names, tables, marker, Val(ast_name_text(ast_names, written.name))) ?? skip
+            names.formats.push(TShapeFormatName{format: written_name, name: key})
         }
-        if jet_cli_shape_marker_string(tables, marker, Val("args")) == .Val(args) {
+        if jet_cli_shape_marker_string(ast_names, tables, marker, Val("args")) == .Val(args) {
             names.args = args
         }
-        if jet_cli_shape_marker_string(tables, marker, Val("env")) == .Val(env) { names.env = env }
-        names.db = jet_cli_shape_marker_string(tables, marker, Val("db"))
-        names.layout = jet_cli_shape_marker_string(tables, marker, Val("layout"))
+        if jet_cli_shape_marker_string(ast_names, tables, marker, Val("env")) == .Val(env) { names.env = env }
+        names.db = jet_cli_shape_marker_string(ast_names, tables, marker, Val("db"))
+        names.layout = jet_cli_shape_marker_string(ast_names, tables, marker, Val("layout"))
     }
-    if sema_registration_cli_arg_text(tables, tables, field.serde_markers, "env") == .Val(env) { names.env = env }
+    if sema_registration_cli_arg_text(ast_names, tables, tables, field.serde_markers, "env") == .Val(env) { names.env = env }
     names
 }
 
@@ -295,14 +298,14 @@ jet_cli_shape_bad_slot: fn(names: TShapeFieldNames) -> String? {
 
 // `shape_fact_from_struct`, with the checks of `ShapeFact.new` and
 // `with_layout` a declared record can fail.
-jet_cli_shape_fact: fn(tables: ASTTables, source: String, structure: StructDef) -> JetCLIShapeBuild {
+jet_cli_shape_fact: fn(ast_names: NameTable, tables: ASTTables, source: String, structure: StructDef) -> JetCLIShapeBuild {
     ^fields: [JetCLIShapeField]{}
     loop (order, field) in structure.fields {
         ty: jet_cli_shape_type(source, field.ty)
         default: if field.default_ct == .Val(value) { jet_cli_shape_default(value) } else { None }
-        short: sema_registration_cli_arg_text(tables, tables, field.serde_markers, "short")
-        skip: field.computed != None || sema_serde_items_skips(field)
-        fields.push(JetCLIShapeField{name: field.name, ty: ty.copy(), order: order, names: jet_cli_shape_field_names(tables, structure, field), encoding: jet_cli_shape_encoding(ty), default: default, skip: skip, short: short})
+        short: sema_registration_cli_arg_text(ast_names, tables, tables, field.serde_markers, "short")
+        skip: field.computed != None || sema_serde_items_skips(ast_names, field)
+        fields.push(JetCLIShapeField{name: ast_name_text(ast_names, field.name), ty: ty.copy(), order: order, names: jet_cli_shape_field_names(ast_names, tables, structure, field), encoding: jet_cli_shape_encoding(ty), default: default, skip: skip, short: short})
     }
     ^seen: [String]{}
     loop field in fields {
@@ -353,7 +356,7 @@ jet_cli_shape_fact: fn(tables: ASTTables, source: String, structure: StructDef) 
             .Columnar -> layout = "columnar"
         }
     }
-    JetCLIShapeBuild.Fact{fact: JetCLIShapeFact{source: source, type_name: structure.name, fields: fields, layout: layout, alignment: alignment}}
+    JetCLIShapeBuild.Fact{fact: JetCLIShapeFact{source: source, type_name: ast_name_text(ast_names, structure.name), fields: fields, layout: layout, alignment: alignment}}
 }
 
 // The codec formats a field's names report: Core's, in order, then each other
@@ -593,10 +596,10 @@ jet_cli_inspect_shapes: fn(modules: [JetDriverDocModule], json: Bool, color: Boo
         source: checked.path
         loop item in checked.items {
             if item == .Struct(structure) {
-                if jet_cli_shape_fact(checked.tables, source, structure) == {
+                if jet_cli_shape_fact(checked.ast_names, checked.tables, source, structure) == {
                     .Fact(fact) -> { facts.push(fact) }
                     .Invalid(error) -> {
-                        what: "could not project shape `{structure.name}` from `{source}`: {error}"
+                        what: "could not project shape `{ast_name_text(checked.ast_names, structure.name)}` from `{source}`: {error}"
                         why: "the checked declaration could not form one canonical shape fact"
                         fix: "fix the declaration's field names, types, or format markers"
                         if json {

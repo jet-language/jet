@@ -9,6 +9,7 @@
 // bare mark on an infallible call, loop, or selector reports L0537 with a Safe
 // removal edit.
 use jet_foundation.[
+    NameTable,
     AST_NODE_GENERATED,
     Diagnostic,
     DiagnosticFixApplicability,
@@ -206,9 +207,9 @@ sema_failure_marks_require: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         return
     }
     ^name: "this call"
-    if ast_over_expr_kind(tables, own, expr) == .Call { name = "`{ast_over_expr_call(tables, own, expr).call.name}`" }
-    if ast_over_expr_kind(tables, own, expr) == .MethodCall { name = "`.{ast_over_expr_method_call(tables, own, expr).method}`" }
-    if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { name = "`.{ast_over_expr_opt_method_call(tables, own, expr).method}`" }
+    if ast_over_expr_kind(tables, own, expr) == .Call { name = "`{sema_name_text(program, context, ast_over_expr_call(tables, own, expr).call.name)}`" }
+    if ast_over_expr_kind(tables, own, expr) == .MethodCall { name = "`.{sema_name_text(program, context, ast_over_expr_method_call(tables, own, expr).method)}`" }
+    if ast_over_expr_kind(tables, own, expr) == .OptMethodCall { name = "`.{sema_name_text(program, context, ast_over_expr_opt_method_call(tables, own, expr).method)}`" }
     unwrapped: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)
     expected_payload: sema_expr_expected_type(^type_delta, payload, environment, program)
     resolved: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_payload)
@@ -267,11 +268,11 @@ sema_failure_marks_require_loop_step: fn(loop_span: Span, failure_mark: Span?, c
 
 // E0434 for a format selector that can pass a failure up but carries no mark.
 // The Safe edit writes `!` after the whole selector, past its `)`.
-sema_failure_marks_require_selector: fn(selector: StrSelector, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+sema_failure_marks_require_selector: fn(ast_names: NameTable, selector: StrSelector, callee: SemaFailureCallee?, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
     if context.compiler_generated || context.compiler_records || ast_generated_fragment_function_key(sema_scope_function_owner_key(scopes), context.compiler_generated) {
         return
     }
-    reported: sema_error("E0434", selector.span, "format selector `:{selector.name}` can fail, so it is written with `!`", "a format selector is a call, and every call that can pass a failure up writes `!` so each early exit shows in the text", "write `!` after the format selector (`{sema_expr_selector_label(selector)}!`), `!(text)` to add a context frame, or `!! fallback` to recover")
+    reported: sema_error("E0434", selector.span, "format selector `:{sema_check_name_text(ast_names, context, selector.name)}` can fail, so it is written with `!`", "a format selector is a call, and every call that can pass a failure up writes `!` so each early exit shows in the text", "write `!` after the format selector (`{sema_expr_selector_label(ast_names, selector)}!`), `!(text)` to add a context frame, or `!! fallback` to recover")
     edit: TextEdit{span: selector.end, new_text: "!"}
     diagnostics.push(diagnostic_with_edit_grade(reported, edit, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
     sema_failure_defer_obligation(callee, ^diagnostics).drop("the report is the obligation; the selector's conversion is already settled")

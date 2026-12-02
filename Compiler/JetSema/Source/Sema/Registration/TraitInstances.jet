@@ -11,6 +11,12 @@
 // parameter, since a trait made at a use names concrete types.
 use {
     jet_foundation.[
+        name_empty,
+        ast_name_is,
+        ast_name_text,
+        NAME_EFFECT,
+        NAME_SELF,
+        NAME_T,
         AccessConvention,
         CallLabel,
         Diagnostic,
@@ -111,18 +117,18 @@ use {
 
 // Whether `definition` is a concrete trait synthesized from the Prelude
 // `#Effect Emit: trait<T>` template (distinct from any user-declared `Emit`).
-sema_is_prelude_emit_trait: fn(definition: TraitDef) -> Bool {
-    definition.name.starts_with("Emit<") && definition.name.ends_with(">") && definition.span.start == 0 && definition.span.end == 0
+sema_is_prelude_emit_trait: fn(ast_names: NameTable, definition: TraitDef) -> Bool {
+    ast_name_text(ast_names, definition.name).starts_with("Emit<") && ast_name_text(ast_names, definition.name).ends_with(">") && definition.span.start == 0 && definition.span.end == 0
 }
 
 // Synthetic Prelude `#Effect Emit: trait<T> { emit: fn(^self, item: T) }`
 // template used whenever a module does not declare its own `Emit` trait.
-sema_trait_instances_prelude_emit_template: fn(type_table: Interner, type_delta: ^[InternerDelta]) -> TraitDef {
+sema_trait_instances_prelude_emit_template: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable) -> TraitDef {
     zero: Span{start: 0, end: 0}
     self_param: Param{
         convention: AccessConvention.Write,
         root: false,
-        name: "self",
+        name: NAME_SELF,
         name_span: zero,
         public_label: None,
         zone: ParamZone.Either,
@@ -137,7 +143,7 @@ sema_trait_instances_prelude_emit_template: fn(type_table: Interner, type_delta:
     item_param: Param{
         convention: AccessConvention.Read,
         root: false,
-        name: "item",
+        name: name_intern(^ast_names, "item"),
         name_span: zero,
         public_label: None,
         zone: ParamZone.Either,
@@ -150,7 +156,7 @@ sema_trait_instances_prelude_emit_template: fn(type_table: Interner, type_delta:
         declared_footprint: None,
     }
     emit_sig: TraitMethodSig{
-        name: "emit",
+        name: name_intern(^ast_names, "emit"),
         name_span: zero,
         type_params: [TypeParam]{},
         params: [Param]{self_param, item_param},
@@ -164,7 +170,7 @@ sema_trait_instances_prelude_emit_template: fn(type_table: Interner, type_delta:
         markers: [Marker]{},
     }
     effect_marker: Marker{
-        name: "Effect",
+        name: NAME_EFFECT,
         negated: false,
         name_span: zero,
         args: [MarkerCallArg]{},
@@ -176,14 +182,14 @@ sema_trait_instances_prelude_emit_template: fn(type_table: Interner, type_delta:
         span: zero,
         is_pub: true,
         is_package_pub: false,
-        name: "Emit",
+        name: name_intern(^ast_names, "Emit"),
         name_span: zero,
         supertraits: [String]{},
         assoc_types: [NamedSpan]{},
         constants: [TraitConstDecl]{},
         methods: [TraitMethodSig]{emit_sig},
         markers: [Marker]{effect_marker},
-        type_params: [TypeParam]{TypeParam{name: "T", name_span: zero, bounds: [String]{}, prep: None}},
+        type_params: [TypeParam]{TypeParam{name: NAME_T, name_span: zero, bounds: [String]{}, prep: None}},
     }
 }
 
@@ -207,9 +213,9 @@ SemaTraitMade: struct {
 
 // Rewrites every module input that declares a parameterized trait or uses
 // Prelude `Emit<T>` in place.
-sema_trait_instances_rewrite_inputs: fn(type_table: Interner, type_delta: ^[InternerDelta], inputs: ^[SemaRegistrationModuleInput], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_rewrite_inputs: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, inputs: ^[SemaRegistrationModuleInput], diagnostics: ^[Diagnostic]) {
     loop index in 0..<inputs.len() {
-        inputs[index].program.items = sema_trait_instances_rewrite_items(type_table, ^type_delta, ^inputs[index].program.tables, inputs[index].program.items.move(), ^diagnostics)
+        inputs[index].program.items = sema_trait_instances_rewrite_items(type_table, ^type_delta, ^ast_names, ^inputs[index].program.tables, inputs[index].program.items.move(), ^diagnostics)
     }
 }
 
@@ -226,7 +232,7 @@ sema_trait_instances_declares_template: fn(items: [Item]) -> Bool {
 // make, in the place it is declared. Any concrete Prelude `Emit<T>` use in a
 // module that does not declare its own `Emit` trait appends its synthesized
 // trait to `items`.
-sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, items: ^^[Item], diagnostics: ^[Diagnostic]) -> [Item] {
+sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^^[Item], diagnostics: ^[Diagnostic]) -> [Item] {
     ^instances: SemaTraitInstances{names: name_table(), templates: [TraitDef]{}, made: [SemaTraitMade]{}, seen: name_table()}
     // The structs and enums the module declares: `owners` holds each name
     // once, and `owner_items[id - 1]` is the item named by id `id`.
@@ -237,27 +243,27 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
     loop (index, item) in items {
         if item == {
             .Trait(definition) -> {
-                if definition.name == "Emit" { has_local_emit = true }
+                if ast_name_is(ast_names, definition.name, "Emit") { has_local_emit = true }
                 if definition.type_params.len() > 0 {
                     has_local_template = true
-                    id: Int{name_intern(^instances.names, definition.name).id}
+                    id: Int{name_intern(^instances.names, ast_name_text(ast_names, definition.name)).id}
                     if id > instances.templates.len() { instances.templates.push(definition) } else if id > 0 {
                         instances.templates[id - 1] = definition
                     }
                 }
             }
             .Struct(definition) -> {
-                sema_trait_instances_owner(^owners, ^owner_items, definition.name, index)
+                sema_trait_instances_owner(^owners, ^owner_items, ast_name_text(ast_names, definition.name), index)
             }
             .Enum(definition) -> {
-                sema_trait_instances_owner(^owners, ^owner_items, definition.name, index)
+                sema_trait_instances_owner(^owners, ^owner_items, ast_name_text(ast_names, definition.name), index)
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^prelude_emit_id: 0
     if !has_local_emit {
-        prelude_emit: sema_trait_instances_prelude_emit_template(type_table, ^type_delta)
+        prelude_emit: sema_trait_instances_prelude_emit_template(type_table, ^type_delta, ^ast_names)
         prelude_emit_id = Int{name_intern(^instances.names, "Emit").id}
         if prelude_emit_id > instances.templates.len() { instances.templates.push(prelude_emit) } else if prelude_emit_id > 0 {
             instances.templates[prelude_emit_id - 1] = prelude_emit
@@ -266,49 +272,50 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
     loop item in items {
         if item == {
             .Func(function) -> {
-                sema_trait_instances_function(type_table, ^type_delta, ^tables, ^instances, function, [String]{}, ^diagnostics)
+                sema_trait_instances_function(type_table, ^type_delta, ^ast_names, ^tables, ^instances, function, [String]{}, ^diagnostics)
             }
             .Struct(definition) -> {
-                scope: sema_trait_instances_param_names(definition.type_params)
-                sema_trait_instances_params(type_table, ^type_delta, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
+                scope: sema_trait_instances_param_names(ast_names, definition.type_params)
+                sema_trait_instances_params(type_table, ^type_delta, ^ast_names, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
                 loop method in definition.methods {
-                    sema_trait_instances_function(type_table, ^type_delta, ^tables, ^instances, method, scope, ^diagnostics)
+                    sema_trait_instances_function(type_table, ^type_delta, ^ast_names, ^tables, ^instances, method, scope, ^diagnostics)
                 }
-                sema_trait_instances_blocks(type_table, ^type_delta, ^tables, ^instances, definition.trait_impls, scope, ^diagnostics)
+                sema_trait_instances_blocks(type_table, ^type_delta, ^ast_names, ^tables, ^instances, definition.trait_impls, scope, ^diagnostics)
             }
             .Enum(definition) -> {
-                scope: sema_trait_instances_param_names(definition.type_params)
-                sema_trait_instances_params(type_table, ^type_delta, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
+                scope: sema_trait_instances_param_names(ast_names, definition.type_params)
+                sema_trait_instances_params(type_table, ^type_delta, ^ast_names, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
                 loop method in definition.methods {
-                    sema_trait_instances_function(type_table, ^type_delta, ^tables, ^instances, method, scope, ^diagnostics)
+                    sema_trait_instances_function(type_table, ^type_delta, ^ast_names, ^tables, ^instances, method, scope, ^diagnostics)
                 }
-                sema_trait_instances_blocks(type_table, ^type_delta, ^tables, ^instances, definition.trait_impls, scope, ^diagnostics)
+                sema_trait_instances_blocks(type_table, ^type_delta, ^ast_names, ^tables, ^instances, definition.trait_impls, scope, ^diagnostics)
             }
             .Trait(definition) -> {
-                ^scope: sema_trait_instances_param_names(definition.type_params)
+                ^scope: sema_trait_instances_param_names(ast_names, definition.type_params)
                 loop supertrait in definition.supertraits {
-                    sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, supertrait, definition.name_span, scope, ^diagnostics)
+                    sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, supertrait, definition.name_span, scope, ^diagnostics)
                 }
                 base_len: scope.len()
                 loop method in definition.methods {
-                    scope.extend(sema_trait_instances_param_names(method.type_params))
-                    sema_trait_instances_params(type_table, ^type_delta, ^tables, ^instances, method.type_params, scope, ^diagnostics)
+                    scope.extend(sema_trait_instances_param_names(ast_names, method.type_params))
+                    sema_trait_instances_params(type_table, ^type_delta, ^ast_names, ^tables, ^instances, method.type_params, scope, ^diagnostics)
                     loop scope.len() > base_len { ^_: scope.pop() }
                 }
             }
             .Impl(definition) -> {
-                ^scope: sema_trait_instances_owner_params(items, owners, owner_items, definition.type_name)
-                scope.extend(sema_trait_instances_param_names(definition.type_params))
-                sema_trait_instances_params(type_table, ^type_delta, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
-                if definition.trait_name == .Val(written) {
-                    sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, written, definition.trait_span ?? definition.type_span, scope, ^diagnostics)
+                ^scope: sema_trait_instances_owner_params(ast_names, items, owners, owner_items, ast_name_text(ast_names, definition.type_name))
+                scope.extend(sema_trait_instances_param_names(ast_names, definition.type_params))
+                sema_trait_instances_params(type_table, ^type_delta, ^ast_names, ^tables, ^instances, definition.type_params, scope, ^diagnostics)
+                if definition.trait_name != name_empty() {
+                    written: ast_name_text(ast_names, definition.trait_name)
+                    sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, written, definition.trait_span ?? definition.type_span, scope, ^diagnostics)
                 }
                 loop method in definition.methods {
-                    sema_trait_instances_function(type_table, ^type_delta, ^tables, ^instances, method, scope, ^diagnostics)
+                    sema_trait_instances_function(type_table, ^type_delta, ^ast_names, ^tables, ^instances, method, scope, ^diagnostics)
                 }
             }
             .Test(test_def) -> {
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, test_def.body, [String]{}, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, test_def.body, [String]{}, ^diagnostics)
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -318,7 +325,7 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
     loop item in items.move() {
         if item == .Trait(definition) {
             if definition.type_params.len() > 0 {
-                template: Int{(name_find(instances.names, definition.name) ?? skip).id}
+                template: Int{(name_find(instances.names, ast_name_text(ast_names, definition.name)) ?? skip).id}
                 loop row in instances.made {
                     if row.template == template { out.push(Item.Trait{value: row.definition}) }
                 }
@@ -335,8 +342,8 @@ sema_trait_instances_rewrite_items: fn(type_table: Interner, type_delta: ^[Inter
     out
 }
 
-sema_trait_instances_param_names: fn(params: [TypeParam]) -> [String] {
-    [loop param in params { param.name }]
+sema_trait_instances_param_names: fn(ast_names: NameTable, params: [TypeParam]) -> [String] {
+    [loop param in params { ast_name_text(ast_names, param.name) }]
 }
 
 // Records that item `index` declares the struct or enum `name`; a later
@@ -350,31 +357,31 @@ sema_trait_instances_owner: fn(owners: ^NameTable, owner_items: ^[Int], name: St
 
 // The type parameters of the struct or enum `name` that `items` declares
 // (sema_trait_instances_owner); none when it declares no such type.
-sema_trait_instances_owner_params: fn(items: [Item], owners: NameTable, owner_items: [Int], name: String) -> [String] {
+sema_trait_instances_owner_params: fn(ast_names: NameTable, items: [Item], owners: NameTable, owner_items: [Int], name: String) -> [String] {
     id: Int{(name_find(owners, name) ?? return [String]{}).id}
     if id == 0 { return [String]{} }
     item: items[owner_items[id - 1]]
     if item == .Struct(definition) {
-        return sema_trait_instances_param_names(definition.type_params)
+        return sema_trait_instances_param_names(ast_names, definition.type_params)
     }
-    if item == .Enum(definition) { return sema_trait_instances_param_names(definition.type_params) }
+    if item == .Enum(definition) { return sema_trait_instances_param_names(ast_names, definition.type_params) }
     [String]{}
 }
 
-sema_trait_instances_function: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, instances: ^SemaTraitInstances, function: Func, outer: [String], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, function: Func, outer: [String], diagnostics: ^[Diagnostic]) {
     ^scope: outer
-    scope.extend(sema_trait_instances_param_names(function.type_params))
-    sema_trait_instances_params(type_table, ^type_delta, ^tables, ^instances, function.type_params, scope, ^diagnostics)
+    scope.extend(sema_trait_instances_param_names(ast_names, function.type_params))
+    sema_trait_instances_params(type_table, ^type_delta, ^ast_names, ^tables, ^instances, function.type_params, scope, ^diagnostics)
     if function.declared_effects == .Val(entries) {
         loop entry in entries {
             raw: if entry.name.starts_with("!") { entry.name.slice(1, entry.name.len()) } else { entry.name }
-            if raw.contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, raw, entry.span, scope, ^diagnostics) }
+            if raw.contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, raw, entry.span, scope, ^diagnostics) }
         }
     }
-    sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, function.body, scope, ^diagnostics)
+    sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, function.body, scope, ^diagnostics)
 }
 
-sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, instances: ^SemaTraitInstances, stmts: [StmtNode], scope: [String], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, stmts: [StmtNode], scope: [String], diagnostics: ^[Diagnostic]) {
     loop stmt in stmts {
         if ast_stmt_kind(tables, stmt) == {
             .ContextBlock -> {
@@ -384,44 +391,44 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: context_block_view.body.copy()
                 loop field in fields {
-                    if field.name.contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, field.name, field.span, scope, ^diagnostics) }
-                    sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, field.value, scope, ^diagnostics)
+                    if ast_name_text(ast_names, field.name).contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, ast_name_text(ast_names, field.name), field.span, scope, ^diagnostics) }
+                    sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, field.value, scope, ^diagnostics)
                 }
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, stmt)
                 expr: expr_view.expr.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, expr, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, expr, scope, ^diagnostics)
             }
             .Val -> {
                 val_view: ast_stmt_val(tables, stmt)
                 binding: val_view.binding.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, binding.init, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, binding.init, scope, ^diagnostics)
             }
             .Assign -> {
                 assign_view: ast_stmt_assign(tables, stmt)
                 value: assign_view.value.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
             }
             .Return -> {
                 return_view: ast_stmt_return(tables, stmt)
                 value: return_view.value.move()
-                if value == .Val(expr) { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, expr, scope, ^diagnostics) }
+                if value == .Val(expr) { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, expr, scope, ^diagnostics) }
             }
             .While -> {
                 while_view: ast_stmt_while(tables, stmt)
                 cond: while_view.cond.move()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: while_view.body.copy()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, cond, scope, ^diagnostics)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: for_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
@@ -429,114 +436,114 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, subject, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, subject, scope, ^diagnostics)
                 loop arm in arms {
-                    sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, arm.cond, scope, ^diagnostics)
-                    sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, arm.body, scope, ^diagnostics)
+                    sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arm.cond, scope, ^diagnostics)
+                    sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arm.body, scope, ^diagnostics)
                 }
-                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, eb, scope, ^diagnostics) }
+                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb, scope, ^diagnostics) }
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: loop_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: unsafe_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: impure_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: reactive_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: shield_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: defer_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: switched_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: region_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: policy_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: task_group_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: layout_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: authority_scope_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: comptime_block_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: live_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: assume_det_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: transact_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: scope_member_view.body.copy()
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, stmt)
@@ -545,10 +552,10 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 step: counted_loop_view.step.move()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: counted_loop_view.body.copy()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, init.init, scope, ^diagnostics)
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, cond, scope, ^diagnostics)
-                if step == .Val(s) { sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, [Stmt]{s}, scope, ^diagnostics) }
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, init.init, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
+                if step == .Val(s) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, [Stmt]{s}, scope, ^diagnostics) }
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body, scope, ^diagnostics)
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, stmt)
@@ -556,9 +563,9 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 then_body: comptime_if_view.then_body.copy()
                 else_body: comptime_if_view.else_body.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, cond, scope, ^diagnostics)
-                sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, then_body, scope, ^diagnostics)
-                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, eb, scope, ^diagnostics) }
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
+                sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, then_body, scope, ^diagnostics)
+                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb, scope, ^diagnostics) }
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, stmt)
@@ -566,31 +573,31 @@ sema_trait_instances_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: comptime_switch_view.arms.copy()
                 else_body: comptime_switch_view.else_body.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, subject, scope, ^diagnostics)
-                loop arm in arms { sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, arm.body, scope, ^diagnostics) }
-                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, eb, scope, ^diagnostics) }
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, subject, scope, ^diagnostics)
+                loop arm in arms { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arm.body, scope, ^diagnostics) }
+                if else_body == .Val(eb) { sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, eb, scope, ^diagnostics) }
             }
             .BreakValue -> {
                 break_value_view: ast_stmt_break_value(tables, stmt)
                 value: break_value_view.value.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
             }
             .BreakLabelValue -> {
                 break_label_value_view: ast_stmt_break_label_value(tables, stmt)
                 value: break_label_value_view.value.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
             }
             .Yield -> {
                 yield_view: ast_stmt_yield(tables, stmt)
                 value: yield_view.value.move()
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
             }
             .Break | .Continue | .BreakLabel | .ContinueLabel | .DeferClose -> {}
         }
     }
 }
 
-sema_trait_instances_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, instances: ^SemaTraitInstances, expr: ExprNode, scope: [String], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, expr: ExprNode, scope: [String], diagnostics: ^[Diagnostic]) {
     if ast_expr_kind(tables, expr) == {
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expr)
@@ -603,30 +610,30 @@ sema_trait_instances_expr: fn(type_table: Interner, type_delta: ^[InternerDelta]
                 ty: type_value_view.ty.move()
                 ty_span: type_value_view.span
                 rendered: type_name(types_syntax(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty)))
-                if rendered.contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, rendered, ty_span, scope, ^diagnostics) }
+                if rendered.contains("<") { sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, rendered, ty_span, scope, ^diagnostics) }
             } else if ast_expr_kind(tables, receiver) == .Ident && owner_type_args.len() > 0 {
                 ident_view: ast_expr_ident(tables, receiver)
                 name: ident_view.name
                 name_span: ident_view.span
                 arg_texts: [loop arg_ty in owner_type_args { type_name(arg_ty) }]
-                sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, "{name}<{arg_texts.join(", ")}>", name_span, scope, ^diagnostics)
+                sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, "{ast_name_text(ast_names, name)}<{arg_texts.join(", ")}>", name_span, scope, ^diagnostics)
             } else {
-                sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, receiver, scope, ^diagnostics)
+                sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, receiver, scope, ^diagnostics)
             }
-            loop arg in args { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
+            loop arg in args { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
             ^_: method_span
         }
         .Call -> {
             call_view: ast_expr_call(tables, expr)
             call: call_view.call
-            loop arg in call.args { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
+            loop arg in call.args { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
         }
         .Lambda -> {
             lambda_view: ast_expr_lambda(tables, expr)
             lambda: lambda_view.lambda
             if lambda.body == {
-                .Expr(body_expr) -> sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, body_expr, scope, ^diagnostics)
-                .Block(body_stmts) -> sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, body_stmts, scope, ^diagnostics)
+                .Expr(body_expr) -> sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body_expr, scope, ^diagnostics)
+                .Block(body_stmts) -> sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, body_stmts, scope, ^diagnostics)
             }
         }
         .If -> {
@@ -636,147 +643,147 @@ sema_trait_instances_expr: fn(type_table: Interner, type_delta: ^[InternerDelta]
             then_val: if_view.then_value
             else_stmts: if_view.else_body
             else_val: if_view.else_value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, cond, scope, ^diagnostics)
-            sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, then_stmts, scope, ^diagnostics)
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, then_val, scope, ^diagnostics)
-            sema_trait_instances_stmts(type_table, ^type_delta, ^tables, ^instances, else_stmts, scope, ^diagnostics)
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, else_val, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, cond, scope, ^diagnostics)
+            sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, then_stmts, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, then_val, scope, ^diagnostics)
+            sema_trait_instances_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^instances, else_stmts, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, else_val, scope, ^diagnostics)
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expr)
             left: binary_view.left
             right: binary_view.right
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, left, scope, ^diagnostics)
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, right, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, left, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, right, scope, ^diagnostics)
         }
         .Range -> {
             range_view: ast_expr_range(tables, expr)
             left: range_view.start
             right: range_view.end
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, left, scope, ^diagnostics)
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, right, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, left, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, right, scope, ^diagnostics)
         }
         .Pipe -> {
             pipe_view: ast_expr_pipe(tables, expr)
             head: pipe_view.head
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, head, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, head, scope, ^diagnostics)
         }
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, expr)
             value: or_fallback_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics)
         }
         .Unary -> {
             unary_view: ast_expr_unary(tables, expr)
             inner: unary_view.operand
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expr)
             inner: paren_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Try -> {
             try_view: ast_expr_try(tables, expr)
             inner: try_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Present -> {
             present_view: ast_expr_present(tables, expr)
             inner: present_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Ok -> {
             ok_view: ast_expr_ok(tables, expr)
             inner: ok_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Err -> {
             err_view: ast_expr_err(tables, expr)
             inner: err_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Place -> {
             place_view: ast_expr_place(tables, expr)
             inner: place_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Copy -> {
             copy_view: ast_expr_copy(tables, expr)
             inner: copy_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Deref -> {
             deref_view: ast_expr_deref(tables, expr)
             inner: deref_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .RawOf -> {
             raw_of_view: ast_expr_raw_of(tables, expr)
             inner: raw_of_view.value
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .Field -> {
             field_view: ast_expr_field(tables, expr)
             inner: field_view.base
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expr)
             inner: opt_field_view.base
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, inner, scope, ^diagnostics)
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, inner, scope, ^diagnostics)
         }
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expr)
             values: list_lit_view.elements
-            loop value in values { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics) }
+            loop value in values { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics) }
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(tables, expr)
             values: compare_chain_view.operands
-            loop value in values { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, value, scope, ^diagnostics) }
+            loop value in values { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, value, scope, ^diagnostics) }
         }
         .TupleLit -> {
             tuple_lit_view: ast_expr_tuple_lit(tables, expr)
             fields: tuple_lit_view.fields
-            loop field in fields { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, field.value, scope, ^diagnostics) }
+            loop field in fields { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, field.value, scope, ^diagnostics) }
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expr)
             fields: struct_lit_view.fields
-            loop field in fields { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, field.value, scope, ^diagnostics) }
+            loop field in fields { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, field.value, scope, ^diagnostics) }
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, expr)
             callee: call_value_view.callee
             args: call_value_view.args
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, callee, scope, ^diagnostics)
-            loop arg in args { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, callee, scope, ^diagnostics)
+            loop arg in args { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expr)
             receiver: opt_method_call_view.receiver
             args: opt_method_call_view.args
-            sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, receiver, scope, ^diagnostics)
-            loop arg in args { sema_trait_instances_expr(type_table, ^type_delta, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
+            sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, receiver, scope, ^diagnostics)
+            loop arg in args { sema_trait_instances_expr(type_table, ^type_delta, ^ast_names, ^tables, ^instances, arg.expr, scope, ^diagnostics) }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Ident | .UnitLit | .TypedLit | .EnumLit | .Tainted | .Absent | .Todo | .NoElse | .PatternTest | .PtrFromAddr | .ComptimeName | .TypeValue -> {}
     }
 }
 
-sema_trait_instances_params: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, instances: ^SemaTraitInstances, params: [TypeParam], scope: [String], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, params: [TypeParam], scope: [String], diagnostics: ^[Diagnostic]) {
     loop param in params {
         loop bound in param.bounds {
-            sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, bound, param.name_span, scope, ^diagnostics)
+            sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, bound, param.name_span, scope, ^diagnostics)
         }
     }
 }
 
-sema_trait_instances_blocks: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, instances: ^SemaTraitInstances, blocks: [TraitImplBlock], scope: [String], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_blocks: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, blocks: [TraitImplBlock], scope: [String], diagnostics: ^[Diagnostic]) {
     loop block in blocks {
-        sema_trait_instances_note(type_table, ^type_delta, ^tables, ^instances, block.trait_name, block.trait_span, scope, ^diagnostics)
+        sema_trait_instances_note(type_table, ^type_delta, ^ast_names, ^tables, ^instances, ast_name_text(ast_names, block.trait_name), block.trait_span, scope, ^diagnostics)
         loop method in block.methods {
-            sema_trait_instances_function(type_table, ^type_delta, ^tables, ^instances, method, scope, ^diagnostics)
+            sema_trait_instances_function(type_table, ^type_delta, ^ast_names, ^tables, ^instances, method, scope, ^diagnostics)
         }
     }
 }
@@ -784,14 +791,14 @@ sema_trait_instances_blocks: fn(type_table: Interner, type_delta: ^[InternerDelt
 // One use of a trait, `written` as the parser keeps it. A use of a
 // parameterized trait the module declares makes its trait the first time;
 // any other name is left to registration.
-sema_trait_instances_note: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, instances: ^SemaTraitInstances, written: String, span: Span, scope: [String], diagnostics: ^[Diagnostic]) {
+sema_trait_instances_note: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, instances: ^SemaTraitInstances, written: String, span: Span, scope: [String], diagnostics: ^[Diagnostic]) {
     parts: written.partition("<")
     template_id: Int{(name_find(instances.names, parts.head) ?? return).id}
     if template_id == 0 {
         return
     }
     template: instances.templates[template_id - 1]
-    parameters: sema_trait_instances_param_names(template.type_params).join(", ")
+    parameters: sema_trait_instances_param_names(ast_names, template.type_params).join(", ")
     if parts.sep == "" {
         diagnostics.push(sema_error("E0104", span, "trait `{written}` needs its type arguments", "`{written}<{parameters}>` is a parameterized trait: each use names its arguments, and each set of arguments is its own trait", "write the types it is used at, as in `{written}<Int>`"))
         return
@@ -818,10 +825,11 @@ sema_trait_instances_note: fn(type_table: Interner, type_delta: ^[InternerDelta]
     ^rewrite: sema_inline_rewrite_empty()
     loop (index, param) in template.type_params {
         index_id: types_intern_syntax(type_table, ^type_delta, arguments[index])
-        sema_inline_type_put(^rewrite.types, param.name, types_syntax(type_table, type_delta, index_id))
+        sema_inline_type_put(^rewrite.types, ast_name_text(ast_names, param.name), types_syntax(type_table, type_delta, index_id))
     }
-    ^made: sema_inline_rewrite_trait(^tables, ^rewrite, template)
-    made.name = written
+    ^made: sema_inline_rewrite_trait(^ast_names, ^tables, ^rewrite, template)
+    interned_name_822_0: name_intern(^ast_names, written)
+    made.name = interned_name_822_0
     made.type_params = [TypeParam]{}
     instances.made.push(SemaTraitMade{template: template_id, definition: made})
 }

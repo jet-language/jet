@@ -1,6 +1,7 @@
 // Checked binary expressions: operand checking, chained comparisons, fixed
 // integer and power widths, and the matrix product.
 use jet_foundation.[
+    Name,
     BodyHandleOp,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -121,16 +122,16 @@ sema_expr_check_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: 
     if ast_over_expr_kind(tables, check.tables_own, left) == .Binary {
         return sema_expr_check_binary_chain(^type_delta, tables, op, left, right, span, expected, program, environment, ^check)
     }
-    sema_expr_lint_path_prefix(tables, op, left, right, span, ^check)
-    if (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, tables, check.tables_own, left) && !sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, tables, check.tables_own, right) {
+    sema_expr_lint_path_prefix(program.registration_graph.interner.names, tables, op, left, right, span, ^check)
+    if (op == BinOp.Eq || op == BinOp.Ne) && sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, left) && !sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) {
         checked_rhs: sema_check_expression(^type_delta, tables, right, type_none(), program, environment, ^check) ?? return None
-        left_expected: Val(sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, tables, check.tables_own, op, checked_rhs.ty, left))
+        left_expected: Val(sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_rhs.ty, left))
         checked_lhs: sema_check_expression(^type_delta, tables, left, left_expected ?? type_none(), program, environment, ^check) ?? return None
         return sema_expr_check_binary_operands(^type_delta, tables, op, left, right, span, expected, checked_lhs, program, environment, ^check, checked_right: Val(checked_rhs))
     }
     // A failure value compared with an `Err` is read as `Err`
     // (sema_failure_err_coercion); the `Err` side is checked first to tell.
-    if (op == BinOp.Eq || op == BinOp.Ne) && !sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, tables, check.tables_own, right) && !type_is_none(sema_failure_set_value(^type_delta, tables, left, program, environment, check)) {
+    if (op == BinOp.Eq || op == BinOp.Ne) && !sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) && !type_is_none(sema_failure_set_value(^type_delta, tables, left, program, environment, check)) {
         checked_rhs: sema_check_expression(^type_delta, tables, right, type_none(), program, environment, ^check) ?? return None
         left_expected: if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_rhs.ty)) == TypeView.Named{name: "Err"} { Type?{Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"})))} } else { Type?{None} }
         left_expected_id: if left_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
@@ -160,7 +161,7 @@ SemaBinaryLevel: struct {
 // decimal-literal shape, so that walk runs once.
 sema_expr_check_binary_chain: fn(type_delta: ^[InternerDelta], tables: ASTTables, op: BinOp, left: ExprNode, right: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     decimal: sema_expr_decimal_literal_operand(tables, check.tables_own, left, true)
-    sema_expr_lint_path_prefix(tables, op, left, right, span, ^check)
+    sema_expr_lint_path_prefix(program.registration_graph.interner.names, tables, op, left, right, span, ^check)
     ^levels: [SemaBinaryLevel]{}
     top_dec: sema_expr_decimal_lhs_expected(^type_delta, tables, op, decimal, right, expected, program, environment, ^check)
     ^operand_expected: if !type_is_none(top_dec) { top_dec } else { sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, op, left, expected) }
@@ -172,7 +173,7 @@ sema_expr_check_binary_chain: fn(type_delta: ^[InternerDelta], tables: ASTTables
             level_left: binary_view.left
             level_right: binary_view.right
             level_span: binary_view.span
-            sema_expr_lint_path_prefix(tables, level_op, level_left, level_right, level_span, ^check)
+            sema_expr_lint_path_prefix(program.registration_graph.interner.names, tables, level_op, level_left, level_right, level_span, ^check)
             inner_dec: sema_expr_decimal_lhs_expected(^type_delta, tables, level_op, decimal, level_right, operand_expected, program, environment, ^check)
             inner_expected: if !type_is_none(inner_dec) { inner_dec } else { sema_expr_fixed_int_expected(program.registration_graph.interner, type_delta, tables, check.tables_own, level_op, level_left, operand_expected) }
             levels.push(SemaBinaryLevel{expr: operand, expected: operand_expected})
@@ -223,13 +224,13 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
             sema_expr_decimal_literal_operand(tables, check.tables_own, right, true) -> {
                 rhs_expected = sema_expr_decimal_rhs_expected(^type_delta, op, checked_lhs.ty, environment, program)
             }
-            sema_expr_same_type_operator(op) && sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, tables, check.tables_own, right) -> {
-                rhs_expected = sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, tables, check.tables_own, op, checked_lhs.ty, right)
+            sema_expr_same_type_operator(op) && sema_expr_wants_expected_form(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, right) -> {
+                rhs_expected = sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_lhs.ty, right)
             }
             // `t == Position` and a `Position ->` arm of `if t == { … }`
             // read the type name as a `Type` value.
             (op == BinOp.Eq || op == BinOp.Ne) && sema_type_value_operand(tables, check.tables_own, right) && !type_is_none(sema_type_value_resolved(^type_delta, checked_lhs.ty, program, environment, check)) -> {
-                rhs_expected = sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, tables, check.tables_own, op, checked_lhs.ty, right)
+                rhs_expected = sema_expr_rhs_hint(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, checked_lhs.ty, right)
             }
             (op == BinOp.Eq || op == BinOp.Ne) && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_lhs.ty)) == TypeView.Named{name: "Err"} && !type_is_none(sema_failure_set_value(^type_delta, tables, right, program, environment, check)) -> {
                 rhs_expected = types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"})
@@ -244,8 +245,8 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
                 ident_view: ast_over_expr_ident(tables, check.tables_own, right)
                 bare: ident_view.name
                 bare_span: ident_view.span
-                if sema_scope_resolve_index(check.scopes, bare) == None {
-                    if sema_pattern_bare_case(^type_delta, checked_lhs.ty, bare, bare_span, program, environment, check) == .Val(bare_case) {
+                if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, bare)) == None {
+                    if sema_pattern_bare_case(^type_delta, checked_lhs.ty, sema_name_text(program, check.context, bare), bare_span, program, environment, check) == .Val(bare_case) {
                         check.diagnostics.push(bare_case)
                         return None
                     }
@@ -279,8 +280,8 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
     // the lift below turns it into an optional comparison (#6122).
     if op == BinOp.Eq || op == BinOp.Ne {
         compared: if {
-            sema_expression_absent_none(tables, check.tables_own, right) -> Val(checked_lhs.ty)
-            sema_expression_absent_none(tables, check.tables_own, left) -> Val(checked_rhs.ty)
+            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right) -> Val(checked_lhs.ty)
+            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, left) -> Val(checked_rhs.ty)
             else -> TypeID?{None}
         }
         if compared == .Val(value_ty) {
@@ -292,7 +293,7 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
             // (S31 `x == None`, `x != None`): it reads the
             // tag only, so the payload needs no Equatable.
             if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, value_ty)) == .Option(_) {
-                none_right: sema_expression_absent_none(tables, check.tables_own, right)
+                none_right: sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right)
                 none_span: if none_right { ast_over_expr_span(tables, check.tables_own, right) } else { ast_over_expr_span(tables, check.tables_own, left) }
                 subject: if none_right { checked_lhs } else { checked_rhs }
                 absent_pattern: ast_add_pattern_absent(^check.tables_own, none_span)
@@ -348,7 +349,7 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
             value: sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.Binary{op: op, overflow: false, line: line, lhs: dynamic_left, rhs: dynamic_right}, span)
             return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
         }
-        site: "{sema_dyn_site(tables, check.tables_own, left)} {sema_expr_binary_name(op)} {sema_dyn_site(tables, check.tables_own, right)}"
+        site: "{sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, left)} {sema_expr_binary_name(op)} {sema_dyn_site(program.registration_graph.interner.names, tables, check.tables_own, right)}"
         location: sema_expression_panic_location(environment, program, check.scopes, span)
         operation: if arithmetic { BodyHandleOp.DynBinary{op: sema_expr_binary_name(op), site: site, location: location} } else { BodyHandleOp.DynCompare{op: sema_expr_binary_name(op), site: site, location: location} }
         value: sema_tree_node(program.registration_graph.interner, type_delta, ty, TExprKind.HandleMethod{receiver: dynamic_left, operation: operation, args: [TExpr]{dynamic_right}}, span)
@@ -370,7 +371,7 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
         return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
 
-    sema_expr_lint_zero_divisor(program.registration_graph.interner, type_delta, tables, check.tables_own, op, right, lhs.ty, rhs.ty, span, check.scopes, ^check.diagnostics)
+    sema_expr_lint_zero_divisor(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, op, right, lhs.ty, rhs.ty, span, check.scopes, ^check.diagnostics)
     // `Int / Int` is the exact Fraction quotient; IR stops a zero divisor at
     // the operator (`Fraction.from_parts` names the same parts with no operator).
     if op == BinOp.Div && lhs.ty == TYPE_ID_INT && rhs.ty == TYPE_ID_INT {
@@ -445,8 +446,10 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
             {convention: AccessConvention.Read, expr: left, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
             {convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
         }
-        instant: ast_add_expr_ident(^check.tables_own, "Instant", span, AST_NODE_GENERATED)
-        constructor: ast_add_expr_method_call(^check.tables_own, instant, point_method, span, [Type]{}, [Type]{}, arguments, AST_NODE_GENERATED)
+        interned_name_420_0: sema_intern_name(program, ^check.context, "Instant")
+        instant: ast_add_expr_ident(^check.tables_own, interned_name_420_0, span, AST_NODE_GENERATED)
+        interned_name_421_0: sema_intern_name(program, ^check.context, point_method)
+        constructor: ast_add_expr_method_call(^check.tables_own, instant, interned_name_421_0, span, [Type]{}, [Type]{}, arguments, AST_NODE_GENERATED)
         return sema_check_expression(^type_delta, tables, constructor, expected, program, environment, ^check)
     }
     if (op == BinOp.Add && left_point && right_point) || (op == BinOp.Sub && left_delta && right_point) {
@@ -544,7 +547,7 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
     if sema_expr_precise_orders_by_compare(program.registration_graph.interner, type_delta, op, lhs.ty, rhs.ty) {
         argument: CallArg{convention: AccessConvention.Read, expr: right, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
         // copy: the binary keeps its left operand; the `compare` call owns its receiver.
-        call: ast_add_expr_method_call(^check.tables_own, left.copy(), "compare", span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+        call: ast_add_expr_method_call(^check.tables_own, left.copy(), Name{id: U32{352}}, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
         comparison: sema_check_expression(^type_delta, tables, call, type_none(), program, environment, ^check) ?? return None
         if op == BinOp.Compare {
             return sema_expr_expected(^type_delta, comparison, expected, environment, program, ^check.diagnostics)
@@ -644,12 +647,12 @@ sema_expr_check_binary_operands: fn(type_delta: ^[InternerDelta], tables: ASTTab
         _: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, effective_lhs.ty, effective_rhs.ty, span, ^check.diagnostics)
         return None
     }
-    if op == BinOp.Pow && effective_lhs.ty == TYPE_ID_INT && effective_rhs.ty == TYPE_ID_INT && sema_expr_written_negative_integer(tables, check.tables_own, right) {
+    if op == BinOp.Pow && effective_lhs.ty == TYPE_ID_INT && effective_rhs.ty == TYPE_ID_INT && sema_expr_written_negative_integer(program.registration_graph.interner.names, tables, check.tables_own, right) {
         exact: sema_expr_negative_int_power(program.registration_graph.interner, ^type_delta, effective_lhs, effective_rhs, line, span)
         return sema_expr_expected_owned(^type_delta, exact, expected, environment, program, ^check.diagnostics)
     }
     if op == BinOp.Add && effective_lhs.ty == TYPE_ID_STRING {
-        check.diagnostics.push(sema_expr_text_plus(tables, check.tables_own, left, right, span))
+        check.diagnostics.push(sema_expr_text_plus(program.registration_graph.interner.names, tables, check.tables_own, left, right, span))
         return None
     }
     ty: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, effective_lhs.ty, effective_rhs.ty, span, ^check.diagnostics)

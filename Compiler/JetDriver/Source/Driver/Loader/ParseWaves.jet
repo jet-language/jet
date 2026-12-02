@@ -12,7 +12,8 @@ use jet_foundation.[
     compiler_threads_heaviest_first,
     compiler_threads_single,
     name_table_compilation,
-]
+        ast_merge_late_names_with_items,
+    ]
 
 // One unit queued into wave step 1 (parallel lex + resolve).
 JetDriverLexStageJob: struct {
@@ -151,7 +152,9 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
                 job: jobs.pop() ?? break
                 ^lexed: jet_driver_lex_unit(job.move(), request.compiler_threads, names, do_resolve: true)!
                 jet_driver_merge_lexed(^names, ^lexed)
-                results.push(jet_driver_finish_lexed(lexed.move(), request.compiler_threads)!)
+                ^done_unit: jet_driver_finish_lexed(lexed.move(), request.compiler_threads)!
+                done_unit.parsed = ast_merge_late_names_with_items(^names, done_unit.parsed.move(), ^done_unit.dropped)
+                results.push(done_unit.move())
             }
             results.reverse()
         }
@@ -192,11 +195,17 @@ jet_driver_parse_wave: fn(request: JetDriverCompileRequest, source_units: [JetDr
             ^placed: [JetDriverParsedUnit?]{}
             loop _ in 0..<count { placed.push(None) }
             jet_driver_parse_claimers(parse_rx, 0, workers, ^placed)!
+            // Merge any parser-minted late spellings in deterministic `pending` order `0..<count`.
+            ^ordered: [JetDriverParsedUnit]{}
+            placed.reverse()
             loop placed.len() > 0 {
                 slot: placed.pop() ?? break
-                unit: compiler_threads_slot_taken(slot)
-                results.push(unit)
+                ^unit: compiler_threads_slot_taken(slot)
+                unit.parsed = ast_merge_late_names_with_items(^names, unit.parsed.move(), ^unit.dropped)
+                ordered.push(unit.move())
             }
+            ordered.reverse()
+            results = ordered.move()
         }
     }
     // One input-volume delta per completed wave, summed by the trace reader.
@@ -488,7 +497,8 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, jobs: Sender<Jet
             parsed = Val(jet_driver_finish_lexed(lexed.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads })!)
         }
     }
-    taken: parsed.move() ?? jet_driver_parse_stream_receive(^stream, jobs, finished, request, position, ^compilation_names)!
+    ^taken: parsed.move() ?? jet_driver_parse_stream_receive(^stream, jobs, finished, request, position, ^compilation_names)!
+    taken.parsed = ast_merge_late_names_with_items(^compilation_names, taken.parsed.move(), ^taken.dropped)
     if request.trace_sink == .Val(sink) {
         if waited { sink.end("parse", taken.parsed.program.items.len()) }
         load: stream.loads.remove(position) ?? JetDriverParseLoad{user: false, core_bytes: -1}

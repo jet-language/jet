@@ -1,6 +1,9 @@
 // Written collection and struct heads: static calls on a list type, list
 // literals, and the repeated-head and struct-head lints.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
+    name_empty,
     AST_NODE_GENERATED,
     AccessConvention,
     Binding,
@@ -55,9 +58,10 @@ sema_expr_check_list_type_static: fn(type_delta: ^[InternerDelta], tables: ASTTa
         span: Span{start: method_span.start, end: args[0].span.end}
         name: "__jet_filled_{method_span.start}"
         // copy: the literal holds its own `args[0].expr`; the caller keeps `args`.
-        binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: method_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, element)), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+        interned_name_51_0: sema_intern_name(program, ^check.context, name)
+        binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: interned_name_51_0, name_span: method_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, element)), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
         // copy: each slot's `ast_add_expr_ident` stores its own `name`; the binding above holds `name` too.
-        slots: [loop _ in 0..<length { ast_add_expr_ident(^check.tables_own, name.copy(), method_span, AST_NODE_GENERATED) }]
+        slots: [loop _ in 0..<length { ast_add_expr_ident(^check.tables_own, interned_name_51_0, method_span, AST_NODE_GENERATED) }]
         // copy: the result owns its `written`; the caller keeps `written`.
         filled: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(written) { None } else { Val(types_syntax(program.registration_graph.interner, type_delta, written)) }, TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
         return_type: check.scopes.return_type
@@ -138,7 +142,7 @@ sema_expr_shared_place_call_writes: fn(type_delta: ^[InternerDelta], tables: AST
 sema_expr_check_list_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, elements: [ExprNode], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     expanded: sema_expression_list_member_spreads(tables, elements, ^check)
     checked: sema_expression_list(^type_delta, tables, expanded, span, expected, program, environment, ^check)
-    if checked != None && sema_expr_repeated_list_head(program.registration_graph.interner, ^type_delta, tables, check.tables_own, elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
+    if checked != None && sema_expr_repeated_list_head(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, elements) == .Val(head) && !head.starts_with("__jet_grammar_") {
         lint: sema_lint("L0523", span, "this list repeats `{head}` on every element", "a typed list head states the shared element type once and leaves each record body focused on its fields", "write `[{head}]{{{{…}}, {{…}}}}` and remove the repeated element heads")
         // A fixed-length list keeps its literal: `[T]{…}` builds a growable one.
         ^fixed: false
@@ -200,18 +204,18 @@ sema_expr_repeated_list_head_edit: fn(tables: ASTTables, elements: [ExprNode], s
 // same struct head (`[Point{…}, Point{…}]`, parsed as typed literals with field
 // bodies, or `alias.Type{…}`). The head named in the message is the written
 // one.
-sema_expr_repeated_list_head: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, elements: [ExprNode]) -> String? {
+sema_expr_repeated_list_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, elements: [ExprNode]) -> String? {
     if elements.len() < 2 { return None }
     ^head: ""
     loop element in elements {
-        written: sema_expr_struct_literal_head(type_table, ^type_delta, tables, own, element) ?? return None
+        written: sema_expr_struct_literal_head(type_table, ^type_delta, ast_names, tables, own, element) ?? return None
         if head == "" { head = written } else if head != written { return None }
     }
     Val(head)
 }
 
 // The written head of a struct literal element with a field body.
-sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, element: ExprNode) -> String? {
+sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, element: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, element) == {
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, element)
@@ -220,10 +224,10 @@ sema_expr_struct_literal_head: fn(type_table: Interner, type_delta: ^[InternerDe
             import_ns: struct_lit_view.import_ns
             as_trait: struct_lit_view.as_trait
             inferred: struct_lit_view.inferred
-            if inferred || as_trait != None { return None }
+            if inferred || as_trait != name_empty() { return None }
             ^local_delta: type_delta.copy()
             type_arg_ids: [loop arg in type_args { types_intern_syntax(type_table, ^local_delta, arg) }]
-            Val(sema_expr_struct_head_text(type_table, local_delta, type_name, type_arg_ids, import_ns))
+            Val(sema_expr_struct_head_text(type_table, local_delta, ast_over_name_text(ast_names, own, type_name), type_arg_ids, (if import_ns != name_empty() { Val(ast_over_name_text(ast_names, own, import_ns)) } else { None })))
         }
         .TypedLit -> {
             typed_lit_view: ast_over_expr_typed_lit(tables, own, element)

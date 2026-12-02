@@ -2,6 +2,9 @@
 // wins over an enclosing, module, imported, or built-in name is a tidy error
 // with a multi-site rename fix (`jet fix`).
 use jet_foundation.[
+    ast_name_text,
+    NameTable,
+    name_empty,
     Diagnostic,
     DiagnosticFixApplicability,
     Func,
@@ -29,8 +32,8 @@ sema_name_wins_ident_byte: fn(byte: U8) -> Bool {
 
 // Whether `name` is an internal, wildcard, or receiver spelling that is never
 // flagged as a user shadowing binding.
-sema_name_wins_skip_local_name: fn(name: String) -> Bool {
-    name == "" || name == "self" || name.starts_with("_") || name.starts_with("@") || name == INTERNAL_LOOP_ITEM || name == INTERNAL_TABLE_SUBJECT
+sema_name_wins_skip_local_name: fn(ast_names: NameTable, name: String) -> Bool {
+    name == "" || name == "self" || name.starts_with("_") || name.starts_with("@") || name == ast_name_text(ast_names, INTERNAL_LOOP_ITEM) || name == ast_name_text(ast_names, INTERNAL_TABLE_SUBJECT)
 }
 
 // Whether `span` is a non-empty exact-width identifier span for `name`.
@@ -285,26 +288,26 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
     // 1. Generic type parameters shadowing outer type params or module nominals.
     if func.type_params.len() > 0 {
         module_row: graph.modules[module_index]
-        own_param_names: sema_name_wins_type_param_names(func.type_params)
+        own_param_names: sema_name_wins_type_param_names(program.registration_graph.interner.names, func.type_params)
         loop tp in func.type_params {
-            if tp.name == "" || tp.name.starts_with("_") { skip }
+            if tp.name == name_empty() || sema_name_text(program, check.context, tp.name).starts_with("_") { skip }
             ^shadowed: ""
-            if owner_generic_names.contains(tp.name) {
-                shadowed = "the enclosing type parameter `{tp.name}`"
+            if owner_generic_names.contains(sema_name_text(program, check.context, tp.name)) {
+                shadowed = "the enclosing type parameter `{sema_name_text(program, check.context, tp.name)}`"
             }
-            if shadowed == "" && sema_name_wins_module_has_type(module_row, tp.name) {
-                shadowed = "the type `{tp.name}` in this module"
+            if shadowed == "" && sema_name_wins_module_has_type(module_row, sema_name_text(program, check.context, tp.name)) {
+                shadowed = "the type `{sema_name_text(program, check.context, tp.name)}` in this module"
             }
             if shadowed == "" { skip }
-            suggested: sema_name_wins_suggest_type_name(module_row, owner_generic_names, own_param_names, tp.name, "Inner")
+            suggested: sema_name_wins_suggest_type_name(module_row, owner_generic_names, own_param_names, sema_name_text(program, check.context, tp.name), "Inner")
             ^extra: [Span]{}
             loop param in func.params {
-                sema_name_wins_scan_ident_spans(module_row.source, param.ty_span, tp.name, ^extra)
+                sema_name_wins_scan_ident_spans(module_row.source, param.ty_span, sema_name_text(program, check.context, tp.name), ^extra)
             }
             if func.return_type_span == .Val(ret_span) {
-                sema_name_wins_scan_ident_spans(module_row.source, ret_span, tp.name, ^extra)
+                sema_name_wins_scan_ident_spans(module_row.source, ret_span, sema_name_text(program, check.context, tp.name), ^extra)
             }
-            check.diagnostics.push(sema_name_wins_diagnostic("Type parameter", tp.name, shadowed, suggested, tp.name_span, extra))
+            check.diagnostics.push(sema_name_wins_diagnostic("Type parameter", sema_name_text(program, check.context, tp.name), shadowed, suggested, tp.name_span, extra))
         }
     }
 
@@ -317,7 +320,7 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
         sym_kind: check.scopes.bindings[index].symbol.kind
         if sym_kind != SymbolKind.Local && sym_kind != SymbolKind.Parameter { skip }
         name: check.scopes.bindings[index].symbol.name
-        if sema_name_wins_skip_local_name(name) { skip }
+        if sema_name_wins_skip_local_name(program.registration_graph.interner.names, name) { skip }
         span: check.scopes.bindings[index].symbol.span
         if !sema_name_wins_exact_span(span, name) { skip }
         if sema_name_wins_is_ambient(check.state.declarations, check.scopes.bindings[index].symbol.id, span) { skip }
@@ -362,29 +365,29 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
 // Checks local marker declarations that shadow a Jet built-in Prelude marker
 // (L0538), attaching rename edits for the declaration and its local `#Name`
 // applications.
-sema_name_wins_check_markers: fn(catalog: SemaScopeMembersMarkerRegistry, module_identity: ModuleID, program: Program, diagnostics: ^[Diagnostic]) {
+sema_name_wins_check_markers: fn(ast_names: NameTable, catalog: SemaScopeMembersMarkerRegistry, module_identity: ModuleID, program: Program, diagnostics: ^[Diagnostic]) {
     if module_is_core(module_identity) || program.no_prelude { return }
-    applications: sema_marker_rules_applications(program)
+    applications: sema_marker_rules_applications(ast_names, program)
     loop item in program.items {
         if item == .MarkerDecl(declaration) {
             if declaration.is_derive { skip }
             // Trait collisions are already hard error E0106.
-            if owned_trait(declaration.name) != None { skip }
-            if sema_marker_rules_catalog_rule_index(catalog.applied_rules, declaration.name) == None { skip }
+            if owned_trait(ast_name_text(ast_names, declaration.name)) != None { skip }
+            if sema_marker_rules_catalog_rule_index(catalog.applied_rules, ast_name_text(ast_names, declaration.name)) == None { skip }
             name: declaration.name
-            ^suggested: "Local{name}"
+            ^suggested: "Local{ast_name_text(ast_names, name)}"
             if sema_marker_rules_catalog_rule_index(catalog.applied_rules, suggested) != None {
-                suggested = "Custom{name}"
+                suggested = "Custom{ast_name_text(ast_names, name)}"
             }
             ^extra: [Span]{}
             loop application in applications {
                 if application.marker.name == name && application.marker.declaration_module == (Val(module_identity)) {
-                    if sema_name_wins_exact_span(application.marker.name_span, name) {
+                    if sema_name_wins_exact_span(application.marker.name_span, ast_name_text(ast_names, name)) {
                         extra.push(application.marker.name_span)
                     }
                 }
             }
-            diagnostics.push(sema_name_wins_diagnostic("Marker", name, "the Jet built-in marker `#{name}`", suggested, declaration.name_span, extra))
+            diagnostics.push(sema_name_wins_diagnostic("Marker", ast_name_text(ast_names, name), "the Jet built-in marker `#{ast_name_text(ast_names, name)}`", suggested, declaration.name_span, extra))
         }
     }
 }
@@ -414,9 +417,9 @@ sema_name_wins_module_ref_spans: fn(module_result: SemaGraphModuleResult, module
 }
 
 // Extracts the names of a type-parameter list.
-sema_name_wins_type_param_names: fn(params: [TypeParam]) -> [String] {
+sema_name_wins_type_param_names: fn(ast_names: NameTable, params: [TypeParam]) -> [String] {
     ^names: [String]{}
-    loop p in params { names.push(p.name) }
+    loop p in params { names.push(ast_name_text(ast_names, p.name)) }
     names
 }
 
@@ -457,64 +460,64 @@ sema_name_wins_check_module: fn(environment: SemaScopeEnvironment, program: Sema
         if item == {
             .Struct(definition) -> {
                 if !sema_name_wins_has_marker_decl_at(items, definition.name_span) && check_prelude {
-                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, definition.name, definition.name_span, ^module_result)
+                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, sema_program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
-                existing: sema_name_wins_type_param_names(definition.type_params)
+                existing: sema_name_wins_type_param_names(program.registration_graph.interner.names, definition.type_params)
                 loop tp in definition.type_params {
-                    if tp.name == "" || tp.name.starts_with("_") { skip }
-                    if !sema_name_wins_module_has_type(module_row, tp.name) { skip }
-                    suggested: sema_name_wins_suggest_type_name(module_row, existing, empty_names, tp.name, "Item")
+                    if tp.name == name_empty() || sema_program_name_text(program, tp.name).starts_with("_") { skip }
+                    if !sema_name_wins_module_has_type(module_row, sema_program_name_text(program, tp.name)) { skip }
+                    suggested: sema_name_wins_suggest_type_name(module_row, existing, empty_names, sema_program_name_text(program, tp.name), "Item")
                     ^extra: [Span]{}
                     loop field in definition.fields {
-                        sema_name_wins_scan_ident_spans(module_row.source, field.ty_span, tp.name, ^extra)
+                        sema_name_wins_scan_ident_spans(module_row.source, field.ty_span, sema_program_name_text(program, tp.name), ^extra)
                     }
-                    module_result.diagnostics.push(sema_name_wins_diagnostic("Type parameter", tp.name, "the type `{tp.name}` in this module", suggested, tp.name_span, extra))
+                    module_result.diagnostics.push(sema_name_wins_diagnostic("Type parameter", sema_program_name_text(program, tp.name), "the type `{ast_name_text(program.registration_graph.interner.names, tp.name)}` in this module", suggested, tp.name_span, extra))
                 }
             }
             .Enum(definition) -> {
                 if check_prelude {
-                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, definition.name, definition.name_span, ^module_result)
+                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, sema_program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
-                existing: sema_name_wins_type_param_names(definition.type_params)
+                existing: sema_name_wins_type_param_names(program.registration_graph.interner.names, definition.type_params)
                 loop tp in definition.type_params {
-                    if tp.name == "" || tp.name.starts_with("_") { skip }
-                    if !sema_name_wins_module_has_type(module_row, tp.name) { skip }
-                    suggested: sema_name_wins_suggest_type_name(module_row, existing, empty_names, tp.name, "Item")
+                    if tp.name == name_empty() || sema_program_name_text(program, tp.name).starts_with("_") { skip }
+                    if !sema_name_wins_module_has_type(module_row, sema_program_name_text(program, tp.name)) { skip }
+                    suggested: sema_name_wins_suggest_type_name(module_row, existing, empty_names, sema_program_name_text(program, tp.name), "Item")
                     ^extra: [Span]{}
-                    sema_name_wins_scan_ident_spans(module_row.source, definition.span, tp.name, ^extra)
-                    module_result.diagnostics.push(sema_name_wins_diagnostic("Type parameter", tp.name, "the type `{tp.name}` in this module", suggested, tp.name_span, extra))
+                    sema_name_wins_scan_ident_spans(module_row.source, definition.span, sema_program_name_text(program, tp.name), ^extra)
+                    module_result.diagnostics.push(sema_name_wins_diagnostic("Type parameter", sema_program_name_text(program, tp.name), "the type `{ast_name_text(program.registration_graph.interner.names, tp.name)}` in this module", suggested, tp.name_span, extra))
                 }
             }
             .Const(definition) -> {
-                if check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(definition.name) {
+                if check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(sema_program_name_text(program, definition.name)) {
                     name: definition.name
-                    suggested: "{name}_value"
-                    extra: sema_name_wins_module_ref_spans(module_result, environment.module_identity, definition.name_span, name)
-                    what: "Declaration `{name}` replaces the Core prelude alias `{name}`."
-                    why: "The readable Core prelude opens `{name}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
-                    base: sema_lint("L0510", definition.name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open.")
-                    module_result.diagnostics.push(sema_name_wins_with_edits(base, definition.name_span, extra, name, suggested))
+                    suggested: "{ast_name_text(program.registration_graph.interner.names, name)}_value"
+                    extra: sema_name_wins_module_ref_spans(module_result, environment.module_identity, definition.name_span, sema_program_name_text(program, name))
+                    what: "Declaration `{ast_name_text(program.registration_graph.interner.names, name)}` replaces the Core prelude alias `{ast_name_text(program.registration_graph.interner.names, name)}`."
+                    why: "The readable Core prelude opens `{ast_name_text(program.registration_graph.interner.names, name)}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
+                    base: sema_lint("L0510", definition.name_span, what, why, "Rename `{ast_name_text(program.registration_graph.interner.names, name)}` and its calls to a name the prelude does not open.")
+                    module_result.diagnostics.push(sema_name_wins_with_edits(base, definition.name_span, extra, sema_program_name_text(program, name), suggested))
                 }
             }
             .Distinct(definition) -> {
                 if check_prelude {
-                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, definition.name, definition.name_span, ^module_result)
+                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, sema_program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
             }
             .TypeAlias(definition) -> {
                 if check_prelude {
-                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, definition.name, definition.name_span, ^module_result)
+                    sema_name_wins_check_top_type_prelude(module_row, environment.module_identity, sema_program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
             }
             .Trait(definition) -> {
-                if check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(definition.name) {
+                if check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(sema_program_name_text(program, definition.name)) {
                     name: definition.name
-                    suggested: sema_name_wins_suggest_type_name(module_row, empty_names, empty_names, name, "Local")
-                    extra: sema_name_wins_module_ref_spans(module_result, environment.module_identity, definition.name_span, name)
-                    what: "Declaration `{name}` replaces the Core prelude alias `{name}`."
-                    why: "The readable Core prelude opens `{name}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
-                    base: sema_lint("L0510", definition.name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open.")
-                    module_result.diagnostics.push(sema_name_wins_with_edits(base, definition.name_span, extra, name, suggested))
+                    suggested: sema_name_wins_suggest_type_name(module_row, empty_names, empty_names, sema_program_name_text(program, name), "Local")
+                    extra: sema_name_wins_module_ref_spans(module_result, environment.module_identity, definition.name_span, sema_program_name_text(program, name))
+                    what: "Declaration `{ast_name_text(program.registration_graph.interner.names, name)}` replaces the Core prelude alias `{ast_name_text(program.registration_graph.interner.names, name)}`."
+                    why: "The readable Core prelude opens `{ast_name_text(program.registration_graph.interner.names, name)}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
+                    base: sema_lint("L0510", definition.name_span, what, why, "Rename `{ast_name_text(program.registration_graph.interner.names, name)}` and its calls to a name the prelude does not open.")
+                    module_result.diagnostics.push(sema_name_wins_with_edits(base, definition.name_span, extra, sema_program_name_text(program, name), suggested))
                 }
             }
             .Func(_) | .Impl(_) | .CodeModule(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}

@@ -24,6 +24,9 @@
 // arguments, and a slot type's generic streaming read checks alone.
 use {
     jet_foundation.[
+        name_intern,
+        NameTable,
+        Name,
         AST_NODE_GENERATED,
         AccessConvention,
         EnumLitArg,
@@ -116,23 +119,23 @@ sema_grammar_has_holes: fn(plan: SemaGrammarItemsPlan) -> Bool {
 }
 
 // `<__JetSink: GrammarSink>` into a sink; none for a check.
-sema_grammar_walk_type_params: fn(walk: SemaGrammarWalk, span: Span) -> [TypeParam] {
+sema_grammar_walk_type_params: fn(ast_names: ^NameTable, walk: SemaGrammarWalk, span: Span) -> [TypeParam] {
     if walk.check { return [TypeParam]{} }
-    [TypeParam]{TypeParam{name: SEMA_GRAMMAR_SINK_TYPE, name_span: span, bounds: [String]{"{sema_grammar_alias(SEMA_GRAMMAR_SINK_MODULE)}.GrammarSink"}, prep: None}}
+    [TypeParam]{TypeParam{name: name_intern(^ast_names, SEMA_GRAMMAR_SINK_TYPE), name_span: span, bounds: [String]{"{sema_grammar_alias(SEMA_GRAMMAR_SINK_MODULE)}.GrammarSink"}, prep: None}}
 }
 
 // `^name: __JetSink`.
-sema_grammar_into_sink_param: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, span: Span) -> Param {
-    ^param: sema_serde_items_param(type_table, type_delta, name, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_GRAMMAR_SINK_TYPE}), span)
+sema_grammar_into_sink_param: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, name: String, span: Span) -> Param {
+    ^param: sema_serde_items_param(type_table, type_delta, ^ast_names, name, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_GRAMMAR_SINK_TYPE}), span)
     param.convention = AccessConvention.Write
     param
 }
 
 // The walk's own parameter: `^__jet_sink: __JetSink`, or
 // `^__jet_slots: [DSLHoleSpec<<Start>Slot>]`.
-sema_grammar_walk_param: fn(type_table: Interner, type_delta: ^[InternerDelta], gen: SemaGrammarGen, walk: SemaGrammarWalk, span: Span) -> Param {
-    if !walk.check { return sema_grammar_into_sink_param(type_table, ^type_delta, SEMA_GRAMMAR_SINK, span) }
-    ^param: sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_SLOTS, sema_grammar_holes_type(type_table, ^type_delta, gen), span)
+sema_grammar_walk_param: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, gen: SemaGrammarGen, walk: SemaGrammarWalk, span: Span) -> Param {
+    if !walk.check { return sema_grammar_into_sink_param(type_table, ^type_delta, ^ast_names, SEMA_GRAMMAR_SINK, span) }
+    ^param: sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_SLOTS, sema_grammar_holes_type(type_table, ^type_delta, gen), span)
     param.convention = AccessConvention.Write
     param
 }
@@ -146,94 +149,98 @@ sema_grammar_holes_type: fn(type_table: Interner, type_delta: ^[InternerDelta], 
 
 // `return false`, or `break(try)` out of the try of the nearest repeat that
 // resynchronizes.
-sema_grammar_walk_refuse: fn(tables: ^ASTTables, walk: SemaGrammarWalk, span: Span) -> StmtNode {
+sema_grammar_walk_refuse: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, span: Span) -> StmtNode {
     if walk.refuse_node < 0 {
         flag: sema_grammar_flag(^tables, false, span)
         return sema_serde_items_return(^tables, flag, span)
     }
-    ast_add_stmt_break_label(^tables, "__jet_try_{walk.refuse_node}", span)
+    interned_name_144_0: name_intern(^ast_names, "__jet_try_{walk.refuse_node}")
+    ast_add_stmt_break_label(^tables, interned_name_144_0, span)
 }
 
 // `if !taken { refuse }`.
-sema_grammar_walk_check: fn(tables: ^ASTTables, walk: SemaGrammarWalk, taken: ^^ExprNode, span: Span) -> StmtNode {
+sema_grammar_walk_check: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, taken: ^^ExprNode, span: Span) -> StmtNode {
     not: sema_serde_items_not(^tables, taken, span)
-    stmts: [Stmt]{sema_grammar_walk_refuse(^tables, walk, span)}
+    stmts: [Stmt]{sema_grammar_walk_refuse(^ast_names, ^tables, walk, span)}
     sema_serde_items_if(^tables, not, stmts, span)
 }
 
 // `function(cursor, scanner, sink or slots, args…)`.
-sema_grammar_walk_call: fn(tables: ^ASTTables, walk: SemaGrammarWalk, function: ^^String, args: ^^[ExprNode], span: Span) -> ExprNode {
-    ^all: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_SCANNER, span)}
-    if walk.check { all.push(sema_serde_items_ident(^tables, SEMA_GRAMMAR_SLOTS, span)) } else { all.push(sema_serde_items_ident(^tables, SEMA_GRAMMAR_SINK, span)) }
+sema_grammar_walk_call: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, function: ^^String, args: ^^[ExprNode], span: Span) -> ExprNode {
+    ^all: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SCANNER, span)}
+    if walk.check { all.push(sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SLOTS, span)) } else { all.push(sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SINK, span)) }
     loop arg in args.move() { all.push(arg) }
-    sema_serde_items_free_call(^tables, function, all, span)
+    sema_serde_items_free_call(^ast_names, ^tables, function, all, span)
 }
 
 // `sink.event(rule)`, sent into a sink only.
-sema_grammar_walk_event: fn(tables: ^ASTTables, walk: SemaGrammarWalk, event: ^^String, rule: Int, body: ^[StmtNode], span: Span) {
+sema_grammar_walk_event: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, event: ^^String, rule: Int, body: ^[StmtNode], span: Span) {
     if walk.check { return }
-    ident: sema_serde_items_ident(^tables, SEMA_GRAMMAR_SINK, span)
+    ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SINK, span)
     exprs: [Expr]{sema_grammar_number(^tables, rule, span)}
-    expr_expr: sema_serde_items_method_call(^tables, ident, event, exprs, span)
+    expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident, event, exprs, span)
     body.push(ast_add_stmt_expr(^tables, expr_expr))
 }
 
 // `if name < 0 { refuse }`.
-sema_grammar_walk_failed: fn(tables: ^ASTTables, walk: SemaGrammarWalk, name: ^^String, span: Span) -> StmtNode {
-    ident: sema_serde_items_ident(^tables, name, span)
+sema_grammar_walk_failed: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, name: ^^String, span: Span) -> StmtNode {
+    ident: sema_serde_items_ident(^ast_names, ^tables, name, span)
     number: sema_grammar_number(^tables, 0, span)
     compare: sema_grammar_compare(^tables, .Lt, ident, number, span)
-    stmts: [Stmt]{sema_grammar_walk_refuse(^tables, walk, span)}
+    stmts: [Stmt]{sema_grammar_walk_refuse(^ast_names, ^tables, walk, span)}
     sema_serde_items_if(^tables, compare, stmts, span)
 }
 
 // `if { name == 0 -> arms[0] … else -> refuse }`.
-sema_grammar_walk_branches: fn(tables: ^ASTTables, walk: SemaGrammarWalk, name: ^^String, arms: ^^[[StmtNode]], span: Span) -> StmtNode {
+sema_grammar_walk_branches: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, name: ^^String, arms: ^^[[StmtNode]], span: Span) -> StmtNode {
     ^switch_arms: [SwitchArm]{}
     loop (i, arm) in arms.move() {
         // copy: `sema_serde_items_ident` stores its own `name`, which is used again below.
-        ident: sema_serde_items_ident(^tables, name.copy(), span)
+        ident: sema_serde_items_ident(^ast_names, ^tables, name.copy(), span)
         number: sema_grammar_number(^tables, i, span)
         switch_arms.push(SwitchArm{cond: sema_grammar_compare(^tables, .Eq, ident, number, span), body: arm, span: span})
     }
     switch_subject: sema_grammar_flag(^tables, true, span)
-    switch_else_body: Val([Stmt]{sema_grammar_walk_refuse(^tables, walk, span)})
+    switch_else_body: Val([Stmt]{sema_grammar_walk_refuse(^ast_names, ^tables, walk, span)})
     ast_add_stmt_switch(^tables, switch_subject, switch_arms, switch_else_body, span)
 }
 
 // `if !cursor_enter(cursor) { return false }`: the depth bound. A check
 // then keeps the depth its repeats resynchronize to.
-sema_grammar_walk_enter: fn(type_table: Interner, type_delta: [InternerDelta], tables: ^ASTTables, walk: SemaGrammarWalk, body: ^[StmtNode], span: Span) {
+sema_grammar_walk_enter: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, body: ^[StmtNode], span: Span) {
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_CURSOR`, which is used again below.
-    exprs_2: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR.copy(), span)}
-    core_call: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_enter", exprs_2, span)
-    body.push(sema_grammar_walk_check(^tables, walk, core_call, span))
+    exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR.copy(), span)}
+    core_call: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_enter", exprs_2, span)
+    body.push(sema_grammar_walk_check(^ast_names, ^tables, walk, core_call, span))
     if !walk.check { return }
-    exprs: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR, span)}
-    depth: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_depth", exprs, span)
-    body.push(sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_DEPTH, type_none(), depth, false, span))
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR, span)}
+    depth: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_depth", exprs, span)
+    body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_DEPTH, type_none(), depth, false, span))
 }
 
 // Takes token kind `kind`: into the sink, or, checking, recording its slot
 // at the hole's byte when it is a hole.
-sema_grammar_walk_token: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, kind: Int, body: ^[StmtNode]) {
+sema_grammar_walk_token: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, kind: Int, body: ^[StmtNode]) {
     span: gen.span
     if !walk.check {
-        args: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_SCANNER, span), sema_grammar_number(^tables, kind, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_SINK, span)}
-        core_call: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "into_token", args, span)
-        body.push(sema_grammar_walk_check(^tables, walk, core_call, span))
+        args: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SCANNER, span), sema_grammar_number(^tables, kind, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SINK, span)}
+        core_call: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "into_token", args, span)
+        body.push(sema_grammar_walk_check(^ast_names, ^tables, walk, core_call, span))
         return
     }
     exprs_2: [Expr]{sema_grammar_number(^tables, kind, span)}
-    runtime_call: sema_grammar_runtime_call(^tables, "parse_token", exprs_2, span)
-    body.push(sema_grammar_walk_check(^tables, walk, runtime_call, span))
+    runtime_call: sema_grammar_runtime_call(^ast_names, ^tables, "parse_token", exprs_2, span)
+    body.push(sema_grammar_walk_check(^ast_names, ^tables, walk, runtime_call, span))
     if kind >= plan.holes.len() || !plan.holes[kind] { return }
-    slot: ast_add_expr_enum_lit(^tables, sema_grammar_slot_type(gen), sema_grammar_slot_name(plan, kind), None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
-    exprs: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR, span)}
-    at: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "check_hole_span", exprs, span)
-    hole: sema_serde_items_struct_literal(type_table, type_delta, ^tables, "DSLHoleSpec", [TypeID]{types_make(type_table, ^type_delta, TypeView.Named{name: sema_grammar_slot_type(gen)})}, [ExprField]{ExprField{name: "span", name_span: span, value: at}, ExprField{name: "slot", name_span: span, value: slot}}, span)
-    ident: sema_serde_items_ident(^tables, SEMA_GRAMMAR_SLOTS, span)
-    expr_expr: sema_serde_items_method_call(^tables, ident, "push", [Expr]{hole}, span)
+    interned_name_221_0: name_intern(^ast_names, sema_grammar_slot_type(gen))
+    interned_name_221_1: name_intern(^ast_names, sema_grammar_slot_name(plan, kind))
+    slot: ast_add_expr_enum_lit(^tables, interned_name_221_0, interned_name_221_1, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR, span)}
+    at: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "check_hole_span", exprs, span)
+    interned_name_224_0: name_intern(^ast_names, "slot")
+    hole: sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, "DSLHoleSpec", [TypeID]{types_make(type_table, ^type_delta, TypeView.Named{name: sema_grammar_slot_type(gen)})}, [ExprField]{ExprField{name: Name{id: U32{1300}}, name_span: span, value: at}, ExprField{name: interned_name_224_0, name_span: span, value: slot}}, span)
+    ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SLOTS, span)
+    expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident, "push", [Expr]{hole}, span)
     body.push(ast_add_stmt_expr(^tables, expr_expr))
 }
 
@@ -287,11 +294,11 @@ sema_grammar_walk_stops: fn(plan: SemaGrammarItemsPlan, repeat: Int) -> [Int] {
 
 // `if !check_resync(cursor, scanner, depth, [stops…], separator) { break }`:
 // the repeat goes on at its separator and ends anywhere else.
-sema_grammar_walk_resync: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, repeat: Int, span: Span) -> StmtNode {
+sema_grammar_walk_resync: fn(ast_names: ^NameTable, tables: ^ASTTables, plan: SemaGrammarItemsPlan, repeat: Int, span: Span) -> StmtNode {
     listed: [loop stop in sema_grammar_walk_stops(plan, repeat) { sema_grammar_number(^tables, stop, span) }]
     list_lit_node: ast_add_expr_list_lit(^tables, listed, span, AST_NODE_GENERATED)
-    args: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_DEPTH, span), list_lit_node, sema_grammar_number(^tables, sema_grammar_walk_separator(plan, repeat), span)}
-    resynced: sema_grammar_runtime_call(^tables, "check_resync", args, span)
+    args: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_DEPTH, span), list_lit_node, sema_grammar_number(^tables, sema_grammar_walk_separator(plan, repeat), span)}
+    resynced: sema_grammar_runtime_call(^ast_names, ^tables, "check_resync", args, span)
     not: sema_serde_items_not(^tables, resynced, span)
     break_node: ast_add_stmt_break(^tables, span)
     sema_serde_items_if(^tables, not, [Stmt]{break_node}, span)
@@ -309,40 +316,41 @@ sema_grammar_walk_resync: fn(tables: ^ASTTables, plan: SemaGrammarItemsPlan, rep
 //         try: loop { element; ok = true; break }
 //         if !ok { resync }      // Plus: `{ resync; skip }`, then decide
 //     }
-sema_grammar_walk_repeat: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, n: Int) -> StmtNode {
+sema_grammar_walk_repeat: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, n: Int) -> StmtNode {
     span: gen.span
     node: plan.nodes[n]
     branch: "__jet_branch_{n}"
     ok: "__jet_ok_{n}"
     label: "__jet_try_{n}"
     ^attempt: [Stmt]{}
-    sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, SemaGrammarWalk{check: true, refuse_node: n}, node.children[0], ^attempt)
+    sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, SemaGrammarWalk{check: true, refuse_node: n}, node.children[0], ^attempt)
     flag: sema_grammar_flag(^tables, true, span)
     // copy: `sema_serde_items_assign_local` stores its own `ok`, which is used again below.
-    attempt.push(sema_serde_items_assign_local(^tables, ok.copy(), flag, span))
+    attempt.push(sema_serde_items_assign_local(^ast_names, ^tables, ok.copy(), flag, span))
     attempt.push(ast_add_stmt_break(^tables, span))
     flag_2: sema_grammar_flag(^tables, false, span)
-    started: sema_serde_items_binding(type_table, type_delta, ^tables, ok, type_none(), flag_2, true, span)
-    tried: ast_add_stmt_loop(^tables, attempt, span, false, Val(NamedSpan{name: label, span: span}))
-    ident: sema_serde_items_ident(^tables, ok, span)
+    started: sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, ok, type_none(), flag_2, true, span)
+    interned_name_316_0: name_intern(^ast_names, label)
+    tried: ast_add_stmt_loop(^tables, attempt, span, false, Val(NamedSpan{name: interned_name_316_0, span: span}))
+    ident: sema_serde_items_ident(^ast_names, ^tables, ok, span)
     refused: sema_serde_items_not(^tables, ident, span)
-    decided: sema_grammar_decide(type_table, type_delta, ^tables, branch, plan.decision_of[n], span)
+    decided: sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, branch, plan.decision_of[n], span)
     // copy: `sema_serde_items_ident` stores its own `branch`, which is used again below.
-    ident_2: sema_serde_items_ident(^tables, branch.copy(), span)
+    ident_2: sema_serde_items_ident(^ast_names, ^tables, branch.copy(), span)
     number: sema_grammar_number(^tables, 0, span)
     lost: sema_grammar_compare(^tables, .Lt, ident_2, number, span)
     continue_node: ast_add_stmt_continue(^tables, span)
-    stmts: [Stmt]{sema_grammar_walk_resync(^tables, plan, n, span), continue_node}
+    stmts: [Stmt]{sema_grammar_walk_resync(^ast_names, ^tables, plan, n, span), continue_node}
     resynced: sema_serde_items_if(^tables, lost, stmts, span)
     break_node: ast_add_stmt_break(^tables, span)
-    done: sema_grammar_when(^tables, branch, 1, [Stmt]{break_node}, span)
+    done: sema_grammar_when(^ast_names, ^tables, branch, 1, [Stmt]{break_node}, span)
     if node.kind == "Star" {
-        stmts_2: [Stmt]{sema_grammar_walk_resync(^tables, plan, n, span)}
+        stmts_2: [Stmt]{sema_grammar_walk_resync(^ast_names, ^tables, plan, n, span)}
         after: sema_serde_items_if(^tables, refused, stmts_2, span)
         return ast_add_stmt_loop(^tables, [Stmt]{decided, resynced, done, started, tried, after}, span, false, None)
     }
     continue_node_2: ast_add_stmt_continue(^tables, span)
-    stmts_3: [Stmt]{sema_grammar_walk_resync(^tables, plan, n, span), continue_node_2}
+    stmts_3: [Stmt]{sema_grammar_walk_resync(^ast_names, ^tables, plan, n, span), continue_node_2}
     after: sema_serde_items_if(^tables, refused, stmts_3, span)
     ast_add_stmt_loop(^tables, [Stmt]{started, tried, after, decided, resynced, done}, span, false, None)
 }
@@ -351,71 +359,71 @@ sema_grammar_walk_repeat: fn(type_table: Interner, type_delta: ^[InternerDelta],
 // Elements and rules.
 
 // Walks element `n`.
-sema_grammar_walk_element: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, n: Int, body: ^[StmtNode]) {
+sema_grammar_walk_element: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, n: Int, body: ^[StmtNode]) {
     span: gen.span
     node: plan.nodes[n]
     branch: "__jet_branch_{n}"
     if node.kind == {
-        "Alt" -> loop child in node.children { sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, child, ^body) }
+        "Alt" -> loop child in node.children { sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, child, ^body) }
         "Choice" -> {
             if node.children.len() == 1 {
-                sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, node.children[0], ^body)
+                sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.children[0], ^body)
                 return
             }
-            body.push(sema_grammar_decide(type_table, type_delta, ^tables, branch, plan.decision_of[n], span))
+            body.push(sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, branch, plan.decision_of[n], span))
             ^arms: [[Stmt]]{}
             loop alt in node.children {
                 ^arm: [Stmt]{}
-                sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, alt, ^arm)
+                sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, alt, ^arm)
                 arms.push(arm)
             }
-            body.push(sema_grammar_walk_branches(^tables, walk, branch, arms.move(), span))
+            body.push(sema_grammar_walk_branches(^ast_names, ^tables, walk, branch, arms.move(), span))
         }
         "Optional" -> {
-            body.push(sema_grammar_decide(type_table, type_delta, ^tables, branch, plan.decision_of[n], span))
+            body.push(sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, branch, plan.decision_of[n], span))
             // copy: `sema_grammar_walk_failed` stores its own `branch`, which is used again below.
-            body.push(sema_grammar_walk_failed(^tables, walk, branch.copy(), span))
+            body.push(sema_grammar_walk_failed(^ast_names, ^tables, walk, branch.copy(), span))
             ^taken: [Stmt]{}
-            sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, node.children[0], ^taken)
+            sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.children[0], ^taken)
             // copy: `sema_grammar_when` stores its own `branch`, which is used again below.
-            body.push(sema_grammar_when(^tables, branch.copy(), 0, taken, span))
+            body.push(sema_grammar_when(^ast_names, ^tables, branch.copy(), 0, taken, span))
         }
         "Star" -> {
             if walk.check && sema_grammar_walk_stops(plan, n).len() > 0 {
-                body.push(sema_grammar_walk_repeat(type_table, ^type_delta, ^tables, gen, plan, n))
+                body.push(sema_grammar_walk_repeat(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, n))
                 return
             }
             break_node_2: ast_add_stmt_break(^tables, span)
             // copy: `sema_grammar_walk_failed` stores its own `branch`, which is used again below; `sema_grammar_when` stores its own `branch`, which is used again below.
-            ^repeat: [Stmt]{sema_grammar_decide(type_table, type_delta, ^tables, branch, plan.decision_of[n], span), sema_grammar_walk_failed(^tables, walk, branch.copy(), span), sema_grammar_when(^tables, branch.copy(), 1, [Stmt]{break_node_2}, span)}
-            sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, node.children[0], ^repeat)
+            ^repeat: [Stmt]{sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, branch, plan.decision_of[n], span), sema_grammar_walk_failed(^ast_names, ^tables, walk, branch.copy(), span), sema_grammar_when(^ast_names, ^tables, branch.copy(), 1, [Stmt]{break_node_2}, span)}
+            sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.children[0], ^repeat)
             body.push(ast_add_stmt_loop(^tables, repeat, span, false, None))
         }
         "Plus" -> {
             if walk.check && sema_grammar_walk_stops(plan, n).len() > 0 {
-                body.push(sema_grammar_walk_repeat(type_table, ^type_delta, ^tables, gen, plan, n))
+                body.push(sema_grammar_walk_repeat(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, n))
                 return
             }
             ^repeat: [Stmt]{}
-            sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, node.children[0], ^repeat)
-            repeat.push(sema_grammar_decide(type_table, type_delta, ^tables, branch, plan.decision_of[n], span))
+            sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.children[0], ^repeat)
+            repeat.push(sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, branch, plan.decision_of[n], span))
             // copy: `sema_grammar_walk_failed` stores its own `branch`, which is used again below.
-            repeat.push(sema_grammar_walk_failed(^tables, walk, branch.copy(), span))
+            repeat.push(sema_grammar_walk_failed(^ast_names, ^tables, walk, branch.copy(), span))
             break_node: ast_add_stmt_break(^tables, span)
-            repeat.push(sema_grammar_when(^tables, branch, 1, [Stmt]{break_node}, span))
+            repeat.push(sema_grammar_when(^ast_names, ^tables, branch, 1, [Stmt]{break_node}, span))
             body.push(ast_add_stmt_loop(^tables, repeat, span, false, None))
         }
         "Ref" -> {
             if node.token >= 0 {
-                sema_grammar_walk_token(type_table, ^type_delta, ^tables, gen, plan, walk, node.token, ^body)
+                sema_grammar_walk_token(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.token, ^body)
                 return
             }
-            walk_call: sema_grammar_walk_call(^tables, walk, sema_grammar_walk_function(gen, plan, walk, node.rule), [Expr]{}, span)
-            body.push(sema_grammar_walk_check(^tables, walk, walk_call, span))
+            walk_call: sema_grammar_walk_call(^ast_names, ^tables, walk, sema_grammar_walk_function(gen, plan, walk, node.rule), [Expr]{}, span)
+            body.push(sema_grammar_walk_check(^ast_names, ^tables, walk, walk_call, span))
         }
-        "Literal" -> sema_grammar_walk_token(type_table, ^type_delta, ^tables, gen, plan, walk, node.token, ^body)
-        "Hole" -> sema_grammar_walk_token(type_table, ^type_delta, ^tables, gen, plan, walk, node.token, ^body)
-        "End" -> sema_grammar_walk_token(type_table, ^type_delta, ^tables, gen, plan, walk, node.token, ^body)
+        "Literal" -> sema_grammar_walk_token(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.token, ^body)
+        "Hole" -> sema_grammar_walk_token(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.token, ^body)
+        "End" -> sema_grammar_walk_token(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, node.token, ^body)
         // A class or `.` is a token rule's alone: no parser rule holds one.
         else -> {}
     }
@@ -424,44 +432,45 @@ sema_grammar_walk_element: fn(type_table: Interner, type_delta: ^[InternerDelta]
 // Walks the elements of alternative `alt` from element `from` on. An
 // element `operands` gives a level (an operator rule's operand) is walked
 // at that level.
-sema_grammar_walk_alt: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, rule: Int, alt: Int, operands: [Int], from: Int, body: ^[StmtNode]) {
+sema_grammar_walk_alt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, rule: Int, alt: Int, operands: [Int], from: Int, body: ^[StmtNode]) {
     span: gen.span
     kids: plan.nodes[alt].children
     loop k in from..<kids.len() {
         if k < operands.len() && operands[k] >= 0 {
             exprs: [Expr]{sema_grammar_number(^tables, operands[k], span)}
-            walk_call: sema_grammar_walk_call(^tables, walk, sema_grammar_walk_level_function(gen, plan, walk, rule), exprs, span)
-            body.push(sema_grammar_walk_check(^tables, walk, walk_call, span))
+            walk_call: sema_grammar_walk_call(^ast_names, ^tables, walk, sema_grammar_walk_level_function(gen, plan, walk, rule), exprs, span)
+            body.push(sema_grammar_walk_check(^ast_names, ^tables, walk, walk_call, span))
             skip
         }
-        sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, kids[k], ^body)
+        sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, kids[k], ^body)
     }
 }
 
 // Ends a rule's walk function: leaves the rule, closes it in a sink, and
 // returns true.
-sema_grammar_walk_finish: fn(tables: ^ASTTables, walk: SemaGrammarWalk, rule: Int, body: ^[StmtNode], span: Span) {
-    body.push(sema_grammar_leave(^tables, span))
-    sema_grammar_walk_event(^tables, walk, "close", rule, ^body, span)
+sema_grammar_walk_finish: fn(ast_names: ^NameTable, tables: ^ASTTables, walk: SemaGrammarWalk, rule: Int, body: ^[StmtNode], span: Span) {
+    body.push(sema_grammar_leave(^ast_names, ^tables, span))
+    sema_grammar_walk_event(^ast_names, ^tables, walk, "close", rule, ^body, span)
     flag: sema_grammar_flag(^tables, true, span)
     body.push(sema_serde_items_return(^tables, flag, span))
 }
 
 // A generated walk function, private to the module: generic over the sink
 // into a sink.
-sema_grammar_walk_free_function: fn(type_table: Interner, type_delta: ^[InternerDelta], walk: SemaGrammarWalk, name: String, params: [Param], body: ^^[StmtNode], span: Span) -> Item {
-    ^function: sema_serde_items_method(type_table, type_delta, name, sema_grammar_walk_type_params(walk, span), params, sema_grammar_bool_never(type_table, ^type_delta), span)
+sema_grammar_walk_free_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, walk: SemaGrammarWalk, name: String, params: [Param], body: ^^[StmtNode], span: Span) -> Item {
+    tp_448: sema_grammar_walk_type_params(^ast_names, walk, span)
+    ^function: sema_serde_items_method(type_table, type_delta, ^ast_names, name, tp_448, params, sema_grammar_bool_never(type_table, ^type_delta), span)
     function.body = body.move()
     Item.Func{value: function}
 }
 
 // An operator rule's level function: a primary, then each tail whose
 // operator binds at least as tightly as `__jet_level`.
-sema_grammar_walk_operator_body: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, rule: Int, op_rule: SemaGrammarOperatorRule) -> [StmtNode] {
+sema_grammar_walk_operator_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, rule: Int, op_rule: SemaGrammarOperatorRule) -> [StmtNode] {
     span: gen.span
     ^body: [Stmt]{}
-    sema_grammar_walk_enter(type_table, type_delta, ^tables, walk, ^body, span)
-    sema_grammar_walk_event(^tables, walk, "open", rule, ^body, span)
+    sema_grammar_walk_enter(type_table, type_delta, ^ast_names, ^tables, walk, ^body, span)
+    sema_grammar_walk_event(^ast_names, ^tables, walk, "open", rule, ^body, span)
     primary: plan.nodes[op_rule.primary]
     ^primary_arms: [[Stmt]]{}
     single_primary: primary.children.len() == 1
@@ -473,19 +482,19 @@ sema_grammar_walk_operator_body: fn(type_table: Interner, type_delta: ^[Interner
         ^arm: [Stmt]{}
         empty_operands: [Int]{}
         if op_index >= 0 {
-            if single_primary { sema_grammar_walk_alt(type_table, ^type_delta, ^tables, gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, ^body) } else { sema_grammar_walk_alt(type_table, ^type_delta, ^tables, gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, ^arm) }
+            if single_primary { sema_grammar_walk_alt(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, ^body) } else { sema_grammar_walk_alt(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, rule, alt, op_rule.operators[op_index].operands, 0, ^arm) }
         } else {
-            if single_primary { sema_grammar_walk_alt(type_table, ^type_delta, ^tables, gen, plan, walk, rule, alt, empty_operands, 0, ^body) } else { sema_grammar_walk_alt(type_table, ^type_delta, ^tables, gen, plan, walk, rule, alt, empty_operands, 0, ^arm) }
+            if single_primary { sema_grammar_walk_alt(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, rule, alt, empty_operands, 0, ^body) } else { sema_grammar_walk_alt(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, rule, alt, empty_operands, 0, ^arm) }
         }
         primary_arms.push(arm)
     }
     if !single_primary {
-        body.push(sema_grammar_decide(type_table, type_delta, ^tables, "__jet_branch", plan.decision_of[op_rule.primary], span))
-        body.push(sema_grammar_walk_branches(^tables, walk, "__jet_branch", primary_arms.move(), span))
+        body.push(sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, "__jet_branch", plan.decision_of[op_rule.primary], span))
+        body.push(sema_grammar_walk_branches(^ast_names, ^tables, walk, "__jet_branch", primary_arms.move(), span))
     }
     more: "__jet_more"
-    ^repeat: [Stmt]{sema_grammar_decide(type_table, type_delta, ^tables, more, plan.decision_of[op_rule.repeat], span)}
-    ident: sema_serde_items_ident(^tables, more, span)
+    ^repeat: [Stmt]{sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, more, plan.decision_of[op_rule.repeat], span)}
+    ident: sema_serde_items_ident(^ast_names, ^tables, more, span)
     number: sema_grammar_number(^tables, 0, span)
     compare: sema_grammar_compare(^tables, .Ne, ident, number, span)
     break_node: ast_add_stmt_break(^tables, span)
@@ -498,31 +507,31 @@ sema_grammar_walk_operator_body: fn(type_table: Interner, type_delta: ^[Interner
         loop op in op_rule.operators {
             if op.tail != tail { skip }
             number_2: sema_grammar_number(^tables, op.level, span)
-            ident_2: sema_serde_items_ident(^tables, SEMA_GRAMMAR_LEVEL, span)
+            ident_2: sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_LEVEL, span)
             looser: sema_grammar_compare(^tables, .Lt, number_2, ident_2, span)
             break_node_2: ast_add_stmt_break(^tables, span)
             stop: sema_serde_items_if(^tables, looser, [Stmt]{break_node_2}, span)
             if single_tail {
                 repeat.push(stop)
-                sema_grammar_walk_alt(type_table, ^type_delta, ^tables, gen, plan, walk, rule, op.alt, op.operands, 1, ^repeat)
+                sema_grammar_walk_alt(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, rule, op.alt, op.operands, 1, ^repeat)
             } else {
                 arm.push(stop)
-                sema_grammar_walk_alt(type_table, ^type_delta, ^tables, gen, plan, walk, rule, op.alt, op.operands, 1, ^arm)
+                sema_grammar_walk_alt(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, rule, op.alt, op.operands, 1, ^arm)
             }
         }
         tail_arms.push(arm)
     }
     if !single_tail {
-        repeat.push(sema_grammar_decide(type_table, type_delta, ^tables, "__jet_tail", plan.decision_of[tails_node], span))
-        repeat.push(sema_grammar_walk_branches(^tables, walk, "__jet_tail", tail_arms.move(), span))
+        repeat.push(sema_grammar_decide(type_table, type_delta, ^ast_names, ^tables, "__jet_tail", plan.decision_of[tails_node], span))
+        repeat.push(sema_grammar_walk_branches(^ast_names, ^tables, walk, "__jet_tail", tail_arms.move(), span))
     }
     body.push(ast_add_stmt_loop(^tables, repeat, span, false, None))
-    sema_grammar_walk_finish(^tables, walk, rule, ^body, span)
+    sema_grammar_walk_finish(^ast_names, ^tables, walk, rule, ^body, span)
     body
 }
 
-sema_grammar_walk_params: fn(type_table: Interner, type_delta: ^[InternerDelta], gen: SemaGrammarGen, walk: SemaGrammarWalk, span: Span) -> [Param] {
-    [Param]{sema_grammar_cursor_param(type_table, ^type_delta, span), sema_grammar_scanner_param(type_table, ^type_delta, span), sema_grammar_walk_param(type_table, ^type_delta, gen, walk, span)}
+sema_grammar_walk_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, gen: SemaGrammarGen, walk: SemaGrammarWalk, span: Span) -> [Param] {
+    [Param]{sema_grammar_cursor_param(type_table, ^type_delta, ^ast_names, span), sema_grammar_scanner_param(type_table, ^type_delta, ^ast_names, span), sema_grammar_walk_param(type_table, ^type_delta, ^ast_names, gen, walk, span)}
 }
 
 // The walk function of rule `shape.rule`, with the operator rule's level
@@ -530,7 +539,7 @@ sema_grammar_walk_params: fn(type_table: Interner, type_delta: ^[InternerDelta],
 // r's sink function sits at `4 * rules + r` and its level function at
 // `5 * rules + r`; its check function at `6 * rules + r` and level
 // function at `7 * rules + r`.
-sema_grammar_walk_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, shape: SemaGrammarShape, items: ^[Item]) {
+sema_grammar_walk_functions: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, walk: SemaGrammarWalk, shape: SemaGrammarShape, items: ^[Item]) {
     span: gen.span
     r: shape.rule
     rules: plan.rules.len()
@@ -538,53 +547,54 @@ sema_grammar_walk_functions: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop op_rule in plan.operators {
         if op_rule.rule != r || !shape.is_enum { skip }
         exprs: [Expr]{sema_grammar_number(^tables, 0, span)}
-        walk_call: sema_grammar_walk_call(^tables, walk, sema_grammar_walk_level_function(gen, plan, walk, r), exprs, span)
+        walk_call: sema_grammar_walk_call(^ast_names, ^tables, walk, sema_grammar_walk_level_function(gen, plan, walk, r), exprs, span)
         body: [Stmt]{sema_serde_items_return(^tables, walk_call, span)}
-        walk_params: sema_grammar_walk_params(type_table, ^type_delta, gen, walk, span)
-        items.push(sema_grammar_walk_free_function(type_table, ^type_delta, walk, sema_grammar_walk_function(gen, plan, walk, r), walk_params, body.move(), sema_grammar_span_at(gen, first)))
-        ^level_params: sema_grammar_walk_params(type_table, ^type_delta, gen, walk, span)
-        level_params.push(sema_serde_items_param(type_table, type_delta, SEMA_GRAMMAR_LEVEL, TYPE_ID_INT, span))
-        level_body: sema_grammar_walk_operator_body(type_table, ^type_delta, ^tables, gen, plan, walk, r, op_rule)
-        items.push(sema_grammar_walk_free_function(type_table, ^type_delta, walk, sema_grammar_walk_level_function(gen, plan, walk, r), level_params, level_body.move(), sema_grammar_span_at(gen, first + rules)))
+        walk_params: sema_grammar_walk_params(type_table, ^type_delta, ^ast_names, gen, walk, span)
+        items.push(sema_grammar_walk_free_function(type_table, ^type_delta, ^ast_names, walk, sema_grammar_walk_function(gen, plan, walk, r), walk_params, body.move(), sema_grammar_span_at(gen, first)))
+        ^level_params: sema_grammar_walk_params(type_table, ^type_delta, ^ast_names, gen, walk, span)
+        level_params.push(sema_serde_items_param(type_table, type_delta, ^ast_names, SEMA_GRAMMAR_LEVEL, TYPE_ID_INT, span))
+        level_body: sema_grammar_walk_operator_body(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, r, op_rule)
+        items.push(sema_grammar_walk_free_function(type_table, ^type_delta, ^ast_names, walk, sema_grammar_walk_level_function(gen, plan, walk, r), level_params, level_body.move(), sema_grammar_span_at(gen, first + rules)))
         return
     }
     ^body: [Stmt]{}
-    sema_grammar_walk_enter(type_table, type_delta, ^tables, walk, ^body, span)
-    sema_grammar_walk_event(^tables, walk, "open", r, ^body, span)
-    sema_grammar_walk_element(type_table, ^type_delta, ^tables, gen, plan, walk, plan.rules[r].body, ^body)
-    sema_grammar_walk_finish(^tables, walk, r, ^body, span)
-    walk_params2: sema_grammar_walk_params(type_table, ^type_delta, gen, walk, span)
-    items.push(sema_grammar_walk_free_function(type_table, ^type_delta, walk, sema_grammar_walk_function(gen, plan, walk, r), walk_params2, body.move(), sema_grammar_span_at(gen, first)))
+    sema_grammar_walk_enter(type_table, type_delta, ^ast_names, ^tables, walk, ^body, span)
+    sema_grammar_walk_event(^ast_names, ^tables, walk, "open", r, ^body, span)
+    sema_grammar_walk_element(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, walk, plan.rules[r].body, ^body)
+    sema_grammar_walk_finish(^ast_names, ^tables, walk, r, ^body, span)
+    walk_params2: sema_grammar_walk_params(type_table, ^type_delta, ^ast_names, gen, walk, span)
+    items.push(sema_grammar_walk_free_function(type_table, ^type_delta, ^ast_names, walk, sema_grammar_walk_function(gen, plan, walk, r), walk_params2, body.move(), sema_grammar_span_at(gen, first)))
 }
 
 // `parse_into<S: GrammarSink>(text, ^sink: S) -> Int GrammarError!` of rule
 // `shape.rule`'s type: its sink function from the start of `text`, then the
 // end of the last token taken or the first error.
-sema_grammar_into_method: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool) -> Func {
+sema_grammar_into_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool) -> Func {
     span: gen.span
     walk: SemaGrammarWalk{check: false, refuse_node: -1}
-    exprs: [Expr]{sema_serde_items_ident(^tables, "text", span)}
-    start: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_of", exprs, span)
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "text", span)}
+    start: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_of", exprs, span)
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_CURSOR`, which is used again below.
-    exprs_2: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR.copy(), span), sema_serde_items_ident(^tables, sema_grammar_scanner_constant(gen), span), sema_serde_items_ident(^tables, "sink", span)}
-    run: sema_serde_items_free_call(^tables, sema_grammar_walk_function(gen, plan, walk, shape.rule), exprs_2, span)
+    exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR.copy(), span), sema_serde_items_ident(^ast_names, ^tables, sema_grammar_scanner_constant(gen), span), sema_serde_items_ident(^ast_names, ^tables, "sink", span)}
+    run: sema_serde_items_free_call(^ast_names, ^tables, sema_grammar_walk_function(gen, plan, walk, shape.rule), exprs_2, span)
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_CURSOR`, which is used again below.
-    exprs_3: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR.copy(), span)}
-    result: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "into_result", exprs_3, span)
+    exprs_3: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR.copy(), span)}
+    result: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "into_result", exprs_3, span)
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_CURSOR`, which is used again below.
-    exprs_4: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR.copy(), span)}
-    err_value: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "parse_error", exprs_4, span)
+    exprs_4: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR.copy(), span)}
+    err_value: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "parse_error", exprs_4, span)
     failed: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
     named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_ERROR_MODULE)}.GrammarError"})
     returned: types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_INT, err: named_id})
-    params: [Param]{sema_serde_items_param(type_table, type_delta, "text", TYPE_ID_STRING, span), sema_grammar_into_sink_param(type_table, ^type_delta, "sink", span)}
-    ^method: sema_serde_items_method(type_table, type_delta, "parse_into", sema_grammar_walk_type_params(walk, span), params, returned, Span{start: span.start + 3, end: span.start + 3})
+    params: [Param]{sema_serde_items_param(type_table, type_delta, ^ast_names, "text", TYPE_ID_STRING, span), sema_grammar_into_sink_param(type_table, ^type_delta, ^ast_names, "sink", span)}
+    tp_575: sema_grammar_walk_type_params(^ast_names, walk, span)
+    ^method: sema_serde_items_method(type_table, type_delta, ^ast_names, "parse_into", tp_575, params, returned, Span{start: span.start + 3, end: span.start + 3})
     method.is_pub = is_pub
     method.is_package_pub = is_package_pub
     not: sema_serde_items_not(^tables, run, span)
     stmts: [Stmt]{sema_serde_items_return(^tables, failed, span)}
     method.body = [Stmt]{
-        sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_CURSOR, type_none(), start, true, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_CURSOR, type_none(), start, true, span),
         sema_serde_items_if(^tables, not, stmts, span),
         sema_serde_items_return(^tables, result, span),
     }
@@ -597,50 +607,51 @@ sema_grammar_into_method: fn(type_table: Interner, type_delta: ^[InternerDelta],
 // every error recorded (core.grammar.runtime `check_dsl_errors`), each
 // hole taken with its slot, and the parts as the shape when nothing was
 // refused (`check_shape`).
-sema_grammar_check_method: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool) -> Func {
+sema_grammar_check_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, shape: SemaGrammarShape, is_pub: Bool, is_package_pub: Bool) -> Func {
     span: gen.span
     walk: SemaGrammarWalk{check: true, refuse_node: -1}
     scanner: sema_grammar_scanner_constant(gen)
     errors: "__jet_errors"
     tokens: "__jet_tokens"
     shape_name: "__jet_shape"
-    exprs: [Expr]{sema_serde_items_ident(^tables, "parts", span)}
-    start: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_of_parts", exprs, span)
+    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "parts", span)}
+    start: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "cursor_of_parts", exprs, span)
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_CURSOR`, which is used again below; `sema_serde_items_ident` stores its own `scanner`, which is used again below; `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_SLOTS`, which is used again below.
-    exprs_2: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR.copy(), span), sema_serde_items_ident(^tables, scanner.copy(), span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_SLOTS.copy(), span)}
-    run: sema_serde_items_free_call(^tables, sema_grammar_walk_function(gen, plan, walk, shape.rule), exprs_2, span)
+    exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR.copy(), span), sema_serde_items_ident(^ast_names, ^tables, scanner.copy(), span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_SLOTS.copy(), span)}
+    run: sema_serde_items_free_call(^ast_names, ^tables, sema_grammar_walk_function(gen, plan, walk, shape.rule), exprs_2, span)
     // copy: `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_CURSOR`, which is used again below; `sema_serde_items_ident` stores its own `SEMA_GRAMMAR_RAN`, which is used again below.
-    exprs_3: [Expr]{sema_serde_items_ident(^tables, SEMA_GRAMMAR_CURSOR.copy(), span), sema_serde_items_ident(^tables, scanner, span), sema_serde_items_ident(^tables, SEMA_GRAMMAR_RAN.copy(), span)}
-    recorded: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "check_dsl_errors", exprs_3, span)
+    exprs_3: [Expr]{sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_CURSOR.copy(), span), sema_serde_items_ident(^ast_names, ^tables, scanner, span), sema_serde_items_ident(^ast_names, ^tables, SEMA_GRAMMAR_RAN.copy(), span)}
+    recorded: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "check_dsl_errors", exprs_3, span)
     // copy: `sema_serde_items_ident` stores its own `errors`, which is used again below.
-    exprs_4: [Expr]{sema_serde_items_ident(^tables, "parts", span), sema_serde_items_ident(^tables, errors.copy(), span)}
-    shaped: sema_grammar_core_call(^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "check_shape", exprs_4, span)
+    exprs_4: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "parts", span), sema_serde_items_ident(^ast_names, ^tables, errors.copy(), span)}
+    shaped: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "check_shape", exprs_4, span)
     slot_type: types_make(type_table, ^type_delta, TypeView.Named{name: sema_grammar_slot_type(gen)})
     // copy: each `sema_serde_items_take` stores its own name (`shape_name`, `SEMA_GRAMMAR_SLOTS`, `tokens`, `errors`), and the body's bindings below use each again.
+    interned_ml_616_0: name_intern(^ast_names, "shape")
     result_fields: [ExprField]{
-        ExprField{name: "shape", name_span: span, value: sema_serde_items_take(^tables, shape_name.copy(), span)},
-        ExprField{name: "holes", name_span: span, value: sema_serde_items_take(^tables, SEMA_GRAMMAR_SLOTS.copy(), span)},
-        ExprField{name: "tokens", name_span: span, value: sema_serde_items_take(^tables, tokens.copy(), span)},
-        ExprField{name: "errors", name_span: span, value: sema_serde_items_take(^tables, errors.copy(), span)},
+        ExprField{name: interned_ml_616_0, name_span: span, value: sema_serde_items_take(^ast_names, ^tables, shape_name.copy(), span)},
+        ExprField{name: name_intern(^ast_names, "holes"), name_span: span, value: sema_serde_items_take(^ast_names, ^tables, SEMA_GRAMMAR_SLOTS.copy(), span)},
+        ExprField{name: name_intern(^ast_names, "tokens"), name_span: span, value: sema_serde_items_take(^ast_names, ^tables, tokens.copy(), span)},
+        ExprField{name: name_intern(^ast_names, "errors"), name_span: span, value: sema_serde_items_take(^ast_names, ^tables, errors.copy(), span)},
     }
     // copy: the literal holds its own `slot_type`; `slot_type` is used again below.
-    result: sema_serde_items_struct_literal(type_table, type_delta, ^tables, "DSLParseResult", [TypeID]{types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), slot_type.copy()}, result_fields, span)
+    result: sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, "DSLParseResult", [TypeID]{types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), slot_type.copy()}, result_fields, span)
     list_id: types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING})
     apply_id: types_make(type_table, ^type_delta, TypeView.Apply{name: "DSLParseResult", args: [TypeID]{list_id, slot_type}})
     returned: types_make(type_table, ^type_delta, TypeView.Result{ok: apply_id, err: TYPE_ID_NEVER})
-    params: [Param]{sema_serde_items_param(type_table, type_delta, "parts", types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), span)}
-    ^method: sema_serde_items_method(type_table, type_delta, "check_parts", [TypeParam]{}, params, returned, Span{start: span.start + 4, end: span.start + 4})
+    params: [Param]{sema_serde_items_param(type_table, type_delta, ^ast_names, "parts", types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), span)}
+    ^method: sema_serde_items_method(type_table, type_delta, ^ast_names, "check_parts", [TypeParam]{}, params, returned, Span{start: span.start + 4, end: span.start + 4})
     method.is_pub = is_pub
     method.is_package_pub = is_package_pub
     list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
     list_lit_node_2: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
     method.body = [Stmt]{
-        sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_CURSOR, type_none(), start, true, span),
-        sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_SLOTS, sema_grammar_holes_type(type_table, ^type_delta, gen), list_lit_node, true, span),
-        sema_serde_items_binding(type_table, type_delta, ^tables, SEMA_GRAMMAR_RAN, type_none(), run, false, span),
-        sema_serde_items_binding(type_table, type_delta, ^tables, errors, type_none(), recorded, false, span),
-        sema_serde_items_binding(type_table, type_delta, ^tables, shape_name, type_none(), shaped, false, span),
-        sema_serde_items_binding(type_table, type_delta, ^tables, tokens, if Val(Type.List{element: Type.Named{name: "DSLToken"}}) == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }, list_lit_node_2, false, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_CURSOR, type_none(), start, true, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_SLOTS, sema_grammar_holes_type(type_table, ^type_delta, gen), list_lit_node, true, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_GRAMMAR_RAN, type_none(), run, false, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, errors, type_none(), recorded, false, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, shape_name, type_none(), shaped, false, span),
+        sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, tokens, if Val(Type.List{element: Type.Named{name: "DSLToken"}}) == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }, list_lit_node_2, false, span),
         sema_serde_items_return(^tables, result, span),
     }
     method
@@ -648,10 +659,10 @@ sema_grammar_check_method: fn(type_table: Interner, type_delta: ^[InternerDelta]
 
 // The walk functions of a grammar: each parser rule's sink function and,
 // when the grammar has holes, its check function.
-sema_grammar_walk_items: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, items: ^[Item]) {
+sema_grammar_walk_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, plan: SemaGrammarItemsPlan, items: ^[Item]) {
     into: SemaGrammarWalk{check: false, refuse_node: -1}
-    loop shape in plan.shapes { sema_grammar_walk_functions(type_table, ^type_delta, ^tables, gen, plan, into, shape, ^items) }
+    loop shape in plan.shapes { sema_grammar_walk_functions(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, into, shape, ^items) }
     if !sema_grammar_has_holes(plan) { return }
     check: SemaGrammarWalk{check: true, refuse_node: -1}
-    loop shape in plan.shapes { sema_grammar_walk_functions(type_table, ^type_delta, ^tables, gen, plan, check, shape, ^items) }
+    loop shape in plan.shapes { sema_grammar_walk_functions(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, check, shape, ^items) }
 }

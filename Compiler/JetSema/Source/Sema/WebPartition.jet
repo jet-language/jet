@@ -13,7 +13,7 @@
 // chosen (`web_reason`). The same edges place code at the app boundary
 // (sema_web_placement_check): JS code reaches no server resource (E2823), and
 // a method the server runs uses no `Browser` (E2824).
-use jet_foundation.[CompilerThreads, Diagnostic, EffectRowEntry, EnumDef, FnBody, Func, Item, NameTable, NamedSpan, Span, StructDef, Type, WebBucket, WebPartitionMarker, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, module_is_core, name_find, name_index, name_intern, name_table_sized, owned_trait_codec_names, owned_trait_family, type_name, TYPE_ID_STRING, TypeID, Interner, InternerDelta, interner, type_is_none, type_none, types_intern_syntax, types_view, types_syntax]
+use jet_foundation.[CompilerThreads, Diagnostic, EffectRowEntry, EnumDef, FnBody, Func, Item, NameTable, NamedSpan, Span, StructDef, Type, WebBucket, WebPartitionMarker, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, module_is_core, name_find, name_index, name_intern, name_table_sized, owned_trait_codec_names, owned_trait_family, type_name, TYPE_ID_STRING, TypeID, Interner, InternerDelta, interner, type_is_none, type_none, types_intern_syntax, types_view, types_syntax, ast_name_text]
 
 // One function's partition inputs, read from its declaration and its checked
 // body (`slot`/`row` in the module results; row -1 when it has none).
@@ -69,7 +69,7 @@ sema_web_partition_check: fn(type_delta: ^[InternerDelta], modules: ^[SemaGraphM
         is_entry: graph.modules[registration].module_identity == graph.entry_module_identity
         file_prefix: if is_entry { String?{None} } else { Val(graph.modules[registration].module_name) }
         spans: sema_web_rows(modules[module_index].functions)
-        sema_web_collect(graph.interner, ^type_delta, program.items, program.web_target_ceiling, None, None, file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
+        sema_web_collect(graph.interner, ^type_delta, graph.interner.names, program.items, program.web_target_ceiling, None, None, file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
     }
     if metas.len() == 0 {
         return
@@ -155,13 +155,13 @@ sema_web_partition_check: fn(type_delta: ^[InternerDelta], modules: ^[SemaGraphM
         ^found: [Diagnostic]{}
         if meta.marker == .Val(.WasmExport) {
             loop param in meta.params {
-                if !sema_web_abi_safe(graph.interner, ^type_delta, param, types) {
+                if !sema_web_abi_safe(graph.interner, ^type_delta, graph.interner.names, param, types) {
                     found.push(sema_web_abi_type(graph.interner, type_delta, param, "on a `#Export(wasm)` parameter", meta.name_span))
                 }
             }
             if !type_is_none(meta.ret) {
                 ret: meta.ret
-                if !sema_web_abi_safe(graph.interner, ^type_delta, ret, types) {
+                if !sema_web_abi_safe(graph.interner, ^type_delta, graph.interner.names, ret, types) {
                     found.push(sema_web_abi_type(graph.interner, type_delta, ret, "as a `#Export(wasm)` return type", meta.name_span))
                 }
             }
@@ -443,55 +443,55 @@ sema_web_methods_marked: fn(methods: [Func]) -> Bool {
 // gets every function's, and the first declaration of each struct and enum
 // name for the `#Codable` ABI rule; one that doesn't only its checked
 // functions', which are all the partition stamps.
-sema_web_collect: fn(type_table: Interner, type_delta: ^[InternerDelta], items: [Item], file_ceiling: WebBucket?, module_ceiling: WebBucket?, module_prefix: String?, file_prefix: String?, module_index: Int, registration: Int, spans: SemaWebRows, metas: ^[SemaWebMeta], types: ^SemaWebTypes, active: Bool{false}) {
+sema_web_collect: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], file_ceiling: WebBucket?, module_ceiling: WebBucket?, module_prefix: String?, file_prefix: String?, module_index: Int, registration: Int, spans: SemaWebRows, metas: ^[SemaWebMeta], types: ^SemaWebTypes, active: Bool{false}) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                sema_web_push(type_table, ^type_delta, function, None, file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
+                sema_web_push(type_table, ^type_delta, ast_names, function, None, file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
             }
             .Struct(structure) -> {
                 if active {
-                    type_id: sema_web_type_id(^types, structure.name)
+                    type_id: sema_web_type_id(^types, ast_name_text(ast_names, structure.name))
                     if types.struct_at[type_id] < 0 {
                         types.struct_at[type_id] = types.structs.len()
                         types.structs.push(structure.copy())  // copy: the program's items keep the declaration
                     }
                 }
                 loop method in structure.methods {
-                    sema_web_push(type_table, ^type_delta, method, Val(structure.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
+                    sema_web_push(type_table, ^type_delta, ast_names, method, Val(ast_name_text(ast_names, structure.name)), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                 }
                 loop implementation in structure.trait_impls {
                     loop method in implementation.methods {
-                        sema_web_push(type_table, ^type_delta, method, Val(structure.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
+                        sema_web_push(type_table, ^type_delta, ast_names, method, Val(ast_name_text(ast_names, structure.name)), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                     }
                 }
             }
             .Enum(enumeration) -> {
                 if active {
-                    type_id: sema_web_type_id(^types, enumeration.name)
+                    type_id: sema_web_type_id(^types, ast_name_text(ast_names, enumeration.name))
                     if types.enum_at[type_id] < 0 {
                         types.enum_at[type_id] = types.enums.len()
                         types.enums.push(enumeration.copy())  // copy: the program's items keep the declaration
                     }
                 }
                 loop method in enumeration.methods {
-                    sema_web_push(type_table, ^type_delta, method, Val(enumeration.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
+                    sema_web_push(type_table, ^type_delta, ast_names, method, Val(ast_name_text(ast_names, enumeration.name)), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                 }
                 loop implementation in enumeration.trait_impls {
                     loop method in implementation.methods {
-                        sema_web_push(type_table, ^type_delta, method, Val(enumeration.name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
+                        sema_web_push(type_table, ^type_delta, ast_names, method, Val(ast_name_text(ast_names, enumeration.name)), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                     }
                 }
             }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_web_push(type_table, ^type_delta, method, Val(implementation.type_name), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
+                    sema_web_push(type_table, ^type_delta, ast_names, method, Val(ast_name_text(ast_names, implementation.type_name)), file_ceiling, module_ceiling, module_prefix, file_prefix, module_index, registration, spans, ^metas, active: active)
                 }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
                     inner: sema_web_ceiling_or(code_module.web_target, sema_web_ceiling_or(module_ceiling, file_ceiling))
-                    sema_web_collect(type_table, ^type_delta, body, file_ceiling, inner, Val(code_module.name), file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
+                    sema_web_collect(type_table, ^type_delta, ast_names, body, file_ceiling, inner, Val(ast_name_text(ast_names, code_module.name)), file_prefix, module_index, registration, spans, ^metas, ^types, active: active)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -540,7 +540,7 @@ sema_web_row: fn(rows: SemaWebRows, span: Span) -> Int {
 // `function`'s meta. Before a program opts in (`active`), the partition
 // only stamps checked bodies and reads no name, so a function without one
 // has none, and a meta has no key or name.
-sema_web_push: fn(type_table: Interner, type_delta: ^[InternerDelta], function: Func, owner: String?, file_ceiling: WebBucket?, module_ceiling: WebBucket?, module_prefix: String?, file_prefix: String?, module_index: Int, registration: Int, spans: SemaWebRows, metas: ^[SemaWebMeta], active: Bool{false}) {
+sema_web_push: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, function: Func, owner: String?, file_ceiling: WebBucket?, module_ceiling: WebBucket?, module_prefix: String?, file_prefix: String?, module_index: Int, registration: Int, spans: SemaWebRows, metas: ^[SemaWebMeta], active: Bool{false}) {
     row: sema_web_row(spans, function.span)
     if !active && row < 0 {
         return
@@ -548,7 +548,7 @@ sema_web_push: fn(type_table: Interner, type_delta: ^[InternerDelta], function: 
     ^name: ""
     ^key: ""
     if active {
-        name = if owner == .Val(owner_name) { "{owner_name}.{function.name}" } else { function.name }
+        name = if owner == .Val(owner_name) { "{owner_name}.{ast_name_text(ast_names, function.name)}" } else { ast_name_text(ast_names, function.name) }
         key = name
         if module_prefix == .Val(module_name) { key = "{module_name}.{name}" } else if file_prefix == .Val(alias) {
             key = "{alias}.{name}"
@@ -647,44 +647,44 @@ sema_web_abi_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: Typ
 // Scalars, `String`, lists, options and shared cells of ABI-safe
 // values, `String`-keyed maps of them, and `#Codable` structs and enums whose
 // fields (or applied arguments) are ABI-safe.
-sema_web_abi_safe: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID, types: SemaWebTypes) -> Bool {
+sema_web_abi_safe: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, ty: TypeID, types: SemaWebTypes) -> Bool {
     if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 -> true
-        .List(inner) | .Option(inner) | .Shared(inner) -> sema_web_abi_safe(type_table, ^type_delta, inner, types)
-        .FixedList(elem, _) -> sema_web_abi_safe(type_table, ^type_delta, elem, types)
-        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_web_abi_safe(type_table, ^type_delta, value, types)
-        .Never -> sema_web_codable_named(type_table, ^type_delta, "Never", [TypeID]{}, types)
-        .Named(name) -> name == "String" || sema_web_codable_named(type_table, ^type_delta, name, [TypeID]{}, types)
-        .Apply(name, args) -> sema_web_codable_named(type_table, ^type_delta, name, args, types)
+        .List(inner) | .Option(inner) | .Shared(inner) -> sema_web_abi_safe(type_table, ^type_delta, ast_names, inner, types)
+        .FixedList(elem, _) -> sema_web_abi_safe(type_table, ^type_delta, ast_names, elem, types)
+        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_web_abi_safe(type_table, ^type_delta, ast_names, value, types)
+        .Never -> sema_web_codable_named(type_table, ^type_delta, ast_names, "Never", [TypeID]{}, types)
+        .Named(name) -> name == "String" || sema_web_codable_named(type_table, ^type_delta, ast_names, name, [TypeID]{}, types)
+        .Apply(name, args) -> sema_web_codable_named(type_table, ^type_delta, ast_names, name, args, types)
         .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
-sema_web_codable_named: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String, args: [TypeID], types: SemaWebTypes) -> Bool {
+sema_web_codable_named: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, name: String, args: [TypeID], types: SemaWebTypes) -> Bool {
     type_id: name_index(name_find(types.names, name) ?? return false)
     if types.struct_at[type_id] >= 0 {
         structure: types.structs[types.struct_at[type_id]]
-        if !sema_web_codable(structure.derives) { return false }
+        if !sema_web_codable(ast_names, structure.derives) { return false }
         if structure.type_params.len() > 0 && args.len() > 0 {
             if args.len() != structure.type_params.len() { return false }
             loop arg in args {
-                if !sema_web_abi_safe(type_table, ^type_delta, arg, types) { return false }
+                if !sema_web_abi_safe(type_table, ^type_delta, ast_names, arg, types) { return false }
             }
             return true
         }
         loop field in structure.fields {
             ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-            if !sema_web_abi_safe(type_table, ^type_delta, ty_id, types) { return false }
+            if !sema_web_abi_safe(type_table, ^type_delta, ast_names, ty_id, types) { return false }
         }
         return true
     }
     if types.enum_at[type_id] >= 0 {
         enumeration: types.enums[types.enum_at[type_id]]
-        if !sema_web_codable(enumeration.derives) { return false }
+        if !sema_web_codable(ast_names, enumeration.derives) { return false }
         if enumeration.type_params.len() > 0 && args.len() > 0 {
             if args.len() != enumeration.type_params.len() { return false }
             loop arg in args {
-                if !sema_web_abi_safe(type_table, ^type_delta, arg, types) { return false }
+                if !sema_web_abi_safe(type_table, ^type_delta, ast_names, arg, types) { return false }
             }
             return true
         }
@@ -693,12 +693,12 @@ sema_web_codable_named: fn(type_table: Interner, type_delta: ^[InternerDelta], n
                 .Unit -> {}
                 .Single(payload, _) -> {
                     payload_id: types_intern_syntax(type_table, ^type_delta, payload)
-                    if !sema_web_abi_safe(type_table, ^type_delta, payload_id, types) { return false }
+                    if !sema_web_abi_safe(type_table, ^type_delta, ast_names, payload_id, types) { return false }
                 }
                 .Named(fields) -> {
                     loop field in fields {
                         ty_id2: types_intern_syntax(type_table, ^type_delta, field.ty)
-                        if !sema_web_abi_safe(type_table, ^type_delta, ty_id2, types) { return false }
+                        if !sema_web_abi_safe(type_table, ^type_delta, ast_names, ty_id2, types) { return false }
                     }
                 }
             }
@@ -710,14 +710,14 @@ sema_web_codable_named: fn(type_table: Interner, type_delta: ^[InternerDelta], n
 
 // Whether the derives give the type every codec trait: each one named, or a
 // family marker (`Codable`) that derives them.
-sema_web_codable: fn(derives: [NamedSpan]) -> Bool {
+sema_web_codable: fn(ast_names: NameTable, derives: [NamedSpan]) -> Bool {
     codecs: owned_trait_codec_names()
     ^covered: ([loop _ in 0..<codecs.len() { false }])
     loop marker in derives {
-        family: owned_trait_family(marker.name)
+        family: owned_trait_family(ast_name_text(ast_names, marker.name))
         if family.len() == 0 {
             loop (index, codec) in codecs {
-                if codec == marker.name { covered[index] = true }
+                if codec == ast_name_text(ast_names, marker.name) { covered[index] = true }
             }
         } else {
             loop member in family {

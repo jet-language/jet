@@ -10,6 +10,11 @@ use jet_foundation.[
     ast_expr_span,
     ASTTables,
     ast_expr_list_lit,
+        NAME_DOLLAR_FROM,
+        NAME_DOLLAR_PROTECTS,
+        NAME_DOLLAR_SITES,
+        NAME_DOLLAR_TIMING,
+        Name,
 ]
 
 // A value tag is a field-less struct whose `impl Marker` block has
@@ -20,30 +25,32 @@ use jet_foundation.[
 // parser returns the tag in place of the struct; None: the struct is no tag.
 parser_tag_struct: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
     declaration: value.marker ?? return None
-    if !parser_tag_sites(^state, value.name, declaration) { return None }
+    if !parser_tag_sites(^state, parser_name_text(state, value.name), declaration) { return None }
     ^from: [NamedSpan]{}
     ^timing: NamedSpan?{None}
     ^protects: NamedSpan?{None}
     loop setting in declaration.params {
         written: setting.value ?? skip
-        if setting.name == {
-            "$sites" -> {}
-            "$from" -> from = parser_tag_from(^state, value.name, written)
-            "$timing" -> {
-                timing = parser_tag_case(^state, value.name, "timing", written, "Free", "Fixed")
+        if {
+            setting.name == NAME_DOLLAR_SITES -> {}
+            setting.name == NAME_DOLLAR_FROM -> from = parser_tag_from(^state, parser_name_text(state, value.name), written)
+            setting.name == NAME_DOLLAR_TIMING -> {
+                timing = parser_tag_case(^state, parser_name_text(state, value.name), "timing", written, "Free", "Fixed")
             }
-            "$protects" -> {
-                protects = parser_tag_case(^state, value.name, "protects", written, "Secrecy", "Integrity")
+            setting.name == NAME_DOLLAR_PROTECTS -> {
+                protects = parser_tag_case(^state, parser_name_text(state, value.name), "protects", written, "Secrecy", "Integrity")
             }
             else -> {
-                key: setting.name.slice(1, setting.name.len())
-                parser_tag_error(^state, setting.name_span, "the tag `{value.name}` sets `{key}`", "a value tag's `impl Marker` block holds only `sites`, `from`, `timing` and `protects`", "remove `{key}: …`")
+                key: parser_name_text(state, setting.name).slice(1, parser_name_text(state, setting.name).len())
+                interp_name_45_0: parser_name_text(state, value.name)
+                parser_tag_error(^state, setting.name_span, "the tag `{interp_name_45_0}` sets `{key}`", "a value tag's `impl Marker` block holds only `sites`, `from`, `timing` and `protects`", "remove `{key}: …`")
             }
         }
     }
     parser_tag_repeats(^state, value)
     if declaration.group != None || declaration.body != None {
-        parser_tag_error(^state, value.name_span, "the tag `{value.name}` has a marker group or template", "a value tag marks a type use and expands to nothing", "remove `group: …` and `expand: fn …` from its `impl Marker` block")
+        interp_name_51_0: parser_name_text(state, value.name)
+        parser_tag_error(^state, value.name_span, "the tag `{interp_name_51_0}` has a marker group or template", "a value tag marks a type use and expands to nothing", "remove `group: …` and `expand: fn …` from its `impl Marker` block")
     }
     parser_tag_members(^state, value)
     Val(TagDef{is_pub: value.is_pub, is_package_pub: value.is_package_pub, name: value.name, name_span: value.name_span, deny: parser_tag_denials(^state, value), from: from, span: value.span, timing: timing, protects: protects})
@@ -53,7 +60,7 @@ parser_tag_struct: fn(state: ^JetParserState, value: StructDef) -> TagDef? {
 // E0734, since a value tag is written only at a type use.
 parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDecl) -> Bool {
     loop setting in declaration.params {
-        if setting.name != "$sites" { skip }
+        if !parser_name_is(state, setting.name, "$sites") { skip }
         written: setting.value ?? return false
         elements: parser_tag_list(state.ast[0], written) ?? return false
         ^type_use: false
@@ -61,7 +68,7 @@ parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDe
             if ast_expr_kind(state.ast[0], element) == .EnumLit {
                 enum_lit_view: ast_expr_enum_lit(state.ast[0], element)
                 variant: enum_lit_view.variant.move()
-                if variant == "TypeUse" { type_use = true }
+                if parser_name_is(state, variant, "TypeUse") { type_use = true }
             }
         }
         if !type_use { return false }
@@ -70,7 +77,7 @@ parser_tag_sites: fn(state: ^JetParserState, name: String, declaration: MarkerDe
                 enum_lit_view: ast_expr_enum_lit(state.ast[0], element)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 variant: enum_lit_view.variant.copy()
-                if variant == "TypeUse" { skip }
+                if parser_name_is(state, variant, "TypeUse") { skip }
             }
             parser_tag_error(^state, ast_expr_span(state.ast[0], element), "the tag `{name}` names another site beside `.TypeUse`", "a value tag is written only at a type use (`#{name} String`)", "write `sites: [.TypeUse]`, and declare a separate marker for the other sites")
         }
@@ -88,14 +95,16 @@ parser_tag_denials: fn(state: ^JetParserState, value: StructDef) -> [NamedSpan] 
             if entry.name.starts_with("!") {
                 // The destination's span leaves out the `!`, so a fix that
                 // respells it keeps the denial.
-                deny.push(NamedSpan{name: entry.name.slice(1, entry.name.len()), span: Span{start: entry.span.start + 1, end: entry.span.end}})
+                deny.push(NamedSpan{name: parser_intern(^state, entry.name.slice(1, entry.name.len())), span: Span{start: entry.span.start + 1, end: entry.span.end}})
                 skip
             }
-            parser_tag_error(^state, entry.span, "`{entry.name}` in the tag `{value.name}`'s `#FX` row is a ceiling, not a denial", "a value tag's `#FX` row lists the destinations its values may not reach; a tag grants no effects", "write `!{entry.name}` to deny it, or remove it")
+            interp_name_99_0: parser_name_text(state, value.name)
+            parser_tag_error(^state, entry.span, "`{entry.name}` in the tag `{interp_name_99_0}`'s `#FX` row is a ceiling, not a denial", "a value tag's `#FX` row lists the destinations its values may not reach; a tag grants no effects", "write `!{entry.name}` to deny it, or remove it")
         }
     }
     if deny.len() == 0 {
-        parser_tag_error(^state, value.name_span, "the tag `{value.name}` denies no destination", "a value tag's denials are its own `#FX(!…)` row, and a tag that denies nothing has no policy to enforce", "write the destinations it may not reach above it: `#FX(!Net) {value.name}: struct {{ … }}`")
+        interp_name_103_0: parser_name_text(state, value.name)
+        parser_tag_error(^state, value.name_span, "the tag `{interp_name_103_0}` denies no destination", "a value tag's denials are its own `#FX(!…)` row, and a tag that denies nothing has no policy to enforce", "write the destinations it may not reach above it: `#FX(!Net) {interp_name_103_0}: struct {{ … }}`")
     }
     deny
 }
@@ -109,8 +118,8 @@ parser_tag_from: fn(state: ^JetParserState, name: String, written: ExprNode) -> 
         return from
     }
     loop element in elements {
-        if parser_marker_ident_path(state.ast[0], element) == .Val(path) {
-            from.push(NamedSpan{name: path, span: ast_expr_span(state.ast[0], element)})
+        if parser_marker_ident_path(state.tables[0], state.ast[0], element) == .Val(path) {
+            from.push(NamedSpan{name: parser_intern(^state, path), span: ast_expr_span(state.ast[0], element)})
             skip
         }
         parser_tag_error(^state, ast_expr_span(state.ast[0], element), "a `from` entry on the tag `{name}` is not an effect or function path", "`from` lists the effects or functions whose results carry the tag", "write an effect such as `Net` or a path such as `store.read`")
@@ -133,7 +142,7 @@ parser_tag_case: fn(state: ^JetParserState, name: String, field: String, written
         variant: enum_lit_view.variant
         leading_dot: enum_lit_view.leading_dot
         span: enum_lit_view.span
-        if leading_dot && (variant == first || variant == second) {
+        if leading_dot && (parser_name_is(state, variant, first) || parser_name_is(state, variant, second)) {
             return Val(NamedSpan{name: variant, span: span})
         }
     }
@@ -151,7 +160,8 @@ parser_tag_repeats: fn(state: ^JetParserState, value: StructDef) {
     loop (block_index, block) in value.trait_impls {
         loop (index, constant) in block.constants {
             if parser_tag_given_before(value, block_index, index, constant.name) {
-                parser_add_error_code(^state, "E0937", constant.name_span, "the impl gives the constant `{constant.name}` twice", "an implementation has one value for each trait constant", "remove one `{constant.name}: …`")
+                interp_name_159_0: parser_name_text(state, constant.name)
+                parser_add_error_code(^state, "E0937", constant.name_span, "the impl gives the constant `{interp_name_159_0}` twice", "an implementation has one value for each trait constant", "remove one `{interp_name_159_0}: …`")
             }
         }
     }
@@ -159,7 +169,7 @@ parser_tag_repeats: fn(state: ^JetParserState, value: StructDef) {
 
 // Whether a constant written before the one at `index` of the impl block at
 // `block_index` already gives `name`.
-parser_tag_given_before: fn(value: StructDef, block_index: Int, index: Int, name: String) -> Bool {
+parser_tag_given_before: fn(value: StructDef, block_index: Int, index: Int, name: Name) -> Bool {
     loop (at, block) in value.trait_impls {
         if at > block_index { return false }
         loop (place, constant) in block.constants {
@@ -174,18 +184,21 @@ parser_tag_given_before: fn(value: StructDef, block_index: Int, index: Int, name
 // no value to belong to (E0732).
 parser_tag_members: fn(state: ^JetParserState, value: StructDef) {
     loop field in value.fields {
-        parser_add_error_code(^state, "E0732", field.name_span, "the tag `{value.name}` declares a field `{field.name}`, but tags have no fields", "a value tag is a field-less struct that erases at runtime; only a type with values carries fields", "remove the field, or declare a separate struct for the data")
+        interp_name_182_0: parser_name_text(state, value.name)
+        interp_name_182_1: parser_name_text(state, field.name)
+        parser_add_error_code(^state, "E0732", field.name_span, "the tag `{interp_name_182_0}` declares a field `{interp_name_182_1}`, but tags have no fields", "a value tag is a field-less struct that erases at runtime; only a type with values carries fields", "remove the field, or declare a separate struct for the data")
     }
     loop method in value.methods {
-        parser_tag_method_error(^state, value.name, method.name, method.name_span)
+        parser_tag_method_error(^state, parser_name_text(state, value.name), parser_name_text(state, method.name), method.name_span)
     }
     loop block in value.trait_impls {
         loop method in block.methods {
-            parser_tag_method_error(^state, value.name, method.name, method.name_span)
+            parser_tag_method_error(^state, parser_name_text(state, value.name), parser_name_text(state, method.name), method.name_span)
         }
     }
     if value.type_params.len() > 0 {
-        parser_add_error_code(^state, "E0732", value.name_span, "the tag `{value.name}` declares type parameters, but tags have no fields", "a value tag is a field-less struct that erases at runtime, so a type parameter has nothing to type", "remove the type parameters")
+        interp_name_193_0: parser_name_text(state, value.name)
+        parser_add_error_code(^state, "E0732", value.name_span, "the tag `{interp_name_193_0}` declares type parameters, but tags have no fields", "a value tag is a field-less struct that erases at runtime, so a type parameter has nothing to type", "remove the type parameters")
     }
 }
 

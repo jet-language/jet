@@ -2,6 +2,9 @@ use {
     math: core.math
     unicode: core.text
     jet_foundation.[
+        ast_name_text,
+        NameTable,
+        Name,
         JET_CLI_COMMANDS,
         Diagnostic,
         EveryArg,
@@ -107,7 +110,7 @@ sema_job_schedule_wall_clock: fn(text: String) -> SemaJobScheduleResolution {
 sema_job_resolve_every_arg: fn(argument: EveryArg, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaJobScheduleResolution {
     if argument == {
         .Duration(int, float, suffix, _) -> {
-            unit: sema_job_schedule_unit(suffix, environment, program) ?? return SemaJobScheduleResolution{schedule: None, error: Val(EveryScheduleError.UnknownDurationUnit)}
+            unit: sema_job_schedule_unit(sema_program_name_text(program, suffix), environment, program) ?? return SemaJobScheduleResolution{schedule: None, error: Val(EveryScheduleError.UnknownDurationUnit)}
             if int == .Val(value) {
                 nanos: sema_job_schedule_duration_int(value, unit) ?? {
                     error: if value <= 0 { EveryScheduleError.NonPositiveDuration } else { EveryScheduleError.DurationOutOfRange }
@@ -118,7 +121,7 @@ sema_job_resolve_every_arg: fn(argument: EveryArg, environment: SemaScopeEnviron
             if float == .Val(value) { return sema_job_schedule_duration_float(value, unit) }
             return SemaJobScheduleResolution{schedule: None, error: Val(EveryScheduleError.DynamicValue)}
         }
-        .WallClock(text, _) -> return sema_job_schedule_wall_clock(text)
+        .WallClock(text, _) -> return sema_job_schedule_wall_clock(sema_program_name_text(program, text))
         .Expression(_) -> return SemaJobScheduleResolution{schedule: None, error: Val(EveryScheduleError.DynamicValue)}
     }
 }
@@ -182,21 +185,21 @@ SemaJobCommandWord: struct {
 // The command words of the `#CLI` structs among `items`: each method that is
 // not a computed-field getter and each bound command, lowercased as the
 // command line reads them (CliEntry.jet `sema_cli_entry_spec`).
-sema_job_cli_commands: fn(items: [Item]) -> [SemaJobCommandWord] {
+sema_job_cli_commands: fn(ast_names: NameTable, items: [Item]) -> [SemaJobCommandWord] {
     ^words: [SemaJobCommandWord]{}
     loop item in items {
         if item == .Struct(definition) {
             ^cli: false
             loop derive_item in definition.derives {
-                if derive_item.name == "CLI" { cli = true }
+                if derive_item.name == Name{id: U32{246}} { cli = true }
             }
             if !cli { skip }
             loop function in definition.methods {
-                if function.name.starts_with("__computed_") { skip }
-                words.push(SemaJobCommandWord{name: unicode.lower(function.name), span: function.name_span})
+                if ast_name_text(ast_names, function.name).starts_with("__computed_") { skip }
+                words.push(SemaJobCommandWord{name: unicode.lower(ast_name_text(ast_names, function.name)), span: function.name_span})
             }
             loop binding in definition.cli_bindings {
-                words.push(SemaJobCommandWord{name: unicode.lower(binding.name), span: binding.name_span})
+                words.push(SemaJobCommandWord{name: unicode.lower(ast_name_text(ast_names, binding.name)), span: binding.name_span})
             }
         }
     }
@@ -206,9 +209,9 @@ sema_job_cli_commands: fn(items: [Item]) -> [SemaJobCommandWord] {
 /// E0928: a `#Job fn` takes a reserved name, shares its word with a `#CLI`
 /// command of the module (unless the job is `.Internal`), or two jobs share
 /// one name in the same scope of a module.
-sema_check_job_names: fn(items: [Item]) -> [Diagnostic] {
+sema_check_job_names: fn(ast_names: NameTable, items: [Item]) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
-    commands: sema_job_cli_commands(items)
+    commands: sema_job_cli_commands(ast_names, items)
     ^seen_names: [String]{}
     ^seen_scopes: [JobScope]{}
     loop item in items {
@@ -216,8 +219,8 @@ sema_check_job_names: fn(items: [Item]) -> [Diagnostic] {
             .Func(function) -> {
                 if !function.is_job { skip }
                 span: function.job_span ?? function.name_span
-                if sema_job_is_reserved(function.name) {
-                    diagnostics.push(sema_job_reserved_name_error(function.name, span))
+                if sema_job_is_reserved(ast_name_text(ast_names, function.name)) {
+                    diagnostics.push(sema_job_reserved_name_error(ast_name_text(ast_names, function.name), span))
                     skip
                 }
                 metadata: function.job_metadata ?? ast_job_metadata()
@@ -227,11 +230,11 @@ sema_check_job_names: fn(items: [Item]) -> [Diagnostic] {
                     .Internal -> JobScope.Internal
                 }
                 if scope != .Internal {
-                    word: unicode.lower(function.name)
+                    word: unicode.lower(ast_name_text(ast_names, function.name))
                     ^clash: false
                     loop command in commands {
                         if command.name == word {
-                            diagnostics.push(sema_job_command_clash_error(function.name, span, command.span))
+                            diagnostics.push(sema_job_command_clash_error(ast_name_text(ast_names, function.name), span, command.span))
                             clash = true
                             break
                         }
@@ -241,17 +244,17 @@ sema_check_job_names: fn(items: [Item]) -> [Diagnostic] {
                 ^index: 0
                 ^duplicate: false
                 loop index < seen_names.len() {
-                    if seen_names[index] == function.name && seen_scopes[index] == scope {
+                    if seen_names[index] == ast_name_text(ast_names, function.name) && seen_scopes[index] == scope {
                         duplicate = true
                         break
                     }
                     index += 1
                 }
                 if duplicate {
-                    diagnostics.push(sema_job_duplicate_error(function.name, scope, span))
+                    diagnostics.push(sema_job_duplicate_error(ast_name_text(ast_names, function.name), scope, span))
                     skip
                 }
-                seen_names.push(function.name)
+                seen_names.push(ast_name_text(ast_names, function.name))
                 seen_scopes.push(scope)
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -270,7 +273,7 @@ sema_check_job_schedules: fn(tables: ASTTables, items: [Item], environment: Sema
             .Func(function) -> {
                 marker: function.every ?? skip
                 if marker.arg == .Expression(expression) {
-                    if ast_expr_kind(tables, expression) == .Ident && sema_job_mistyped_parameter(function.params, ast_expr_ident(tables, expression).name) {
+                    if ast_expr_kind(tables, expression) == .Ident && sema_job_mistyped_parameter(program.registration_graph.interner.names, function.params, sema_program_name_text(program, ast_expr_ident(tables, expression).name)) {
                         skip
                     }
                 }
@@ -285,9 +288,9 @@ sema_check_job_schedules: fn(tables: ASTTables, items: [Item], environment: Sema
     diagnostics
 }
 
-sema_job_mistyped_parameter: fn(params: [Param], name: String) -> Bool {
+sema_job_mistyped_parameter: fn(ast_names: NameTable, params: [Param], name: String) -> Bool {
     loop param in params {
-        if param.name == name { return param.ty != Type.Named{name: SEMA_CORE_DURATION} }
+        if ast_name_text(ast_names, param.name) == name { return param.ty != Type.Named{name: SEMA_CORE_DURATION} }
     }
     false
 }

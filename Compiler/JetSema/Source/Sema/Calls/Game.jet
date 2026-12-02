@@ -3,6 +3,8 @@
 // These calls use their exact registered Core namespace / handle identities;
 // ordinary Core module calls remain in Core.rows.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     BodyHandleOp,
     AccessConvention,
     CallArg,
@@ -63,13 +65,13 @@ sema_game_static_target: fn(tables: ASTTables, receiver: ExprNode, program: Sema
                     return None
                 }
             }
-            if sema_call_core_import_module(environment, program, alias) != (Val("core.game")) {
+            if sema_call_core_import_module(environment, program, sema_name_text(program, check.context, alias)) != (Val("core.game")) {
                 return None
             }
-            binding_index: sema_scope_resolve_index(check.scopes, alias) ?? return None
+            binding_index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, alias)) ?? return None
             binding: check.scopes.bindings[binding_index]
             if binding.symbol.kind != SymbolKind.Import { return None }
-            Val(SemaGameCoreStaticTarget{type_name: type_name})
+            Val(SemaGameCoreStaticTarget{type_name: sema_name_text(program, check.context, type_name)})
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -86,7 +88,7 @@ sema_game_check_first_string_discard_rest: fn(type_delta: ^[InternerDelta], tabl
     }
 }
 
-sema_game_literal_string: fn(tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+sema_game_literal_string: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expression) == {
         .Str -> {
             str_view: ast_over_expr_str(tables, own, expression)
@@ -94,7 +96,7 @@ sema_game_literal_string: fn(tables: ASTTables, own: ASTTables, expression: Expr
             if parts.len() != 1 { return None }
             if parts[0] == {
                 .Lit(text) -> {
-                    return Val(text)
+                    return Val(ast_over_name_text(ast_names, own, text))
                 }
                 .Interp(_, _) | .Byte(_) -> {
                     return None
@@ -145,7 +147,7 @@ sema_game_static_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, targe
     if expected_arity == 1 {
         value: sema_check_expression(^type_delta, tables, args[0].expr, TYPE_ID_STRING, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         if target.type_name == "Replay" {
-            literal_path: sema_game_literal_string(tables, check.tables_own, args[0].expr)
+            literal_path: sema_game_literal_string(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr)
             if literal_path == {
                 .Val(path) -> {
                     problem: sema_game_replay_path_problem(path)
@@ -380,7 +382,7 @@ sema_call_try_game_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
-    if edit_api != "" { sema_game_needs_edit(tables, receiver, edit_api, ^check) }
+    if edit_api != "" { sema_game_needs_edit(program.registration_graph.interner.names, tables, receiver, edit_api, ^check) }
     if types_view(program.registration_graph.interner, type_delta, receiver_value.ty) == TypeView.Named{name: "GameScene"} {
         return sema_game_check_scene_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
     }
@@ -396,8 +398,8 @@ sema_call_try_game_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     None
 }
 
-sema_game_needs_edit: fn(tables: ASTTables, receiver: ExprNode, api: String, check: ^SemaBodyCheck) {
-    root: sema_receiver_mark_place_root(tables, check.tables_own, receiver) ?? return
+sema_game_needs_edit: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, api: String, check: ^SemaBodyCheck) {
+    root: sema_receiver_mark_place_root(ast_names, tables, check.tables_own, receiver) ?? return
     index: sema_scope_resolve_index(check.scopes, root) ?? return
     sema_ownership_note_binding_write(^check.state, check.scopes.bindings[index])
     if !check.scopes.bindings[index].mutable {

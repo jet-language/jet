@@ -11,6 +11,10 @@
 // its `returns`.
 use {
     jet_foundation.[
+        ast_over_name_text,
+        ast_name_text,
+        NameTable,
+        NAME_OK,
         CallArg,
         MARKER_RECORDED,
         Marker,
@@ -90,16 +94,16 @@ SemaRecordedAlias: struct {
 sema_recorded_callee: fn(graph: SemaRegistrationGraph, callee: SymbolID) -> Bool {
     row: sema_registration_callable_row_of(graph, callee) ?? return false
     if row == {
-        .Function(module_index, index) -> sema_recorded_marked(graph.modules[module_index].functions[index].declaration.markers)
+        .Function(module_index, index) -> sema_recorded_marked(graph.interner.names, graph.modules[module_index].functions[index].declaration.markers)
         .Foreign(_, _) -> false
-        .NominalMethod(module_index, owner, index) -> sema_recorded_marked(graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
-        .ImplMethod(module_index, owner, index) -> sema_recorded_marked(graph.modules[module_index].impls[owner].methods[index].declaration.markers)
+        .NominalMethod(module_index, owner, index) -> sema_recorded_marked(graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
+        .ImplMethod(module_index, owner, index) -> sema_recorded_marked(graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration.markers)
     }
 }
 
-sema_recorded_marked: fn(markers: [Marker]) -> Bool {
+sema_recorded_marked: fn(ast_names: NameTable, markers: [Marker]) -> Bool {
     loop marker in markers {
-        if marker.name == MARKER_RECORDED && !marker.negated { return true }
+        if ast_name_text(ast_names, marker.name) == MARKER_RECORDED && !marker.negated { return true }
     }
     false
 }
@@ -243,9 +247,9 @@ sema_recorded_field_put: fn(fields: ^[TComptimeField], name: String, values: ^^[
 // Marks each call in `calls` whose value a return path of the function body
 // `statements` returns: its last line, a `return`, or a local holding the
 // call's value that one of them names.
-sema_recorded_mark_returned: fn(tables: ASTTables, statements: [StmtNode], calls: ^[SemaRecordedCall]) {
+sema_recorded_mark_returned: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], calls: ^[SemaRecordedCall]) {
     ^returned: [Int]{}
-    sema_recorded_returned_statements(tables, tables, statements, [SemaRecordedAlias]{}, ^returned, tail: true)
+    sema_recorded_returned_statements(ast_names, tables, tables, statements, [SemaRecordedAlias]{}, ^returned, tail: true)
     loop index in 0..<calls.len() {
         if returned.contains(calls[index].at) { calls[index].returned = true }
     }
@@ -254,7 +258,7 @@ sema_recorded_mark_returned: fn(tables: ASTTables, statements: [StmtNode], calls
 // Appends to `returned` where each call starts whose value a return path in
 // `statements` returns, `initial` naming the locals that hold call values.
 // With `tail`, the block's last line is a value the function returns.
-sema_recorded_returned_statements: fn(tables: ASTTables, own: ASTTables, statements: [StmtNode], initial: [SemaRecordedAlias], returned: ^[Int], tail: Bool{false}) {
+sema_recorded_returned_statements: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], initial: [SemaRecordedAlias], returned: ^[Int], tail: Bool{false}) {
     ^aliases: initial
     loop (position, statement) in statements {
         last: tail && position == statements.len() - 1
@@ -262,158 +266,158 @@ sema_recorded_returned_statements: fn(tables: ASTTables, own: ASTTables, stateme
             .Expr -> {
                 expr_view: ast_over_stmt_expr(tables, own, statement)
                 expression: expr_view.expr.move()
-                values: sema_recorded_returned_expr(tables, own, expression, aliases, ^returned)
+                values: sema_recorded_returned_expr(ast_names, tables, own, expression, aliases, ^returned)
                 if last { returned.extend(values) }
             }
             .Return -> {
                 return_view: ast_over_stmt_return(tables, own, statement)
                 value: return_view.value.move()
                 if value == .Val(expression) {
-                    values: sema_recorded_returned_expr(tables, own, expression, aliases, ^returned)
+                    values: sema_recorded_returned_expr(ast_names, tables, own, expression, aliases, ^returned)
                     returned.extend(values)
                 }
             }
             .Val -> {
                 val_view: ast_over_stmt_val(tables, own, statement)
                 binding: val_view.binding.move()
-                values: sema_recorded_returned_expr(tables, own, binding.init, aliases, ^returned)
-                sema_recorded_alias_bind(^aliases, binding.name, values.move())
+                values: sema_recorded_returned_expr(ast_names, tables, own, binding.init, aliases, ^returned)
+                sema_recorded_alias_bind(^aliases, ast_over_name_text(ast_names, own, binding.name), values.move())
             }
             .Assign -> {
                 assign_view: ast_over_stmt_assign(tables, own, statement)
                 target: ast_over_lvalue(tables, own, assign_view.place)
                 value: assign_view.value.move()
-                values: sema_recorded_returned_expr(tables, own, value, aliases, ^returned)
-                if target == .Local(name, _) { sema_recorded_alias_bind(^aliases, name, values.move()) }
+                values: sema_recorded_returned_expr(ast_names, tables, own, value, aliases, ^returned)
+                if target == .Local(name, _) { sema_recorded_alias_bind(^aliases, ast_over_name_text(ast_names, own, name), values.move()) }
             }
             .Switch -> {
                 switch_view: ast_over_stmt_switch(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
-                loop arm in arms { sema_recorded_returned_statements(tables, own, arm.body, aliases, ^returned, tail: last) }
-                if else_body == .Val(body) { sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last) }
+                loop arm in arms { sema_recorded_returned_statements(ast_names, tables, own, arm.body, aliases, ^returned, tail: last) }
+                if else_body == .Val(body) { sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last) }
             }
             // A block whose last line is its value.
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: unsafe_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .Impure -> {
                 impure_view: ast_over_stmt_impure(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: impure_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .Shield -> {
                 shield_view: ast_over_stmt_shield(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: shield_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .Region -> {
                 region_view: ast_over_stmt_region(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: region_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .Policy -> {
                 policy_view: ast_over_stmt_policy(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: policy_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .Layout -> {
                 layout_view: ast_over_stmt_layout(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: layout_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: authority_scope_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .ContextBlock -> {
                 context_block_view: ast_over_stmt_context_block(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: context_block_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .AssumeDet -> {
                 assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: assume_det_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned, tail: last)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned, tail: last)
             }
             .While -> {
                 while_view: ast_over_stmt_while(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: while_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .For -> {
                 for_view: ast_over_stmt_for(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: for_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: loop_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Reactive -> {
                 reactive_view: ast_over_stmt_reactive(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: reactive_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Defer -> {
                 defer_view: ast_over_stmt_defer(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: defer_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Switched -> {
                 switched_view: ast_over_stmt_switched(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: switched_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .TaskGroup -> {
                 task_group_view: ast_over_stmt_task_group(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: task_group_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: comptime_block_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Live -> {
                 live_view: ast_over_stmt_live(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: live_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Transact -> {
                 transact_view: ast_over_stmt_transact(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: transact_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .ScopeMember -> {
                 scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: scope_member_view.body.copy()
-                sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
+                sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
             }
             .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .Yield | .DeferClose -> {}
         }
@@ -435,22 +439,22 @@ sema_recorded_alias_bind: fn(aliases: ^[SemaRecordedAlias], name: String, values
 // Where each call starts whose value `expression` is, through parentheses,
 // `?`, `Ok(…)`, `if` arms, a `??` fallback and the locals `aliases` name.
 // A `return` inside it appends to `returned`.
-sema_recorded_returned_expr: fn(tables: ASTTables, own: ASTTables, expression: ExprNode, aliases: [SemaRecordedAlias], returned: ^[Int]) -> [Int] {
+sema_recorded_returned_expr: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, aliases: [SemaRecordedAlias], returned: ^[Int]) -> [Int] {
     if ast_over_expr_kind(tables, own, expression) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expression)
             inner: paren_view.value
-            return sema_recorded_returned_expr(tables, own, inner, aliases, ^returned)
+            return sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
         }
         .Ok -> {
             ok_view: ast_over_expr_ok(tables, own, expression)
             inner: ok_view.value
-            return sema_recorded_returned_expr(tables, own, inner, aliases, ^returned)
+            return sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expression)
             inner: try_view.value
-            return sema_recorded_returned_expr(tables, own, inner, aliases, ^returned)
+            return sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
         }
         .If -> {
             if_view: ast_over_expr_if(tables, own, expression)
@@ -458,24 +462,24 @@ sema_recorded_returned_expr: fn(tables: ASTTables, own: ASTTables, expression: E
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            sema_recorded_returned_statements(tables, own, then_body, aliases, ^returned)
-            sema_recorded_returned_statements(tables, own, else_body, aliases, ^returned)
-            ^values: sema_recorded_returned_expr(tables, own, then_value, aliases, ^returned)
-            values.extend(sema_recorded_returned_expr(tables, own, else_value, aliases, ^returned))
+            sema_recorded_returned_statements(ast_names, tables, own, then_body, aliases, ^returned)
+            sema_recorded_returned_statements(ast_names, tables, own, else_body, aliases, ^returned)
+            ^values: sema_recorded_returned_expr(ast_names, tables, own, then_value, aliases, ^returned)
+            values.extend(sema_recorded_returned_expr(ast_names, tables, own, else_value, aliases, ^returned))
             return values
         }
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expression)
             name: ident_view.name
             loop alias in aliases {
-                if alias.name == name { return alias.at }
+                if alias.name == ast_over_name_text(ast_names, own, name) { return alias.at }
             }
         }
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expression)
             call: call_view.call
             // `Ok(value)` parses as a call named `Ok`.
-            if call.name == "Ok" && call.args.len() == 1 { return sema_recorded_returned_expr(tables, own, call.args[0].expr, aliases, ^returned) }
+            if call.name == NAME_OK && call.args.len() == 1 { return sema_recorded_returned_expr(ast_names, tables, own, call.args[0].expr, aliases, ^returned) }
             return [Int]{call.name_span.start}
         }
         .MethodCall -> {
@@ -487,16 +491,16 @@ sema_recorded_returned_expr: fn(tables: ASTTables, own: ASTTables, expression: E
             or_fallback_view: ast_over_expr_or_fallback(tables, own, expression)
             inner: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            ^values: sema_recorded_returned_expr(tables, own, inner, aliases, ^returned)
+            ^values: sema_recorded_returned_expr(ast_names, tables, own, inner, aliases, ^returned)
             if fallback == {
-                .Value(other) -> values.extend(sema_recorded_returned_expr(tables, own, other, aliases, ^returned))
+                .Value(other) -> values.extend(sema_recorded_returned_expr(ast_names, tables, own, other, aliases, ^returned))
                 .Block(body, value, _) -> {
-                    sema_recorded_returned_statements(tables, own, body, aliases, ^returned)
-                    if value == .Val(other) { values.extend(sema_recorded_returned_expr(tables, own, other, aliases, ^returned)) }
+                    sema_recorded_returned_statements(ast_names, tables, own, body, aliases, ^returned)
+                    if value == .Val(other) { values.extend(sema_recorded_returned_expr(ast_names, tables, own, other, aliases, ^returned)) }
                 }
                 .Return(value, _) -> {
                     if value == .Val(other) {
-                        found: sema_recorded_returned_expr(tables, own, other, aliases, ^returned)
+                        found: sema_recorded_returned_expr(ast_names, tables, own, other, aliases, ^returned)
                         returned.extend(found)
                     }
                 }

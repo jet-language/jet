@@ -6,7 +6,11 @@
 // and the receiving side's `recv_message(self)`. The fragment goes through the
 // ordinary front end; one that does not parse is E0153 at the protocol's name.
 use {
+    jet_lexer.[lex, lexed_sweep_names]
     jet_foundation.[
+        name_intern,
+        ast_name_text,
+        NameTable,
         Diagnostic,
         Func,
         Item,
@@ -17,14 +21,19 @@ use {
         type_name,
         Interner,
         InternerDelta,
+        name_table_resolve,
+        name_table_merge_resolved,
+        ast_merge_late_names,
     ]
     jet_parser.[
         parse_source,
+        parse_lexed_with_source,
+        parser_line_starts,
     ]
 }
 
 // The generated items enter just before their protocol declaration.
-sema_protocols_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], items: ^[Item], diagnostics: ^[Diagnostic]) {
+sema_protocols_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, items: ^[Item], diagnostics: ^[Diagnostic]) {
     has_protocol: loop item in items {
         if item == .ProtocolDecl(_) {
             break true
@@ -40,17 +49,22 @@ sema_protocols_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], it
     loop reversed.len() > 0 {
         item: reversed.pop() ?? break
         if item == .ProtocolDecl(declaration) {
-            parsed: parse_source(sema_protocol_source(declaration).bytes())
+            proto_bytes: sema_protocol_source(ast_names, declaration).bytes()
+            ^lexed: lex(proto_bytes)
+            ^resolved: name_table_resolve(ast_names, lexed.tables.names)
+            name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
+            lexed_sweep_names(^lexed, resolved.remap)
+            parsed: ast_merge_late_names(^ast_names, parse_lexed_with_source(lexed.move(), proto_bytes, parser_line_starts(proto_bytes)))
             if parsed.diagnostics.len() > 0 {
-                diagnostics.push(sema_error("E0153", declaration.name_span, "protocol `{declaration.name}` failed to expand into handle types", "the compiler generates `#SingleUse` `.Client`/`.Server` stubs from the protocol block — a fragment did not parse", "check the protocol declaration for typos; if this persists, file a bug"))
+                diagnostics.push(sema_error("E0153", declaration.name_span, "protocol `{ast_name_text(ast_names, declaration.name)}` failed to expand into handle types", "the compiler generates `#SingleUse` `.Client`/`.Server` stubs from the protocol block — a fragment did not parse", "check the protocol declaration for typos; if this persists, file a bug"))
             } else {
                 ^generated: parsed.program.items
-                sema_protocol_mark_generated(^generated, declaration.name)
+                sema_protocol_mark_generated(^ast_names, ^generated, ast_name_text(ast_names, declaration.name))
                 // Written state types are rewritten before any module
                 // registers; the generated handles name theirs here.
                 ^owners: sema_state_types_owners()
-                sema_state_types_collect(generated, ^owners)
-                rewritten: sema_state_types_rewrite_items(type_table, ^type_delta, generated, owners)
+                sema_state_types_collect(ast_names, generated, ^owners)
+                rewritten: sema_state_types_rewrite_items(type_table, ^type_delta, ^ast_names, generated, owners)
                 loop value in rewritten.move() {
                     items.push(value)
                 }
@@ -64,7 +78,7 @@ sema_protocols_expand: fn(type_table: Interner, type_delta: ^[InternerDelta], it
 // returns raw. The fragment declares the handles by their leaf names
 // (`Client: struct`); they take the protocol's qualified names
 // (`Payment.Client`) here, because a written struct name is one identifier.
-sema_protocol_mark_generated: fn(items: ^[Item], protocol: String) {
+sema_protocol_mark_generated: fn(ast_names: ^NameTable, items: ^[Item], protocol: String) {
     ^reversed: [Item]{}
     loop items.len() > 0 {
         if items.pop() == .Val(item) { reversed.push(item) }
@@ -83,7 +97,8 @@ sema_protocol_mark_generated: fn(items: ^[Item], protocol: String) {
         } else if is_struct {
             if item.move() == .Struct(source_definition) {
                 ^updated: source_definition.move()
-                updated.name = "{protocol}.{updated.name}"
+                interned_name_86_0: name_intern(^ast_names, "{protocol}.{ast_name_text(ast_names, updated.name)}")
+                updated.name = interned_name_86_0
                 sema_protocol_mark_methods(^updated.methods)
                 items.push(Item.Struct{value: updated})
             }
@@ -103,9 +118,10 @@ sema_protocol_mark_methods: fn(methods: ^[Func]) {
     loop index in 0..<methods.len() { methods[index].compiler_generated = true }
 }
 
-sema_protocol_source: fn(declaration: ProtocolDecl) -> String {
-    client: "{declaration.name}.Client"
-    server: "{declaration.name}.Server"
+sema_protocol_source: fn(ast_names: NameTable, declaration: ProtocolDecl) -> String {
+    decl_name: ast_name_text(ast_names, declaration.name)
+    client: "{decl_name}.Client"
+    server: "{decl_name}.Server"
     states: [loop index in 0..<(declaration.messages.len() + 1) { "S{index}" }]
     ^lines: [String]{}
     loop index in 0..<declaration.messages.len() {
@@ -121,8 +137,8 @@ sema_protocol_source: fn(declaration: ProtocolDecl) -> String {
     loop (index, message) in declaration.messages {
         terminal: index + 1 == declaration.messages.len()
         if message.direction == ProtocolDirection.ClientToServer {
-            out.push(sema_protocol_send_method(client, states, index, message, terminal))
-        } else { out.push(sema_protocol_recv_method(client, states, index, message, terminal)) }
+            out.push(sema_protocol_send_method(ast_names, client, states, index, message, terminal))
+        } else { out.push(sema_protocol_recv_method(ast_names, client, states, index, message, terminal)) }
     }
     out.push("}}\n\n")
     out.push("impl {server} {{\n")
@@ -130,30 +146,32 @@ sema_protocol_source: fn(declaration: ProtocolDecl) -> String {
     loop (index, message) in declaration.messages {
         terminal: index + 1 == declaration.messages.len()
         if message.direction == ProtocolDirection.ClientToServer {
-            out.push(sema_protocol_recv_method(server, states, index, message, terminal))
-        } else { out.push(sema_protocol_send_method(server, states, index, message, terminal)) }
+            out.push(sema_protocol_recv_method(ast_names, server, states, index, message, terminal))
+        } else { out.push(sema_protocol_send_method(ast_names, server, states, index, message, terminal)) }
     }
     out.push("}}")
     out.join("")
 }
 
-sema_protocol_send_method: fn(handle: String, states: [String], index: Int, message: ProtocolMessage, terminal: Bool) -> String {
+sema_protocol_send_method: fn(ast_names: NameTable, handle: String, states: [String], index: Int, message: ProtocolMessage, terminal: Bool) -> String {
     from: states[index]
     to: states[index + 1]
-    fields: sema_protocol_fields(message)
+    fields: sema_protocol_fields(ast_names, message)
     suffix: if fields == "" { "" } else { ", {fields}" }
-    if terminal { return "    {message.name}: fn(self: ^^{handle}.{from}{suffix}) {{}}\n\n" }
-    "    {message.name}: fn(self: ^^{handle}.{from}{suffix}) -> {handle}.{to} Err! {{ Ok(self) }}\n\n"
+    msg_name: ast_name_text(ast_names, message.name)
+    if terminal { return "    {msg_name}: fn(self: ^^{handle}.{from}{suffix}) {{}}\n\n" }
+    "    {msg_name}: fn(self: ^^{handle}.{from}{suffix}) -> {handle}.{to} Err! {{ Ok(self) }}\n\n"
 }
 
-sema_protocol_recv_method: fn(handle: String, states: [String], index: Int, message: ProtocolMessage, terminal: Bool) -> String {
+sema_protocol_recv_method: fn(ast_names: NameTable, handle: String, states: [String], index: Int, message: ProtocolMessage, terminal: Bool) -> String {
     from: states[index]
     to: states[index + 1]
-    if terminal { return "    recv_{message.name}: fn(self: ^^{handle}.{from}) {{}}\n\n" }
-    "    recv_{message.name}: fn(self: ^^{handle}.{from}) -> {handle}.{to} Err! {{ Ok(self) }}\n\n"
+    msg_name: ast_name_text(ast_names, message.name)
+    if terminal { return "    recv_{msg_name}: fn(self: ^^{handle}.{from}) {{}}\n\n" }
+    "    recv_{msg_name}: fn(self: ^^{handle}.{from}) -> {handle}.{to} Err! {{ Ok(self) }}\n\n"
 }
 
-sema_protocol_fields: fn(message: ProtocolMessage) -> String {
-    parts: [loop field in message.fields { "{field.name}: {type_name(field.ty)}" }]
+sema_protocol_fields: fn(ast_names: NameTable, message: ProtocolMessage) -> String {
+    parts: [loop field in message.fields { "{ast_name_text(ast_names, field.name)}: {type_name(field.ty)}" }]
     parts.join(", ")
 }

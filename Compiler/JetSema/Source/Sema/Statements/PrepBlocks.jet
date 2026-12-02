@@ -2,6 +2,8 @@
 // may not read, prep type tables and switches, setting switches, and the
 // arms of an OS dispatch.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     AST_NODE_GENERATED,
     BinOp,
     Diagnostic,
@@ -273,7 +275,7 @@ sema_stmt_check_prep_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         return sema_stmt_check_prep_type_table(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output)
     }
     subject_span: ast_over_expr_span(tables, check.tables_own, subject)
-    path: sema_fact_expr_path(tables, check.tables_own, subject)
+    path: sema_fact_expr_path(program.registration_graph.interner.names, tables, check.tables_own, subject)
     if path != (Val("#build.target.os")) {
         if path == .Val(text) {
             if sema_fact_build_setting_key(text) == .Val(key) {
@@ -297,13 +299,13 @@ sema_stmt_check_prep_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     ^valid: true
     loop arm in arms {
         ^heads: [String]{}
-        ^fresh: sema_stmt_os_dispatch_heads(tables, check.tables_own, arm.cond, ^heads)
+        ^fresh: sema_stmt_os_dispatch_heads(program.registration_graph.interner.names, tables, check.tables_own, arm.cond, ^heads)
         loop head in heads {
             if !oses.contains(head) || seen.contains(head) { fresh = false }
             seen.push(head)
         }
         if !fresh {
-            check.diagnostics.push(sema_stmt_os_dispatch_arm(sema_stmt_os_dispatch_arm_head(tables, check.tables_own, arm.cond), arm.span))
+            check.diagnostics.push(sema_stmt_os_dispatch_arm(sema_stmt_os_dispatch_arm_head(program.registration_graph.interner.names, tables, check.tables_own, arm.cond), arm.span))
             valid = false
             skip
         }
@@ -349,7 +351,7 @@ sema_stmt_check_prep_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 // Whether a setting dispatch arm head names `value`: a literal or `.Variant`
 // the dispatch compares against (`true ->`, `8 ->`, `"eu" ->`, `.Fast ->`).
 // None when the head is no value of the setting's kind.
-sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprNode, value: TComptimeValue) -> Bool? {
+sema_stmt_setting_arm_matches: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, cond: ExprNode, value: TComptimeValue) -> Bool? {
     if ast_over_expr_kind(tables, own, cond) == {
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, cond)
@@ -371,7 +373,7 @@ sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprN
                     char_view: ast_over_expr_char(tables, own, right)
                     text: char_view.value.move()
                     if value == .Char(held) {
-                        return Val((sema_checked_const_char(text) ?? -1) == held)
+                        return Val((sema_checked_const_char(ast_over_name_text(ast_names, own, text)) ?? -1) == held)
                     }
                 }
                 .Str -> {
@@ -380,7 +382,7 @@ sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprN
                     parts: str_view.parts.copy()
                     if value == .String(held) {
                         if parts.len() == 0 { return Val(held == "") }
-                        if parts.len() == 1 && parts[0] == .Lit(text) { return Val(text == held) }
+                        if parts.len() == 1 && parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text) == held) }
                     }
                 }
                 .EnumLit -> {
@@ -389,7 +391,7 @@ sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprN
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     args: enum_lit_view.args.copy()
                     if value == .Enum(_, held, _) {
-                        if args.len() == 0 { return Val(variant == held) }
+                        if args.len() == 0 { return Val(ast_over_name_text(ast_names, own, variant) == held) }
                     }
                 }
                 .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -402,7 +404,7 @@ sema_stmt_setting_arm_matches: fn(tables: ASTTables, own: ASTTables, cond: ExprN
             if ast_over_pattern_kind(tables, own, pattern) == .Variant {
                 variant_view: ast_over_pattern_variant(tables, own, pattern)
                 if value == .Enum(_, held, _) {
-                    if variant_view.bindings.len() == 0 { return Val(variant_view.variant == held) }
+                    if variant_view.bindings.len() == 0 { return Val(ast_over_name_text(ast_names, own, variant_view.variant) == held) }
                 }
             }
             None
@@ -420,7 +422,7 @@ sema_stmt_check_setting_switch: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     ^matched: [Bool]{}
     ^valid: true
     loop arm in arms {
-        if sema_stmt_setting_arm_matches(tables, check.tables_own, arm.cond, value) == .Val(flag) { matched.push(flag) } else {
+        if sema_stmt_setting_arm_matches(program.registration_graph.interner.names, tables, check.tables_own, arm.cond, value) == .Val(flag) { matched.push(flag) } else {
             check.diagnostics.push(sema_error("E0302", arm.span, "this arm doesn't name a value of the setting `{key}`", "a `#build.settings.{key}` dispatch compares each arm head with the setting's value for this build", "write each arm head as a literal or `.Variant` of the setting's declared type"))
             valid = false
         }
@@ -463,7 +465,7 @@ sema_stmt_setting_switch_closed_else: fn(type_delta: ^[InternerDelta], tables: A
     else_arm: sema_coverage_else_arm_at(environment, span.start) ?? return
     ^named: [String]{}
     loop arm in arms {
-        if sema_stmt_setting_arm_variant(tables, check.tables_own, arm.cond) == .Val(variant) { named.push(variant) }
+        if sema_stmt_setting_arm_variant(program.registration_graph.interner.names, tables, check.tables_own, arm.cond) == .Val(variant) { named.push(variant) }
     }
     ^patterns: [String]{}
     loop name in sema_coverage_missing(^type_delta, ty, named, program, environment, check) {
@@ -473,18 +475,18 @@ sema_stmt_setting_switch_closed_else: fn(type_delta: ^[InternerDelta], tables: A
 }
 
 // The variant a setting dispatch arm names, written `.Fast` or `== .Fast`.
-sema_stmt_setting_arm_variant: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> String? {
+sema_stmt_setting_arm_variant: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, cond: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, cond) == .PatternTest {
         pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
         pattern: pattern_test_view.pattern
         // copy: the result owns its `variant`; the view it is read from is a borrowed node's.
-        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return Val(ast_over_pattern_variant(tables, own, pattern).variant.copy()) }
+        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return Val(ast_over_name_text(ast_names, own, ast_over_pattern_variant(tables, own, pattern).variant.copy())) }
     }
     if ast_over_expr_kind(tables, own, cond) == .Binary {
         binary_view: ast_over_expr_binary(tables, own, cond)
         right: binary_view.right
         // copy: the result owns its `variant`; the view it is read from is a borrowed node's.
-        if ast_over_expr_kind(tables, own, right) == .EnumLit { return Val(ast_over_expr_enum_lit(tables, own, right).variant.copy()) }
+        if ast_over_expr_kind(tables, own, right) == .EnumLit { return Val(ast_over_name_text(ast_names, own, ast_over_expr_enum_lit(tables, own, right).variant.copy())) }
     }
     None
 }
@@ -495,30 +497,30 @@ sema_stmt_os_dispatch_arm: fn(found: String, span: Span) -> Diagnostic {
 
 // The OSes a `#build.target.os` arm head names into `heads`: a bare `.Linux`
 // or an or-pattern of them (`.MacOS | .Windows`). False for any other head.
-sema_stmt_os_dispatch_heads: fn(tables: ASTTables, own: ASTTables, cond: ExprNode, heads: ^[String]) -> Bool {
+sema_stmt_os_dispatch_heads: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, cond: ExprNode, heads: ^[String]) -> Bool {
     if ast_over_expr_kind(tables, own, cond) == .PatternTest {
         pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
         pattern: pattern_test_view.pattern
-        return sema_stmt_os_dispatch_pattern_heads(tables, own, pattern, ^heads)
+        return sema_stmt_os_dispatch_pattern_heads(ast_names, tables, own, pattern, ^heads)
     }
     false
 }
 
-sema_stmt_os_dispatch_pattern_heads: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, heads: ^[String]) -> Bool {
+sema_stmt_os_dispatch_pattern_heads: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, pattern: PatternNode, heads: ^[String]) -> Bool {
     if ast_over_pattern_kind(tables, own, pattern) == {
         .Variant -> {
             variant_view: ast_over_pattern_variant(tables, own, pattern)
             name: variant_view.variant
             bindings: variant_view.bindings
             if bindings.len() != 0 { return false }
-            heads.push(name.copy())
+            heads.push(ast_over_name_text(ast_names, own, name.copy()))
             true
         }
         .Or -> {
             or_view: ast_over_pattern_or(tables, own, pattern)
             alternatives: or_view.alternatives
             loop alternative in alternatives {
-                if !sema_stmt_os_dispatch_pattern_heads(tables, own, alternative, ^heads) { return false }
+                if !sema_stmt_os_dispatch_pattern_heads(ast_names, tables, own, alternative, ^heads) { return false }
             }
             true
         }
@@ -527,11 +529,11 @@ sema_stmt_os_dispatch_pattern_heads: fn(tables: ASTTables, own: ASTTables, patte
 }
 
 // A short display of a refused `#build.target.os` arm head.
-sema_stmt_os_dispatch_arm_head: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> String {
+sema_stmt_os_dispatch_arm_head: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, cond: ExprNode) -> String {
     if ast_over_expr_kind(tables, own, cond) == .PatternTest {
         pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
         pattern: pattern_test_view.pattern
-        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return ".{ast_over_pattern_variant(tables, own, pattern).variant}" }
+        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return ".{ast_over_name_text(ast_names, own, ast_over_pattern_variant(tables, own, pattern).variant)}" }
         return "this pattern"
     }
     "this arm head"

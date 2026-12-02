@@ -4,7 +4,7 @@
 // `print`. A tool shows a call to one of them by its declared contract.
 use {
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[ASTTables, Func, ImportDecl]
+    jet_foundation.[NameTable, ast_name_text, name_empty, ASTTables, Func, ImportDecl]
     jet_parser.[parse_source]
 }
 
@@ -29,8 +29,8 @@ semindex_declared: fn(qualifier: String, source: String) -> [SemDeclared] {
     ^declared: [SemDeclared]{}
     loop item in parsed.program.items {
         if item == .Func(function) {
-            if !function.name.starts_with("_") {
-                declared.push(semindex_declared_function(qualifier, function, parsed.program.tables, source))
+            if !ast_name_text(parsed.names, function.name).starts_with("_") {
+                declared.push(semindex_declared_function(parsed.names, qualifier, function, parsed.program.tables, source))
             }
         }
     }
@@ -39,18 +39,19 @@ semindex_declared: fn(qualifier: String, source: String) -> [SemDeclared] {
 
 // One declared function: owned by the module `qualifier`, or by the prelude
 // when `qualifier` is "".
-semindex_declared_function: fn(qualifier: String, function: Func, tables: ASTTables, source: String) -> SemDeclared {
+semindex_declared_function: fn(ast_names: NameTable, qualifier: String, function: Func, tables: ASTTables, source: String) -> SemDeclared {
+    fn_name: ast_name_text(ast_names, function.name)
     owner: if qualifier == "" { "prelude" } else { qualifier }
-    qualified_name: if qualifier == "" { function.name } else { "{qualifier}.{function.name}" }
+    qualified_name: if qualifier == "" { ast_name_text(ast_names, function.name) } else { "{qualifier}.{fn_name}" }
     identity: semindex_declared_identity(qualified_name)
-    kind: semindex_callable_kind(tables, function, source)
-    shape: semindex_symbol_shape(function.name, kind, None)
+    kind: semindex_callable_kind(ast_names, tables, function, source)
+    shape: semindex_symbol_shape(fn_name, kind, None)
     docs: semindex_symbol_source_docs(source, function.name_span.start)
     SemDeclared{
-        def: SemDef{identity: identity, name: function.name, qualified_name: qualified_name, def_span: function.name_span, module_path: owner, kind: kind},
+        def: SemDef{identity: identity, name: ast_name_text(ast_names, function.name), qualified_name: if qualifier == "" { ast_name_text(ast_names, function.name) } else { "{qualifier}.{fn_name}" }, def_span: function.name_span, module_path: owner, kind: kind},
         symbol: SemSymbol{
             identity: identity,
-            name: function.name,
+            name: fn_name,
             qualified_name: qualified_name,
             owner: None,
             module_path: owner,
@@ -99,17 +100,18 @@ semindex_call_declarations: fn(db: ^SemDB, modules: [JetDriverDocModule]) {
         } ?? -1)
         if module_at < 0 { skip }
         imports: modules[module_at].imports
+        mod_names: modules[module_at].ast_names
         if db.call_receivers.get(site) == .Val(receiver) {
             // A receiver the check resolved (a local, a parameter) is not an import.
             if db.refs[receiver].target != None { skip }
-            bound: semindex_import_binding(imports, db.refs[receiver].name) ?? skip
+            bound: semindex_import_binding(mod_names, imports, db.refs[receiver].name) ?? skip
             if bound.starts_with("core.") {
                 db.calls[index].declaration = Val(semindex_declared_identity("{bound}.{db.calls[index].callee}"))
             }
             skip
         }
         if db.free_calls.get(site) == None { skip }
-        if semindex_import_binding(imports, db.calls[index].callee) == .Val(bound) {
+        if semindex_import_binding(mod_names, imports, db.calls[index].callee) == .Val(bound) {
             if bound.starts_with("core.") {
                 db.calls[index].declaration = Val(semindex_declared_identity(bound))
             }
@@ -132,14 +134,16 @@ semindex_imports: fn(modules: [JetDriverDocModule], name: String) -> Bool {
         loop import in doc_module.imports {
             if import.kind == {
                 .Module(imported, _) -> {
-                    if imported == name || (below && imported.starts_with(name)) { return true }
+                    imp_text: ast_name_text(doc_module.ast_names, imported)
+                    if imp_text == name || (below && imp_text.starts_with(name)) { return true }
                 }
                 .Unqualified(module_alias, _, items, _, _) -> {
-                    if module_alias == name || (below && module_alias.starts_with(name)) {
+                    alias_text: ast_name_text(doc_module.ast_names, module_alias)
+                    if alias_text == name || (below && alias_text.starts_with(name)) {
                         return true
                     }
                     loop item in items {
-                        member: "{module_alias}.{item.original}"
+                        member: "{alias_text}.{ast_name_text(doc_module.ast_names, item.original)}"
                         if member == name || (below && member.starts_with(name)) { return true }
                     }
                 }
@@ -153,16 +157,16 @@ semindex_imports: fn(modules: [JetDriverDocModule], name: String) -> Bool {
 // The qualified name the import that binds `local` names: `use core.term`
 // binds `term` to `core.term`, `use t: core.term` binds `t` to `core.term`,
 // and `use core.term.[print]` binds `print` to `core.term.print`.
-semindex_import_binding: fn(imports: [ImportDecl], local: String) -> String? {
+semindex_import_binding: fn(ast_names: NameTable, imports: [ImportDecl], local: String) -> String? {
     loop import in imports {
         if import.kind == {
             .Module(name, _) -> {
-                if import.alias == local { return Val("{name}") }
+                if ast_name_text(ast_names, import.alias) == local { return Val(ast_name_text(ast_names, name)) }
             }
             .Unqualified(module_alias, _, items, _, _) -> {
                 loop item in items {
-                    bound: if item.alias == .Val(alias) { alias == local } else { item.original == local }
-                    if bound { return Val("{module_alias}.{item.original}") }
+                    bound: if item.alias != name_empty() { ast_name_text(ast_names, item.alias) == local } else { ast_name_text(ast_names, item.original) == local }
+                    if bound { return Val("{ast_name_text(ast_names, module_alias)}.{ast_name_text(ast_names, item.original)}") }
                 }
             }
             .File(_, _) -> {}

@@ -4,6 +4,7 @@
 // struct on one function (E0974), and validates optional `except: [.field]`
 // key-path skip lists against `T`'s stored fields (E0976).
 use jet_foundation.[
+    ast_name_text,
     BodyIfCond,
     BodyPatternShape,
     BodyTree,
@@ -102,9 +103,9 @@ sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody,
         if missed.len() > 0 {
             listed: missed.join(", ")
             noun: if missed.len() == 1 { "field" } else { "fields" }
-            what: "function `{func.name}` never reads stored {noun} {listed} of `{target.display_name}`"
+            what: "function `{ast_name_text(program.registration_graph.interner.names, func.name)}` never reads stored {noun} {listed} of `{target.display_name}`"
             why: "`#EveryField(of: {target.display_name})` requires the body to directly read every stored field of `{target.display_name}` — plain writes, `..` rest patterns, `_` discards, and passing the whole value to another function do not count"
-            fix: "read {listed} on `{target.display_name}` in `{func.name}`, or remove `#EveryField(of: {target.display_name})`"
+            fix: "read {listed} on `{target.display_name}` in `{ast_name_text(program.registration_graph.interner.names, func.name)}`, or remove `#EveryField(of: {target.display_name})`"
             diagnostics.push(diagnostic_with_label(sema_error("E0972", func.name_span, what, why, fix), target.marker_span, "required by this `#EveryField` marker"))
         }
     }
@@ -126,11 +127,11 @@ sema_every_field_resolve_expr_type: fn(type_delta: ^[InternerDelta], tables: AST
         .Ident -> {
             ident_view: ast_expr_ident(tables, expr)
             name: ident_view.name
-            named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "{name}"})
+            named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "{ast_name_text(program.registration_graph.interner.names, name)}"})
             sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, named_id, environment.module_identity, generic_params))
         }
         .Field -> {
-            path: sema_marker_rules_argument_path(tables, tables, expr) ?? return type_none()
+            path: sema_marker_rules_argument_path(program.registration_graph.interner.names, tables, tables, expr) ?? return type_none()
             named_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: path})
             sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, named_id2, environment.module_identity, generic_params))
         }
@@ -149,10 +150,10 @@ sema_every_field_unwrap_tag: fn(type_table: Interner, type_delta: [InternerDelta
     }
 }
 
-sema_every_field_arg_index: fn(marker: Marker, label: String, fallback_pos: Int?) -> Int? {
+sema_every_field_arg_index: fn(ast_names: NameTable, marker: Marker, label: String, fallback_pos: Int?) -> Int? {
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() {
-            if marker.arg_labels[index] == .Val(written) && written.name == label {
+            if marker.arg_labels[index] == .Val(written) && ast_name_text(ast_names, written.name) == label {
                 return Val(index)
             }
         }
@@ -186,7 +187,7 @@ sema_every_field_nearest_stored: fn(name: String, stored: [String]) -> String? {
     if best == "" || ambiguous { None } else { Val(best) }
 }
 
-sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, 
+sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, 
     except_expr: ExprNode,
     display_name: String,
     stored_fields: [String],
@@ -226,28 +227,28 @@ sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDe
             field_view: ast_expr_field(tables, entry)
             member: field_view.member
             member_span: field_view.span
-            if name_find(skipped, member) != None {
-                diagnostics.push(sema_error("E0976", entry_span, "duplicate skipped field `.{member}` in `#EveryField` `except:`", "each deliberately skipped stored field of `{display_name}` should appear at most once in `except:`", "remove the duplicate `.{member}` from `except:`"))
+            if name_find(skipped, ast_name_text(ast_names, member)) != None {
+                diagnostics.push(sema_error("E0976", entry_span, "duplicate skipped field `.{ast_name_text(ast_names, member)}` in `#EveryField` `except:`", "each deliberately skipped stored field of `{display_name}` should appear at most once in `except:`", "remove the duplicate `.{ast_name_text(ast_names, member)}` from `except:`"))
                 had_error = true
                 skip
             }
             ^is_computed: false
             loop comp in computed_fields {
-                if comp == member { is_computed = true }
+                if comp == ast_name_text(ast_names, member) { is_computed = true }
             }
             if is_computed {
-                diagnostics.push(sema_error("E0976", entry_span, "`.{member}` is a computed field of `{display_name}` and cannot be listed in `except:`", "`#EveryField(of: {display_name})` only checks stored fields, so computed fields are already excluded", "remove `.{member}` from `except:`"))
+                diagnostics.push(sema_error("E0976", entry_span, "`.{ast_name_text(ast_names, member)}` is a computed field of `{display_name}` and cannot be listed in `except:`", "`#EveryField(of: {display_name})` only checks stored fields, so computed fields are already excluded", "remove `.{ast_name_text(ast_names, member)}` from `except:`"))
                 had_error = true
                 skip
             }
             ^is_stored: false
             loop stored in stored_fields {
-                if stored == member { is_stored = true }
+                if stored == ast_name_text(ast_names, member) { is_stored = true }
             }
             if !is_stored {
-                nearest: sema_every_field_nearest_stored(member, stored_fields)
-                fix: if nearest == .Val(found) { "did you mean `.{found}`?" } else { "remove `.{member}` or name one of `{display_name}`'s stored fields: {listed_stored}" }
-                diag: sema_error("E0976", entry_span, "`{display_name}` has no stored field `{member}` to skip", "every field in `#EveryField(of: {display_name}, except: [...])` must exist on `{display_name}` so deleted or renamed fields never leave stale exclusions behind", fix)
+                nearest: sema_every_field_nearest_stored(ast_name_text(ast_names, member), stored_fields)
+                fix: if nearest == .Val(found) { "did you mean `.{found}`?" } else { "remove `.{ast_name_text(ast_names, member)}` or name one of `{display_name}`'s stored fields: {listed_stored}" }
+                diag: sema_error("E0976", entry_span, "`{display_name}` has no stored field `{ast_name_text(ast_names, member)}` to skip", "every field in `#EveryField(of: {display_name}, except: [...])` must exist on `{display_name}` so deleted or renamed fields never leave stale exclusions behind", fix)
                 if nearest == .Val(found) {
                     diagnostics.push(diagnostic_with_edit(diag, TextEdit{span: member_span, new_text: found}))
                 } else {
@@ -256,11 +257,11 @@ sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDe
                 had_error = true
                 skip
             }
-            ^_: name_intern(^skipped, member)
+            ^_: name_intern(^skipped, ast_name_text(ast_names, member))
             skip
         }
-        if sema_field_ref_extract_chain(tables, tables, entry) != None {
-            chain_text: sema_expr_bare_member_chain_text(tables, tables, entry)
+        if sema_field_ref_extract_chain(ast_names, tables, tables, entry) != None {
+            chain_text: sema_expr_bare_member_chain_text(ast_names, tables, tables, entry)
             diagnostics.push(sema_error("E0976", entry_span, "`{chain_text}` in `except:` must name a direct stored field of `{display_name}`", "`#EveryField(of: {display_name})` checks direct stored fields of `{display_name}` only, not nested sub-fields", "skip the direct field on `{display_name}` (one of {listed_stored}), or annotate a helper for the nested struct"))
             had_error = true
             skip
@@ -273,7 +274,7 @@ sema_every_field_parse_except: fn(type_table: Interner, type_delta: ^[InternerDe
 
 sema_every_field_resolve_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, marker: Marker, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> SemaEveryFieldTarget? {
     if marker.args.len() < 1 || marker.args.len() > 2 { return None }
-    of_index: sema_every_field_arg_index(marker, "of", Val(0)) ?? return None
+    of_index: sema_every_field_arg_index(program.registration_graph.interner.names, marker, "of", Val(0)) ?? return None
     arg_expr: sema_marker_rules_marker_expression(marker, of_index) ?? return None
     resolved: sema_every_field_resolve_expr_type(^type_delta, tables, arg_expr, environment, program, generic_params)
     if type_is_none(resolved) {
@@ -329,10 +330,10 @@ sema_every_field_resolve_target: fn(type_delta: ^[InternerDelta], tables: ASTTab
         return None
     }
     ^skipped: name_table_sized(8)
-    except_index: sema_every_field_arg_index(marker, "except", if marker.args.len() == 2 && of_index == 0 { Val(1) } else { None })
+    except_index: sema_every_field_arg_index(program.registration_graph.interner.names, marker, "except", if marker.args.len() == 2 && of_index == 0 { Val(1) } else { None })
     if except_index == .Val(ex_idx) {
         if sema_marker_rules_marker_expression(marker, ex_idx) == .Val(except_expr) {
-            parsed_skipped: sema_every_field_parse_except(program.registration_graph.interner, ^type_delta, tables, except_expr, display_name, stored_fields, computed_fields, ^diagnostics) ?? return None
+            parsed_skipped: sema_every_field_parse_except(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, except_expr, display_name, stored_fields, computed_fields, ^diagnostics) ?? return None
             skipped = parsed_skipped
         }
     }

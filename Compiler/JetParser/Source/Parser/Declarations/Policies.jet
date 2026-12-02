@@ -24,6 +24,13 @@ use {
         ASTTables,
         ast_expr_call,
         ast_add_stmt_policy,
+        name_empty,
+        NAME_GATE_ONLY,
+        NAME_MARKER_OVERFLOW,
+        NAME_OBLIGATIONS,
+        NAME_PER_SITE,
+        NAME_SKIP,
+        NAME_TRACK,
     ]
     jet_lexer.[
         TOKEN_EOF,
@@ -85,7 +92,7 @@ parser_policy_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stmt
 // the formatter writes it back as `#Overflow`. None for any other marker, and
 // for a shape the typed marker-argument check reports.
 parser_overflow_declaration: fn(marker: Marker, scope: PolicyScope, target: Span?) -> PolicyDeclaration? {
-    if marker.name != MARKER_OVERFLOW { return None }
+    if marker.name != NAME_MARKER_OVERFLOW { return None }
     mode: overflow_marker_mode(marker) ?? return None
     Val(PolicyDeclaration{key: PolicyKey.Arithmetic, value: PolicyValue.Arithmetic{mode: mode}, scope: scope, span: marker.span, target: target, source: MARKER_OVERFLOW})
 }
@@ -122,7 +129,7 @@ parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stm
 // absent or `.None`. A package-level mode written at a gate is E3108; other
 // argument shapes are left to sema's typed marker-argument check.
 parser_unsafe_obligation_policy: fn(state: ^JetParserState, marker: Marker, scope: PolicyScope, target: Span) -> PolicyDeclaration? {
-    values: parser_marker_bindings(marker, [String]{"reason", "obligations"}) ?? return None
+    values: parser_marker_bindings(state, marker, [String]{"reason", "obligations"}) ?? return None
     written: values[1] ?? return None
     if ast_expr_kind(state.ast[0], written) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(state.ast[0], written)
@@ -131,12 +138,12 @@ parser_unsafe_obligation_policy: fn(state: ^JetParserState, marker: Marker, scop
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         args: enum_lit_view.args.copy()
         span: enum_lit_view.span
-        if type_name != "" || args.len() > 0 { return None }
-        value: if variant == {
-            "Track" -> PolicyValue.Track
-            "Skip" -> PolicyValue.Skip
-            "GateOnly" | "Obligations" | "PerSite" -> {
-                parser_add_error_code(^state, "E3108", span, "`.{variant}` is not a per-site obligation mode", "a gate tracks typed obligations, skips them when policy permits, or keeps the default", "write `.Track`, `.Skip`, or `.None`")
+        if type_name != name_empty() || args.len() > 0 { return None }
+        value: if {
+            variant == NAME_TRACK -> PolicyValue.Track
+            variant == NAME_SKIP -> PolicyValue.Skip
+            variant == NAME_GATE_ONLY || variant == NAME_OBLIGATIONS || variant == NAME_PER_SITE -> {
+                parser_add_error_code(^state, "E3108", span, "`.{parser_name_text(state, variant)}` is not a per-site obligation mode", "a gate tracks typed obligations, skips them when policy permits, or keeps the default", "write `.Track`, `.Skip`, or `.None`")
                 return None
             }
             else -> {
@@ -169,7 +176,7 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
             parser_marker_shape_error(^state, marker)
             return None
         }
-        label: parser_marker_label(marker, index)
+        label: parser_marker_label(state, marker, index)
         ^name: label.copy()
         ^name_span: marker.span
         ^mode: PolicyValue?{None}
@@ -182,7 +189,7 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
                         written: enum_lit_view.variant.move()
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                         args: enum_lit_view.args.copy()
-                        if type_name == "" && args.len() == 0 { written } else { "" }
+                        if type_name == name_empty() && args.len() == 0 { parser_name_text(state, written) } else { "" }
                     }
                     .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
                 }
@@ -200,7 +207,7 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
             else -> {
                 if {
                     parser_ident_view(state.ast[0], state.ast[0], expr) == .Val(word) -> {
-                        name = word.name
+                        name = parser_name_text(state, word.name)
                         name_span = word.span
                     }
                     else -> {

@@ -1,7 +1,7 @@
 // Read-only compiler source queries use the authorized loader, not a semantic
 // check. This is the CmdSchema/Source-query seam over the same compile request.
 use {
-    jet_foundation.[Diagnostic, Item, Program, NameLedger, NameModule, NameAlias, NameVisibility, StructureFact, StructureFactKind, ast_program, compiler_transfer_rows, module_text, name_ledger_from_facts]
+    jet_foundation.[NameTable, ast_name_text, name_table_compilation, Diagnostic, Item, Program, NameLedger, NameModule, NameAlias, NameVisibility, StructureFact, StructureFactKind, ast_program, compiler_transfer_rows, module_text, name_ledger_from_facts]
     jet_sema.[SemaSourceOrigin, SemaRegistrationImportEdge, sema_name_loaded_facts]
 }
 
@@ -32,6 +32,7 @@ JetDriverSourceQueryResult: struct {
     // the `#Impure` file calls of its `build: fn` or `dev: fn` run natively
     // (jet_driver_comptime_host_packages).
     host_held: Bool{false},
+    ast_names: NameTable{name_table_compilation()},
 }
 
 jet_driver_source_query: fn(request: JetDriverCompileRequest) -> JetDriverSourceQueryResult Err! {
@@ -43,7 +44,7 @@ jet_driver_source_query: fn(request: JetDriverCompileRequest) -> JetDriverSource
 // ledger names every declaration of each loaded Core module, reached or not.
 jet_driver_load_with_names: fn(request: JetDriverCompileRequest) -> JetDriverLoadResult Err! {
     ^load: jet_driver_load_reach(request, false)!
-    load.names = Val(jet_driver_loaded_names(^load.modules, load.source_units, load.imports))
+    load.names = Val(jet_driver_loaded_names(load.compilation_names, ^load.modules, load.source_units, load.imports))
     load
 }
 
@@ -94,13 +95,13 @@ jet_driver_source_query_loaded: fn(load: JetDriverLoadResult, request: JetDriver
         if module_row.module_identity == load.entry_module_identity { entry_index = index }
     }
     host_held: jet_driver_comptime_host_packages(jet_driver_registration_package_policies(request, load), load.package_identity).contains(load.package_identity)
-    JetDriverSourceQueryResult{modules: modules, diagnostics: load.diagnostics, complete: load.complete, entry_package_version: entry_package_version, entry_module_index: entry_index, names: load.names, dependency_roots: dependency_roots, host_held: host_held}
+    JetDriverSourceQueryResult{modules: modules, diagnostics: load.diagnostics, complete: load.complete, entry_package_version: entry_package_version, entry_module_index: entry_index, names: load.names, dependency_roots: dependency_roots, host_held: host_held, ast_names: load.compilation_names}
 }
 
 // The name facts read each module's items once: the items move out of the
 // loaded modules for the read and back after it (pushing each program into
 // the list copied the whole parse tree).
-jet_driver_loaded_names: fn(loaded: ^[JetDriverLoadedModule], units: [JetDriverSourceUnit], edges: [SemaRegistrationImportEdge]) -> NameLedger {
+jet_driver_loaded_names: fn(ast_names: NameTable, loaded: ^[JetDriverLoadedModule], units: [JetDriverSourceUnit], edges: [SemaRegistrationImportEdge]) -> NameLedger {
     ^modules: [NameModule]{}
     ^programs: [Program]{}
     ^positions: [U32:Int]{}
@@ -120,10 +121,10 @@ jet_driver_loaded_names: fn(loaded: ^[JetDriverLoadedModule], units: [JetDriverS
         target: positions.get(edge.target_module_identity.id) ?? skip
         declaration: edge.declaration
         visibility: if declaration.is_pub { NameVisibility.Public } else if declaration.is_package_pub { NameVisibility.Package } else { NameVisibility.Private }
-        aliases.push(NameAlias{module_index: source, name: declaration.alias, target: modules[target].alias, target_module: Val(target), span: declaration.alias_span, visibility: visibility})
+        aliases.push(NameAlias{module_index: source, name: ast_name_text(ast_names, declaration.alias), target: modules[target].alias, target_module: Val(target), span: declaration.alias_span, visibility: visibility})
         structure.push(StructureFact{kind: StructureFactKind.ImportEdge, subject: "{modules[source].alias} -> {modules[target].alias}", source: units[loaded[source].source_unit_index].path, span: declaration.span, status: "resolved", detail: "resolved import edge", gate: None})
     }
-    facts: sema_name_loaded_facts(modules, programs, aliases, structure)
+    facts: sema_name_loaded_facts(ast_names, modules, programs, aliases, structure)
     loop index in 0..<loaded.len() {
         compiler_transfer_rows<Item>(^loaded[index].program.items, ^programs[index].items)
     }

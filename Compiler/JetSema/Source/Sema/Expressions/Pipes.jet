@@ -8,6 +8,9 @@
 // `jet fix` applies. With several, the error lists each and offers each as a
 // suggested edit, first slot first, and `jet fix` leaves the step for a person.
 use jet_foundation.[
+    ast_over_name_text,
+    name_empty,
+    NameTable,
     AST_NODE_GENERATED,
     AccessConvention,
     Binding,
@@ -116,12 +119,12 @@ sema_expr_pipe_placements: fn(type_delta: ^[InternerDelta], tables: ASTTables, s
         id: ident_view.id
         // copy: each placement owns its rewritten step.
         call: Call{name: name.copy(), name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expr_pipe_argument(step, ^check)}}
-        placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, call, id), edit: TextEdit{span: Span{start: span.end, end: span.end}, new_text: "(<>)"}, shown: "{name}(<>)", method: false})
-        if !name.contains(".") {
+        placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, call, id), edit: TextEdit{span: Span{start: span.end, end: span.end}, new_text: "(<>)"}, shown: "{sema_name_text(program, check.context, name)}(<>)", method: false})
+        if !sema_name_text(program, check.context, name).contains(".") {
             receiver: sema_expr_pipe_value(step, ^check)
             // copy: each placement owns its rewritten step.
             method: ast_add_expr_method_call(^check.tables_own, receiver, name.copy(), span, [Type]{}, [Type]{}, [CallArg]{}, id)
-            placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: span, new_text: "<>.{name}()"}, shown: "<>.{name}()", method: true})
+            placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: span, new_text: "<>.{sema_name_text(program, check.context, name)}()"}, shown: "<>.{sema_name_text(program, check.context, name)}()", method: true})
         }
         return placements
     }
@@ -130,7 +133,7 @@ sema_expr_pipe_placements: fn(type_delta: ^[InternerDelta], tables: ASTTables, s
         call: call_view.call
         id: call_view.id
         if sema_expr_pipe_fits(^type_delta, tables, step.value, program, environment, ^check) { return placements }
-        written: [loop arg in call.args { sema_expr_pipe_argument_text(tables, check.tables_own, arg) }]
+        written: [loop arg in call.args { sema_expr_pipe_argument_text(program.registration_graph.interner.names, tables, check.tables_own, arg) }]
         // The step ends at the call's `)`.
         close: step.span.end - 1
         loop slot in 0..call.args.len() {
@@ -152,14 +155,14 @@ sema_expr_pipe_placements: fn(type_delta: ^[InternerDelta], tables: ASTTables, s
             edit: sema_expr_pipe_slot_edit(call.args, slot, close)
             // copy: each placement owns its rewritten step.
             rewritten: Call{name: call.name.copy(), name_span: call.name_span, type_args: call.type_args.copy(), args: args}
-            placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, rewritten, id), edit: edit, shown: "{call.name}({shown})", method: false})
+            placements.push(SemaPipePlacement{value: ast_add_expr_call(^check.tables_own, rewritten, id), edit: edit, shown: "{sema_name_text(program, check.context, call.name)}({shown})", method: false})
         }
-        if !call.name.contains(".") {
+        if !sema_name_text(program, check.context, call.name).contains(".") {
             receiver: sema_expr_pipe_value(step, ^check)
             // copy: each placement owns its rewritten step.
             type_args_id: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
             method: ast_add_expr_method_call(^check.tables_own, receiver, call.name.copy(), call.name_span, [Type]{}, [loop each_type in type_args_id { types_syntax(program.registration_graph.interner, type_delta, each_type) }], call.args, id)
-            placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: Span{start: call.name_span.start, end: call.name_span.start}, new_text: "<>."}, shown: "<>.{call.name}({written.join(", ")})", method: true})
+            placements.push(SemaPipePlacement{value: method, edit: TextEdit{span: Span{start: call.name_span.start, end: call.name_span.start}, new_text: "<>."}, shown: "<>.{sema_name_text(program, check.context, call.name)}({written.join(", ")})", method: true})
         }
     }
     placements
@@ -187,13 +190,13 @@ sema_expr_pipe_argument: fn(step: PipeStep, check: ^SemaBodyCheck) -> CallArg {
 
 // A written argument as the error shows it: a name or a literal as written,
 // anything longer as `…`.
-sema_expr_pipe_argument_text: fn(tables: ASTTables, own: ASTTables, arg: CallArg) -> String {
+sema_expr_pipe_argument_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, arg: CallArg) -> String {
     ^text: "…"
     // copy: the text outlives the argument it reads.
-    if ast_over_expr_kind(tables, own, arg.expr) == .Ident { text = ast_over_expr_ident(tables, own, arg.expr).name.copy() }
-    if ast_over_expr_kind(tables, own, arg.expr) == .Int { text = ast_over_expr_int(tables, own, arg.expr).raw ?? "{ast_over_expr_int(tables, own, arg.expr).value}" }
+    if ast_over_expr_kind(tables, own, arg.expr) == .Ident { text = ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, arg.expr).name.copy()) }
+    if ast_over_expr_kind(tables, own, arg.expr) == .Int { text = (if ast_over_expr_int(tables, own, arg.expr).raw != name_empty() { ast_over_name_text(ast_names, own, ast_over_expr_int(tables, own, arg.expr).raw) } else { "{ast_over_expr_int(tables, own, arg.expr).value}" }) }
     if ast_over_expr_kind(tables, own, arg.expr) == .Bool { text = "{ast_over_expr_bool(tables, own, arg.expr).value}" }
-    if arg.label == .Val(label) { return "{label.name}: {text}" }
+    if arg.label == .Val(label) { return "{ast_over_name_text(ast_names, own, label.name)}: {text}" }
     text
 }
 
@@ -211,13 +214,13 @@ sema_expr_check_pipe: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: 
     in_place: if ast_over_expr_kind(tables, check.tables_own, head) == .Ident { ast_over_expr_ident(tables, check.tables_own, head).name == steps[0].name } else { false }
     ^pipe_symbol: SymbolID?{None}
     if in_place {
-        if sema_scope_resolve(check.scopes, steps[0].name) == .Val(symbol) {
+        if sema_scope_resolve(check.scopes, sema_name_text(program, check.context, steps[0].name)) == .Val(symbol) {
             pipe_symbol = Val(symbol.id)
         }
     }
-    if !in_place { bindings.push(sema_expr_pipe_binding(steps[0].name, head, steps[0].span, ^check)) }
+    if !in_place { bindings.push(sema_expr_pipe_binding(program.registration_graph.interner.names, sema_name_text(program, check.context, steps[0].name), head, steps[0].span, ^check)) }
     loop index in 1..<steps.len() {
-        bindings.push(sema_expr_pipe_binding(steps[index].name, steps[index - 1].value, steps[index].span, ^check))
+        bindings.push(sema_expr_pipe_binding(program.registration_graph.interner.names, sema_name_text(program, check.context, steps[index].name), steps[index - 1].value, steps[index].span, ^check))
     }
     unread: sema_expr_pipe_unread_step(steps)
     // The bindings up to the one an unread step receives.
@@ -282,7 +285,7 @@ sema_expr_check_pipe: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: 
     Val(sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: body}, span))
 }
 
-sema_expr_pipe_binding: fn(name: String, init: ExprNode, span: Span, check: ^SemaBodyCheck) -> StmtNode {
+sema_expr_pipe_binding: fn(ast_names: NameTable, name: String, init: ExprNode, span: Span, check: ^SemaBodyCheck) -> StmtNode {
     // copy: the binding owns its initializer; the pipe's AST keeps its own.
-    ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: name, name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+    ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: sema_check_intern_name(ast_names, ^check.context, name), name_span: span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
 }

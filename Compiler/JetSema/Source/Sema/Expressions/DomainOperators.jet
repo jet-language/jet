@@ -3,6 +3,8 @@
 use {
     math: core.math
     jet_foundation.[
+        NAME_GET,
+        NAME_NEW,
         BodyHandleOp,
         AST_NODE_GENERATED,
         AccessConvention,
@@ -184,13 +186,14 @@ sema_expr_endian_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op:
             return SemaEndianBinaryResult{handled: false, value: None}
         }
         // copy: the binary keeps its operands; each getter owns its receiver.
-        left_get: ast_add_expr_method_call(^check.tables_own, left.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        left_get: ast_add_expr_method_call(^check.tables_own, left.copy(), NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         // copy: `ast_add_expr_method_call` stores its own `right`; the caller keeps `right`.
-        right_get: ast_add_expr_method_call(^check.tables_own, right.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        right_get: ast_add_expr_method_call(^check.tables_own, right.copy(), NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         combined: ast_add_expr_binary(^check.tables_own, op, left_get, right_get, span, AST_NODE_GENERATED)
         call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-        carrier: ast_add_expr_ident(^check.tables_own, leaf, span, AST_NODE_GENERATED)
-        wrapped: ast_add_expr_method_call(^check.tables_own, carrier, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+        interned_name_177_0: sema_intern_name(program, ^check.context, leaf)
+        carrier: ast_add_expr_ident(^check.tables_own, interned_name_177_0, span, AST_NODE_GENERATED)
+        wrapped: ast_add_expr_method_call(^check.tables_own, carrier, NAME_NEW, span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
         return SemaEndianBinaryResult{handled: true, value: sema_check_expression(^type_delta, tables, wrapped, expected, program, environment, ^check)}
     }
     // One side is an endian type and the other is a compatible literal (or shift count).
@@ -209,7 +212,7 @@ sema_expr_endian_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op:
             return SemaEndianBinaryResult{handled: false, value: None}
         }
         // copy: the binary keeps its operands; each rebuilt operand owns its own.
-        left_native = ast_add_expr_method_call(^check.tables_own, left.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        left_native = ast_add_expr_method_call(^check.tables_own, left.copy(), NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         if !is_float && (op == BinOp.Shl || op == BinOp.Shr) && sema_expr_is_integer(program.registration_graph.interner, type_delta, rhs.ty) {
             right_native = right
         } else if !is_float && sema_expr_integer_literal_value(rhs) != None {
@@ -230,7 +233,7 @@ sema_expr_endian_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op:
             return SemaEndianBinaryResult{handled: false, value: None}
         }
         // copy: the binary keeps its operands; each rebuilt operand owns its own.
-        right_native = ast_add_expr_method_call(^check.tables_own, right.copy(), "get", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+        right_native = ast_add_expr_method_call(^check.tables_own, right.copy(), NAME_GET, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         if !is_float && sema_expr_integer_literal_value(lhs) != None {
             // copy: the literal holds its own `left`; the caller keeps `left`.
             left_native = ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: left.copy()}, span, AST_NODE_GENERATED)
@@ -248,8 +251,9 @@ sema_expr_endian_binary: fn(type_delta: ^[InternerDelta], tables: ASTTables, op:
         return SemaEndianBinaryResult{handled: true, value: sema_check_expression(^type_delta, tables, combined, expected, program, environment, ^check)}
     }
     call_arg: CallArg{convention: AccessConvention.Read, expr: combined, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    carrier: ast_add_expr_ident(^check.tables_own, leaf, span, AST_NODE_GENERATED)
-    wrapped: ast_add_expr_method_call(^check.tables_own, carrier, "new", span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
+    interned_name_234_0: sema_intern_name(program, ^check.context, leaf)
+    carrier: ast_add_expr_ident(^check.tables_own, interned_name_234_0, span, AST_NODE_GENERATED)
+    wrapped: ast_add_expr_method_call(^check.tables_own, carrier, NAME_NEW, span, [Type]{}, [Type]{}, [CallArg]{call_arg}, AST_NODE_GENERATED)
     SemaEndianBinaryResult{handled: true, value: sema_check_expression(^type_delta, tables, wrapped, expected, program, environment, ^check)}
 }
 
@@ -571,7 +575,7 @@ sema_expr_declared_distinct_facts: fn(type_delta: ^[InternerDelta], ty: TypeID, 
     base = types_syntax(program.registration_graph.interner, type_delta, sema_type_resolve_declared(^type_delta, graph, base_id, owner.module_identity))
     ^numeric: false
     loop marker in definition_value.derives {
-        if marker.name == MARKER_NUMERIC { numeric = true }
+        if sema_name_text(program, check.context, marker.name) == MARKER_NUMERIC { numeric = true }
     }
     ^range: TIntegerBounds?{None}
     if definition_value.range != None {

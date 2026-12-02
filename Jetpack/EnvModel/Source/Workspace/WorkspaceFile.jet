@@ -35,6 +35,7 @@ use {
         pkg_strip_overlay_policy,
     ]
     jet_foundation.[
+        NameTable, ast_name_text,
         CtValue,
         Diagnostic,
         Item,
@@ -164,7 +165,7 @@ envmodel_workspace_has_build_entry: fn(src: String) -> Bool {
     parsed: parse_lexed_with_source(lexed, source.bytes(), parser_line_starts(source.bytes()))
     if parsed.diagnostics.len() > 0 { return false }
     loop item in parsed.program.items {
-        if item == .Func(func) && func.name == "build" { return true }
+        if item == .Func(func) && ast_name_text(parsed.names, func.name) == "build" { return true }
     }
     false
 }
@@ -220,14 +221,14 @@ envmodel_workspace_evaluate_with_resolver: fn(src: String, base_dir: String, rol
     // `members:` field, so policy stripping may leave it as an ordinary code
     // module (`workspace: module {}`); that still proves the declaration was
     // syntactically present without turning it into an index.
-    ws_module: envmodel_workspace_module(program.items)
+    ws_module: envmodel_workspace_module(parsed.names, program.items)
     ^code_workspace: false
     ^workspace_declarations: 0
     loop item in program.items {
-        if item == .Module(declaration) && declaration.name == NS_WORKSPACE && declaration.auto_discovered {
+        if item == .Module(declaration) && ast_name_text(parsed.names, declaration.name) == NS_WORKSPACE && declaration.auto_discovered {
             workspace_declarations += 1
         }
-        if item == .CodeModule(declaration) && declaration.name == NS_WORKSPACE {
+        if item == .CodeModule(declaration) && ast_name_text(parsed.names, declaration.name) == NS_WORKSPACE {
             workspace_declarations += 1
             if declaration.body != None { code_workspace = true }
         }
@@ -252,9 +253,9 @@ envmodel_workspace_evaluate_with_resolver: fn(src: String, base_dir: String, rol
     // top-level `fn`s and module values (envmodel_compute_values), so it can
     // compose a sibling `PACKAGES: […]` or call a local helper `fn`, not only
     // inline literals and the `find("./dir")` fast path.
-    ^scope: ModuleEvalScope{base_dir: base_dir, source: eval_src, values: [Int:CtValue]{}}
-    constants: envmodel_module_constants(program.tables, program.items, [String:CtValue]{})
-    ^value_plan: envmodel_value_program(eval_src, [String:CtValue]{})
+    ^scope: ModuleEvalScope{base_dir: base_dir, source: eval_src, values: [Int:CtValue]{}, names: parsed.names}
+    constants: envmodel_module_constants(parsed.names, program.tables, program.items, [String:CtValue]{})
+    ^value_plan: envmodel_value_program(parsed.names, eval_src, [String:CtValue]{})
     loop expr in workspace_module.members {
         envmodel_workspace_plan_members(program.tables, ^value_plan, expr, constants.globals)!
     }
@@ -277,9 +278,9 @@ envmodel_workspace_evaluate_with_resolver: fn(src: String, base_dir: String, rol
 }
 
 // The first auto-discovered `workspace: module { … }` declaration.
-envmodel_workspace_module: fn(items: [Item]) -> ModuleDecl? {
+envmodel_workspace_module: fn(ast_names: NameTable, items: [Item]) -> ModuleDecl? {
     loop item in items {
-        if item == .Module(declaration) && declaration.name == NS_WORKSPACE && declaration.auto_discovered {
+        if item == .Module(declaration) && ast_name_text(ast_names, declaration.name) == NS_WORKSPACE && declaration.auto_discovered {
             return Val(declaration)
         }
     }
@@ -432,13 +433,13 @@ WorkspaceMembersValue: struct {
 // Plan a `members:` expression that is computed: not a `find(…)` call, not
 // `[]`, and reading no build-time input (see envmodel_workspace_eval_members_expr).
 envmodel_workspace_plan_members: fn(tables: ASTTables, plan: ^EnvValueProgram, expr: ExprNode, globals: [String:CtValue]) EnvModelEvalError! {
-    if ast_expr_kind(tables, expr) == .Call && ast_expr_call(tables, expr).call.name == BUILTIN_FIND {
+    if ast_expr_kind(tables, expr) == .Call && ast_name_text(plan.names, ast_expr_call(tables, expr).call.name) == BUILTIN_FIND {
         return
     }
     if ast_expr_kind(tables, expr) == .ListLit && ast_expr_list_lit(tables, expr).elements.len() == 0 {
         return
     }
-    if envmodel_workspace_locked_input(tables, expr) != None {
+    if envmodel_workspace_locked_input(plan.names, tables, expr) != None {
         return
     }
     envmodel_value_plan(tables, ^plan, expr, [String:String]{}, globals)!
@@ -446,10 +447,11 @@ envmodel_workspace_plan_members: fn(tables: ASTTables, plan: ^EnvValueProgram, e
 
 // The first build-time input (`embed_file`, `embed_bytes`, `find`, `fetch`)
 // `expr` calls, which the workspace lock cannot record yet.
-envmodel_workspace_locked_input: fn(tables: ASTTables, expr: ExprNode) -> {name: String, span: Span}? {
+envmodel_workspace_locked_input: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> {name: String, span: Span}? {
     loop site in comptime_walk_calls(tables, tables, expr) {
-        if site.name == "embed_file" || site.name == "embed_bytes" || site.name == BUILTIN_FIND || site.name == "fetch" {
-            return Val({name: site.name, span: site.span})
+        site_name: ast_name_text(ast_names, site.name)
+        if site_name == "embed_file" || site_name == "embed_bytes" || site_name == BUILTIN_FIND || site_name == "fetch" {
+            return Val({name: site_name, span: site.span})
         }
     }
     None
@@ -463,7 +465,7 @@ envmodel_workspace_eval_members_expr: fn(tables: ASTTables, expr: ExprNode, reso
     // Fast path: workspace `find("./dir")` scans for package directories. This
     // manifest helper is separate from comptime `find(glob) -> [String]`,
     // which records matched file hashes for ordinary Jet comptime bindings.
-    if ast_expr_kind(tables, expr) == .Call && ast_expr_call(tables, expr).call.name == BUILTIN_FIND {
+    if ast_expr_kind(tables, expr) == .Call && ast_name_text(scope.names, ast_expr_call(tables, expr).call.name) == BUILTIN_FIND {
         call_view: ast_expr_call(tables, expr)
         call: call_view.call.move()
         span: call.name_span
@@ -481,7 +483,7 @@ envmodel_workspace_eval_members_expr: fn(tables: ASTTables, expr: ExprNode, reso
         arg: call.args[0]
         // A non-literal `find` argument (e.g. `find(base + "/pkgs")`) is a
         // computed path, which the lock can't record: E2104 below.
-        if envmodel_workspace_literal_string(tables, arg.expr) == .Val(dir) {
+        if envmodel_workspace_literal_string(scope.names, tables, arg.expr) == .Val(dir) {
             scan_dir: envmodel_workspace_validate_find_scan_dir(dir, resolver, span)!
             arg_span: ast_expr_span(tables, arg.expr)
             ^paths: [WorkspaceMemberPath]{}
@@ -504,7 +506,7 @@ envmodel_workspace_eval_members_expr: fn(tables: ASTTables, expr: ExprNode, reso
     // reads yet, so an expression that reaches one is refused rather than
     // locked without its inputs.
     span: ast_expr_span(tables, expr)
-    if envmodel_workspace_locked_input(tables, expr) == .Val(site) {
+    if envmodel_workspace_locked_input(scope.names, tables, expr) == .Val(site) {
         return Err(envmodel_error("E2104", "`members:` reads the build-time input `{site.name}`, which the workspace lock cannot record yet", "the workspace lock pins every file or URL a `members:` expression reads, and this evaluator does not report those reads", "list the member paths directly, or use the `find(\"./dir\")` fast path", Val(site.span)))
     }
     value: envmodel_value_of(tables, expr, scope)!
@@ -528,7 +530,7 @@ envmodel_workspace_member_path_string: fn(value: CtValue) -> String? {
 }
 
 // A plain string literal with no interpolation.
-envmodel_workspace_literal_string: fn(tables: ASTTables, expr: ExprNode) -> String? {
+envmodel_workspace_literal_string: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
     parts: if ast_expr_kind(tables, expr) == {
         .Str -> {
             str_view: ast_expr_str(tables, expr)
@@ -542,7 +544,7 @@ envmodel_workspace_literal_string: fn(tables: ASTTables, expr: ExprNode) -> Stri
     ^text: [String]{}
     loop part in parts {
         if part == {
-            .Lit(literal) -> { text.push(literal) }
+            .Lit(literal) -> { text.push(ast_name_text(ast_names, literal)) }
             .Interp(_, _) | .Byte(_) -> { return None }
         }
     }

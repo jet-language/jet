@@ -1,5 +1,18 @@
 // Checked fallible control-flow and value-producing control expressions.
 use jet_foundation.[
+    ast_over_name_is,
+    ast_over_name_text,
+    NAME_UNDERSCORE,
+    ast_name_text,
+    NameTable,
+    NAME_ERR,
+    NAME_FILE,
+    NAME_KW_NONE,
+    NAME_OK,
+    NAME_PANIC,
+    NAME_VAL,
+    Name,
+    name_empty,
     AST_NODE_GENERATED,
     AccessConvention,
     BinOp,
@@ -186,20 +199,25 @@ sema_expression_panic_location: fn(environment: SemaScopeEnvironment, program: S
 sema_site_location_expr: fn(type_name_value: ^^String, environment: SemaScopeEnvironment, program: SemaProgramTables, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     location: sema_expression_panic_location(environment, program, check.scopes, span)
     module_path: sema_site_module(environment, location.function)
-    file: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: location.file}}, span, AST_NODE_GENERATED)
-    line: ast_add_expr_int(^check.tables_own, location.line, span, None, None, AST_NODE_GENERATED)
-    column: ast_add_expr_int(^check.tables_own, location.column, span, None, None, AST_NODE_GENERATED)
-    function: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: location.function}}, span, AST_NODE_GENERATED)
-    module_name: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: module_path}}, span, AST_NODE_GENERATED)
+    interned_name_180_0: sema_intern_name(program, ^check.context, location.file)
+    file: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_180_0}}, span, AST_NODE_GENERATED)
+    line: ast_add_expr_int(^check.tables_own, location.line, span, None, name_empty(), AST_NODE_GENERATED)
+    column: ast_add_expr_int(^check.tables_own, location.column, span, None, name_empty(), AST_NODE_GENERATED)
+    interned_name_183_0: sema_intern_name(program, ^check.context, location.function)
+    function: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_183_0}}, span, AST_NODE_GENERATED)
+    interned_name_184_0: sema_intern_name(program, ^check.context, module_path)
+    module_name: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_184_0}}, span, AST_NODE_GENERATED)
+    interned_ml_191_0: sema_intern_name(program, ^check.context, "column")
     fields: [ExprField]{
-        ExprField{name: "file", name_span: span, value: file},
-        ExprField{name: "line", name_span: span, value: line},
-        ExprField{name: "column", name_span: span, value: column},
-        ExprField{name: "function", name_span: span, value: function},
-        ExprField{name: "module", name_span: span, value: module_name},
+        ExprField{name: NAME_FILE, name_span: span, value: file},
+        ExprField{name: Name{id: U32{362}}, name_span: span, value: line},
+        ExprField{name: interned_ml_191_0, name_span: span, value: column},
+        ExprField{name: Name{id: U32{1308}}, name_span: span, value: function},
+        ExprField{name: sema_intern_name(program, ^check.context, "module"), name_span: span, value: module_name},
     }
     inferred: type_name_value == ""
-    ast_add_expr_struct_lit(^check.tables_own, type_name_value, [Type]{}, None, None, fields, inferred, span, AST_NODE_GENERATED)
+    interned_name_193_0: sema_intern_name(program, ^check.context, type_name_value)
+    ast_add_expr_struct_lit(^check.tables_own, interned_name_193_0, [Type]{}, name_empty(), name_empty(), fields, inferred, span, AST_NODE_GENERATED)
 }
 
 // The dotted module a source location names (SourceLocation.module): the
@@ -227,8 +245,8 @@ sema_site_file_module: fn(package_identity: String, module_name: String, declare
 }
 
 // A parameter default that names the call site.
-sema_site_is_caller: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
-    if ast_over_expr_kind(tables, own, expr) == .Ident { return ast_over_expr_ident(tables, own, expr).name == "#caller" }
+sema_site_is_caller: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == .Ident { return ast_over_name_is(ast_names, own, ast_over_expr_ident(tables, own, expr).name, "#caller") }
     false
 }
 
@@ -358,19 +376,19 @@ sema_expression_absent: fn(type_delta: [InternerDelta], type_table: Interner, sp
 // A bare `None` value-if arm. With `nested`, also a nested value-if (the rest
 // of a match or decision table) whose every arm is a bare `None`; the parser's
 // `NoElse` tail of an else-less table adds no arm.
-sema_expression_bare_absent_arm: fn(tables: ASTTables, own: ASTTables, value: ExprNode, nested: Bool) -> Bool {
-    if sema_expression_absent_none(tables, own, value) { return true }
+sema_expression_bare_absent_arm: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, nested: Bool) -> Bool {
+    if sema_expression_absent_none(ast_names, tables, own, value) { return true }
     if ast_over_expr_kind(tables, own, value) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            sema_expression_bare_absent_arm(tables, own, inner, nested)
+            sema_expression_bare_absent_arm(ast_names, tables, own, inner, nested)
         }
         .If -> {
             if_view: ast_over_expr_if(tables, own, value)
             then_value: if_view.then_value
             else_value: if_view.else_value
-            nested && sema_expression_bare_absent_arm(tables, own, then_value, true) && (ast_over_expr_kind(tables, own, else_value) == .NoElse || sema_expression_bare_absent_arm(tables, own, else_value, true))
+            nested && sema_expression_bare_absent_arm(ast_names, tables, own, then_value, true) && (ast_over_expr_kind(tables, own, else_value) == .NoElse || sema_expression_bare_absent_arm(ast_names, tables, own, else_value, true))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -400,31 +418,31 @@ sema_expression_absent_sibling: fn(type_table: Interner, type_delta: [InternerDe
 // their payloads are checked. The flag selects success (`Ok`) or failure
 // (`Err`) without building a throwaway AST node when a return-carrier
 // predicate asks the same question.
-sema_expression_contextual_result_call: fn(type_table: Interner, type_delta: [InternerDelta], call: Call, expected: TypeID, scopes: SemaScopeTable) -> Bool? {
-    if call.name != "Ok" && call.name != "Err" { return None }
-    if sema_scope_resolve_index(scopes, call.name) == .Val(index) {
+sema_expression_contextual_result_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, call: Call, expected: TypeID, scopes: SemaScopeTable) -> Bool? {
+    if call.name != NAME_OK && call.name != NAME_ERR { return None }
+    if sema_scope_resolve_index(scopes, ast_name_text(ast_names, call.name)) == .Val(index) {
         if !sema_scope_binding_is_compiler_builtin(scopes.bindings[index], "Err") { return None }
     }
     result_expected: sema_expr_unwrap_tag(type_table, type_delta, type_or(expected, TYPE_ID_NEVER))
-    if call.name == "Ok" && call.args.len() == 0 {
+    if call.name == NAME_OK && call.args.len() == 0 {
         if types_view(type_table, type_delta, result_expected) == .Result(ok, _) && types_view(type_table, type_delta, ok) == TypeView.Named{name: "Unit"} { return Val(true) }
         return None
     }
     if call.args.len() != 1 || call.args[0].label != None { return None }
     // Outside a Result slot, `Err(...)` builds the Prelude error value
     // through the existing default-error constructor rather than a carrier.
-    if call.name == "Err" && !(types_view(type_table, type_delta, result_expected) == .Result(_, _)) { return None }
-    Val(call.name == "Ok")
+    if call.name == NAME_ERR && !(types_view(type_table, type_delta, result_expected) == .Result(_, _)) { return None }
+    Val(call.name == NAME_OK)
 }
 
 // Classify before expression checking turns an uncontextual Err call into
 // the default-error record. A user declaration still owns its spelling.
-sema_expression_uncontextual_err_arm: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_expression_uncontextual_err_arm: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, value) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            sema_expression_uncontextual_err_arm(type_table, ^type_delta, tables, own, inner, scopes)
+            sema_expression_uncontextual_err_arm(type_table, ^type_delta, ast_names, tables, own, inner, scopes)
         }
         .Err -> true
         .Call -> {
@@ -432,7 +450,7 @@ sema_expression_uncontextual_err_arm: fn(type_table: Interner, type_delta: ^[Int
             call: call_view.call
             named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Err"})
             carrier: types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_UNIT, err: named_id})
-            sema_expression_contextual_result_call(type_table, type_delta, call, carrier, scopes) == (Val(false))
+            sema_expression_contextual_result_call(type_table, type_delta, ast_names, call, carrier, scopes) == (Val(false))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -458,7 +476,7 @@ sema_expression_default_err_struct: fn(tables: ASTTables, own: ASTTables, value:
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, value)
             type_name: struct_lit_view.type_name
-            type_name == "Err"
+            type_name == NAME_ERR
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -475,7 +493,7 @@ sema_expression_err_payload_is_err: fn(type_delta: ^[InternerDelta], tables: AST
 
 sema_expression_default_err_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     argument: CallArg{convention: AccessConvention.Read, expr: value, span: ast_over_expr_span(tables, check.tables_own, value), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
-    call: Call{name: "Err", name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}
+    call: Call{name: NAME_ERR, name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}
     sema_call_check_default_err(^type_delta, tables, call, expected, program, environment, ^check)
 }
 
@@ -484,11 +502,11 @@ sema_expression_default_err_call: fn(type_delta: ^[InternerDelta], tables: ASTTa
 // (Calls/Checking.jet), so the payload moves out of its owner instead of
 // materializing a copy. A field of a borrowed parameter has no storage to give
 // up and keeps its copy.
-sema_expression_result_call_takes_field: fn(tables: ASTTables, call: Call, check: ^SemaBodyCheck) -> Bool {
+sema_expression_result_call_takes_field: fn(ast_names: NameTable, tables: ASTTables, call: Call, check: ^SemaBodyCheck) -> Bool {
     if call.args.len() != 1 || call.args[0].convention != AccessConvention.Move || !(ast_over_expr_kind(tables, check.tables_own, call.args[0].expr) == .Field) {
         return false
     }
-    root: sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, call.args[0].expr, check.scopes) ?? return true
+    root: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, call.args[0].expr, check.scopes) ?? return true
     !sema_ownership_binding_is_borrowed_param(root)
 }
 
@@ -497,11 +515,11 @@ sema_expression_result_call_takes_field: fn(tables: ASTTables, call: Call, check
 // exact move `x.move()` is anywhere else (Expressions/Places.jet), so the move is
 // recorded and a match payload is taken out of its subject. A read or write
 // parameter keeps its copy, as a field of one does.
-sema_expression_result_call_payload: fn(tables: ASTTables, call: Call, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_result_call_payload: fn(ast_names: NameTable, tables: ASTTables, call: Call, check: ^SemaBodyCheck) -> ExprNode {
     if call.args.len() != 1 { return ast_add_expr_unit(^check.tables_own, call.name_span, AST_NODE_GENERATED) }
     argument: call.args[0]
     if argument.convention == AccessConvention.Move && ast_over_expr_kind(tables, check.tables_own, argument.expr) == .Ident {
-        if sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, argument.expr, check.scopes) == .Val(root) {
+        if sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, argument.expr, check.scopes) == .Val(root) {
             if !sema_ownership_binding_is_borrowed_param(root) {
                 // copy: `ast_add_expr_place` stores its own `argument.expr`; `argument` is used again below.
                 return ast_add_expr_place(^check.tables_own, argument.expr.copy(), PlaceAccess.Take, argument.span, AST_NODE_GENERATED)
@@ -675,13 +693,13 @@ sema_expression_carrier_payload: fn(type_table: Interner, type_delta: [InternerD
 // `Ok`/`Err` constructors build a carrier, and a finite value loop keeps its
 // own exhaustion route. A user declaration that owns the `Ok`/`Err` spelling
 // is an ordinary call and propagates like one.
-sema_expression_propagating_call: fn(tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_expression_propagating_call: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Call -> {
             call_view: ast_over_expr_call(tables, own, expr)
             call: call_view.call
-            if call.name != "Ok" && call.name != "Err" { return true }
-            index: sema_scope_resolve_index(scopes, call.name) ?? return false
+            if call.name != NAME_OK && call.name != NAME_ERR { return true }
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, call.name)) ?? return false
             !sema_scope_binding_is_compiler_builtin(scopes.bindings[index], "Err")
         }
         .MethodCall -> true
@@ -696,14 +714,14 @@ sema_expression_propagating_call: fn(tables: ASTTables, own: ASTTables, expr: Ex
 }
 
 // A pattern that inspects the Result carrier itself.
-sema_pattern_consumes_result_carrier: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode) -> Bool {
+sema_pattern_consumes_result_carrier: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, pattern: PatternNode) -> Bool {
     if ast_over_pattern_kind(tables, own, pattern) == {
         .Ok | .Err -> true
         .Or -> {
             or_view: ast_over_pattern_or(tables, own, pattern)
             alternatives: or_view.alternatives
             loop alternative in alternatives {
-                if sema_pattern_consumes_result_carrier(tables, own, alternative) {
+                if sema_pattern_consumes_result_carrier(ast_names, tables, own, alternative) {
                     break true
                 }
             } ?? false
@@ -712,7 +730,7 @@ sema_pattern_consumes_result_carrier: fn(tables: ASTTables, own: ASTTables, patt
             variant_view: ast_over_pattern_variant(tables, own, pattern)
             variant: variant_view.variant
             bindings: variant_view.bindings
-            bindings.len() == 1 && (variant == "Ok" || variant == "Err")
+            bindings.len() == 1 && (variant == NAME_OK || variant == NAME_ERR)
         }
         .Present | .Absent | .Range | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
     }
@@ -723,7 +741,7 @@ sema_pattern_consumes_result_carrier: fn(tables: ASTTables, own: ASTTables, patt
 // declares itself (`Reply: enum { Ok(Int), Err(String) }`).
 sema_pattern_tests_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTables, pattern: PatternNode, success: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     if !type_is_none(success) { return sema_pattern_names_success_case(^type_delta, tables, pattern, success, program, environment, check) }
-    sema_pattern_consumes_result_carrier(tables, check.tables_own, pattern)
+    sema_pattern_consumes_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, pattern)
 }
 
 sema_pattern_names_success_case: fn(type_delta: ^[InternerDelta], tables: ASTTables, pattern: PatternNode, success: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
@@ -732,7 +750,7 @@ sema_pattern_names_success_case: fn(type_delta: ^[InternerDelta], tables: ASTTab
             variant_view: ast_over_pattern_variant(tables, check.tables_own, pattern)
             variant: variant_view.variant
             bindings: variant_view.bindings
-            bindings.len() == 1 && (variant == "Ok" || variant == "Err") && !type_is_none(sema_coverage_payload_type(^type_delta, success, variant, 0, program, environment, check))
+            bindings.len() == 1 && (variant == NAME_OK || variant == NAME_ERR) && !type_is_none(sema_coverage_payload_type(^type_delta, success, sema_name_text(program, check.context, variant), 0, program, environment, check))
         }
         .Or -> {
             or_view: ast_over_pattern_or(tables, check.tables_own, pattern)
@@ -765,7 +783,7 @@ sema_expression_carrier_success_enum: fn(type_delta: ^[InternerDelta], tables: A
         inner: place_view.value
         return sema_expression_carrier_success_enum(^type_delta, tables, inner, carrier, program, environment, check)
     }
-    if !sema_expression_propagating_call(tables, check.tables_own, subject, check.scopes) { return type_none() }
+    if !sema_expression_propagating_call(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes) { return type_none() }
     if carrier == .Val(checked) {
         if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty)) == .Result(ok, error) {
             if sema_failure_callee(^type_delta, tables, check.tables_own, Val(subject), environment, program, check.scopes) == .Val(callee) {
@@ -792,7 +810,7 @@ sema_expression_carrier_case_subject: fn(type_delta: ^[InternerDelta], tables: A
 // Result carrier, so its call root must not propagate, unless the pattern
 // names a case of the call's success enum.
 sema_check_pattern_subject: fn(type_delta: ^[InternerDelta], tables: ASTTables, subject: ExprNode, pattern: PatternNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if !sema_pattern_consumes_result_carrier(tables, check.tables_own, pattern) {
+    if !sema_pattern_consumes_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, pattern) {
         return sema_check_expression(^type_delta, tables, subject, expected, program, environment, ^check)
     }
     carrier: sema_check_expression_carrier(^type_delta, tables, subject, expected, program, environment, ^check)
@@ -1013,7 +1031,7 @@ sema_failure_call_provenance: fn(type_delta: ^[InternerDelta], tables: ASTTables
             call: call_view.call.move()
             ^definition: fallback
             ^contract: "inferred failure contract"
-            if sema_scope_resolve_index(scopes, call.name) == .Val(index) {
+            if sema_scope_resolve_index(scopes, ast_over_name_text(program.registration_graph.interner.names, own, call.name)) == .Val(index) {
                 symbol: scopes.bindings[index].symbol
                 definition = sema_failure_definition_location(environment, program, symbol) ?? fallback
                 if sema_scope_resolve_declaration(environment, program, symbol.id) == .Val(item) {
@@ -1022,12 +1040,12 @@ sema_failure_call_provenance: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     }
                 }
             }
-            return SemaFailureProvenance{callee: call.name, definition: definition, contract: contract}
+            return SemaFailureProvenance{callee: ast_over_name_text(program.registration_graph.interner.names, own, call.name), definition: definition, contract: contract}
         }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, source)
             method: method_call_view.method.move()
-            return SemaFailureProvenance{callee: "{method}()", definition: fallback, contract: "inferred failure contract"}
+            return SemaFailureProvenance{callee: "{ast_over_name_text(program.registration_graph.interner.names, own, method)}()", definition: fallback, contract: "inferred failure contract"}
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
@@ -1053,7 +1071,7 @@ sema_failure_callee: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: AS
         .Call -> {
             call_view: ast_over_expr_call(tables, own, source)
             call: call_view.call.move()
-            index: sema_scope_resolve_index(scopes, call.name) ?? return None
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(program.registration_graph.interner.names, own, call.name)) ?? return None
             symbol: scopes.bindings[index].symbol
             if symbol.kind != SymbolKind.Function { return None }
             inferable: sema_failure_callee_inferable(^type_delta, environment, program, symbol.id) ?? return None
@@ -1077,13 +1095,13 @@ sema_failure_callee: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: AS
                     return None
                 }
             }
-            imported: sema_call_core_import_target(environment, program, alias) ?? sema_call_source_import_target(environment, program, alias) ?? return None
+            imported: sema_call_core_import_target(environment, program, ast_over_name_text(program.registration_graph.interner.names, own, alias)) ?? sema_call_source_import_target(environment, program, ast_over_name_text(program.registration_graph.interner.names, own, alias)) ?? return None
             if imported.item != None { return None }
             graph: program.registration_graph
             identity: sema_call_core_import_source_identity(environment, program, imported) ?? return None
             module_index: sema_registration_module_index(graph, identity) ?? return None
             loop index in 0..<graph.modules[module_index].functions.len() {
-                if graph.modules[module_index].functions[index].symbol.name != method { skip }
+                if graph.modules[module_index].functions[index].symbol.name != sema_graph_name_text(graph, method) { skip }
                 return Val(SemaFailureCallee{key: symbol_table_key(graph.symbols, graph.modules[module_index].functions[index].symbol.id), inferable: sema_failure_function_inferable(program.registration_graph.interner, ^type_delta, graph.modules[module_index].functions[index].declaration)})
             }
             None
@@ -1137,7 +1155,7 @@ sema_failure_method_key: fn(graph: SemaRegistrationGraph, key: ^^String) -> Stri
         if !key.starts_with("function:{module_identity}.") { skip }
         loop owner in 0..<graph.modules[module_index].nominals.len() {
             loop row in 0..<graph.modules[module_index].nominals[owner].methods.len() {
-                if symbol_key_text(SymbolKind.Function, module_identity, graph.modules[module_index].nominals[owner].symbol.name, graph.modules[module_index].nominals[owner].methods[row].declaration.name) == key {
+                if symbol_key_text(SymbolKind.Function, module_identity, graph.modules[module_index].nominals[owner].symbol.name, sema_graph_name_text(graph, graph.modules[module_index].nominals[owner].methods[row].declaration.name)) == key {
                     return Val(symbol_table_key(graph.symbols, graph.modules[module_index].nominals[owner].methods[row].symbol.id))
                 }
             }
@@ -1145,7 +1163,7 @@ sema_failure_method_key: fn(graph: SemaRegistrationGraph, key: ^^String) -> Stri
         loop owner in 0..<graph.modules[module_index].impls.len() {
             if graph.modules[module_index].impls[owner].trait_name != None { skip }
             loop row in 0..<graph.modules[module_index].impls[owner].methods.len() {
-                if symbol_key_text(SymbolKind.Function, module_identity, graph.modules[module_index].impls[owner].declaration.type_name, graph.modules[module_index].impls[owner].methods[row].declaration.name) == key {
+                if symbol_key_text(SymbolKind.Function, module_identity, sema_graph_name_text(graph, graph.modules[module_index].impls[owner].declaration.type_name), sema_graph_name_text(graph, graph.modules[module_index].impls[owner].methods[row].declaration.name)) == key {
                     return Val(symbol_table_key(graph.symbols, graph.modules[module_index].impls[owner].methods[row].symbol.id))
                 }
             }
@@ -1188,7 +1206,7 @@ sema_failure_source_declares_failure: fn(type_delta: ^[InternerDelta], tables: A
         .Call -> {
             call_view: ast_over_expr_call(tables, own, source)
             call: call_view.call.move()
-            index: sema_scope_resolve_index(scopes, call.name) ?? return true
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(program.registration_graph.interner.names, own, call.name)) ?? return true
             symbol: scopes.bindings[index].symbol
             if symbol.kind != SymbolKind.Function { return true }
             site: sema_scope_declaration_site(environment, program, symbol.id) ?? return true
@@ -1928,7 +1946,7 @@ sema_control_value_loop_root_label: fn(tables: ASTTables, own: ASTTables, lambda
     }
 }
 
-sema_control_value_loop_fallback_stmt: fn(tables: ASTTables, fallback: OrFallback, loop_label: NamedSpan?, check: ^SemaBodyCheck) -> StmtNode? {
+sema_control_value_loop_fallback_stmt: fn(ast_names: NameTable, tables: ASTTables, fallback: OrFallback, loop_label: NamedSpan?, check: ^SemaBodyCheck) -> StmtNode? {
     if fallback == {
         .Value(value) -> {
             root: loop_label ?? {
@@ -1942,7 +1960,7 @@ sema_control_value_loop_fallback_stmt: fn(tables: ASTTables, fallback: OrFallbac
         // copy: `value` is a payload of read parameter `fallback`, which keeps the original; field `value` of the new Stmt.Return owns this one
         .Return(value, span) -> return Val(ast_add_stmt_return(^check.tables_own, value.copy(), span))
         .Panic(name_span, args) -> {
-            call: Call{name: "panic", name_span: name_span, type_args: [Type]{}, args: args}
+            call: Call{name: NAME_PANIC, name_span: name_span, type_args: [Type]{}, args: args}
             panic_call: ast_add_expr_call(^check.tables_own, call, AST_NODE_GENERATED)
             return Val(ast_add_stmt_expr(^check.tables_own, panic_call))
         }
@@ -1951,8 +1969,8 @@ sema_control_value_loop_fallback_stmt: fn(tables: ASTTables, fallback: OrFallbac
                 check.diagnostics.push(sema_error("E0115", span, "`break` only works inside a loop", "`?? break(label)` must name an enclosing loop", "move this expression inside a loop"))
                 return None
             }
-            if !sema_scope_has_loop_label(check.scopes, name) {
-                check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, name, span))
+            if !sema_scope_has_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name)) {
+                check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name), span))
                 return None
             }
             // copy: `name` is a payload of read parameter `fallback`, which keeps the original; the new Stmt.BreakLabel owns this one
@@ -1963,8 +1981,8 @@ sema_control_value_loop_fallback_stmt: fn(tables: ASTTables, fallback: OrFallbac
                 check.diagnostics.push(sema_error("E0115", span, "`skip` only works inside a loop", "`?? skip(label)` must name an enclosing loop", "move this expression inside a loop"))
                 return None
             }
-            if !sema_scope_has_loop_label(check.scopes, name) {
-                check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, name, span))
+            if !sema_scope_has_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name)) {
+                check.diagnostics.push(sema_stmt_unknown_loop_label(check.scopes, sema_check_name_text(ast_names, check.context, name), span))
                 return None
             }
             // copy: `name` is a payload of read parameter `fallback`, which keeps the original; the new Stmt.ContinueLabel owns this one
@@ -2047,7 +2065,7 @@ sema_control_value_loop_append_route: fn(tables: ASTTables, statements: ^[StmtNo
     }
 }
 
-sema_control_value_loop_attach_fallback: fn(tables: ASTTables, value: ExprNode, fallback: OrFallback, check: ^SemaBodyCheck) -> ExprNode? {
+sema_control_value_loop_attach_fallback: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode, fallback: OrFallback, check: ^SemaBodyCheck) -> ExprNode? {
     if ast_over_expr_kind(tables, check.tables_own, value) == {
         .CallValue -> {
             call_value_view: ast_over_expr_call_value(tables, check.tables_own, value)
@@ -2064,7 +2082,7 @@ sema_control_value_loop_attach_fallback: fn(tables: ASTTables, value: ExprNode, 
                     if !updated_lambda.meta.result_loop || !updated_lambda.meta.requires_exhaustion_route {
                         return None
                     }
-                    route: sema_control_value_loop_fallback_stmt(tables, fallback, sema_control_value_loop_root_label(tables, check.tables_own, updated_lambda), ^check) ?? return None
+                    route: sema_control_value_loop_fallback_stmt(ast_names, tables, fallback, sema_control_value_loop_root_label(tables, check.tables_own, updated_lambda), ^check) ?? return None
                     if updated_lambda.body == {
                         .Block(statements) -> {
                             ^updated_statements: statements
@@ -2117,7 +2135,7 @@ sema_or_fallback_route_end: fn(fallback: OrFallback, span: Span) -> Int {
 
 sema_expression_or_fallback: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, fallback: OrFallback, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, fallible_spelled: Bool, option_spelled: Bool, discarded: Bool) -> TExpr? {
     if sema_control_value_loop_requires_route(tables, check.tables_own, value) {
-        routed: sema_control_value_loop_attach_fallback(tables, value, fallback, ^check) ?? return None
+        routed: sema_control_value_loop_attach_fallback(program.registration_graph.interner.names, tables, value, fallback, ^check) ?? return None
         return sema_check_expression(^type_delta, tables, routed, expected, program, environment, ^check)
     }
     // `??` owns its subject's carrier; the call root must not auto-propagate.
@@ -2272,7 +2290,7 @@ sema_control_is_core_compute_call: fn(tables: ASTTables, value: ExprNode, progra
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, check.tables_own, value)
             receiver: method_call_view.receiver
-            if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { sema_expr_core_import_module(program, environment, check, ast_over_expr_ident(tables, check.tables_own, receiver).name) == (Val("core.compute")) } else { false }
+            if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { sema_expr_core_import_module(program, environment, check, sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, receiver).name)) == (Val("core.compute")) } else { false }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -2332,10 +2350,10 @@ sema_or_fallback_statement_tail: fn(type_delta: ^[InternerDelta], tables: ASTTab
 
 // What a recovery's tail call is called in a report: `log`, `.save`, or
 // "this expression".
-sema_or_fallback_tail_name: fn(tables: ASTTables, own: ASTTables, tail: ExprNode) -> String {
-    if ast_over_expr_kind(tables, own, tail) == .Paren { return sema_or_fallback_tail_name(tables, own, ast_over_expr_paren(tables, own, tail).value) }
-    if ast_over_expr_kind(tables, own, tail) == .Call { return "`{ast_over_expr_call(tables, own, tail).call.name}`" }
-    if ast_over_expr_kind(tables, own, tail) == .MethodCall { return "`.{ast_over_expr_method_call(tables, own, tail).method}`" }
+sema_or_fallback_tail_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, tail: ExprNode) -> String {
+    if ast_over_expr_kind(tables, own, tail) == .Paren { return sema_or_fallback_tail_name(ast_names, tables, own, ast_over_expr_paren(tables, own, tail).value) }
+    if ast_over_expr_kind(tables, own, tail) == .Call { return "`{ast_over_name_text(ast_names, own, ast_over_expr_call(tables, own, tail).call.name)}`" }
+    if ast_over_expr_kind(tables, own, tail) == .MethodCall { return "`.{ast_over_name_text(ast_names, own, ast_over_expr_method_call(tables, own, tail).method)}`" }
     "this expression"
 }
 
@@ -2344,7 +2362,7 @@ sema_or_fallback_tail_name: fn(tables: ASTTables, own: ASTTables, tail: ExprNode
 // recovery is a statement: its route may end in a statement that gives no
 // value, or in an empty block, and the recovery is then Unit.
 sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTTables, fallback: OrFallback, span: Span, subject_ty: TypeID, payload: TypeID, operator: String, discarded: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
-    if sema_body_fallback_exit(fallback, ^check) { return None }
+    if sema_body_fallback_exit(program.registration_graph.interner.names, fallback, ^check) { return None }
     ^fallback_payload: payload
     ^fallback_tree: TOrFallback?{None}
     // Only the `panic` route itself is the operation's failure fallback; a
@@ -2424,7 +2442,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 loop statement in body {
                     seen += 1
                     if seen < body.len() { skip }
-                    last_exits = sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, tables, check.tables_own, statement)
+                    last_exits = sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, statement)
                     last_span = sema_compiler_index_stmt_span(statement)
                 }
                 if !last_exits && discarded {
@@ -2459,7 +2477,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 gives_value: types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, payload)) == TypeView.Named{name: "Unit"} || payload == (TYPE_ID_NEVER)
                 if !statement_end && !gives_value && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_tail.ty)) == TypeView.Named{name: "Unit"} {
                     shown: sema_type_show_with_article(program.registration_graph.interner, type_delta, payload)
-                    check.diagnostics.push(sema_error("E0116", ast_over_expr_span(tables, check.tables_own, tail), "{sema_or_fallback_tail_name(tables, check.tables_own, tail)} doesn't hand back a value", "this recovery's value is used, so its block ends with {shown} or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with {shown}, leave with `return`, `break` or `skip`, or write the recovery as its own statement line when its value is not needed"))
+                    check.diagnostics.push(sema_error("E0116", ast_over_expr_span(tables, check.tables_own, tail), "{sema_or_fallback_tail_name(program.registration_graph.interner.names, tables, check.tables_own, tail)} doesn't hand back a value", "this recovery's value is used, so its block ends with {shown} or leaves the enclosing function; a call that returns nothing is only a statement", "end the block with {shown}, leave with `return`, `break` or `skip`, or write the recovery as its own statement line when its value is not needed"))
                     sema_scope_leave(^check.scopes, ^check.state)
                     return None
                 }
@@ -2486,7 +2504,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             // Both block shapes reach the merge unless the body or its tail
             // value diverges.
-            fallback_reaches_merge = !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, body) && !sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, tables, check.tables_own, body)
+            fallback_reaches_merge = !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body) && !sema_stmt_refutable_block_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body)
             if tail_value == .Val(value) {
                 if value.ty == (TYPE_ID_NEVER) { fallback_reaches_merge = false }
             }
@@ -2511,7 +2529,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                     if sema_stmt_never_contract_returns_err(^type_delta, tables, returned_expr, returned_expr, program, environment, ^check) { return None }
                     checked_return: sema_stmt_check_return_value(^type_delta, tables, returned_expr, return_type, program, environment, ^check) ?? return None
                     may_hold_view: sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, checked_return.ty)
-                    if !sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, tables, ^check.tables_own, returned_expr, checked_return.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
+                    if !sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, returned_expr, checked_return.ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics) {
                         return None
                     }
                     if !sema_stmt_move_direct(^type_delta, tables, returned_expr, program, environment, ^check, "`or return`") { return None }
@@ -2553,23 +2571,23 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
             fallback_tree = Val(TOrFallback.Continue)
         }
         .BreakLabel(label, route_span) -> {
-            if outer_loop_depth <= 0 || !sema_scope_has_loop_label(check.scopes, label) {
+            if outer_loop_depth <= 0 || !sema_scope_has_loop_label(check.scopes, sema_name_text(program, check.context, label)) {
                 check.diagnostics.push(sema_error("E0405", route_span, "the `?? break` label is not an enclosing loop", "the fallback route must name an active loop label", "use an enclosing loop label"))
                 return None
             }
-            if sema_loop_value_resolve_frame(check.context, Val(label)) == .Val(frame_index) { sema_single_use_check_loop_exit(^check, frame_index, "break", route_span) }
-            fallback_tree = Val(TOrFallback.BreakLabel{label: label})
+            if sema_loop_value_resolve_frame(check.context, Val(sema_name_text(program, check.context, label))) == .Val(frame_index) { sema_single_use_check_loop_exit(^check, frame_index, "break", route_span) }
+            fallback_tree = Val(TOrFallback.BreakLabel{label: sema_name_text(program, check.context, label)})
         }
         .ContinueLabel(label, route_span) -> {
-            if outer_loop_depth <= 0 || !sema_scope_has_loop_label(check.scopes, label) {
+            if outer_loop_depth <= 0 || !sema_scope_has_loop_label(check.scopes, sema_name_text(program, check.context, label)) {
                 check.diagnostics.push(sema_error("E0405", route_span, "the `?? skip` label is not an enclosing loop", "the fallback route must name an active loop label", "use an enclosing loop label"))
                 return None
             }
-            if sema_loop_value_resolve_frame(check.context, Val(label)) == .Val(frame_index) {
+            if sema_loop_value_resolve_frame(check.context, Val(sema_name_text(program, check.context, label))) == .Val(frame_index) {
                 sema_single_use_check_loop_exit(^check, frame_index, "skip", route_span)
                 sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
             }
-            fallback_tree = Val(TOrFallback.ContinueLabel{label: label})
+            fallback_tree = Val(TOrFallback.ContinueLabel{label: sema_name_text(program, check.context, label)})
         }
     }
     sema_single_use_leave_scope(^check)
@@ -2802,7 +2820,7 @@ sema_expression_if_bind_subject: fn(type_delta: ^[InternerDelta], tables: ASTTab
         checked_subject = sema_expression_carrier_case_subject(^type_delta, tables, subject, checked_subject.move(), program, environment, ^check)
     }
     init: checked_subject ?? return None
-    name: sema_expression_if_subject_local_name(tables, check.tables_own, subject)
+    name: sema_expression_if_subject_local_name(program.registration_graph.interner.names, tables, check.tables_own, subject)
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(environment, program)
     key: symbol_key_text(SymbolKind.Local, local_module, owner, name)
@@ -2817,7 +2835,7 @@ sema_expression_if_bind_subject: fn(type_delta: ^[InternerDelta], tables: ASTTab
     bounds: tree_expr_known_bounds(init)
     // The hoisted local reads its subject's place in place when the subject
     // does, so the arms' payload bindings do too.
-    in_place: !window && sema_expression_source_reads_in_place(tables, check.tables_own, subject, check.scopes)
+    in_place: !window && sema_expression_source_reads_in_place(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes)
     access: if window { AccessConvention.Write } else { AccessConvention.Read }
     // A value table's `it` lives in the table's own frame and shadows an
     // enclosing table's `it`, as the statement form's does; any other hoisted
@@ -2832,15 +2850,15 @@ sema_expression_if_bind_subject: fn(type_delta: ^[InternerDelta], tables: ASTTab
     // The arms' payload sources are rooted at this local; the subject it
     // stands for decides whether a payload moves out of a named place.
     sema_copy_site_note_subject(^check.state, name, subject_span, subject)
-    ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, tables, ^check, name, subject_span, [Expr]{subject}, if window { AccessConvention.Write } else { AccessConvention.Read })
+    ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, name, subject_span, [Expr]{subject}, if window { AccessConvention.Write } else { AccessConvention.Read })
     ^local: checked_symbol_local(name, subject_span, id, init.ty)
     local.generated = true
     local.integer_bounds = bounds
     Val(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: init, span: subject_span})
 }
 
-sema_expression_if_subject_local_name: fn(tables: ASTTables, own: ASTTables, subject: ExprNode) -> String {
-    if sema_expression_if_subject_is_table_it(tables, own, subject) { return INTERNAL_TABLE_SUBJECT }
+sema_expression_if_subject_local_name: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, subject: ExprNode) -> String {
+    if sema_expression_if_subject_is_table_it(tables, own, subject) { return ast_over_name_text(ast_names, own, INTERNAL_TABLE_SUBJECT) }
     "__jet_switch_subject_{ast_over_expr_span(tables, own, subject).start}"
 }
 
@@ -2912,12 +2930,12 @@ sema_expression_condition_binds: fn(tables: ASTTables, own: ASTTables, condition
 // `^place` write window, or the hoisted switch local bound to one: a
 // `__jet_switch_subject_N`, or a value table's internal placeholder (the
 // rebound subject's node is AST_NODE_GENERATED).
-sema_expression_window_source: fn(tables: ASTTables, own: ASTTables, subject: ExprNode, scopes: SemaScopeTable) -> ExprNode? {
+sema_expression_window_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, subject: ExprNode, scopes: SemaScopeTable) -> ExprNode? {
     return if ast_over_expr_kind(tables, own, subject) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, subject)
             inner: paren_view.value
-            sema_expression_window_source(tables, own, inner, scopes)
+            sema_expression_window_source(ast_names, tables, own, inner, scopes)
         }
         // copy: `value` is a payload of read parameter `subject`, which keeps the original; the Val carrier owns this one
         .Place -> {
@@ -2930,10 +2948,10 @@ sema_expression_window_source: fn(tables: ASTTables, own: ASTTables, subject: Ex
             ident_view: ast_over_expr_ident(tables, own, subject)
             name: ident_view.name
             node: ident_view.id
-            if !name.starts_with("__jet_switch_subject_") && !(name == INTERNAL_TABLE_SUBJECT && node == AST_NODE_GENERATED) {
+            if !ast_over_name_text(ast_names, own, name).starts_with("__jet_switch_subject_") && !(name == INTERNAL_TABLE_SUBJECT && node == AST_NODE_GENERATED) {
                 return None
             }
-            index: sema_scope_resolve_index(scopes, name) ?? return None
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return None
             if scopes.bindings[index].access == AccessConvention.Write { Val(subject) } else { None }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
@@ -2963,56 +2981,56 @@ sema_expression_subject_moved: fn(tables: ASTTables, own: ASTTables, subject: Ex
 // Names `pattern` binds as write windows under a `^place` subject. An
 // or-pattern's alternatives bind plain read-only values: one name cannot
 // alias two different payload slots.
-sema_expression_window_names: fn(tables: ASTTables, own: ASTTables, pattern: PatternNode, names: ^[String]) {
+sema_expression_window_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, pattern: PatternNode, names: ^[String]) {
     if ast_over_pattern_kind(tables, own, pattern) == {
         .Present -> {
             present_view: ast_over_pattern_present(tables, own, pattern)
             binding: present_view.binding
             inner: present_view.inner
-            if inner == .Val(nested) { sema_expression_window_names(tables, own, nested, ^names) } else {
+            if inner == .Val(nested) { sema_expression_window_names(ast_names, tables, own, nested, ^names) } else {
                 // copy: `names.push` stores its own `binding`; `binding` is used again below.
-                names.push(binding.copy())
+                names.push(ast_over_name_text(ast_names, own, binding.copy()))
             }
         }
         .Ok -> {
             ok_view: ast_over_pattern_ok(tables, own, pattern)
             binding: ok_view.binding
             inner: ok_view.inner
-            if inner == .Val(nested) { sema_expression_window_names(tables, own, nested, ^names) } else {
+            if inner == .Val(nested) { sema_expression_window_names(ast_names, tables, own, nested, ^names) } else {
                 // copy: `names.push` stores its own `binding`; `binding` is used again below.
-                names.push(binding.copy())
+                names.push(ast_over_name_text(ast_names, own, binding.copy()))
             }
         }
         .Err -> {
             err_view: ast_over_pattern_err(tables, own, pattern)
             binding: err_view.binding
             inner: err_view.inner
-            if inner == .Val(nested) { sema_expression_window_names(tables, own, nested, ^names) } else {
-                names.push(binding.copy())
+            if inner == .Val(nested) { sema_expression_window_names(ast_names, tables, own, nested, ^names) } else {
+                names.push(ast_over_name_text(ast_names, own, binding.copy()))
             }
         }
         .Variant -> {
             variant_view: ast_over_pattern_variant(tables, own, pattern)
             slots: variant_view.bindings
-            loop slot in slots { sema_expression_window_slot_names(tables, own, slot, ^names) }
+            loop slot in slots { sema_expression_window_slot_names(ast_names, tables, own, slot, ^names) }
         }
         .Struct -> {
             struct_view: ast_over_pattern_struct(tables, own, pattern)
             fields: struct_view.fields
             loop field in fields {
-                if field == .Bind(_, _, local, _) { names.push(local.copy()) }
-                if field == .Nested(_, _, inner) { sema_expression_window_names(tables, own, inner, ^names) }
+                if field == .Bind(_, _, local, _) { names.push(ast_over_name_text(ast_names, own, local.copy())) }
+                if field == .Nested(_, _, inner) { sema_expression_window_names(ast_names, tables, own, inner, ^names) }
             }
         }
         .Absent | .Range | .Or | .List | .Map | .StrMatch | .BinMatch -> {}
     }
 }
 
-sema_expression_window_slot_names: fn(tables: ASTTables, own: ASTTables, slot: PatSlot, names: ^[String]) {
+sema_expression_window_slot_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, slot: PatSlot, names: ^[String]) {
     if slot == {
-        .Bind(name, _) -> { names.push(name.copy()) }
-        .Nested(nested) -> { sema_expression_window_names(tables, own, nested, ^names) }
-        .Named(_, _, inner) -> sema_expression_window_slot_names(tables, own, inner, ^names)
+        .Bind(name, _) -> { names.push(ast_over_name_text(ast_names, own, name.copy())) }
+        .Nested(nested) -> { sema_expression_window_names(ast_names, tables, own, nested, ^names) }
+        .Named(_, _, inner) -> sema_expression_window_slot_names(ast_names, tables, own, inner, ^names)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
     }
 }
@@ -3024,16 +3042,18 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
         .Variant(variant, slots, _, span) -> {
             payload: sema_pattern_payload(^type_delta, subject_ty, variant, environment, program, span, ^check.diagnostics)
             // copy: `source` and `variant` belong to read parameters the caller keeps; the new field read owns these
-            variant_source: ast_add_expr_field(^check.tables_own, source.copy(), variant.copy(), span, AST_NODE_GENERATED)
+            interned_name_2980_0: sema_intern_name(program, ^check.context, variant)
+            variant_source: ast_add_expr_field(^check.tables_own, source.copy(), interned_name_2980_0, span, AST_NODE_GENERATED)
             loop (index, slot) in slots {
                 ^field: "{index}"
                 if payload.payload == .Val(named_payload) {
                     if named_payload == .Named(fields) && index < fields.len() {
-                        field = fields[index].name
+                        field = sema_name_text(program, check.context, fields[index].name)
                     }
                 }
                 // copy: `ast_add_expr_field` stores its own `variant_source`; `variant_source` is a field of a borrowed node's view.
-                projected: ast_add_expr_field(^check.tables_own, variant_source.copy(), field, span, AST_NODE_GENERATED)
+                interned_name_2989_0: sema_intern_name(program, ^check.context, field)
+                projected: ast_add_expr_field(^check.tables_own, variant_source.copy(), interned_name_2989_0, span, AST_NODE_GENERATED)
                 ty: if index < payload.types.len() { payload.types[index] } else { subject_ty }
                 sema_expression_pattern_slot_sources(^type_delta, slot, ty, projected, name, program, environment, ^check, ^sources)
             }
@@ -3054,13 +3074,15 @@ sema_expression_pattern_binding_sources: fn(type_delta: ^[InternerDelta], shape:
                     .Bind(member, local, span) -> {
                         if local == name {
                             // copy: `source` and `member` belong to read parameters the caller keeps; the new field read owns these
-                            field_source: ast_add_expr_field(^check.tables_own, source.copy(), member.copy(), span, AST_NODE_GENERATED)
+                            interned_name_3010_0: sema_intern_name(program, ^check.context, member)
+                            field_source: ast_add_expr_field(^check.tables_own, source.copy(), interned_name_3010_0, span, AST_NODE_GENERATED)
                             sources.push(field_source)
                         }
                     }
                     .Nested(member, nested, span) -> {
                         // copy: `source` and `member` belong to read parameters the caller keeps; the new field read owns these
-                        projected: ast_add_expr_field(^check.tables_own, source.copy(), member.copy(), span, AST_NODE_GENERATED)
+                        interned_name_3016_0: sema_intern_name(program, ^check.context, member)
+                        projected: ast_add_expr_field(^check.tables_own, source.copy(), interned_name_3016_0, span, AST_NODE_GENERATED)
                         graph: program.registration_graph
                         row: sema_pattern_nominal_row(^type_delta, graph, environment.module_identity, subject_ty) ?? return
                         nominal: graph.modules[row.module_index].nominals[row.row]
@@ -3106,7 +3128,7 @@ sema_expression_pattern_slot_sources: fn(type_delta: ^[InternerDelta], slot: TPa
 // subject would hand out write access the parameter never lent; the subject
 // is not owned here, so that part cannot be taken apart. One report per
 // subject, however many arms bind such a payload.
-sema_expression_reject_read_write_view_payload: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, check: ^SemaBodyCheck, subject: ExprNode, subject_ty: TypeID, payload_ty: TypeID) {
+sema_expression_reject_read_write_view_payload: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, check: ^SemaBodyCheck, subject: ExprNode, subject_ty: TypeID, payload_ty: TypeID) {
     if types_view(type_table, type_delta, sema_pattern_unwrap_tags(type_table, type_delta, payload_ty)) == .Apply(view_name, _) {
         if view_name != "ViewMut" {
             return
@@ -3114,7 +3136,7 @@ sema_expression_reject_read_write_view_payload: fn(type_table: Interner, type_de
     } else {
         return
     }
-    root: sema_ownership_binding_for_expr(tables, check.tables_own, ^check.state, subject, check.scopes) ?? return
+    root: sema_ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, subject, check.scopes) ?? return
     if root.symbol.kind != SymbolKind.Parameter || root.access != AccessConvention.Read {
         return
     }
@@ -3134,14 +3156,14 @@ sema_expression_check_pattern_condition: fn(type_delta: ^[InternerDelta], tables
     subject_value: sema_check_pattern_subject(^type_delta, tables, subject, pattern, type_none(), program, environment, ^check)
     ^checked_subject: subject_value ?? {
         ^names: [BindName]{}
-        sema_pattern_test_binding_names(tables, check.tables_own, pattern, ^names)
+        sema_pattern_test_binding_names(program.registration_graph.interner.names, tables, check.tables_own, pattern, ^names)
         return sema_expression_condition_failed(sema_expression_unchecked_condition_bindings(names, [SemaConditionBinding]{}, sema_scope_local_owner_key(check.scopes), sema_scope_environment_module_text(environment, program), environment.module_identity, program, ^check.context))
     }
     // The test sema_stmt_link_guard writes for a `link?.path` write target.
-    if ast_over_pattern_kind(tables, check.tables_own, pattern) == .Present && ast_over_pattern_present(tables, check.tables_own, pattern).binding.starts_with(SEMA_LINK_PLACE_PREFIX) {
+    if ast_over_pattern_kind(tables, check.tables_own, pattern) == .Present && sema_name_text(program, check.context, ast_over_pattern_present(tables, check.tables_own, pattern).binding).starts_with(SEMA_LINK_PLACE_PREFIX) {
         checked_subject = sema_expression_link_subject(^type_delta, tables, subject, checked_subject, span, program, environment, ^check) ?? {
             ^names: [BindName]{}
-            sema_pattern_test_binding_names(tables, check.tables_own, pattern, ^names)
+            sema_pattern_test_binding_names(program.registration_graph.interner.names, tables, check.tables_own, pattern, ^names)
             return sema_expression_condition_failed(sema_expression_unchecked_condition_bindings(names, [SemaConditionBinding]{}, sema_scope_local_owner_key(check.scopes), sema_scope_environment_module_text(environment, program), environment.module_identity, program, ^check.context))
         }
     }
@@ -3151,9 +3173,9 @@ sema_expression_check_pattern_condition: fn(type_delta: ^[InternerDelta], tables
             return sema_expression_condition_failed(sema_expression_unchecked_condition_bindings([BindName]{}, [SemaConditionBinding]{}, sema_scope_local_owner_key(check.scopes), sema_scope_environment_module_text(environment, program), environment.module_identity, program, ^check.context))
         }
     }
-    source: sema_expression_window_source(tables, check.tables_own, subject, check.scopes)
+    source: sema_expression_window_source(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes)
     ^window_names: [String]{}
-    if source != None { sema_expression_window_names(tables, check.tables_own, pattern, ^window_names) }
+    if source != None { sema_expression_window_names(program.registration_graph.interner.names, tables, check.tables_own, pattern, ^window_names) }
     checked_pattern: sema_check_pattern(^type_delta, tables, checked_subject, pattern, TPatternPosition.Arm, false, false, program, environment, ^check)
     owner: sema_scope_local_owner_key(check.scopes)
     local_module: sema_scope_environment_module_text(environment, program)
@@ -3163,7 +3185,7 @@ sema_expression_check_pattern_condition: fn(type_delta: ^[InternerDelta], tables
     ^checked: checked_pattern.checked ?? {
         ^recovered: sema_expression_recovery_condition_bindings(type_delta, checked_pattern.bindings, window_names, owner, local_module, environment.module_identity, program, ^check.context)
         ^names: [BindName]{}
-        sema_pattern_test_binding_names(tables, check.tables_own, pattern, ^names)
+        sema_pattern_test_binding_names(program.registration_graph.interner.names, tables, check.tables_own, pattern, ^names)
         loop binding in sema_expression_unchecked_condition_bindings(names, recovered, owner, local_module, environment.module_identity, program, ^check.context) {
             recovered.push(binding)
         }
@@ -3184,7 +3206,7 @@ sema_expression_check_pattern_condition: fn(type_delta: ^[InternerDelta], tables
             ^sources: [Expr]{}
             sema_expression_pattern_binding_sources(^type_delta, checked.pattern.shape, checked_subject.ty, source ?? subject, updated.name, program, environment, ^check, ^sources)
             if !window && !sema_expression_subject_moved(tables, check.tables_own, subject) {
-                sema_expression_reject_read_write_view_payload(program.registration_graph.interner, type_delta, tables, ^check, subject, checked_subject.ty, updated.ty)
+                sema_expression_reject_read_write_view_payload(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, subject, checked_subject.ty, updated.ty)
             }
             // An explicit `name.move()` takes this payload out of its subject
             // (sema_ownership_move_pattern_payload) when the subject stays
@@ -3232,15 +3254,15 @@ sema_expression_recovery_condition_bindings: fn(type_delta: [InternerDelta], fac
 // instead of an E0107 per name. Names `bound` already declares are skipped.
 sema_expression_unchecked_condition_bindings: fn(names: [BindName], bound: [SemaConditionBinding], owner: String, local_module: String, module_identity: ModuleID, program: SemaProgramTables, context: ^SemaCheckContext) -> [SemaConditionBinding] {
     bindings: [loop name in names {
-        if name.name == "" || name.name == "_" { skip }
+        if name.name == name_empty() || name.name == NAME_UNDERSCORE { skip }
         ^declared: false
         loop binding in bound {
-            if binding.symbol.name == name.name { declared = true }
+            if binding.symbol.name == sema_name_text(program, context, name.name) { declared = true }
         }
         if declared { skip }
-        key: symbol_key_text(SymbolKind.Local, local_module, owner, name.name)
+        key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, context, name.name))
         id: sema_symbol_id_of(program, ^context, key)
-        symbol: Symbol{id: id, kind: SymbolKind.Local, name: name.name, module_identity: module_identity, owner: Val(owner), span: name.span, ty: None, visibility: 0}
+        symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, context, name.name), module_identity: module_identity, owner: Val(owner), span: name.span, ty: None, visibility: 0}
         SemaConditionBinding{symbol: symbol, key: key, window: false, sources: [Expr]{}}
     }]
     bindings
@@ -3282,7 +3304,7 @@ sema_expression_check_condition_inner: fn(type_delta: ^[InternerDelta], tables: 
                 left_check: sema_expression_check_condition_inner(^type_delta, tables, left, program, environment, ^check)
                 left_checked: left_check.checked ?? {
                     ^names: [BindName]{}
-                    sema_expression_condition_binding_names(tables, check.tables_own, right, ^names)
+                    sema_expression_condition_binding_names(program.registration_graph.interner.names, tables, check.tables_own, right, ^names)
                     unchecked: sema_expression_unchecked_condition_bindings(names, left_check.bindings, sema_scope_local_owner_key(check.scopes), sema_scope_environment_module_text(environment, program), environment.module_identity, program, ^check.context)
                     ^bindings: left_check.bindings
                     loop binding in unchecked { bindings.push(binding) }
@@ -3315,30 +3337,30 @@ sema_expression_check_condition_inner: fn(type_delta: ^[InternerDelta], tables: 
 // plain checks: neither side binds.
 sema_expression_check_or_condition: fn(type_delta: ^[InternerDelta], tables: ASTTables, left: ExprNode, right: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaConditionCheck? {
     ^left_names: [BindName]{}
-    sema_expression_condition_binding_names(tables, check.tables_own, left, ^left_names)
+    sema_expression_condition_binding_names(program.registration_graph.interner.names, tables, check.tables_own, left, ^left_names)
     ^right_names: [BindName]{}
-    sema_expression_condition_binding_names(tables, check.tables_own, right, ^right_names)
-    if !sema_expression_same_binding_names(left_names, right_names) {
-        shown_left: sema_expression_binding_names_shown(left_names)
-        shown_right: sema_expression_binding_names_shown(right_names)
+    sema_expression_condition_binding_names(program.registration_graph.interner.names, tables, check.tables_own, right, ^right_names)
+    if !sema_expression_same_binding_names(program.registration_graph.interner.names, left_names, right_names) {
+        shown_left: sema_expression_binding_names_shown(program.registration_graph.interner.names, left_names)
+        shown_right: sema_expression_binding_names_shown(program.registration_graph.interner.names, right_names)
         check.diagnostics.push(sema_error("E0521", span, "The sides of `||` bind different names: {shown_left} on the left, {shown_right} on the right", "The branch after `||` runs when either side matched, so a name only one side binds would have no value when the other side matched.", "Bind the same name on both sides, or test with `_` where the name isn't needed."))
         return Val(sema_expression_or_sides_failed(^type_delta, tables, left, right, left_names, program, environment, ^check))
     }
     if left_names.len() == 0 { return None }
     loop name in left_names {
         right_span: sema_expression_or_binding_span(right_names, name)
-        left_ty: sema_expression_or_side_type(^type_delta, tables, left, name.name, name.span, program, environment, ^check)
+        left_ty: sema_expression_or_side_type(^type_delta, tables, left, sema_name_text(program, check.context, name.name), name.span, program, environment, ^check)
         if type_is_none(left_ty) { skip }
-        right_ty: sema_expression_or_side_type(^type_delta, tables, right, name.name, right_span, program, environment, ^check)
+        right_ty: sema_expression_or_side_type(^type_delta, tables, right, sema_name_text(program, check.context, name.name), right_span, program, environment, ^check)
         if type_is_none(right_ty) { skip }
         if left_ty != right_ty {
             shown_left: sema_type_show(program.registration_graph.interner, type_delta, left_ty)
             shown_right: sema_type_show(program.registration_graph.interner, type_delta, right_ty)
-            check.diagnostics.push(sema_error("E0522", right_span, "`{name.name}` is {shown_left} on the left of `||` and {shown_right} on the right", "The branch after `||` runs when either side matched, so `{name.name}` there must have one type whichever side bound it.", "Bind `{name.name}` to values of one type on both sides, or split the test into two branches."))
+            check.diagnostics.push(sema_error("E0522", right_span, "`{sema_name_text(program, check.context, name.name)}` is {shown_left} on the left of `||` and {shown_right} on the right", "The branch after `||` runs when either side matched, so `{sema_name_text(program, check.context, name.name)}` there must have one type whichever side bound it.", "Bind `{sema_name_text(program, check.context, name.name)}` to values of one type on both sides, or split the test into two branches."))
             return Val(sema_expression_or_sides_failed(^type_delta, tables, left, right, left_names, program, environment, ^check))
         }
     }
-    test: sema_expression_or_binding_test(tables, left, right, left_names, right_names, span, ^check)
+    test: sema_expression_or_binding_test(program.registration_graph.interner.names, tables, left, right, left_names, right_names, span, ^check)
     Val(sema_expression_check_condition_inner(^type_delta, tables, test, program, environment, ^check))
 }
 
@@ -3350,7 +3372,7 @@ sema_expression_or_sides_failed: fn(type_delta: ^[InternerDelta], tables: ASTTab
     right_check: sema_expression_check_condition_inner(^type_delta, tables, right, program, environment, ^check)
     ^bindings: left_check.bindings
     loop binding in right_check.bindings {
-        if !sema_expression_binding_names_have(left_names, binding.symbol.name) { bindings.push(binding) }
+        if !sema_expression_binding_names_have(program.registration_graph.interner.names, left_names, binding.symbol.name) { bindings.push(binding) }
     }
     sema_expression_condition_failed(bindings)
 }
@@ -3360,9 +3382,10 @@ sema_expression_or_sides_failed: fn(type_delta: ^[InternerDelta], tables: ASTTab
 sema_expression_or_side_type: fn(type_delta: ^[InternerDelta], tables: ASTTables, side: ExprNode, name: String, read: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TypeID {
     side_span: ast_over_expr_span(tables, check.tables_own, side)
     // copy: `name` is a read parameter the caller's loop keeps; the probe's Ident owns this one
-    read_name: ast_add_expr_ident(^check.tables_own, name.copy(), read, AST_NODE_GENERATED)
+    interned_name_3314_0: sema_intern_name(program, ^check.context, name)
+    read_name: ast_add_expr_ident(^check.tables_own, interned_name_3314_0, read, AST_NODE_GENERATED)
     then_value: sema_expression_or_binding_val(read_name, side_span, ^check)
-    else_value: ast_add_expr_enum_lit(^check.tables_own, "", "None", Val(side_span), [EnumLitArg]{}, false, side_span, AST_NODE_GENERATED)
+    else_value: ast_add_expr_enum_lit(^check.tables_own, name_empty(), NAME_KW_NONE, Val(side_span), [EnumLitArg]{}, false, side_span, AST_NODE_GENERATED)
     // copy: `ast_add_expr_if` stores its own `side`; the caller keeps `side`.
     probe: ast_add_expr_if(^check.tables_own, side.copy(), [StmtNode]{}, then_value, [StmtNode]{}, else_value, side_span, AST_NODE_GENERATED)
     ^discarded: [Diagnostic]{}
@@ -3383,33 +3406,33 @@ SEMA_OR_BINDING_PREFIX: "__jet_or_"
 // both sides bind holds a copy of the matched value. A name is visible from
 // its binding on, so each side reads its names at their binding spans, and
 // the branch's names are bound at the left side's.
-sema_expression_or_binding_test: fn(tables: ASTTables, left: ExprNode, right: ExprNode, names: [BindName], right_names: [BindName], span: Span, check: ^SemaBodyCheck) -> ExprNode {
-    carrier_name: if names.len() == 1 { names[0].name.copy() } else { "{SEMA_OR_BINDING_PREFIX}{span.start}" }
+sema_expression_or_binding_test: fn(ast_names: NameTable, tables: ASTTables, left: ExprNode, right: ExprNode, names: [BindName], right_names: [BindName], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    carrier_name: if names.len() == 1 { sema_check_name_text(ast_names, check.context, names[0].name) } else { "{SEMA_OR_BINDING_PREFIX}{span.start}" }
     carrier_span: if names.len() == 1 { names[0].span } else { span }
     left_span: ast_over_expr_span(tables, check.tables_own, left)
     right_span: ast_over_expr_span(tables, check.tables_own, right)
-    left_carrier: sema_expression_or_binding_carrier(names, names, left_span, ^check)
+    left_carrier: sema_expression_or_binding_carrier(ast_names, names, names, left_span, ^check)
     left_value: sema_expression_or_binding_val(left_carrier, left_span, ^check)
-    right_carrier: sema_expression_or_binding_carrier(names, right_names, right_span, ^check)
+    right_carrier: sema_expression_or_binding_carrier(ast_names, names, right_names, right_span, ^check)
     right_value: sema_expression_or_binding_val(right_carrier, right_span, ^check)
-    none_value: ast_add_expr_enum_lit(^check.tables_own, "", "None", Val(right_span), [EnumLitArg]{}, false, right_span, AST_NODE_GENERATED)
+    none_value: ast_add_expr_enum_lit(^check.tables_own, name_empty(), NAME_KW_NONE, Val(right_span), [EnumLitArg]{}, false, right_span, AST_NODE_GENERATED)
     // copy: `ast_add_expr_if` stores its own `right`; the caller keeps `right`.
     right_taken: ast_add_expr_if(^check.tables_own, right.copy(), [StmtNode]{}, right_value, [StmtNode]{}, none_value, right_span, AST_NODE_GENERATED)
     // copy: `ast_add_expr_if` stores its own `left`; the caller keeps `left`.
     taken: ast_add_expr_if(^check.tables_own, left.copy(), [StmtNode]{}, left_value, [StmtNode]{}, right_taken, span, AST_NODE_GENERATED)
     // copy: `sema_expression_or_binding_pattern` stores its own `carrier_name`; `carrier_name` is used again below.
-    carrier_pattern: sema_expression_or_binding_pattern(carrier_name.copy(), carrier_span, span, ^check)
+    carrier_pattern: sema_expression_or_binding_pattern(ast_names, carrier_name.copy(), carrier_span, span, ^check)
     taken_paren: ast_add_expr_paren(^check.tables_own, taken, span, AST_NODE_GENERATED)
     ^test: ast_add_expr_pattern_test(^check.tables_own, taken_paren, carrier_pattern, span, AST_NODE_GENERATED)
     if names.len() == 1 { return test }
     loop name in names {
         // copy: each field's `ast_add_expr_ident` stores its own `carrier_name`; the next pass reads it again.
-        carrier: ast_add_expr_ident(^check.tables_own, carrier_name.copy(), name.span, AST_NODE_GENERATED)
+        carrier: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, carrier_name), name.span, AST_NODE_GENERATED)
         // copy: `ast_add_expr_field` stores its own `name.name`; `name` is used again below.
         field: ast_add_expr_field(^check.tables_own, carrier, name.name.copy(), name.span, AST_NODE_GENERATED)
         field_value: sema_expression_or_binding_val(field, name.span, ^check)
         // copy: `sema_expression_or_binding_pattern` stores its own `name.name`; `name` is used again below.
-        field_pattern: sema_expression_or_binding_pattern(name.name.copy(), name.span, name.span, ^check)
+        field_pattern: sema_expression_or_binding_pattern(ast_names, sema_check_name_text(ast_names, check.context, name.name.copy()), name.span, name.span, ^check)
         unpack: ast_add_expr_pattern_test(^check.tables_own, field_value, field_pattern, name.span, AST_NODE_GENERATED)
         test = ast_add_expr_binary(^check.tables_own, BinOp.And, test.move(), unpack, span, AST_NODE_GENERATED)
     }
@@ -3418,16 +3441,16 @@ sema_expression_or_binding_test: fn(tables: ASTTables, left: ExprNode, right: Ex
 
 // `Val(value)` and `.Val(name)`, as the parser writes them.
 sema_expression_or_binding_val: fn(value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
-    ast_add_expr_enum_lit(^check.tables_own, "", "Val", Val(span), [EnumLitArg]{EnumLitArg.Positional{value: value}}, false, span, AST_NODE_GENERATED)
+    ast_add_expr_enum_lit(^check.tables_own, name_empty(), NAME_VAL, Val(span), [EnumLitArg]{EnumLitArg.Positional{value: value}}, false, span, AST_NODE_GENERATED)
 }
 
-sema_expression_or_binding_pattern: fn(name: ^^String, name_span: Span, span: Span, check: ^SemaBodyCheck) -> PatternNode {
-    ast_add_pattern_variant(^check.tables_own, "Val", [PatSlot]{PatSlot.Bind{name: name, span: name_span}}, true, span)
+sema_expression_or_binding_pattern: fn(ast_names: NameTable, name: ^^String, name_span: Span, span: Span, check: ^SemaBodyCheck) -> PatternNode {
+    ast_add_pattern_variant(^check.tables_own, NAME_VAL, [PatSlot]{PatSlot.Bind{name: sema_check_intern_name(ast_names, ^check.context, name), span: name_span}}, true, span)
 }
 
 // The value one side of a binding `||` hands to its success branch: the one
 // name it binds, or a record of all of them, each read where `side` binds it.
-sema_expression_or_binding_carrier: fn(names: [BindName], side: [BindName], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_or_binding_carrier: fn(ast_names: NameTable, names: [BindName], side: [BindName], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     // copy: `ast_add_expr_ident` stores its own `names[0].name`; the caller keeps `names`.
     if names.len() == 1 { return ast_add_expr_ident(^check.tables_own, names[0].name.copy(), sema_expression_or_binding_span(side, names[0]), AST_NODE_GENERATED) }
     ^fields: [ExprField]{}
@@ -3438,7 +3461,7 @@ sema_expression_or_binding_carrier: fn(names: [BindName], side: [BindName], span
         // copy: the literal holds its own `name.name`; `name` is a loop's read view of its list.
         fields.push(ExprField{name: name.name.copy(), name_span: read, value: value})
     }
-    ast_add_expr_struct_lit(^check.tables_own, "", [Type]{}, None, None, fields, true, span, AST_NODE_GENERATED)
+    ast_add_expr_struct_lit(^check.tables_own, name_empty(), [Type]{}, name_empty(), name_empty(), fields, true, span, AST_NODE_GENERATED)
 }
 
 // Where `side` binds `name`. The sides bind the same names, so the fallback
@@ -3451,28 +3474,28 @@ sema_expression_or_binding_span: fn(side: [BindName], name: BindName) -> Span {
 }
 
 // Whether two sides of `||` bind the same names, in any order.
-sema_expression_same_binding_names: fn(left: [BindName], right: [BindName]) -> Bool {
+sema_expression_same_binding_names: fn(ast_names: NameTable, left: [BindName], right: [BindName]) -> Bool {
     if left.len() != right.len() { return false }
     loop name in left {
-        if !sema_expression_binding_names_have(right, name.name) { return false }
+        if !sema_expression_binding_names_have(ast_names, right, ast_name_text(ast_names, name.name)) { return false }
     }
     true
 }
 
-sema_expression_binding_names_have: fn(names: [BindName], name: String) -> Bool {
+sema_expression_binding_names_have: fn(ast_names: NameTable, names: [BindName], name: String) -> Bool {
     loop bound in names {
-        if bound.name == name { return true }
+        if ast_name_text(ast_names, bound.name) == name { return true }
     }
     false
 }
 
 // The names one side of `||` binds, as a report shows them.
-sema_expression_binding_names_shown: fn(names: [BindName]) -> String {
+sema_expression_binding_names_shown: fn(ast_names: NameTable, names: [BindName]) -> String {
     if names.len() == 0 { return "nothing" }
     ^shown: ""
     loop (index, name) in names {
         if index > 0 { shown = "{shown}, " }
-        shown = "{shown}`{name.name}`"
+        shown = "{shown}`{ast_name_text(ast_names, name.name)}`"
     }
     shown
 }
@@ -3489,7 +3512,7 @@ sema_expression_condition_replace_mismatch: fn(type_delta: ^[InternerDelta], tab
 }
 
 // Whether `expr` is a bare `None` / `.None`.
-sema_expression_absent_none: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+sema_expression_absent_none: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Absent -> true
         .EnumLit -> {
@@ -3497,17 +3520,17 @@ sema_expression_absent_none: fn(tables: ASTTables, own: ASTTables, expr: ExprNod
             enum_type: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            enum_type == "" && variant == "None" && args.len() == 0
+            enum_type == name_empty() && variant == NAME_KW_NONE && args.len() == 0
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_expression_absent_none(tables, own, inner)
+            sema_expression_absent_none(ast_names, tables, own, inner)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, expr)
             inner: copy_view.value
-            sema_expression_absent_none(tables, own, inner)
+            sema_expression_absent_none(ast_names, tables, own, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -3526,7 +3549,7 @@ sema_expression_ident_name: fn(tables: ASTTables, own: ASTTables, expr: ExprNode
 }
 
 // The name and test span of an atomic `x == None` / `x == .None` test.
-sema_expression_absent_optional_test: fn(tables: ASTTables, own: ASTTables, condition: ExprNode) -> {name: BindName, span: Span}? {
+sema_expression_absent_optional_test: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode) -> {name: BindName, span: Span}? {
     if ast_over_expr_kind(tables, own, condition) == {
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, condition)
@@ -3536,8 +3559,8 @@ sema_expression_absent_optional_test: fn(tables: ASTTables, own: ASTTables, cond
             span: binary_view.span
             if op != BinOp.Eq { return None }
             ^subject: left
-            if !sema_expression_absent_none(tables, own, right) {
-                if !sema_expression_absent_none(tables, own, left) { return None }
+            if !sema_expression_absent_none(ast_names, tables, own, right) {
+                if !sema_expression_absent_none(ast_names, tables, own, left) { return None }
                 subject = right
             }
             name: sema_expression_ident_name(tables, own, subject) ?? return None
@@ -3555,7 +3578,7 @@ sema_expression_absent_optional_test: fn(tables: ASTTables, own: ASTTables, cond
                     variant: variant_view.variant.move()
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                     bindings: variant_view.bindings.copy()
-                    variant == "None" && bindings.len() == 0
+                    variant == NAME_KW_NONE && bindings.len() == 0
                 }
                 .Present | .Ok | .Err | .Range | .Or | .Struct | .List | .Map | .StrMatch | .BinMatch -> false
             }
@@ -3566,12 +3589,12 @@ sema_expression_absent_optional_test: fn(tables: ASTTables, own: ASTTables, cond
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, condition)
             inner: paren_view.value
-            sema_expression_absent_optional_test(tables, own, inner)
+            sema_expression_absent_optional_test(ast_names, tables, own, inner)
         }
         .Copy -> {
             copy_view: ast_over_expr_copy(tables, own, condition)
             inner: copy_view.value
-            sema_expression_absent_optional_test(tables, own, inner)
+            sema_expression_absent_optional_test(ast_names, tables, own, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -3603,7 +3626,7 @@ sema_expression_presence_test: fn(name: BindName, span: Span, check: ^SemaBodyCh
 
 // A stable `x != None` test, alone or along a `&&` chain, reads as the presence
 // test `x == .Val(x)`. None when the condition has no such test.
-sema_expression_rewrite_optional_ne_none: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, condition: ExprNode, check: ^SemaBodyCheck) -> ExprNode? {
+sema_expression_rewrite_optional_ne_none: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, condition: ExprNode, check: ^SemaBodyCheck) -> ExprNode? {
     if ast_over_expr_kind(tables, check.tables_own, condition) == {
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, check.tables_own, condition)
@@ -3613,14 +3636,14 @@ sema_expression_rewrite_optional_ne_none: fn(type_table: Interner, type_delta: ^
             span: binary_view.span
             node: binary_view.id
             if op == BinOp.Ne {
-                if !sema_expression_absent_none(tables, check.tables_own, right) { return None }
+                if !sema_expression_absent_none(ast_names, tables, check.tables_own, right) { return None }
                 name: sema_expression_ident_name(tables, check.tables_own, left) ?? return None
-                if type_is_none(sema_expression_flow_optional_payload(type_table, ^type_delta, check.scopes, name.name)) { return None }
+                if type_is_none(sema_expression_flow_optional_payload(type_table, ^type_delta, check.scopes, sema_check_name_text(ast_names, check.context, name.name))) { return None }
                 return Val(sema_expression_presence_test(name, span, ^check))
             }
             if op != BinOp.And { return None }
-            rewritten_left: sema_expression_rewrite_optional_ne_none(type_table, ^type_delta, tables, left, ^check)
-            rewritten_right: sema_expression_rewrite_optional_ne_none(type_table, ^type_delta, tables, right, ^check)
+            rewritten_left: sema_expression_rewrite_optional_ne_none(type_table, ^type_delta, ast_names, tables, left, ^check)
+            rewritten_right: sema_expression_rewrite_optional_ne_none(type_table, ^type_delta, ast_names, tables, right, ^check)
             if rewritten_left == None && rewritten_right == None { return None }
             rebuilt_left: rewritten_left ?? left
             rebuilt_right: rewritten_right ?? right
@@ -3631,7 +3654,7 @@ sema_expression_rewrite_optional_ne_none: fn(type_table: Interner, type_delta: ^
             inner: paren_view.value
             span: paren_view.span
             node: paren_view.id
-            rewritten: sema_expression_rewrite_optional_ne_none(type_table, ^type_delta, tables, inner, ^check) ?? return None
+            rewritten: sema_expression_rewrite_optional_ne_none(type_table, ^type_delta, ast_names, tables, inner, ^check) ?? return None
             Val(ast_add_expr_paren(^check.tables_own, rewritten, span, node))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
@@ -3644,7 +3667,7 @@ sema_expression_rewrite_optional_ne_none: fn(type_table: Interner, type_delta: ^
 // (`pattern@…`) keeps chain bindings out of later arms and fixes their
 // symbol identities for the branch.
 sema_expression_check_condition: fn(type_delta: ^[InternerDelta], tables: ASTTables, condition: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaConditionCheck {
-    rewritten: sema_expression_rewrite_optional_ne_none(program.registration_graph.interner, ^type_delta, tables, condition, ^check)
+    rewritten: sema_expression_rewrite_optional_ne_none(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, condition, ^check)
     if rewritten == .Val(presence) { return sema_expression_check_condition(^type_delta, tables, presence, program, environment, ^check) }
     if !sema_expression_condition_binds(tables, check.tables_own, condition) {
         return sema_expression_check_condition_inner(^type_delta, tables, condition, program, environment, ^check)
@@ -3668,7 +3691,7 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
         extracted_view_mut: if !binding.window && binding.symbol.ty == .Val(bound_ty) { if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, bound_ty))) == .Apply(view_name, _) { view_name == "ViewMut" } else { false } } else { false }
         access: if binding.window || extracted_view_mut { AccessConvention.Write } else { AccessConvention.Read }
         // Resolved before the binding can shadow its subject's root name.
-        in_place: !binding.window && !extracted_view_mut && sema_expression_sources_read_in_place(tables, check.tables_own, binding.sources, check.scopes)
+        in_place: !binding.window && !extracted_view_mut && sema_expression_sources_read_in_place(program.registration_graph.interner.names, tables, check.tables_own, binding.sources, check.scopes)
         if !sema_scope_declare_local(^check.scopes, binding.symbol, binding.key, binding.window, access, None, false) {
             if binding.window || !sema_expression_refines_optional(program.registration_graph.interner, ^type_delta, check.scopes, binding.symbol) {
                 if track {
@@ -3681,7 +3704,7 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
         }
         if in_place { sema_scope_mark_place_alias(^check.scopes, binding.symbol.name) }
         if !binding.window && !extracted_view_mut && binding.sources.len() > 0 {
-            if sema_ownership_expr_root_name(tables, check.tables_own, binding.sources[0]) == .Val(subj) && !subj.starts_with("__jet_") {
+            if sema_ownership_expr_root_name(program.registration_graph.interner.names, tables, check.tables_own, binding.sources[0]) == .Val(subj) && !subj.starts_with("__jet_") {
                 sema_scope_mark_pattern_subject(^check.scopes, binding.symbol.name, subj)
             }
         }
@@ -3690,16 +3713,16 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
         }
         // Also track the temporary `&&` bindings: later tests must resolve
         // their payload origin and reborrow ancestry, not a new local owner.
-        ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, tables, ^check, binding.symbol.name, binding.symbol.span, binding.sources, access)
+        ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, binding.symbol.name, binding.symbol.span, binding.sources, access)
         if track && extracted_view_mut {
             if binding.symbol.ty == .Val(bound_ty) {
                 loop source in binding.sources {
                     bound_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, bound_ty)
-                    sema_ownership_retire_view_mut_source(program.registration_graph.interner, type_delta, tables, check.tables_own, ^check.state, source, bound_ty_id, Val(binding.symbol.id), "the pattern match", check.scopes)
+                    sema_ownership_retire_view_mut_source(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, source, bound_ty_id, Val(binding.symbol.id), "the pattern match", check.scopes)
                 }
             }
         }
-        if track && !binding.window && !in_place && !sema_copy_site_payload_of_named_subject(tables, check.tables_own, check.state, sema_ownership_payload_key(binding.symbol.name, binding.symbol.span)) {
+        if track && !binding.window && !in_place && !sema_copy_site_payload_of_named_subject(program.registration_graph.interner.names, tables, check.tables_own, check.state, sema_ownership_payload_key(binding.symbol.name, binding.symbol.span)) {
             sema_single_use_note_binding(^type_delta, program, environment, ^check, binding.symbol)
         }
     }
@@ -3711,30 +3734,30 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
 // (the element keeps owning it), or a place rooted in a read or write
 // parameter or in a name that itself reads its place in place. A `subject.move()`
 // moves into the match, and a call result is a temporary the match owns.
-sema_expression_sources_read_in_place: fn(tables: ASTTables, own: ASTTables, sources: [ExprNode], scopes: SemaScopeTable) -> Bool {
+sema_expression_sources_read_in_place: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, sources: [ExprNode], scopes: SemaScopeTable) -> Bool {
     loop source in sources {
-        if sema_expression_source_reads_in_place(tables, own, source, scopes) { return true }
+        if sema_expression_source_reads_in_place(ast_names, tables, own, source, scopes) { return true }
     }
     false
 }
 
-sema_expression_source_reads_in_place: fn(tables: ASTTables, own: ASTTables, source: ExprNode, scopes: SemaScopeTable) -> Bool {
+sema_expression_source_reads_in_place: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, source: ExprNode, scopes: SemaScopeTable) -> Bool {
     if ast_over_expr_kind(tables, own, source) == {
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, source)
             inner: paren_view.value
-            sema_expression_source_reads_in_place(tables, own, inner, scopes)
+            sema_expression_source_reads_in_place(ast_names, tables, own, inner, scopes)
         }
         .Field -> {
             field_view: ast_over_expr_field(tables, own, source)
             inner: field_view.base
-            sema_expression_source_reads_in_place(tables, own, inner, scopes)
+            sema_expression_source_reads_in_place(ast_names, tables, own, inner, scopes)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, source)
             inner: place_view.value
             access: place_view.access
-            access == PlaceAccess.Read && sema_expression_source_reads_in_place(tables, own, inner, scopes)
+            access == PlaceAccess.Read && sema_expression_source_reads_in_place(ast_names, tables, own, inner, scopes)
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, source)
@@ -3744,7 +3767,7 @@ sema_expression_source_reads_in_place: fn(tables: ASTTables, own: ASTTables, sou
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, source)
             name: ident_view.name
-            index: sema_scope_resolve_index(scopes, name) ?? return false
+            index: sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) ?? return false
             binding: scopes.bindings[index]
             sema_ownership_binding_is_borrowed_param(binding) || binding.place_alias
         }
@@ -3762,14 +3785,14 @@ sema_expression_refines_optional: fn(type_table: Interner, type_delta: ^[Interne
 }
 
 // The condition with the hoisted subject replaced by its local.
-sema_expression_if_rebound_condition: fn(tables: ASTTables, subject: ExprNode, condition: ExprNode, check: ^SemaBodyCheck) -> ExprNode {
-    local: ast_add_expr_ident(^check.tables_own, sema_expression_if_subject_local_name(tables, check.tables_own, subject), ast_over_expr_span(tables, check.tables_own, subject), AST_NODE_GENERATED)
+sema_expression_if_rebound_condition: fn(ast_names: NameTable, tables: ASTTables, subject: ExprNode, condition: ExprNode, check: ^SemaBodyCheck) -> ExprNode {
+    local: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, sema_expression_if_subject_local_name(ast_names, tables, check.tables_own, subject)), ast_over_expr_span(tables, check.tables_own, subject), AST_NODE_GENERATED)
     sema_expression_if_replace_subject(tables, condition, ast_over_expr_span(tables, check.tables_own, subject), local, ^check)
 }
 
 // The rest of the chain with every arm that tests the hoisted subject reading its local.
-sema_expression_if_rebound_chain: fn(tables: ASTTables, subject: ExprNode, else_value: ExprNode, check: ^SemaBodyCheck) -> ExprNode {
-    local: ast_add_expr_ident(^check.tables_own, sema_expression_if_subject_local_name(tables, check.tables_own, subject), ast_over_expr_span(tables, check.tables_own, subject), AST_NODE_GENERATED)
+sema_expression_if_rebound_chain: fn(ast_names: NameTable, tables: ASTTables, subject: ExprNode, else_value: ExprNode, check: ^SemaBodyCheck) -> ExprNode {
+    local: ast_add_expr_ident(^check.tables_own, sema_check_intern_name(ast_names, ^check.context, sema_expression_if_subject_local_name(ast_names, tables, check.tables_own, subject)), ast_over_expr_span(tables, check.tables_own, subject), AST_NODE_GENERATED)
     sema_expression_if_rebind_chain(tables, else_value, ast_over_expr_span(tables, check.tables_own, subject), local, ^check)
 }
 
@@ -3779,8 +3802,8 @@ sema_expression_if_hoisted: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     binding: sema_expression_if_bind_subject(^type_delta, tables, subject, condition, else_value, program, environment, ^check)
     ^checked: TExpr?{None}
     if binding != None {
-        condition_local: sema_expression_if_rebound_condition(tables, subject, condition, ^check)
-        chain_local: sema_expression_if_rebound_chain(tables, subject, else_value, ^check)
+        condition_local: sema_expression_if_rebound_condition(program.registration_graph.interner.names, tables, subject, condition, ^check)
+        chain_local: sema_expression_if_rebound_chain(program.registration_graph.interner.names, tables, subject, else_value, ^check)
         checked = sema_expression_if(^type_delta, tables, condition_local, then_body, then_value, else_body, chain_local, span, expected, program, environment, ^check)
     }
     if table_it { sema_single_use_leave_scope(^check) }
@@ -3793,12 +3816,12 @@ sema_expression_if_hoisted: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
 // chain whose next level tests the same name again. Such a table is checked
 // as one switch over the declared type, so the `None` arm does not narrow `x`
 // for the arms after it; only a two-way `if x == None` swaps.
-sema_expression_if_continues_dispatch: fn(tables: ASTTables, own: ASTTables, else_value: ExprNode, name: String) -> Bool {
+sema_expression_if_continues_dispatch: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, else_value: ExprNode, name: String) -> Bool {
     if ast_over_expr_kind(tables, own, else_value) == .If {
         if_view: ast_over_expr_if(tables, own, else_value)
         next_condition: if_view.cond
         if sema_expression_if_condition_subject(tables, own, next_condition) == .Val(subject) {
-            if ast_over_expr_kind(tables, own, subject) == .Ident { return ast_over_expr_ident(tables, own, subject).name == name }
+            if ast_over_expr_kind(tables, own, subject) == .Ident { return ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, subject).name) == name }
         }
     }
     false
@@ -3809,9 +3832,9 @@ sema_expression_if_continues_dispatch: fn(tables: ASTTables, own: ASTTables, els
 // is checked as one switch, the swapped payload branch would be the empty
 // `NoElse`, and the table's E0307 coverage would then read the `None` arm as
 // `.Val` and report `None` missing.
-sema_expression_if_absent_test_swaps: fn(tables: ASTTables, own: ASTTables, else_value: ExprNode, name: String) -> Bool {
+sema_expression_if_absent_test_swaps: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, else_value: ExprNode, name: String) -> Bool {
     if ast_over_expr_kind(tables, own, else_value) == .NoElse { return false }
-    !sema_expression_if_continues_dispatch(tables, own, else_value, name)
+    !sema_expression_if_continues_dispatch(ast_names, tables, own, else_value, name)
 }
 
 // Law 3: `!p` binds nothing for its success branch, and the names `p` binds
@@ -3820,21 +3843,21 @@ sema_expression_if_absent_test_swaps: fn(tables: ASTTables, own: ASTTables, else
 // evaluated once at the same point, and only the mutually exclusive branches
 // change places. The tested `p` when `condition` is `!p` over a test that
 // binds a name and there is an else branch for the names to hold in.
-sema_expression_negated_binding_test: fn(tables: ASTTables, own: ASTTables, condition: ExprNode, else_body: [StmtNode], else_value: ExprNode) -> ExprNode? {
+sema_expression_negated_binding_test: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, else_body: [StmtNode], else_value: ExprNode) -> ExprNode? {
     if else_body.len() == 0 && ast_over_expr_kind(tables, own, else_value) == .NoElse { return None }
-    sema_expression_negated_binding_operand(tables, own, condition)
+    sema_expression_negated_binding_operand(ast_names, tables, own, condition)
 }
 
 // The `p` of a condition `!p` whose test `p` binds a name.
-sema_expression_negated_binding_operand: fn(tables: ASTTables, own: ASTTables, condition: ExprNode) -> ExprNode? {
-    if ast_over_expr_kind(tables, own, condition) == .Paren { return sema_expression_negated_binding_operand(tables, own, ast_over_expr_paren(tables, own, condition).value) }
+sema_expression_negated_binding_operand: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, condition) == .Paren { return sema_expression_negated_binding_operand(ast_names, tables, own, ast_over_expr_paren(tables, own, condition).value) }
     if ast_over_expr_kind(tables, own, condition) == .Unary {
         unary_view: ast_over_expr_unary(tables, own, condition)
         op: unary_view.op
         operand: unary_view.operand
         if op != UnOp.Not { return None }
         ^names: [BindName]{}
-        sema_expression_condition_binding_names(tables, own, operand, ^names)
+        sema_expression_condition_binding_names(ast_names, tables, own, operand, ^names)
         // copy: `operand` is a payload of read parameter `condition`; the
         // swapped `if` owns its test.
         if names.len() > 0 { return Val(operand.copy()) }
@@ -3847,14 +3870,14 @@ sema_expression_negated_binding_operand: fn(tables: ASTTables, own: ASTTables, c
 // has no value, as the braced `-> { skip }` does. A name the arm's own pattern
 // binds (`.Ok(next) -> next`) is in scope for that arm, so the then arm
 // (`then_arm`) also reads the names `condition` binds; the else arm does not.
-sema_expression_if_next_word: fn(tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, condition: ExprNode, then_arm: Bool) -> Bool {
+sema_expression_if_next_word: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, condition: ExprNode, then_arm: Bool) -> Bool {
     if ast_over_expr_kind(tables, own, value) == .Ident {
         ident_view: ast_over_expr_ident(tables, own, value)
         name: ident_view.name
-        if name != "skip" || sema_scope_resolve_index(scopes, name) != None { return false }
+        if name != Name{id: U32{225}} || sema_scope_resolve_index(scopes, ast_over_name_text(ast_names, own, name)) != None { return false }
         if then_arm {
             ^bound: [BindName]{}
-            sema_expression_condition_binding_names(tables, own, condition, ^bound)
+            sema_expression_condition_binding_names(ast_names, tables, own, condition, ^bound)
             loop binding in bound {
                 if binding.name == name { return false }
             }
@@ -3867,17 +3890,17 @@ sema_expression_if_next_word: fn(tables: ASTTables, own: ASTTables, value: ExprN
 // The names a condition's pattern tests bind for its success branch: the
 // top-level test, every test along a `&&` chain, and the names both sides of
 // a `||` bind (its left side's, which E0521 holds equal to its right's).
-sema_expression_condition_binding_names: fn(tables: ASTTables, own: ASTTables, condition: ExprNode, names: ^[BindName]) {
+sema_expression_condition_binding_names: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, names: ^[BindName]) {
     if ast_over_expr_kind(tables, own, condition) == {
         .PatternTest -> {
             pattern_test_view: ast_over_expr_pattern_test(tables, own, condition)
             pattern: pattern_test_view.pattern
-            sema_pattern_test_binding_names(tables, own, pattern, ^names)
+            sema_pattern_test_binding_names(ast_names, tables, own, pattern, ^names)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, condition)
             inner: paren_view.value
-            sema_expression_condition_binding_names(tables, own, inner, ^names)
+            sema_expression_condition_binding_names(ast_names, tables, own, inner, ^names)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, condition)
@@ -3885,10 +3908,10 @@ sema_expression_condition_binding_names: fn(tables: ASTTables, own: ASTTables, c
             left: binary_view.left
             right: binary_view.right
             if op == BinOp.And {
-                sema_expression_condition_binding_names(tables, own, left, ^names)
-                sema_expression_condition_binding_names(tables, own, right, ^names)
+                sema_expression_condition_binding_names(ast_names, tables, own, left, ^names)
+                sema_expression_condition_binding_names(ast_names, tables, own, right, ^names)
             }
-            if op == BinOp.Or { sema_expression_condition_binding_names(tables, own, left, ^names) }
+            if op == BinOp.Or { sema_expression_condition_binding_names(ast_names, tables, own, left, ^names) }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
@@ -3901,8 +3924,8 @@ priv sema_expression_if_append_continue: fn(body: [StmtNode], span: Span, check:
 }
 
 sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, condition: ExprNode, then_body: [StmtNode], then_value: ExprNode, else_body: [StmtNode], else_value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    then_next: sema_expression_if_next_word(tables, check.tables_own, then_value, check.scopes, condition, true)
-    else_next: sema_expression_if_next_word(tables, check.tables_own, else_value, check.scopes, condition, false)
+    then_next: sema_expression_if_next_word(program.registration_graph.interner.names, tables, check.tables_own, then_value, check.scopes, condition, true)
+    else_next: sema_expression_if_next_word(program.registration_graph.interner.names, tables, check.tables_own, else_value, check.scopes, condition, false)
     if {
         then_next && else_next -> {
             then_span: ast_over_expr_span(tables, check.tables_own, then_value)
@@ -3967,8 +3990,8 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     // A stable `x == None` test reads as the presence test with the branches
     // swapped, so the other branch holds the payload. Source order of
     // evaluation is unchanged.
-    if sema_expression_absent_optional_test(tables, check.tables_own, condition) == .Val(test) {
-        if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, test.name.name)) && sema_expression_if_absent_test_swaps(tables, check.tables_own, else_value, test.name.name) {
+    if sema_expression_absent_optional_test(program.registration_graph.interner.names, tables, check.tables_own, condition) == .Val(test) {
+        if !type_is_none(sema_expression_flow_optional_payload(program.registration_graph.interner, ^type_delta, check.scopes, sema_name_text(program, check.context, test.name.name))) && sema_expression_if_absent_test_swaps(program.registration_graph.interner.names, tables, check.tables_own, else_value, sema_name_text(program, check.context, test.name.name)) {
             presence: sema_expression_presence_test(test.name, test.span, ^check)
             return sema_expression_if(^type_delta, tables, presence, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, expected: expected, program: program, environment: environment, check: ^check)
         }
@@ -3976,7 +3999,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     // `!p` over a test that binds names reads as `p` with the branches
     // swapped, so the names hold in the branch where `p` matched
     // (sema_expression_negated_binding_test).
-    if sema_expression_negated_binding_test(tables, check.tables_own, condition, else_body, else_value) == .Val(tested) {
+    if sema_expression_negated_binding_test(program.registration_graph.interner.names, tables, check.tables_own, condition, else_body, else_value) == .Val(tested) {
         return sema_expression_if(^type_delta, tables, tested, then_body: else_body, then_value: else_value, else_body: then_body, else_value: then_value, span: span, expected: expected, program: program, environment: environment, check: ^check)
     }
     // Card #1440 / E0307: the outermost level of an else-less dispatch chain
@@ -4031,8 +4054,8 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     // a fallible sibling's carrier in either order. Keep only that sibling
     // root from propagating; its nested calls still propagate normally.
     // The paired root-26 corpus also covers deferred payload moves/scopes.
-    defer_then_err: type_is_none(expected) && sema_expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, tables, check.tables_own, then_value, check.scopes)
-    defer_then: defer_then_err || (sibling_rule && sema_expression_bare_absent_arm(tables, check.tables_own, then_value, false))
+    defer_then_err: type_is_none(expected) && sema_expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_value, check.scopes)
+    defer_then: defer_then_err || (sibling_rule && sema_expression_bare_absent_arm(program.registration_graph.interner.names, tables, check.tables_own, then_value, false))
     ^then_first: TExpr?{None}
     ^deferred_then_scopes: [SemaScopeTable]{}
     ^deferred_then_state: [SemaOwnershipState]{}
@@ -4044,7 +4067,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
         deferred_then_scopes.push(sema_scope_snapshot(check.scopes))
         deferred_then_state.push(sema_ownership_state_snapshot(check.state))
     } else {
-        carrier_sibling: type_is_none(expected) && sema_expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, tables, check.tables_own, else_value, check.scopes)
+        carrier_sibling: type_is_none(expected) && sema_expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, else_value, check.scopes)
         if returned && ast_over_expr_kind(tables, check.tables_own, then_value) == .If { check.context.returned_if_span = Val(ast_over_expr_if(tables, check.tables_own, then_value).span) }
         first_value: if carrier_sibling { sema_check_expression_carrier(^type_delta, tables, then_value, expected, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, then_value, expected, program, environment, ^check) }
         if returned { check.context.returned_if_span = Val(span) }
@@ -4059,7 +4082,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
             return None
         }
         if returned && !quiet_then {
-            no_fallthrough: sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, then_body)
+            no_fallthrough: sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body)
             sema_stmt_record_returned_arm_views(^type_delta, tables, then_value, first, !no_fallthrough && first.ty != TYPE_ID_NEVER, then_mark.return_type, program, environment, ^check)
         }
         then_first = Val(first)
@@ -4086,11 +4109,11 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     }
     // Decision-table continuations retain a live optional sibling even when
     // a later error arm diverges instead of producing an optional value.
-    optional_continuation: if ast_over_expr_kind(tables, check.tables_own, else_value) == .If { true } else { sema_expression_bare_absent_arm(tables, check.tables_own, else_value, true) }
+    optional_continuation: if ast_over_expr_kind(tables, check.tables_own, else_value) == .If { true } else { sema_expression_bare_absent_arm(program.registration_graph.interner.names, tables, check.tables_own, else_value, true) }
     sibling_expected: sema_expression_absent_sibling(program.registration_graph.interner, type_delta, then_first)
     ^else_expected: if {
         sibling_rule && optional_continuation && !type_is_none(sibling_expected) -> Val(sibling_expected)
-        type_is_none(expected) && sema_expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, tables, check.tables_own, else_value, check.scopes) -> sema_expression_err_sibling(program.registration_graph.interner, type_delta, then_first)
+        type_is_none(expected) && sema_expression_uncontextual_err_arm(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, else_value, check.scopes) -> sema_expression_err_sibling(program.registration_graph.interner, type_delta, then_first)
         else -> expected
     }
     if else_expected == None {
@@ -4117,7 +4140,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
         sema_ownership_fork_drop(^check.state, fork, then_found, else_found)
         // Both arms are bare `None`: neither gives the other a type, so the
         // deferred then arm is its own E0308, not hidden by the else arm's.
-        if defer_then && !defer_then_err && !quiet_then && sema_expression_bare_absent_arm(tables, check.tables_own, else_value, true) {
+        if defer_then && !defer_then_err && !quiet_then && sema_expression_bare_absent_arm(program.registration_graph.interner.names, tables, check.tables_own, else_value, true) {
             sema_body_check_swap_state(^check, ^deferred_then_state[0])
             sema_body_check_swap_scopes(^check, ^deferred_then_scopes[0])
             ^_: sema_check_expression(^type_delta, tables, then_value, expected, program, environment, ^check)
@@ -4127,7 +4150,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
         }
         return None
     }
-    else_reaches_merge: !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, else_body) && else_checked.ty != TYPE_ID_NEVER
+    else_reaches_merge: !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, else_body) && else_checked.ty != TYPE_ID_NEVER
     if returned { sema_stmt_record_returned_arm_views(^type_delta, tables, else_value, else_checked, else_reaches_merge, else_mark.return_type, program, environment, ^check) }
     sema_single_use_leave_scope(^check)
     sema_scope_rollback(^check.scopes, else_mark)
@@ -4141,7 +4164,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
         sema_body_check_swap_scopes(^check, ^deferred_then_scopes[0])
         deferred_checked: sema_check_expression(^type_delta, tables, then_value, deferred_expected, program, environment, ^check)
         if returned && !quiet_then && deferred_checked == .Val(deferred_arm) {
-            no_fallthrough2: sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, then_body)
+            no_fallthrough2: sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body)
             sema_stmt_record_returned_arm_views(^type_delta, tables, then_value, deferred_arm, !no_fallthrough2 && deferred_arm.ty != TYPE_ID_NEVER, then_mark.return_type, program, environment, ^check)
         }
         sema_body_check_swap_scopes(^check, ^deferred_then_scopes[0])
@@ -4164,7 +4187,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     if deferred_then_state.len() > 0 {
         sema_ownership_keep_mutations(^check.state, deferred_then_state[0])
     }
-    then_reaches_merge: !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, then_body) && then_checked.ty != TYPE_ID_NEVER
+    then_reaches_merge: !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body) && then_checked.ty != TYPE_ID_NEVER
     if defer_then {
         sema_single_use_check_scope_end(deferred_then_state[0], ^check.diagnostics)
         sema_ownership_leave_scope(^deferred_then_state[0])
@@ -4282,7 +4305,7 @@ priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tabl
     loop site in path.share_found { arm_found.push(site) }
     checked: value ?? return false
     never: TYPE_ID_NEVER
-    if !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, tables, check.tables_own, arm_body) && checked.ty != never {
+    if !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, arm_body) && checked.ty != never {
         reaching.push(path)
     }
     body_value: body.value.move()

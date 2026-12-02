@@ -1,6 +1,9 @@
 // Program entries: the run and script entry sites a checked program declares
 // and the checks on a script entry function.
 use jet_foundation.[
+    ast_name_text,
+    NameTable,
+    NAME_RUN,
     Diagnostic,
     ast_binding,
     ast_func,
@@ -61,7 +64,7 @@ sema_check_script_entries: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagn
         // Another entry file of the package (a named entry or a `run.jet`
         // home) keeps its `run: fn` to itself: that is a program of its own.
         separate: graph.modules[index].module_identity != graph.entry_module_identity && graph.modules[index].namespace_private.contains("run")
-        sema_program_entry_sites(index, graph.modules[index].program.imports, graph.modules[index].program.items, ^statements, ^runs, separate_entry: separate)
+        sema_program_entry_sites(graph.interner.names, index, graph.modules[index].program.imports, graph.modules[index].program.items, ^statements, ^runs, separate_entry: separate)
     }
     ^found: false
     loop site in statements {
@@ -109,9 +112,9 @@ sema_program_entry_script: fn(graph: SemaRegistrationGraph, statements: [SemaPro
 // generates, whose name is zero-width at the first statement, is its file's
 // top-level statements. A `separate_entry` file's own top-level `run: fn` is
 // not one of them.
-sema_program_entry_sites: fn(row: Int, imports: [ImportDecl], items: [Item], statements: ^[SemaProgramEntrySite], runs: ^[SemaProgramEntrySite], separate_entry: Bool) {
+sema_program_entry_sites: fn(ast_names: NameTable, row: Int, imports: [ImportDecl], items: [Item], statements: ^[SemaProgramEntrySite], runs: ^[SemaProgramEntrySite], separate_entry: Bool) {
     loop declaration in imports {
-        loop binding in import_walk_bindings(declaration) {
+        loop binding in import_walk_bindings(ast_names, declaration) {
             if binding.local != "run" { skip }
             span: if binding.local_span.end > binding.local_span.start { binding.local_span } else { binding.import_span }
             runs.push(SemaProgramEntrySite{row: row, span: span, kind: "the `run` import"})
@@ -119,9 +122,9 @@ sema_program_entry_sites: fn(row: Int, imports: [ImportDecl], items: [Item], sta
     }
     loop item in items {
         if item == .CodeModule(definition) && definition.body == .Val(body) {
-            sema_program_entry_sites(row, definition.imports, body, ^statements, ^runs, separate_entry: false)
+            sema_program_entry_sites(ast_names, row, definition.imports, body, ^statements, ^runs, separate_entry: false)
         }
-        if item == .Func(function) && function.external_type == None && ((function.name == "run" && !separate_entry) || (function.name != "run" && sema_inline_member_source_name(function.name) == "run")) {
+        if item == .Func(function) && function.external_type == None && ((function.name == NAME_RUN && !separate_entry) || (function.name != NAME_RUN && sema_inline_member_source_name(ast_name_text(ast_names, function.name)) == "run")) {
             generated: function.name_span.start == function.name_span.end
             site: SemaProgramEntrySite{row: row, span: if generated { function.span } else { function.name_span }, kind: if generated { "top-level statements" } else { "`run: fn`" }}
             if generated { statements.push(site) } else { runs.push(site) }
@@ -138,18 +141,18 @@ sema_program_entry_sites: fn(row: Int, imports: [ImportDecl], items: [Item], sta
 // constant, a `#Persist` or comptime binding and the Output defaults record
 // stay module declarations. A file that also declares `run: fn` or imports a
 // name as `run` keeps its statements for E0621 (sema_check_script_entries).
-sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], program: ^Program) {
+sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, program: ^Program) {
     count: program.script_body.len()
     if count == 0 {
         return
     }
     loop item in program.items {
-        if item == .Func(function) && function.name == "run" && function.external_type == None {
+        if item == .Func(function) && function.name == NAME_RUN && function.external_type == None {
             return
         }
     }
     loop declaration in program.imports {
-        loop binding in import_walk_bindings(declaration) {
+        loop binding in import_walk_bindings(ast_names, declaration) {
             if binding.local == "run" {
                 return
             }
@@ -163,7 +166,7 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], progra
     ^locals: [Stmt]{}
     loop {
         item: reversed.pop() ?? break
-        is_local_const: if item == .Const(definition) { sema_script_entry_local(type_table, ^type_delta, definition) } else { false }
+        is_local_const: if item == .Const(definition) { sema_script_entry_local(type_table, ^type_delta, ast_names, definition) } else { false }
         if is_local_const {
             if item.move() == .Const(source_definition) {
                 definition: source_definition.move()
@@ -171,7 +174,7 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], progra
                 binding.ty = definition.ty
                 binding.meta = definition.meta
                 binding.markers = definition.markers
-                program.entry_locals.push(definition.name)
+                program.entry_locals.push(ast_name_text(ast_names, definition.name))
                 locals.push(Stmt.Val{binding: binding})
             }
             skip
@@ -189,7 +192,7 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], progra
     }
     start: sema_compiler_index_stmt_span(order[order.len() - 1]).start
     end: sema_compiler_index_stmt_span(order[0]).end
-    ^entry: ast_func("run", Span{start: start, end: start}, Span{start: start, end: end})
+    ^entry: ast_func(NAME_RUN, Span{start: start, end: start}, Span{start: start, end: end})
     loop order.len() > 0 { entry.body.push(order.pop() ?? break) }
     program.items.push(Item.Func{value: entry})
 }
@@ -197,10 +200,10 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], progra
 // Whether the file-scope binding `definition` of an entry file of
 // top-level statements is a local of its entry (sema_script_entry). A
 // `#ContextKey` stays the module's: its identity is the constant's.
-sema_script_entry_local: fn(type_table: Interner, type_delta: ^[InternerDelta], definition: ConstDef) -> Bool {
-    if definition.is_persist || definition.is_comptime || sema_context_key_declared(definition) {
+sema_script_entry_local: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, definition: ConstDef) -> Bool {
+    if definition.is_persist || definition.is_comptime || sema_context_key_declared(ast_names, definition) {
         return false
     }
     if definition.ty == (Val(types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: "__OutputDefaults"})))) { return false }
-    definition.mutable || sema_casing_has_case(definition.name, SemaNameCase.Snake)
+    definition.mutable || sema_casing_has_case(ast_name_text(ast_names, definition.name), SemaNameCase.Snake)
 }

@@ -9,7 +9,7 @@
 use {
     textparse: core.text.parse
     core.encoding.[Dyn]
-    jet_foundation.[ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
+    jet_foundation.[NameTable, ast_name_text, name_empty, ASTTables, AccessConvention, Binding, ExprNode, Func, Item, ParamZone, Span, StmtNode, SwitchArm, TOOL_STAGE_LSP_COMPLETION, Type, ast_expr_enum_lit, ast_expr_kind, ast_expr_struct_lit, ast_expr_typed_lit, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, foundation_byte_text, foundation_json_quote, jet_error_json_encode_value, type_name]
     jet_lexer.[Lexed, Token, TOKEN_CARET, TOKEN_COLON, TOKEN_COMMA, TOKEN_DOT, TOKEN_IDENT, TOKEN_LBRACE, TOKEN_LPAREN, TOKEN_RBRACE, TOKEN_RPAREN, token_text]
     jet_semindex.[SemDef, SemIndex, SemKind, SemSymbol, SemSymbolKind, semindex_symbol_imported_module]
     jet_sema.[SEMA_METHOD_IDIOMS, SemaMethodIdiom]
@@ -249,7 +249,7 @@ LSPMemberScope: enum {
 // Infers the member owner of an initializer expression when keep-going trapped
 // the enclosing function before recording local types (e.g. `items: [1, 2, 3]`
 // followed by an incomplete `items.f`).
-lsp_expr_owner: fn(tables: ASTTables, expr: ExprNode) -> String? {
+lsp_expr_owner: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> String? {
     if ast_expr_kind(tables, expr) == {
         .ListLit -> Val("List")
         .MapLit -> Val("Map")
@@ -258,7 +258,7 @@ lsp_expr_owner: fn(tables: ASTTables, expr: ExprNode) -> String? {
         .Float -> Val("Float")
         .Bool -> Val("Bool")
         .Char -> Val("Char")
-        .StructLit -> Val(lsp_type_owner(ast_expr_struct_lit(tables, expr).type_name))
+        .StructLit -> Val(lsp_type_owner(ast_name_text(ast_names, ast_expr_struct_lit(tables, expr).type_name)))
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expr)
             if typed_lit_view.head == .Val(ty) { return Val(lsp_type_owner(type_name(ty))) }
@@ -270,85 +270,85 @@ lsp_expr_owner: fn(tables: ASTTables, expr: ExprNode) -> String? {
         }
         .EnumLit -> {
             name: ast_expr_enum_lit(tables, expr).type_name
-            if name != "" { Val(lsp_type_owner(name)) } else { None }
+            if name != name_empty() { Val(lsp_type_owner(ast_name_text(ast_names, name))) } else { None }
         }
         .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> None
     }
 }
 
-lsp_binding_owner: fn(tables: ASTTables, binding: Binding) -> String? {
+lsp_binding_owner: fn(ast_names: NameTable, tables: ASTTables, binding: Binding) -> String? {
     if binding.ty == .Val(written) { return Val(lsp_type_owner(type_name(written))) }
-    lsp_expr_owner(tables, binding.init)
+    lsp_expr_owner(ast_names, tables, binding.init)
 }
 
-lsp_stmt_find_local_owner: fn(tables: ASTTables, stmts: [StmtNode], span: Span) -> String? {
+lsp_stmt_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, stmts: [StmtNode], span: Span) -> String? {
     loop stmt in stmts {
         found: if ast_stmt_kind(tables, stmt) == {
             .Val -> {
                 binding: ast_stmt_val(tables, stmt).binding
-                if binding.name_span.start == span.start && binding.name_span.end == span.end { lsp_binding_owner(tables, binding) } else { None }
+                if binding.name_span.start == span.start && binding.name_span.end == span.end { lsp_binding_owner(ast_names, tables, binding) } else { None }
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .While -> lsp_stmt_find_local_owner(tables, ast_stmt_while(tables, stmt).body.copy(), span)
+            .While -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_while(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .For -> lsp_stmt_find_local_owner(tables, ast_stmt_for(tables, stmt).body.copy(), span)
+            .For -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_for(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Loop -> lsp_stmt_find_local_owner(tables, ast_stmt_loop(tables, stmt).body.copy(), span)
+            .Loop -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_loop(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Unsafe -> lsp_stmt_find_local_owner(tables, ast_stmt_unsafe(tables, stmt).body.copy(), span)
+            .Unsafe -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_unsafe(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Impure -> lsp_stmt_find_local_owner(tables, ast_stmt_impure(tables, stmt).body.copy(), span)
+            .Impure -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_impure(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Reactive -> lsp_stmt_find_local_owner(tables, ast_stmt_reactive(tables, stmt).body.copy(), span)
+            .Reactive -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_reactive(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Shield -> lsp_stmt_find_local_owner(tables, ast_stmt_shield(tables, stmt).body.copy(), span)
+            .Shield -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_shield(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Switched -> lsp_stmt_find_local_owner(tables, ast_stmt_switched(tables, stmt).body.copy(), span)
+            .Switched -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_switched(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Region -> lsp_stmt_find_local_owner(tables, ast_stmt_region(tables, stmt).body.copy(), span)
+            .Region -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_region(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Policy -> lsp_stmt_find_local_owner(tables, ast_stmt_policy(tables, stmt).body.copy(), span)
+            .Policy -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_policy(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .TaskGroup -> lsp_stmt_find_local_owner(tables, ast_stmt_task_group(tables, stmt).body.copy(), span)
+            .TaskGroup -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_task_group(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Layout -> lsp_stmt_find_local_owner(tables, ast_stmt_layout(tables, stmt).body.copy(), span)
+            .Layout -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_layout(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .AuthorityScope -> lsp_stmt_find_local_owner(tables, ast_stmt_authority_scope(tables, stmt).body.copy(), span)
+            .AuthorityScope -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_authority_scope(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .ComptimeBlock -> lsp_stmt_find_local_owner(tables, ast_stmt_comptime_block(tables, stmt).body.copy(), span)
+            .ComptimeBlock -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_comptime_block(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .ContextBlock -> lsp_stmt_find_local_owner(tables, ast_stmt_context_block(tables, stmt).body.copy(), span)
+            .ContextBlock -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_context_block(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Live -> lsp_stmt_find_local_owner(tables, ast_stmt_live(tables, stmt).body.copy(), span)
+            .Live -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_live(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .AssumeDet -> lsp_stmt_find_local_owner(tables, ast_stmt_assume_det(tables, stmt).body.copy(), span)
+            .AssumeDet -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_assume_det(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Transact -> lsp_stmt_find_local_owner(tables, ast_stmt_transact(tables, stmt).body.copy(), span)
+            .Transact -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_transact(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .ScopeMember -> lsp_stmt_find_local_owner(tables, ast_stmt_scope_member(tables, stmt).body.copy(), span)
+            .ScopeMember -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_scope_member(tables, stmt).body.copy(), span)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            .Defer -> lsp_stmt_find_local_owner(tables, ast_stmt_defer(tables, stmt).body.copy(), span)
+            .Defer -> lsp_stmt_find_local_owner(ast_names, tables, ast_stmt_defer(tables, stmt).body.copy(), span)
             .CountedLoop -> {
                 counted_view: ast_stmt_counted_loop(tables, stmt)
                 init: counted_view.init
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                if init.name_span.start == span.start && init.name_span.end == span.end { lsp_binding_owner(tables, init) } else { lsp_stmt_find_local_owner(tables, counted_view.body.copy(), span) }
+                if init.name_span.start == span.start && init.name_span.end == span.end { lsp_binding_owner(ast_names, tables, init) } else { lsp_stmt_find_local_owner(ast_names, tables, counted_view.body.copy(), span) }
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
-                lsp_switch_find_local_owner(tables, switch_view.arms, switch_view.else_body, span)
+                lsp_switch_find_local_owner(ast_names, tables, switch_view.arms, switch_view.else_body, span)
             }
             .ComptimeSwitch -> {
                 switch_view: ast_stmt_comptime_switch(tables, stmt)
-                lsp_switch_find_local_owner(tables, switch_view.arms, switch_view.else_body, span)
+                lsp_switch_find_local_owner(ast_names, tables, switch_view.arms, switch_view.else_body, span)
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, stmt)
                 if {
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    lsp_stmt_find_local_owner(tables, comptime_if_view.then_body.copy(), span) == .Val(owner) -> Val(owner)
+                    lsp_stmt_find_local_owner(ast_names, tables, comptime_if_view.then_body.copy(), span) == .Val(owner) -> Val(owner)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    comptime_if_view.else_body == .Val(body) -> lsp_stmt_find_local_owner(tables, body.copy(), span)
+                    comptime_if_view.else_body == .Val(body) -> lsp_stmt_find_local_owner(ast_names, tables, body.copy(), span)
                     else -> None
                 }
             }
@@ -360,31 +360,31 @@ lsp_stmt_find_local_owner: fn(tables: ASTTables, stmts: [StmtNode], span: Span) 
 }
 
 // The owner a `switch` arm or its else body binds.
-lsp_switch_find_local_owner: fn(tables: ASTTables, arms: View<SwitchArm>, else_body: View<StmtNode>?, span: Span) -> String? {
+lsp_switch_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, arms: View<SwitchArm>, else_body: View<StmtNode>?, span: Span) -> String? {
     loop arm in arms {
-        if lsp_stmt_find_local_owner(tables, arm.body, span) == .Val(owner) { return Val(owner) }
+        if lsp_stmt_find_local_owner(ast_names, tables, arm.body, span) == .Val(owner) { return Val(owner) }
     }
     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-    if else_body == .Val(body) { return lsp_stmt_find_local_owner(tables, body.copy(), span) }
+    if else_body == .Val(body) { return lsp_stmt_find_local_owner(ast_names, tables, body.copy(), span) }
     None
 }
 
-lsp_funcs_find_local_owner: fn(tables: ASTTables, funcs: [Func], span: Span) -> String? {
+lsp_funcs_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, funcs: [Func], span: Span) -> String? {
     loop func in funcs {
-        if lsp_stmt_find_local_owner(tables, func.body, span) == .Val(owner) { return Val(owner) }
+        if lsp_stmt_find_local_owner(ast_names, tables, func.body, span) == .Val(owner) { return Val(owner) }
     }
     None
 }
 
-lsp_items_find_local_owner: fn(tables: ASTTables, items: [Item], span: Span) -> String? {
+lsp_items_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, items: [Item], span: Span) -> String? {
     loop item in items {
         found: if item == {
-            .Func(func) -> lsp_stmt_find_local_owner(tables, func.body, span)
-            .Test(test_def) -> lsp_stmt_find_local_owner(tables, test_def.body, span)
-            .Struct(struct_def) -> lsp_funcs_find_local_owner(tables, struct_def.methods, span)
-            .Enum(enum_def) -> lsp_funcs_find_local_owner(tables, enum_def.methods, span)
-            .Impl(impl_def) -> lsp_funcs_find_local_owner(tables, impl_def.methods, span)
-            .CodeModule(code_mod) -> if code_mod.body == .Val(nested) { lsp_items_find_local_owner(tables, nested, span) } else { None }
+            .Func(func) -> lsp_stmt_find_local_owner(ast_names, tables, func.body, span)
+            .Test(test_def) -> lsp_stmt_find_local_owner(ast_names, tables, test_def.body, span)
+            .Struct(struct_def) -> lsp_funcs_find_local_owner(ast_names, tables, struct_def.methods, span)
+            .Enum(enum_def) -> lsp_funcs_find_local_owner(ast_names, tables, enum_def.methods, span)
+            .Impl(impl_def) -> lsp_funcs_find_local_owner(ast_names, tables, impl_def.methods, span)
+            .CodeModule(code_mod) -> if code_mod.body == .Val(nested) { lsp_items_find_local_owner(ast_names, tables, nested, span) } else { None }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
         }
         if found != None { return found }
@@ -394,7 +394,7 @@ lsp_items_find_local_owner: fn(tables: ASTTables, items: [Item], span: Span) -> 
 
 lsp_local_ast_owner: fn(view: LSPView, def: SemDef) -> String? {
     module_index: lsp_module_index(view.checked, def.module_path) ?? return None
-    lsp_items_find_local_owner(view.checked.modules[module_index].tables, view.checked.modules[module_index].items, def.def_span)
+    lsp_items_find_local_owner(view.checked.modules[module_index].ast_names, view.checked.modules[module_index].tables, view.checked.modules[module_index].items, def.def_span)
 }
 
 lsp_member_scope: fn(view: LSPView, receiver_end: Int) -> LSPMemberScope? {

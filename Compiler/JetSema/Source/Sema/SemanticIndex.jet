@@ -2,6 +2,7 @@
 // This never runs a second checker; callers pass the registered graph and its
 // finalized checked result so imported modules and solved effects stay intact.
 use jet_foundation.[
+    ast_name_text,
     foundation_byte_text,
     symbol_is_local,
     symbol_key_leaf_start,
@@ -315,8 +316,8 @@ sema_compiler_identity: fn(registration: SemaRegistrationGraph, key: String) -> 
     // TypeInfo's identity does (sema_comptime_reflection_declared_identity).
     if declared_row == .Val(row) && declaring != "" && !nested {
         items: registration.modules[row].program.items
-        if owner == "" { return "{word}:{sema_name_type_path(declaring, items, name)}" }
-        return "{word}:{sema_name_type_path(declaring, items, owner)}.{name}"
+        if owner == "" { return "{word}:{sema_name_type_path(registration.interner.names, declaring, items, name)}" }
+        return "{word}:{sema_name_type_path(registration.interner.names, declaring, items, owner)}.{name}"
     }
     scope: if {
         owner == "" -> declaring
@@ -813,7 +814,7 @@ sema_compiler_index_output_value: fn(type_delta: ^[InternerDelta], output: Resol
     TComptimeValue.Struct{
         type_name: "CompilerOutput",
         fields: [TComptimeField]{
-            TComptimeField{name: "binding", value: sema_compiler_index_string(binding.name)},
+            TComptimeField{name: "binding", value: sema_compiler_index_string(sema_graph_name_text(registration, binding.name))},
             TComptimeField{name: "kind", value: sema_compiler_index_string(sema_compiler_index_output_kind(output.kind))},
             TComptimeField{name: "name", value: sema_compiler_index_string(output.output_name)},
             TComptimeField{name: "module", value: sema_compiler_index_string(registered_module.module_name)},
@@ -841,13 +842,13 @@ sema_compiler_index_output_value: fn(type_delta: ^[InternerDelta], output: Resol
     }
 }
 
-sema_compiler_index_state_graph_value: fn(fact: SemaStateGraphFact, definition: StructDef, module_name: String, file: String) -> TComptimeValue {
+sema_compiler_index_state_graph_value: fn(ast_names: NameTable, fact: SemaStateGraphFact, definition: StructDef, module_name: String, file: String) -> TComptimeValue {
     ^nodes: [TComptimeValue]{}
     loop node in fact.states {
         ^state_span: Span{start: 0, end: 0}
         if definition.state == .Val(state) {
             loop declaration in state.states {
-                if declaration.name == node.name { state_span = declaration.span }
+                if ast_name_text(ast_names, declaration.name) == node.name { state_span = declaration.span }
             }
         }
         nodes.push(
@@ -962,7 +963,7 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
             all_items.push(item.copy())
         }
     }
-    loop fact in sema_state_graph_facts(all_items) {
+    loop fact in sema_state_graph_facts(registration.interner.names, all_items) {
         members: [loop node in fact.states { node.name }]
         rows.push(
             SemaCompilerFactRegistryRow{
@@ -974,8 +975,8 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
             },
         )
     }
-    loop name in sema_taint_builtin_tag_names() {
-        builtin: sema_taint_builtin_tag(name) ?? skip
+    loop name in sema_taint_builtin_tag_names(registration.interner.names) {
+        builtin: sema_taint_builtin_tag(registration.interner.names, name) ?? skip
         rows.push(
             SemaCompilerFactRegistryRow{
                 kind: "Tag",
@@ -991,12 +992,12 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
             if registration.modules[registration_module_index].program.items[item_index] == .Tag(tag_value) {
                 ^deny: [String]{}
                 ^from: [String]{}
-                loop entry in tag_value.deny { deny.push(entry.name) }
-                loop entry in tag_value.from { from.push(entry.name) }
+                loop entry in tag_value.deny { deny.push(sema_graph_name_text(registration, entry.name)) }
+                loop entry in tag_value.from { from.push(sema_graph_name_text(registration, entry.name)) }
                 rows.push(
                     SemaCompilerFactRegistryRow{
                         kind: "Tag",
-                        name: tag_value.name,
+                        name: sema_graph_name_text(registration, tag_value.name),
                         members: [String]{},
                         deny: sema_compiler_index_sorted_strings(deny),
                         from: sema_compiler_index_sorted_strings(from),
@@ -1759,8 +1760,8 @@ sema_compiler_index_walk_type_slot: fn(state: ^SemaCompilerIndexWalkState, slot:
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_function: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, function: Func, body_slot: String) {
-    loop fact in sema_arithmetic_policy_facts(type_table, ^type_delta, tables, function) {
+sema_compiler_index_walk_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, state: ^SemaCompilerIndexWalkState, tables: ASTTables, function: Func, body_slot: String) {
+    loop fact in sema_arithmetic_policy_facts(type_table, ^type_delta, ast_names, tables, function) {
         state.arithmetic.push(sema_compiler_index_arithmetic_fact(fact, state.module_name, state.file))
     }
     loop parameter_index in 0..<function.params.len() {
@@ -1772,33 +1773,33 @@ sema_compiler_index_walk_function: fn(type_table: Interner, type_delta: ^[Intern
     sema_compiler_index_walk_stmt_slot(type_table, ^type_delta, ^state, tables, body_slot, function.body)
 }
 
-sema_compiler_index_walk_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, methods: [Func]) {
-    loop method in methods { sema_compiler_index_walk_function(type_table, ^type_delta, ^state, tables, method, "method_bodies") }
+sema_compiler_index_walk_methods: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, state: ^SemaCompilerIndexWalkState, tables: ASTTables, methods: [Func]) {
+    loop method in methods { sema_compiler_index_walk_function(type_table, ^type_delta, ast_names, ^state, tables, method, "method_bodies") }
 }
 
-sema_compiler_index_walk_items_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, items: [Item]) {
+sema_compiler_index_walk_items_slot: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, state: ^SemaCompilerIndexWalkState, tables: ASTTables, slot: String, items: [Item]) {
     old_slot: state.slot
     old_list: state.slot_is_list
     state.slot = slot
     state.slot_is_list = true
-    loop item in items { sema_compiler_index_walk_item(type_table, ^type_delta, ^state, tables, item) }
+    loop item in items { sema_compiler_index_walk_item(type_table, ^type_delta, ast_names, ^state, tables, item) }
     state.slot = old_slot
     state.slot_is_list = old_list
 }
 
-sema_compiler_index_walk_derive_body: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, body: [DeriveBodyItem]) {
+sema_compiler_index_walk_derive_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, state: ^SemaCompilerIndexWalkState, tables: ASTTables, body: [DeriveBodyItem]) {
     loop body_item in body {
         if body_item == {
-            .Item(item) -> { sema_compiler_index_walk_item(type_table, ^type_delta, ^state, tables, item) }
+            .Item(item) -> { sema_compiler_index_walk_item(type_table, ^type_delta, ast_names, ^state, tables, item) }
             .Stmt(statement) -> { sema_compiler_index_walk_stmt(type_table, ^type_delta, ^state, tables, statement) }
             .Loop(_, _, source, nested, _) -> {
                 sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, source)
-                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, nested)
+                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ast_names, ^state, tables, nested)
             }
             .If(cond, _, then_body, else_body, _) -> {
                 sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, cond)
-                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, then_body)
-                if else_body == .Val(branch) { sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, branch) }
+                sema_compiler_index_walk_derive_body(type_table, ^type_delta, ast_names, ^state, tables, then_body)
+                if else_body == .Val(branch) { sema_compiler_index_walk_derive_body(type_table, ^type_delta, ast_names, ^state, tables, branch) }
             }
         }
     }
@@ -1814,23 +1815,23 @@ sema_compiler_index_catalog_item: fn(item: Item) -> Bool {
 
 // Whether `candidate` is the symbol a catalog family in `catalog` (its name
 // and name span) registered.
-sema_compiler_index_catalog_symbol: fn(catalog: [NamedSpan], candidate: Symbol) -> Bool {
+sema_compiler_index_catalog_symbol: fn(ast_names: NameTable, catalog: [NamedSpan], candidate: Symbol) -> Bool {
     loop named in catalog {
-        if named.span.start == candidate.span.start && named.span.end == candidate.span.end && named.name == candidate.name {
+        if named.span.start == candidate.span.start && named.span.end == candidate.span.end && ast_name_text(ast_names, named.name) == candidate.name {
             return true
         }
     }
     false
 }
 
-sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDelta], state: ^SemaCompilerIndexWalkState, tables: ASTTables, item: Item) {
+sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, state: ^SemaCompilerIndexWalkState, tables: ASTTables, item: Item) {
     if sema_compiler_index_catalog_item(item) {
         return
     }
     id: sema_compiler_index_walk_node(^state, "item", sema_compiler_index_item_shape(item), sema_compiler_index_item_span(item)) ?? return
     state.parents.push(id)
     if item == {
-        .Func(function) -> { sema_compiler_index_walk_function(type_table, ^type_delta, ^state, tables, function, "body") }
+        .Func(function) -> { sema_compiler_index_walk_function(type_table, ^type_delta, ast_names, ^state, tables, function, "body") }
         .Distinct(definition) -> {
             sema_compiler_index_walk_type_slot(^state, "base", definition.base_span, false)
         }
@@ -1852,9 +1853,9 @@ sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDe
             }
             state.slot = old_slot
             state.slot_is_list = old_list
-            sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, definition.methods)
+            sema_compiler_index_walk_methods(type_table, ^type_delta, ast_names, ^state, tables, definition.methods)
             loop trait_impl in definition.trait_impls {
-                sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, trait_impl.methods)
+                sema_compiler_index_walk_methods(type_table, ^type_delta, ast_names, ^state, tables, trait_impl.methods)
             }
         }
         .Enum(definition) -> {
@@ -1874,12 +1875,12 @@ sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDe
                     sema_compiler_index_walk_expr(type_table, ^type_delta, ^state, tables, expression)
                 }
             }
-            sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, definition.methods)
+            sema_compiler_index_walk_methods(type_table, ^type_delta, ast_names, ^state, tables, definition.methods)
             loop trait_impl in definition.trait_impls {
-                sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, trait_impl.methods)
+                sema_compiler_index_walk_methods(type_table, ^type_delta, ast_names, ^state, tables, trait_impl.methods)
             }
         }
-        .Impl(definition) -> { sema_compiler_index_walk_methods(type_table, ^type_delta, ^state, tables, definition.methods) }
+        .Impl(definition) -> { sema_compiler_index_walk_methods(type_table, ^type_delta, ast_names, ^state, tables, definition.methods) }
         .Const(definition) -> {
             sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", definition.value)
         }
@@ -1893,17 +1894,17 @@ sema_compiler_index_walk_item: fn(type_table: Interner, type_delta: ^[InternerDe
             old_list: state.slot_is_list
             state.slot = "body"
             state.slot_is_list = true
-            sema_compiler_index_walk_derive_body(type_table, ^type_delta, ^state, tables, definition.body)
+            sema_compiler_index_walk_derive_body(type_table, ^type_delta, ast_names, ^state, tables, definition.body)
             state.slot = old_slot
             state.slot_is_list = old_list
         }
         .CodeModule(definition) -> {
             if definition.body == .Val(items) {
-                sema_compiler_index_walk_items_slot(type_table, ^type_delta, ^state, tables, "items", items)
+                sema_compiler_index_walk_items_slot(type_table, ^type_delta, ast_names, ^state, tables, "items", items)
             }
         }
         .GenericModule(definition) -> {
-            sema_compiler_index_walk_items_slot(type_table, ^type_delta, ^state, tables, "body", definition.body)
+            sema_compiler_index_walk_items_slot(type_table, ^type_delta, ast_names, ^state, tables, "body", definition.body)
         }
         .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .Migration(_) | .ProtocolDecl(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
@@ -2232,7 +2233,7 @@ sema_compiler_index_derivations: fn(type_delta: ^[InternerDelta], registration: 
                 if !sema_compiler_index_derivation_definition_eligible(candidate) { skip }
                 if item_kind == .Val(kind) && candidate.kind != kind { skip }
                 if candidate.span.start < span.start || candidate.span.end > span.end { skip }
-                if catalog.len() > 0 && sema_compiler_index_catalog_symbol(catalog, candidate) {
+                if catalog.len() > 0 && sema_compiler_index_catalog_symbol(registration.interner.names, catalog, candidate) {
                     skip
                 }
                 if {
@@ -2479,17 +2480,17 @@ sema_compiler_semantic_index_from_checked: fn(type_delta: ^[InternerDelta], regi
                 }
             }
         }
-        graph_facts: sema_state_graph_facts(registration.modules[registered_module_index].program.items)
+        graph_facts: sema_state_graph_facts(registration.interner.names, registration.modules[registered_module_index].program.items)
         loop fact in graph_facts {
             ^definition: StructDef?{None}
             loop item_index in 0..<registration.modules[registered_module_index].program.items.len() {
-                if registration.modules[registered_module_index].program.items[item_index] == .Struct(value) && value.name == fact.type_name {
+                if registration.modules[registered_module_index].program.items[item_index] == .Struct(value) && sema_graph_name_text(registration, value.name) == fact.type_name {
                     definition = Val(value)
                     break
                 }
             }
             if definition == .Val(value) {
-                state_graphs.push(sema_compiler_index_state_graph_value(fact, value, registration.modules[registered_module_index].module_name, registration.modules[registered_module_index].source_file))
+                state_graphs.push(sema_compiler_index_state_graph_value(registration.interner.names, fact, value, registration.modules[registered_module_index].module_name, registration.modules[registered_module_index].source_file))
             }
         }
     }
@@ -2551,7 +2552,7 @@ sema_compiler_semantic_index_from_checked: fn(type_delta: ^[InternerDelta], regi
     loop registered_module_index in 0..<registration.modules.len() {
         walk.file = registration.modules[registered_module_index].source_file
         walk.module_name = registration.modules[registered_module_index].module_name
-        sema_compiler_index_walk_items_slot(registration.interner, ^type_delta, ^walk, registration.modules[registered_module_index].program.tables, "root", registration.modules[registered_module_index].program.items)
+        sema_compiler_index_walk_items_slot(registration.interner, ^type_delta, registration.interner.names, ^walk, registration.modules[registered_module_index].program.tables, "root", registration.modules[registered_module_index].program.items)
     }
     derivations: sema_compiler_index_derivations(^type_delta, registration, module_sources)
     ^missing: if !registration.complete { "the registration graph is incomplete" } else if !graph.complete { "the checked graph is incomplete" } else { sema_compiler_index_module_sources_missing(registration, module_sources) }

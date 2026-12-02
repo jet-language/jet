@@ -11,6 +11,9 @@ use {
     jet_driver.[JetDriverDocModule]
     jet_foundation.[
         NameLedger,
+        NameTable,
+        ast_name_text,
+        name_empty,
         BUILTIN_NUMERIC_KINDS,
         BUILTIN_NUMERIC_SOURCES,
         DOC_COMMENT_PREFIX,
@@ -301,25 +304,25 @@ semindex_symbol_type_leaf: fn(name: String) -> String {
 
 // `dsl_error`: the `Error` an `impl owner.DSL` names (when declared),
 // searched through inline and generic module bodies.
-semindex_symbol_dsl_error: fn(items: [Item], owner: String) -> String? {
+semindex_symbol_dsl_error: fn(ast_names: NameTable, items: [Item], owner: String) -> String? {
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                if semindex_symbol_type_leaf(implementation.type_name) == owner && (implementation.trait_name ?? "") == "DSL" {
+                if semindex_symbol_type_leaf(ast_name_text(ast_names, implementation.type_name)) == owner && ast_name_text(ast_names, implementation.trait_name) == "DSL" {
                     loop entry in implementation.assoc_type_impls {
-                        if entry.name == "Error" { return Val(type_name(entry.ty)) }
+                        if ast_name_text(ast_names, entry.name) == "Error" { return Val(type_name(entry.ty)) }
                     }
                 }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    if semindex_symbol_dsl_error(body, owner) == .Val(error) {
+                    if semindex_symbol_dsl_error(ast_names, body, owner) == .Val(error) {
                         return Val(error)
                     }
                 }
             }
             .GenericModule(generic) -> {
-                if semindex_symbol_dsl_error(generic.body, owner) == .Val(error) {
+                if semindex_symbol_dsl_error(ast_names, generic.body, owner) == .Val(error) {
                     return Val(error)
                 }
             }
@@ -403,26 +406,27 @@ semindex_symbol_module_scope: fn(index: SemIndex, module_path: String, name: Str
     SemSymbolScope{identity: identity, structural_parent: structural_parent, structural_slot: "items", span: span, depth: depth, declaration_offset: name_span.start}
 }
 
-semindex_symbol_collect_conversions: fn(index: SemIndex, items: [Item], module_path: String, scope_identity: String, lexical_scope: SemSymbolScope?, symbols: ^[SemSymbol]) {
+semindex_symbol_collect_conversions: fn(ast_names: NameTable, index: SemIndex, items: [Item], module_path: String, scope_identity: String, lexical_scope: SemSymbolScope?, symbols: ^[SemSymbol]) {
     loop item in items {
         if item == {
             .Distinct(definition) -> {
-                semindex_symbol_distinct_conversions(definition.name, definition.base, definition.range != None, semindex_symbol_dsl_error(items, definition.name), module_path, scope_identity, definition.name_span, lexical_scope, ^symbols)
+                def_name: ast_name_text(ast_names, definition.name)
+                semindex_symbol_distinct_conversions(ast_name_text(ast_names, definition.name), definition.base, definition.range != None, semindex_symbol_dsl_error(ast_names, items, def_name), module_path, scope_identity, definition.name_span, lexical_scope, ^symbols)
             }
             .UnitFamily(family) -> {
                 // Canonical Time is the one fixed-carrier family that mints no
                 // distinct (`UnitFamilyDef.distinct_defs`).
-                canonical_time: family.family == "Time" && (family.resolved_owner ?? "") == "core.units"
+                canonical_time: ast_name_text(ast_names, family.family) == "Time" && (family.resolved_owner ?? "") == "core.units"
                 if !canonical_time {
-                    loop named in sema_registration_unit_family_type_names(family) {
+                    loop named in sema_registration_unit_family_type_names(ast_names, family) {
                         semindex_symbol_distinct_conversions(named.name, Type.Float, false, None, module_path, scope_identity, named.span, lexical_scope, ^symbols)
                     }
                 }
             }
             .CodeModule(code_module) -> {
                 if code_module.body == .Val(body) {
-                    scope: semindex_symbol_module_scope(index, module_path, code_module.name, code_module.name_span, code_module.span, scope_identity, lexical_scope)
-                    semindex_symbol_collect_conversions(index, body, module_path, scope.identity, Val(scope), ^symbols)
+                    scope: semindex_symbol_module_scope(index, module_path, ast_name_text(ast_names, code_module.name), code_module.name_span, code_module.span, scope_identity, lexical_scope)
+                    semindex_symbol_collect_conversions(ast_names, index, body, module_path, scope.identity, Val(scope), ^symbols)
                 }
             }
             .Func(_) | .Struct(_) | .Enum(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -648,9 +652,9 @@ semindex_symbol_markers: fn(modules: [JetDriverDocModule]) -> [String:String] {
     loop (position, doc_module) in modules {
         loop item in doc_module.items {
             if item == .MarkerDecl(declaration) {
-                key: semindex_symbol_marker_key(position, declaration.name, declaration.name_span)
+                key: semindex_symbol_marker_key(position, ast_name_text(doc_module.ast_names, declaration.name), declaration.name_span)
                 if markers.get(key) == None {
-                    markers[key] = marker_decl_signature(declaration, doc_module.source)
+                    markers[key] = marker_decl_signature(doc_module.ast_names, declaration, doc_module.source)
                 }
             }
         }
@@ -733,13 +737,13 @@ semindex_symbol_alias_identity: fn(module_path: String, span: Span) -> String? {
 
 // Match one import candidate against `module_alias` (`File` or `Module` import).
 semindex_symbol_match_import: fn(modules: [JetDriverDocModule], doc_module: JetDriverDocModule, candidate: ImportDecl, module_alias: String) -> {matched: Bool, path: String?} {
-    if candidate.alias != module_alias { return {matched: false, path: None} }
+    if ast_name_text(doc_module.ast_names, candidate.alias) != module_alias { return {matched: false, path: None} }
     if candidate.kind == {
         .File(path, _) -> {
             directory: semindex_symbol_files.dirname(doc_module.path)
             parent: if directory == "" { "." } else { directory }
             // `"./helper"`, `"helper"` and `"helper.jet"` name one file.
-            ^name: path
+            ^name: ast_name_text(doc_module.ast_names, path)
             loop name.starts_with("./") { name = name.slice(2, name.len()) }
             if !name.ends_with(".jet") { name = "{name}.jet" }
             relative: "{parent}/{name}"
@@ -753,8 +757,9 @@ semindex_symbol_match_import: fn(modules: [JetDriverDocModule], doc_module: JetD
             return {matched: true, path: None}
         }
         .Module(name, _) -> {
+            name_text: ast_name_text(doc_module.ast_names, name)
             loop other in modules {
-                if other.alias == name { return {matched: true, path: Val(other.path)} }
+                if other.alias == name_text { return {matched: true, path: Val(other.path)} }
             }
             return {matched: true, path: None}
         }
@@ -781,19 +786,22 @@ semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDo
     loop import in imports {
         if import.kind == {
             .Unqualified(module_alias, _, items, items_span, _) -> {
-                imported: semindex_symbol_imported_module(modules, doc_module, imports, module_alias)
+                alias_text: ast_name_text(doc_module.ast_names, module_alias)
+                imported: semindex_symbol_imported_module(modules, doc_module, imports, alias_text)
                 loop (item_index, imported_item) in items {
-                    local: imported_item.alias ?? imported_item.original
+                    orig_text: ast_name_text(doc_module.ast_names, imported_item.original)
+                    local_name: if imported_item.alias != name_empty() { imported_item.alias } else { imported_item.original }
+                    local: ast_name_text(doc_module.ast_names, local_name)
                     local_span: if item_index < import.local_spans.len() { import.local_spans[item_index] } else { items_span }
                     ^symbol: SemSymbol{
                         identity: "",
-                        name: local,
-                        qualified_name: local,
+                        name: ast_name_text(doc_module.ast_names, local_name),
+                        qualified_name: ast_name_text(doc_module.ast_names, local_name),
                         owner: None,
                         module_path: doc_module.path,
                         kind: SemSymbolKind.Local,
-                        signature: local,
-                        summary: "Imported from {module_alias}.",
+                        signature: ast_name_text(doc_module.ast_names, local_name),
+                        summary: "Imported from {alias_text}.",
                         examples: [String]{},
                         provenance: SemSymbolProvenance.Source{module_path: doc_module.path},
                         span: Val(items_span),
@@ -801,13 +809,13 @@ semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDo
                     }
                     if imported == .Val(imported_path) {
                         loop candidate in symbols {
-                            if candidate.module_path == imported_path && candidate.name == imported_item.original {
+                            if candidate.module_path == imported_path && candidate.name == orig_text {
                                 symbol = candidate
                                 break
                             }
                         }
                     }
-                    symbol.identity = semindex_symbol_alias_identity(doc_module.path, local_span) ?? semindex_symbol_import_identity(doc_module.path, scope, "{module_alias}.{imported_item.original}.{local}")
+                    symbol.identity = semindex_symbol_alias_identity(doc_module.path, local_span) ?? semindex_symbol_import_identity(doc_module.path, scope, "{alias_text}.{orig_text}.{local}")
                     symbol.name = local.copy()
                     symbol.qualified_name = local
                     symbol.owner = None
@@ -819,7 +827,7 @@ semindex_symbol_collect_imports: fn(symbols: ^[SemSymbol], modules: [JetDriverDo
                 }
             }
             .File(_, _) | .Module(_, _) -> {
-                alias_name: import.alias
+                alias_name: ast_name_text(doc_module.ast_names, import.alias)
                 symbols.push(
                     SemSymbol{
                         identity: semindex_symbol_alias_identity(doc_module.path, import.alias_span) ?? semindex_symbol_import_identity(doc_module.path, scope, alias_name),
@@ -845,7 +853,7 @@ semindex_symbol_collect_inline_imports: fn(index: SemIndex, symbols: ^[SemSymbol
     loop item in items {
         if item == .CodeModule(code_module) {
             parent_identity: if parent_scope == .Val(parent) { parent.identity } else { "module:{doc_module.path}" }
-            scope: semindex_symbol_module_scope(index, doc_module.path, code_module.name, code_module.name_span, code_module.span, parent_identity, parent_scope)
+            scope: semindex_symbol_module_scope(index, doc_module.path, ast_name_text(doc_module.ast_names, code_module.name), code_module.name_span, code_module.span, parent_identity, parent_scope)
             semindex_symbol_collect_imports(^symbols, modules, doc_module, code_module.imports, Val(scope))
             if code_module.body == .Val(body) {
                 semindex_symbol_collect_inline_imports(index, ^symbols, modules, doc_module, body, Val(scope))
@@ -940,7 +948,7 @@ semindex_symbol_canonical_name: fn(modules: [JetDriverDocModule], module_at: [St
 semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_ledger: NameLedger?{None}) -> [SemSymbol] {
     ^symbols: semindex_language_symbols()
     loop doc_module in modules {
-        semindex_symbol_collect_conversions(index, doc_module.items, doc_module.path, "module:{doc_module.path}", None, ^symbols)
+        semindex_symbol_collect_conversions(doc_module.ast_names, index, doc_module.items, doc_module.path, "module:{doc_module.path}", None, ^symbols)
     }
     ^owners: [String:String]{}
     ^origin_traits: [String:String]{}

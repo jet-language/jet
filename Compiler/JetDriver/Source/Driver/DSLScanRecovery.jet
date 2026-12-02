@@ -13,6 +13,12 @@
 //      `E2727` (`DSLUnbalancedBrace`) suggesting backtick fences `` Head{ `...` } ``.
 use {
     jet_foundation.[InternerDelta, interner, 
+        NameTable,
+        ast_merge_late_names,
+        ast_name_text,
+        name_empty,
+        name_intern,
+
         ASTTables,
         AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
@@ -39,8 +45,11 @@ use {
         diagnostic_with_source_path,
         foundation_byte_text,
         module_text,
+        name_table_merge_resolved,
+        name_table_resolve,
     ]
-    jet_parser.[parse_source_with_dsl_overrides]
+    jet_lexer.[lex_with_dsl_overrides, lexed_sweep_names]
+    jet_parser.[parse_lexed_with_source, parser_line_starts]
     jet_sema.[SemaCoreBodiesCache, SemaRootLoopValue, sema_script_entry]
 }
 
@@ -92,7 +101,11 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
                     if scanned == .Val(end_pos) && end_pos > cand.open_brace && end_pos < source.count_bytes() && (Int{source.bytes()[end_pos]}) == 125 {
                         overrides[cand.open_brace] = end_pos
                         override_spans: jet_driver_dsl_override_spans(overrides)
-                        reparsed: parse_source_with_dsl_overrides(source.bytes(), override_spans)
+                        ^lexed: lex_with_dsl_overrides(source.bytes(), override_spans)
+                        ^resolved: name_table_resolve(load.compilation_names, lexed.tables.names)
+                        name_table_merge_resolved(^load.compilation_names, lexed.tables.names, ^resolved)
+                        lexed_sweep_names(^lexed, resolved.remap)
+                        reparsed: ast_merge_late_names(^load.compilation_names, parse_lexed_with_source(lexed.move(), source.bytes(), parser_line_starts(source.bytes())))
                         ^new_diags: [Diagnostic]{}
                         loop d in reparsed.diagnostics {
                             new_diags.push(diagnostic_with_source_path(d, unit.path, 0))
@@ -128,11 +141,11 @@ jet_driver_dsl_recover_parse_errors: fn(request: JetDriverCompileRequest, load: 
             if resolved_unit || !found_override { break }
         }
         if overrides.len() > 0 && any_recovered {
-            jet_driver_bind_dependency_imports(^current_program, unit, load.packages)
+            jet_driver_bind_dependency_imports(load.compilation_names, ^current_program, unit, load.packages)
             jet_driver_apply_auto_derive_policy(^current_program, unit, load.packages)
             if load.modules[mod_idx].module_identity == load.entry_module_identity {
                 ^td: [InternerDelta]{}
-                sema_script_entry(interner(), ^td, ^current_program)
+                sema_script_entry(interner(), ^td, load.compilation_names, ^current_program)
             }
             load.modules[mod_idx].program = current_program.move()
             jet_driver_dsl_replace_unit_diagnostics(^load.diagnostics, unit.path, current_diags)
@@ -289,33 +302,39 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
     loop loaded in load.modules {
         loop item in loaded.program.items {
             if item == .Impl(imp) {
-                trait_name: imp.trait_name ?? skip
+                if imp.trait_name == name_empty() { skip }
+                trait_name: ast_name_text(load.compilation_names, imp.trait_name)
                 if trait_name != "DSL" && trait_name != "core.prelude.DSL" { skip }
-                target_name: imp.type_name
+                target_name: ast_name_text(load.compilation_names, imp.type_name)
                 if target_name != head && !target_name.ends_with(".{head}") { skip }
                 is_dsl = true
                 loop m in imp.methods {
-                    if m.name == "scan_end" { has_scan_end = true }
-                    if m.name == "grammar" { has_grammar = true }
+                    m_name: ast_name_text(load.compilation_names, m.name)
+                    if m_name == "scan_end" { has_scan_end = true }
+                    if m_name == "grammar" { has_grammar = true }
                 }
             } else if item == .Struct(s) {
-                if s.name != head { skip }
+                if ast_name_text(load.compilation_names, s.name) != head { skip }
                 loop block in s.trait_impls {
-                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" { skip }
+                    trait_name: ast_name_text(load.compilation_names, block.trait_name)
+                    if trait_name != "DSL" && trait_name != "core.prelude.DSL" { skip }
                     is_dsl = true
                     loop m in block.methods {
-                        if m.name == "scan_end" { has_scan_end = true }
-                        if m.name == "grammar" { has_grammar = true }
+                        m_name: ast_name_text(load.compilation_names, m.name)
+                        if m_name == "scan_end" { has_scan_end = true }
+                        if m_name == "grammar" { has_grammar = true }
                     }
                 }
             } else if item == .Enum(e) {
-                if e.name != head { skip }
+                if ast_name_text(load.compilation_names, e.name) != head { skip }
                 loop block in e.trait_impls {
-                    if block.trait_name != "DSL" && block.trait_name != "core.prelude.DSL" { skip }
+                    trait_name: ast_name_text(load.compilation_names, block.trait_name)
+                    if trait_name != "DSL" && trait_name != "core.prelude.DSL" { skip }
                     is_dsl = true
                     loop m in block.methods {
-                        if m.name == "scan_end" { has_scan_end = true }
-                        if m.name == "grammar" { has_grammar = true }
+                        m_name: ast_name_text(load.compilation_names, m.name)
+                        if m_name == "scan_end" { has_scan_end = true }
+                        if m_name == "grammar" { has_grammar = true }
                     }
                 }
             }
@@ -327,27 +346,26 @@ jet_driver_dsl_head_info: fn(load: JetDriverLoadResult, head: String) -> JetDriv
 // The probe's value, built into `tables`: `Head.scan_end(source, start)`, or
 // `Grammar.dsl_scan_end_opt(Head.grammar(), source, start)` when the head has
 // no `scan_end`.
-jet_driver_dsl_scan_end_probe: fn(tables: ^ASTTables, head: String, info: JetDriverDSLHeadInfo, source: String, start: Int, span: Span) -> ExprNode {
-    src_lit: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: source}}, span, AST_NODE_GENERATED)
-    start_lit: ast_add_expr_int(^tables, start, span, None, None, AST_NODE_GENERATED)
-    // copy: the probe's identifier owns the head's name; the candidate keeps its own.
-    head_ident: ast_add_expr_ident(^tables, head.copy(), span, AST_NODE_GENERATED)
+jet_driver_dsl_scan_end_probe: fn(ast_names: ^NameTable, tables: ^ASTTables, head: String, info: JetDriverDSLHeadInfo, source: String, start: Int, span: Span) -> ExprNode {
+    src_lit: ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, source)}}, span, AST_NODE_GENERATED)
+    start_lit: ast_add_expr_int(^tables, start, span, None, name_empty(), AST_NODE_GENERATED)
+    head_ident: ast_add_expr_ident(^tables, name_intern(^ast_names, head), span, AST_NODE_GENERATED)
     if info.has_scan_end {
         args: [CallArg]{
             CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
             CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
         }
-        return ast_add_expr_method_call(^tables, head_ident, "scan_end", span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
+        return ast_add_expr_method_call(^tables, head_ident, name_intern(^ast_names, "scan_end"), span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
     }
     // `grammar()` already returns `Grammar?`, which `dsl_scan_end_opt` takes as is.
-    grammar_call: ast_add_expr_method_call(^tables, head_ident, "grammar", span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-    grammar_ident: ast_add_expr_ident(^tables, "Grammar", span, AST_NODE_GENERATED)
+    grammar_call: ast_add_expr_method_call(^tables, head_ident, name_intern(^ast_names, "grammar"), span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+    grammar_ident: ast_add_expr_ident(^tables, name_intern(^ast_names, "Grammar"), span, AST_NODE_GENERATED)
     args: [CallArg]{
         CallArg{convention: AccessConvention.Read, expr: grammar_call, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
         CallArg{convention: AccessConvention.Read, expr: src_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
         CallArg{convention: AccessConvention.Read, expr: start_lit, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
     }
-    ast_add_expr_method_call(^tables, grammar_ident, "dsl_scan_end_opt", span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
+    ast_add_expr_method_call(^tables, grammar_ident, name_intern(^ast_names, "dsl_scan_end_opt"), span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
 }
 
 // Evaluates `Head.scan_end(source, start)` (or `Grammar.dsl_scan_end_opt(Head.grammar(), source, start)`)
@@ -369,12 +387,12 @@ jet_driver_dsl_eval_scan_end: fn(
     ^probe_load: load.copy()
     // The probe constant lands in the failing module, so its nodes are built
     // into that module's tables.
-    raw_probe: jet_driver_dsl_scan_end_probe(^probe_load.modules[failing_mod_idx].program.tables, head, info, source, start, span)
+    raw_probe: jet_driver_dsl_scan_end_probe(^probe_load.compilation_names, ^probe_load.modules[failing_mod_idx].program.tables, head, info, source, start, span)
     // `scan_end` and `dsl_scan_end_opt` both return `Int?`; the probe constant
     // holds that option directly.
     probe_const: Item.Const{
         value: ConstDef{
-            name: probe_name,
+            name: name_intern(^probe_load.compilation_names, probe_name),
             name_span: span,
             mutable: false,
             ty: None,
@@ -400,7 +418,7 @@ jet_driver_dsl_eval_scan_end: fn(
     // module while keeping all types, impls, imports, and clean helpers intact.
     ^kept_items: [Item]{}
     loop item in probe_load.modules[failing_mod_idx].program.items {
-        if item == .Func(f) && (f.name == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) { skip }
+        if item == .Func(f) && (ast_name_text(probe_load.compilation_names, f.name) == "run" || (f.span.start <= err_offset && err_offset <= f.span.end + 1024)) { skip }
         kept_items.push(item)
     }
     kept_items.push(probe_const)

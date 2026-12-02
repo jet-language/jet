@@ -212,6 +212,8 @@ use {
         sema_eval_probes,
     ]
     jet_foundation.[
+        ast_name_text,
+
         DSLRegionFact,
         DSLSemanticTokenFact,
         typed_lit_body_as_dsl,
@@ -373,6 +375,9 @@ use {
         RuntimeInterfaceRow,
         ast_expr_kind,
         ast_expr_typed_lit,
+        NAME_WELL_KNOWN_COUNT,
+        ast_remap_expr,
+        ast_program_remap_names,
     ]
     jet_parser.[parse_source, parser_guest_import_symbol]
     jet_eval.[JetEvalComptimeInputAdapter]
@@ -610,18 +615,20 @@ jet_driver_redisplay_path: fn(path: String, entry_root: String, root: String) ->
 // Downstream unresolved-name/function/private-item/module-as-value reports
 // that reference a binding from an import declaration that already errored in
 // the same file are linked as follow-ons via `diagnostic_caused_by`.
-priv jet_driver_import_failed_names: fn(declaration: ImportDecl, names: ^[String]) -> Bool {
+priv jet_driver_import_failed_names: fn(ast_names: NameTable, declaration: ImportDecl, names: ^[String]) -> Bool {
     ^wildcard: false
-    if declaration.alias != "" { names.push(declaration.alias) }
+    alias_text: ast_name_text(ast_names, declaration.alias)
+    if alias_text != "" { names.push(alias_text) }
     if declaration.kind == .Unqualified(_, _, items, _, _) {
         loop item in items {
-            if item.original == "*" {
+            orig_text: ast_name_text(ast_names, item.original)
+            if orig_text == "*" {
                 wildcard = true
                 skip
             }
-            local: item.alias ?? {
-                parts: item.original.split(".").to_list()
-                parts[parts.len() - 1]
+            local: if item.alias != name_empty() { ast_name_text(ast_names, item.alias) } else {
+                ^parts: orig_text.split(".").to_list()
+                parts.pop() ?? ""
             }
             if local != "" { names.push(local) }
         }
@@ -653,7 +660,7 @@ priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics:
             if root_index < 0 { skip }
             root: diagnostics[root_index]
             ^names: [String]{}
-            ^wildcard: jet_driver_import_failed_names(declaration, ^names)
+            ^wildcard: jet_driver_import_failed_names(load.compilation_names, declaration, ^names)
             if root.code == "E0612" { wildcard = true }
             if names.len() == 0 && !wildcard { skip }
             loop idx in 0..<diagnostics.len() {
@@ -1143,10 +1150,11 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
                 physical_path: physical_path,
                 alias: alias,
                 source: source,
-                items: sema_checked_shape_defaults(registration.interner, td_doc, graph.programs[index], registered, registration.symbols, values).items,
+                items: sema_checked_shape_defaults(registration.interner, td_doc, registration.interner.names, graph.programs[index], registered, registration.symbols, values).items,
                 block_spans: graph.programs[index].block_spans,
                 imports: graph.programs[index].imports,
                 tables: graph.programs[index].tables,
+                ast_names: registration.interner.names,
                 module_name: graph_module.module_name,
                 functions: graph_module.functions,
                 name_references: graph_module.name_references,
@@ -1415,7 +1423,7 @@ jet_driver_resolve_entry_key: fn(load: JetDriverLoadResult, table: ModuleTable, 
         alias: entry.module_alias ?? return None
         ^target: ModuleID?{None}
         loop import in load.imports {
-            if import.source_module_identity != load.entry_module_identity || import.declaration.alias != alias || !jet_driver_import_is_module_edge(import.declaration.kind) {
+            if import.source_module_identity != load.entry_module_identity || ast_name_text(load.compilation_names, import.declaration.alias) != alias || !jet_driver_import_is_module_edge(import.declaration.kind) {
                 skip
             }
             if target != None {
@@ -2142,7 +2150,7 @@ jet_driver_comptime_closure_row: fn(graph: SemaRegistrationGraph, index: ^JetDri
         changed = true
     }
     if changed && row >= 0 {
-        index.closure_rows[row] = cached
+        index.closure_rows[row] = cached.copy()
         return index.closure_rows[row]
     }
     cached
@@ -5832,7 +5840,7 @@ jet_driver_runnable_test_count: fn(graph: SemaRegistrationGraph) -> Int {
         source_module: graph.modules[module_index_value]
         loop item in source_module.program.items {
             if item == .Test(test) {
-                if test.name != None { count += 1 }
+                if test.name != name_empty() { count += 1 }
             }
             if source_module.module_identity == graph.entry_module_identity && item == .Const(constant) {
                 if constant.resolved_output == .Val(output) {
@@ -6041,13 +6049,13 @@ jet_driver_c_export_rows: fn(graph: SemaRegistrationGraph, entry_module_identity
         loop row in registration_module.functions {
             ^exported: false
             loop marker in row.declaration.markers {
-                if sema_marker_is_guest_export(registration_module.program.tables, marker) { exported = true }
+                if sema_marker_is_guest_export(graph.interner.names, registration_module.program.tables, marker) { exported = true }
             }
             if exported {
-                rows.push(JetDriverCExportRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: row.declaration.name, exported: true, runtime_interface: None})
-            } else if sema_guest_runtime_binding(registration_module.program.tables, registration_module.package_identity, row.declaration) {
-                symbol: parser_guest_import_symbol(registration_module.program.tables, row.declaration) ?? skip
-                rows.push(JetDriverCExportRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: row.declaration.name, exported: false, runtime_interface: jet_driver_runtime_interface_row(row.declaration, symbol)})
+                rows.push(JetDriverCExportRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: ast_name_text(graph.interner.names, row.declaration.name), exported: true, runtime_interface: None})
+            } else if sema_guest_runtime_binding(graph.interner.names, registration_module.program.tables, registration_module.package_identity, row.declaration) {
+                symbol: parser_guest_import_symbol(graph.interner.names, registration_module.program.tables, row.declaration) ?? skip
+                rows.push(JetDriverCExportRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: ast_name_text(graph.interner.names, row.declaration.name), exported: false, runtime_interface: jet_driver_runtime_interface_row(graph.interner.names, row.declaration, symbol)})
             }
         }
     }
@@ -6076,10 +6084,11 @@ jet_driver_job_rows: fn(graph: SemaRegistrationGraph, entry_module_identity: Mod
         if registration_module.module_identity != entry_module_identity { skip }
         loop row in registration_module.functions {
             // An inline module's job (a generated `__jet_` path name) is not the entry's (JobRegistry.from_items).
-            if !row.declaration.is_job || row.declaration.name.starts_with("__jet_") { skip }
+            row_name: ast_name_text(graph.interner.names, row.declaration.name)
+            if !row.declaration.is_job || row_name.starts_with("__jet_") { skip }
             metadata: row.declaration.job_metadata ?? ast_job_metadata()
             selectable: metadata.scope != .Internal && row.declaration.params.len() == 0
-            rows.push(JetDriverJobRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: row.declaration.name, shipped: metadata.scope == .Ship, selectable: selectable})
+            rows.push(JetDriverJobRow{key: symbol_table_key(graph.symbols, row.symbol.id), name: row_name, shipped: metadata.scope == .Ship, selectable: selectable})
         }
     }
     rows
@@ -6204,7 +6213,7 @@ jet_driver_entry_root_keys: fn(graph: SemaRegistrationGraph, modules: [ModuleID]
         if !listed.has_key(registration_module.module_identity.id) { skip }
         loop row in registration_module.functions {
             declaration: row.declaration
-            if declaration.compiler_generated || declaration.name.starts_with("__jet_") || declaration.is_job || declaration.every != None || declaration.web_marker != None || declaration.markers.len() > 0 {
+            if declaration.compiler_generated || ast_name_text(graph.interner.names, declaration.name).starts_with("__jet_") || declaration.is_job || declaration.every != None || declaration.web_marker != None || declaration.markers.len() > 0 {
                 ^_: name_intern(^roots, symbol_table_key(graph.symbols, row.symbol.id))
             }
         }
@@ -6260,7 +6269,7 @@ jet_driver_core_lowering_roots: fn(graph: SemaRegistrationGraph, tested: [U32:Bo
         loop item in module_row.program.items {
             if item == .Func(func) {
                 if rooted || sema_core_role(func.markers, graph, identity) != "" {
-                    ^_: name_intern(^roots, symbol_key_text(SymbolKind.Function, identity_text, "", func.name))
+                    ^_: name_intern(^roots, symbol_key_text(SymbolKind.Function, identity_text, "", ast_name_text(graph.interner.names, func.name)))
                 }
             }
         }
@@ -6272,14 +6281,15 @@ jet_driver_core_lowering_roots: fn(graph: SemaRegistrationGraph, tested: [U32:Bo
                 }
             }
             loop method in nominal.methods {
-                if ir_core_method_lowered_by_owner(method.declaration.name) || ir_core_decoding_read(fills_read, method.declaration.name) {
+                method_name: ast_name_text(graph.interner.names, method.declaration.name)
+                if ir_core_method_lowered_by_owner(method_name) || ir_core_decoding_read(fills_read, method_name) {
                     ^_: name_intern(^roots, symbol_table_key(graph.symbols, method.symbol.id))
                 }
             }
         }
         loop implementation in module_row.impls {
             loop method in implementation.methods {
-                if ir_core_method_lowered_by_owner(method.declaration.name) {
+                if ir_core_method_lowered_by_owner(ast_name_text(graph.interner.names, method.declaration.name)) {
                     ^_: name_intern(^roots, symbol_table_key(graph.symbols, method.symbol.id))
                 }
             }
@@ -7029,12 +7039,31 @@ jet_driver_compile_borrowed: fn(request: JetDriverCompileRequest) -> JetDriverCo
 // byte. None with no question, when no module's source is the asked file,
 // or when the text doesn't parse (the debugger reads it first, so it
 // reports why).
-jet_driver_eval_probes: fn(ask: JetDriverEvalAsk?, inputs: [SemaRegistrationModuleInput]) -> SemaEvalProbes? {
+jet_driver_remap_parsed_expr: fn(target: ^NameTable, parsed_names: NameTable, expr: ^^Expr) -> Expr {
+    if parsed_names.texts.len() <= NAME_WELL_KNOWN_COUNT { return expr.move() }
+    ^remap: [Name]{}
+    loop idx in NAME_WELL_KNOWN_COUNT..<parsed_names.texts.len() {
+        remap.push(name_intern(^target, parsed_names.texts[idx]))
+    }
+    ast_remap_expr(expr.move(), NAME_WELL_KNOWN_COUNT, remap)
+}
+
+jet_driver_remap_parsed_program: fn(target: ^NameTable, parsed_names: NameTable, program: ^^Program) -> Program {
+    if parsed_names.texts.len() <= NAME_WELL_KNOWN_COUNT { return program.move() }
+    ^remap: [Name]{}
+    loop idx in NAME_WELL_KNOWN_COUNT..<parsed_names.texts.len() {
+        remap.push(name_intern(^target, parsed_names.texts[idx]))
+    }
+    ast_program_remap_names(program.move(), NAME_WELL_KNOWN_COUNT, remap)
+}
+
+jet_driver_eval_probes: fn(compilation_names: ^NameTable, ask: JetDriverEvalAsk?, inputs: [SemaRegistrationModuleInput]) -> SemaEvalProbes? {
     asked: ask ?? return None
     loop input in inputs {
         at: jet_driver_eval_segment_offset(input.source_segments, asked.path, asked.offset) ?? skip
         parsed: sema_eval_probe_parse(asked.text, at)
-        expression: parsed.expression ?? return None
+        raw_expression: parsed.expression.move() ?? return None
+        expression: jet_driver_remap_parsed_expr(^compilation_names, parsed.names.move(), raw_expression)
         return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, expressions: [Expr]{expression}}}))
     }
     None
@@ -7223,7 +7252,7 @@ jet_driver_root_loop_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue]
     ^waits: [SemaRootLoopValue]{}
     loop index in 0..<load.modules.len() {
         ^td: [InternerDelta]{}
-        names: sema_derive_template_loop_waits(interner(), ^td, load.modules[index].program.tables, load.modules[index].program.items)
+        names: sema_derive_template_loop_waits(interner(), ^td, load.compilation_names, load.modules[index].program.tables, load.modules[index].program.items)
         loop name in names {
             waits.push(SemaRootLoopValue{module_identity: module_text(load.module_table, load.modules[index].module_identity), name: name, value: None})
         }
@@ -7285,8 +7314,8 @@ jet_driver_grammar_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue] {
     ^waits: [SemaRootLoopValue]{}
     loop loaded in load.modules {
         loop item in loaded.program.items {
-            if item == .Const(definition) && sema_grammar_declaring_binding(loaded.program.imports, definition) {
-                waits.push(SemaRootLoopValue{module_identity: module_text(load.module_table, loaded.module_identity), name: definition.name.copy(), value: None})
+            if item == .Const(definition) && sema_grammar_declaring_binding(load.compilation_names, loaded.program.imports, definition) {
+                waits.push(SemaRootLoopValue{module_identity: module_text(load.module_table, loaded.module_identity), name: ast_name_text(load.compilation_names, definition.name), value: None})
             }
         }
     }
@@ -7352,7 +7381,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         ^items: [Item]{}
         ^heads: [String]{}
         loop item in loaded.program.items {
-            if item == .Const(definition) && jet_driver_grammar_waited(waits, identity, definition.name) {
+            if item == .Const(definition) && jet_driver_grammar_waited(waits, identity, ast_name_text(load.compilation_names, definition.name)) {
                 heads.push(sema_grammar_written_head(definition.value) ?? "")
                 items.push(item.copy())
             }
@@ -7363,7 +7392,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         loop row in loaded.program.imports {
             if row.comptime_span != None { skip }
             binds: loop head in heads {
-                if sema_grammar_head_target(row, head) != None {
+                if sema_grammar_head_target(load.compilation_names, row, head) != None {
                     break true
                 }
             } ?? false
@@ -7420,6 +7449,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         failed_stage: None,
         complete: true,
         names: load.names,
+        compilation_names: load.compilation_names,
         spells_program: load.spells_program,
         typed_goals: load.typed_goals,
     }
@@ -7852,9 +7882,9 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     registration_inputs.push(canonical_effect_module)
     registration_module_count: registration_inputs.len()
     package_policies: jet_driver_registration_package_policies(request, load)
-    plugin_facts: jet_driver_plugin_facts(request, registration_inputs, load.package_identity)
+    plugin_facts: jet_driver_plugin_facts(load.compilation_names, request, registration_inputs, load.package_identity)
     ^eval_probes: SemaEvalProbes?{None}
-    if !grammar_batch { eval_probes = jet_driver_eval_probes(request.eval_ask, registration_inputs) }
+    if !grammar_batch { eval_probes = jet_driver_eval_probes(^load.compilation_names, request.eval_ask, registration_inputs) }
     loaded_names: load.compilation_names.move()
     load.compilation_names = jet_driver_empty_compilation_names()
     ^td_reg: [InternerDelta]{}
@@ -9097,14 +9127,16 @@ jet_driver_held_eval_module: fn(held: JetDriverHeldEval, path: String) -> Module
 // parse's reports and no body; a `path` no checked module has returns no
 // reports and no body.
 jet_driver_held_eval_check: fn(held: ^JetDriverHeldEval, path: String, functions: [FnBody], symbols: ^^SymbolTable, interner: ^^Interner, types: ^^[TTypeDef], text: String) -> JetDriverHeldChecked {
-    parsed: parse_source(text.bytes())
+    ^mut_interner: interner.move()
+    ^parsed: parse_source(text.bytes())
     if jet_driver_has_errors(parsed.diagnostics) || parsed.program.items.len() != 1 {
-        return JetDriverHeldChecked{checked: SemaScriptProbeChecked{function: None, diagnostics: parsed.diagnostics.move(), complete: false}, symbols: symbols.move(), interner: interner.move(), types: types.move()}
+        return JetDriverHeldChecked{checked: SemaScriptProbeChecked{function: None, diagnostics: parsed.diagnostics.move(), complete: false}, symbols: symbols.move(), interner: mut_interner.move(), types: types.move()}
     }
+    parsed.program = jet_driver_remap_parsed_program(^mut_interner.names, parsed.names.move(), parsed.program.move())
     if parsed.program.items[0] == .Func(func) {
         ^td: [InternerDelta]{}
-        candidate: sema_failure_inference_candidate(interner, ^td, func)
-        going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), symbols.move(), interner.move(), types.move())
+        candidate: sema_failure_inference_candidate(mut_interner, ^td, func)
+        going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), symbols.move(), mut_interner.move(), types.move())
         held.probe.program.registration_graph = going.graph.move()
         held.probe.program.checked_types = going.types.move()
         // The module scope reads the symbol table, so the probe enters the
@@ -9135,7 +9167,7 @@ jet_driver_held_eval_check: fn(held: ^JetDriverHeldEval, path: String, functions
         }
         return JetDriverHeldChecked{checked: checked.move(), symbols: back.symbols.move(), interner: back.interner.move(), types: back.types.move()}
     }
-    JetDriverHeldChecked{checked: SemaScriptProbeChecked{function: None, diagnostics: parsed.diagnostics.move(), complete: false}, symbols: symbols.move(), interner: interner.move(), types: types.move()}
+    JetDriverHeldChecked{checked: SemaScriptProbeChecked{function: None, diagnostics: parsed.diagnostics.move(), complete: false}, symbols: symbols.move(), interner: mut_interner.move(), types: types.move()}
 }
 
 // A held check's answer (jet_driver_held_eval_check), and the symbol table
@@ -9177,7 +9209,8 @@ jet_driver_held_eval_answer: fn(held: ^JetDriverHeldEval, path: String, offset: 
 jet_driver_held_eval_answer_in: fn(held: ^JetDriverHeldEval, path: String, offset: Int, text: String) -> SemaEvalProbeAnswer? {
     stop: jet_driver_eval_segment_offset(held.probe.program.registration_graph.modules[held.probe.module_index].source_segments, path, offset) ?? return None
     parsed: sema_eval_probe_parse(text, stop)
-    expression: parsed.expression.move() ?? return None
+    raw_expression: parsed.expression.move() ?? return None
+    expression: jet_driver_remap_parsed_expr(^held.probe.program.registration_graph.interner.names, parsed.names.move(), raw_expression)
     ^td: [InternerDelta]{}
     sema_script_probe_answer(^td, ^held.probe, held.plan, stop, expression)
 }
@@ -9202,12 +9235,14 @@ JetDriverHeldAnswer: struct {
 // when the text is not one function, no checked module has `path`, or the
 // probe doesn't keep it.
 jet_driver_held_eval_append: fn(held: ^JetDriverHeldEval, path: String, functions: [FnBody], symbols: ^^SymbolTable, interner: ^^Interner, types: ^^[TTypeDef], text: String) -> JetDriverHeldAppended {
+    ^mut_interner: interner.move()
     ^parsed: parse_source(text.bytes())
     if jet_driver_has_errors(parsed.diagnostics) || parsed.program.items.len() != 1 {
-        return JetDriverHeldAppended{appended: None, symbols: symbols.move(), interner: interner.move(), types: types.move()}
+        return JetDriverHeldAppended{appended: None, symbols: symbols.move(), interner: mut_interner.move(), types: types.move()}
     }
-    item: parsed.program.items.pop() ?? return JetDriverHeldAppended{appended: None, symbols: symbols.move(), interner: interner.move(), types: types.move()}
-    going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), symbols.move(), interner.move(), types.move())
+    parsed.program = jet_driver_remap_parsed_program(^mut_interner.names, parsed.names.move(), parsed.program.move())
+    item: parsed.program.items.pop() ?? return JetDriverHeldAppended{appended: None, symbols: symbols.move(), interner: mut_interner.move(), types: types.move()}
+    going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), symbols.move(), mut_interner.move(), types.move())
     held.probe.program.registration_graph = going.graph.move()
     held.probe.program.checked_types = going.types.move()
     // The module scope reads the symbol table, so the probe enters the
@@ -9518,7 +9553,7 @@ jet_driver_package_effect_roots: fn(load: JetDriverLoadResult, graph: SemaRegist
     loop index in 0..<effects.len() { sema_library_effect_resolve(^effects, graph, ^states, index) }
     loop (module_index_value, registered) in graph.modules {
         if !built[module_index_value] { skip }
-        view: sema_library_effect_view(effects, registered)
+        view: sema_library_effect_view(graph.interner.names, effects, registered)
         if view.len() == 0 { skip }
         loop function in registered.functions {
             jet_driver_package_effect_root_row(^roots, view, names, load.package_identity, symbol_table_key(graph.symbols, function.symbol.id), function.declaration.declared_effects)
@@ -10369,7 +10404,7 @@ jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [Fn
                 }
             }
             if matched {
-                sema_lint_allowances(registration_graph.modules[module_index].program, registration_graph.modules[module_index].source_segments, ^allowances)
+                sema_lint_allowances(registration_graph.interner.names, registration_graph.modules[module_index].program, registration_graph.modules[module_index].source_segments, ^allowances)
             }
         }
     }

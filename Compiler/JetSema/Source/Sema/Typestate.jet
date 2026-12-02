@@ -12,7 +12,7 @@
 //
 // The receiver's type comes from the function's checked body: the type of the
 // receiver's node in its expression-type column.
-use jet_foundation.[ASTTables, BodyTree, Diagnostic, Func, Item, Name, NameTable, OrFallback, Interner, Span, SwitchArm, Type, body_tree_new, checked_expr_type_id, type_syntax, expr_binary_operands, foundation_byte_text, name_count, name_find, name_index, name_intern, name_table_sized, name_text, ExprNode, PatternNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_span, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_pattern_kind, ast_pattern_or, ast_pattern_variant, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_lvalue, ast_list_owned, TypeID, InternerDelta, types_view]
+use jet_foundation.[ASTTables, BodyTree, Diagnostic, Func, Item, Name, NameTable, OrFallback, Interner, Span, SwitchArm, Type, body_tree_new, checked_expr_type_id, type_syntax, expr_binary_operands, foundation_byte_text, name_count, name_find, name_index, name_intern, name_table_sized, name_text, ExprNode, PatternNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_member_spread, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_opt_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_span, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_pattern_kind, ast_pattern_or, ast_pattern_variant, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_lvalue, ast_list_owned, TypeID, InternerDelta, types_view, NAME_SELF, ast_name_text, name_empty]
 
 // Program-wide typestate rows, collected once from every user module.
 // Methods key as `Type.method`, free functions by name; `keys` interns
@@ -163,7 +163,7 @@ sema_state_drop_met: fn(facts: ^SemaFlowFacts, id: Int) {
 // (Finalize.jet sema_finalize_side_checks) and join in module order.
 sema_state_table_of: fn(graph: SemaRegistrationGraph) -> SemaStateTable {
     ^table: sema_state_table_new()
-    loop registered in graph.modules { sema_state_table_add_items(^table, registered.program.items) }
+    loop registered in graph.modules { sema_state_table_add_items(graph.interner.names, ^table, registered.program.items) }
     table
 }
 
@@ -249,7 +249,7 @@ sema_state_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, w
     walk.typed = body_idx >= 0
     loop typed in function.state_types {
         if typed.position < 0 || typed.position >= function.params.len() { skip }
-        id: sema_state_local_id(^walk, function.params[typed.position].name)
+        id: sema_state_local_id(^walk, ast_name_text(interner.names, function.params[typed.position].name))
         sema_state_put_known(^walk.flow.current, id, sema_state_set_value(typed.states))
     }
     if body_idx >= 0 { sema_state_block(^type_delta, tables, ^walk, interner, bodies[body_idx].tree, function.body) } else {
@@ -279,11 +279,11 @@ sema_state_set_within: fn(current: String, required: String) -> Bool {
 // The rows a function's state types add: one need per typed parameter, by
 // its argument position in a call (the receiver is -1), and the result's
 // states.
-sema_state_table_add_typed: fn(table: ^SemaStateTable, key: String, function: Func) {
+sema_state_table_add_typed: fn(ast_names: NameTable, table: ^SemaStateTable, key: String, function: Func) {
     if function.state_types.len() == 0 {
         return
     }
-    receiver: function.params.len() > 0 && function.params[0].name == "self"
+    receiver: function.params.len() > 0 && function.params[0].name == NAME_SELF
     ^needs: [SemaStateNeed]{}
     id: sema_state_table_id(^table, key)
     loop typed in function.state_types {
@@ -292,7 +292,7 @@ sema_state_table_add_typed: fn(table: ^SemaStateTable, key: String, function: Fu
             skip
         }
         arg: if receiver { typed.position - 1 } else { typed.position }
-        needs.push(SemaStateNeed{arg: arg, owner: typed.owner, states: sema_state_set_value(typed.states)})
+        needs.push(SemaStateNeed{arg: arg, owner: ast_name_text(ast_names, typed.owner), states: sema_state_set_value(typed.states)})
     }
     if needs.len() > 0 {
         table.needs[id] = needs.move()
@@ -300,33 +300,33 @@ sema_state_table_add_typed: fn(table: ^SemaStateTable, key: String, function: Fu
     }
 }
 
-sema_state_table_add_items: fn(table: ^SemaStateTable, items: [Item]) {
+sema_state_table_add_items: fn(ast_names: NameTable, table: ^SemaStateTable, items: [Item]) {
     loop item in items {
         if item == {
-            .Func(function) -> { sema_state_table_add_typed(^table, function.name, function) }
+            .Func(function) -> { sema_state_table_add_typed(ast_names, ^table, ast_name_text(ast_names, function.name), function) }
             .Impl(implementation) -> {
                 loop method in implementation.methods {
-                    sema_state_table_add_method(^table, implementation.type_name, method)
+                    sema_state_table_add_method(ast_names, ^table, ast_name_text(ast_names, implementation.type_name), method)
                 }
             }
             .Struct(definition) -> {
                 loop method in definition.methods {
-                    sema_state_table_add_method(^table, definition.name, method)
+                    sema_state_table_add_method(ast_names, ^table, ast_name_text(ast_names, definition.name), method)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        sema_state_table_add_method(^table, definition.name, method)
+                        sema_state_table_add_method(ast_names, ^table, ast_name_text(ast_names, definition.name), method)
                     }
                 }
             }
             .Enum(definition) -> {
                 if definition.state == .Val(state) {
-                    _: name_intern(^table.owners, definition.name)
-                    id: sema_state_table_id(^table, definition.name)
-                    table.cases[id] = [loop entry in state.states { entry.name }]
+                    _: name_intern(^table.owners, ast_name_text(ast_names, definition.name))
+                    id: sema_state_table_id(^table, ast_name_text(ast_names, definition.name))
+                    table.cases[id] = [loop entry in state.states { ast_name_text(ast_names, entry.name) }]
                 }
                 loop method in definition.methods {
-                    sema_state_table_add_method(^table, definition.name, method)
+                    sema_state_table_add_method(ast_names, ^table, ast_name_text(ast_names, definition.name), method)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -334,12 +334,12 @@ sema_state_table_add_items: fn(table: ^SemaStateTable, items: [Item]) {
     }
 }
 
-sema_state_table_add_method: fn(table: ^SemaStateTable, type_name: String, method: Func) {
+sema_state_table_add_method: fn(ast_names: NameTable, table: ^SemaStateTable, type_name: String, method: Func) {
     if method.state_types.len() == 0 {
         return
     }
     _: name_intern(^table.owners, type_name)
-    sema_state_table_add_typed(^table, "{type_name}.{method.name}", method)
+    sema_state_table_add_typed(ast_names, ^table, "{type_name}.{ast_name_text(ast_names, method.name)}", method)
 }
 
 sema_state_nominal: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
@@ -371,12 +371,12 @@ sema_state_node_type: fn(walk: SemaStateWalk, interner: Interner, tree: BodyTree
 }
 
 // The type a static method call `Type.ctor()` / `Ns.Type.ctor()` names.
-sema_state_static_type: fn(tables: ASTTables, receiver: ExprNode) -> String? {
+sema_state_static_type: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode) -> String? {
     if ast_expr_kind(tables, receiver) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, receiver)
             name: ident_view.name
-            Val(name)
+            Val(ast_name_text(ast_names, name))
         }
         .Field -> {
             field_view: ast_expr_field(tables, receiver)
@@ -385,8 +385,8 @@ sema_state_static_type: fn(tables: ASTTables, receiver: ExprNode) -> String? {
             if ast_expr_kind(tables, base) == .Ident {
                 ident_view_2: ast_expr_ident(tables, base)
                 prefix: ident_view_2.name.move()
-                if prefix.len() > 0 && prefix.bytes()[0] >= 65 && prefix.bytes()[0] <= 90 {
-                    return Val("{prefix}.{leaf}")
+                if ast_name_text(ast_names, prefix).len() > 0 && ast_name_text(ast_names, prefix).bytes()[0] >= 65 && ast_name_text(ast_names, prefix).bytes()[0] <= 90 {
+                    return Val("{ast_name_text(ast_names, prefix)}.{ast_name_text(ast_names, leaf)}")
                 }
             }
             None
@@ -498,13 +498,13 @@ sema_state_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Se
     before: walk.flow.current.copy()
     // A local of an enum with a state list is in the arm's case inside that
     // arm; the narrowing ends with the arm.
-    local: sema_state_local(tables, subject) ?? ""
+    local: sema_state_local(interner.names, tables, subject) ?? ""
     cases: sema_state_subject_cases(tables, walk, interner, tree, subject)
     ^paths: [SemaFlowFacts]{}
     loop arm in arms {
         sema_flow_restore(^walk.flow, before)
         ^narrowed: String?{None}
-        if cases.len() > 0 { narrowed = sema_state_arm_case(tables, arm.cond, cases) }
+        if cases.len() > 0 { narrowed = sema_state_arm_case(interner.names, tables, arm.cond, cases) }
         if narrowed == .Val(arm_state) {
             id: sema_state_local_id(^walk, local)
             sema_state_put_known(^walk.flow.current, id, arm_state)
@@ -530,7 +530,7 @@ sema_state_arms_merge: fn(walk: ^SemaStateWalk, before: ^^SemaFlowFacts, paths: 
 // The cases of the state list of the enum a local subject has; empty for any
 // other subject.
 sema_state_subject_cases: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner, tree: BodyTree, subject: ExprNode) -> [String] {
-    if sema_state_table_empty(walk.table) || sema_state_local(tables, subject) == None { return [String]{} }
+    if sema_state_table_empty(walk.table) || sema_state_local(interner.names, tables, subject) == None { return [String]{} }
     owner: sema_state_node_type(walk, interner, tree, sema_state_expr_id(tables, subject)) ?? return [String]{}
     walk.table.cases[sema_state_table_find(walk.table, owner)]
 }
@@ -548,16 +548,16 @@ sema_state_end_narrowing: fn(walk: ^SemaStateWalk, before: SemaFlowFacts, local:
 
 // The case (or `|`-joined cases) an arm's pattern names, when each is one of
 // `cases`: `.Shut`, `.Locked(code)`, `.Shut | .Open`.
-sema_state_arm_case: fn(tables: ASTTables, cond: ExprNode, cases: [String]) -> String? {
-    if ast_expr_kind(tables, cond) == .PatternTest { return sema_state_pattern_case(tables, ast_expr_pattern_test(tables, cond).pattern, cases) }
+sema_state_arm_case: fn(ast_names: NameTable, tables: ASTTables, cond: ExprNode, cases: [String]) -> String? {
+    if ast_expr_kind(tables, cond) == .PatternTest { return sema_state_pattern_case(ast_names, tables, ast_expr_pattern_test(tables, cond).pattern, cases) }
     None
 }
 
-sema_state_pattern_case: fn(tables: ASTTables, pattern: PatternNode, cases: [String]) -> String? {
+sema_state_pattern_case: fn(ast_names: NameTable, tables: ASTTables, pattern: PatternNode, cases: [String]) -> String? {
     if ast_pattern_kind(tables, pattern) == .Variant {
         variant_view: ast_pattern_variant(tables, pattern)
         variant: variant_view.variant
-        if cases.contains(variant) { return Val(variant) }
+        if cases.contains(ast_name_text(ast_names, variant)) { return Val(ast_name_text(ast_names, variant)) }
         return None
     }
     if ast_pattern_kind(tables, pattern) == .Or {
@@ -565,7 +565,7 @@ sema_state_pattern_case: fn(tables: ASTTables, pattern: PatternNode, cases: [Str
         alternatives: or_view.alternatives
         ^names: [String]{}
         loop alternative in alternatives {
-            name: sema_state_pattern_case(tables, alternative, cases) ?? return None
+            name: sema_state_pattern_case(ast_names, tables, alternative, cases) ?? return None
             if !names.contains(name) { names.push(name) }
         }
         if names.len() == 0 { return None }
@@ -584,9 +584,9 @@ sema_state_case: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner, 
         type_name: enum_lit_view.type_name
         name: enum_lit_view.variant
         id: enum_lit_view.id
-        variant = name
-        if type_name != "" {
-            parts: type_name.split(".").to_list()
+        variant = ast_name_text(interner.names, name)
+        if type_name != name_empty() {
+            parts: ast_name_text(interner.names, type_name).split(".").to_list()
             owner = Val(parts[parts.len() - 1])
         } else { owner = sema_state_node_type(walk, interner, tree, id) }
     } else if ast_expr_kind(tables, value) == .Field {
@@ -596,8 +596,8 @@ sema_state_case: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner, 
         if ast_expr_kind(tables, base) == .Ident {
             ident_view: ast_expr_ident(tables, base)
             type_name: ident_view.name.move()
-            owner = Val(type_name)
-            variant = member
+            owner = Val(ast_name_text(interner.names, type_name))
+            variant = ast_name_text(interner.names, member)
         }
     }
     name: owner ?? return None
@@ -619,7 +619,7 @@ sema_state_rebind: fn(tables: ASTTables, walk: ^SemaStateWalk, interner: Interne
         if ast_expr_kind(tables, value) == .Ident {
             ident_view: ast_expr_ident(tables, value)
             source: ident_view.name
-            id: sema_state_local_find(walk, source)
+            id: sema_state_local_find(walk, ast_name_text(interner.names, source))
             state: sema_state_known(walk.flow.current, id)
             if state != "" {
                 sema_state_set(^walk, name, state)
@@ -670,8 +670,8 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             val_view: ast_stmt_val(tables, statement)
             binding: val_view.binding
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, binding.init)
-            if binding.name.len() > 0 {
-                sema_state_rebind(tables, ^walk, interner, tree, binding.name, binding.init, true)
+            if binding.name != name_empty() {
+                sema_state_rebind(tables, ^walk, interner, tree, ast_name_text(interner.names, binding.name), binding.init, true)
             }
         }
         .Assign -> {
@@ -682,7 +682,7 @@ sema_state_statement: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: 
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, value)
             if op == None {
                 if target == .Local(name, _) {
-                    sema_state_rebind(tables, ^walk, interner, tree, name, value, false)
+                    sema_state_rebind(tables, ^walk, interner, tree, ast_name_text(interner.names, name), value, false)
                 }
             }
         }
@@ -900,14 +900,14 @@ sema_state_result: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner
             receiver: method_call_view.receiver
             method: method_call_view.method
             ^type_name: sema_state_node_type(walk, interner, tree, sema_state_expr_id(tables, receiver))
-            if type_name == None { type_name = sema_state_static_type(tables, receiver) }
+            if type_name == None { type_name = sema_state_static_type(interner.names, tables, receiver) }
             owner: type_name ?? return None
-            sema_state_table_result(walk.table, sema_state_table_find(walk.table, "{owner}.{method}"))
+            sema_state_table_result(walk.table, sema_state_table_find(walk.table, "{owner}.{ast_name_text(interner.names, method)}"))
         }
         .Call -> {
             call_view: ast_expr_call(tables, value)
             call: call_view.call
-            sema_state_table_result(walk.table, sema_state_table_find(walk.table, call.name))
+            sema_state_table_result(walk.table, sema_state_table_find(walk.table, ast_name_text(interner.names, call.name)))
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Err | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -969,7 +969,7 @@ sema_state_expr_id: fn(tables: ASTTables, value: ExprNode) -> Int {
 // different states, the set of them all), or the result states of the call
 // it is.
 sema_state_arg_state: fn(tables: ASTTables, walk: SemaStateWalk, interner: Interner, tree: BodyTree, value: ExprNode) -> String? {
-    if sema_state_local(tables, value) == .Val(local) {
+    if sema_state_local(interner.names, tables, value) == .Val(local) {
         id: sema_state_local_find(walk, local)
         known: sema_state_known(walk.flow.current, id)
         if known != "" { return Val(known) }
@@ -1003,7 +1003,7 @@ sema_state_check_needs: fn(tables: ASTTables, walk: ^SemaStateWalk, interner: In
         span: if need.arg < 0 { method_span } else { ast_expr_span(tables, value) }
         required: sema_state_set_text(need.owner, need.states)
         found: sema_state_set_text(need.owner, current)
-        label: if sema_state_local(tables, value) == .Val(local) { "`{local}`" } else { "the value" }
+        label: if sema_state_local(interner.names, tables, value) == .Val(local) { "`{local}`" } else { "the value" }
         moves: sema_state_moves_from(walk, need.owner, current)
         fix: if moves.len() == 0 { "bring {label} to `{required}` before calling `{operation}`" } else { "moves from `{found}`: {moves.join(", ")}" }
         walk.diagnostics.push(sema_error("E0150", span, "`{operation}` needs `{required}`, but {label} is `{found}`", "typestate: `{operation}` takes only `{required}`; calling it with `{need.owner}` in another state is the out-of-order bug the state list rules out", fix))
@@ -1035,7 +1035,7 @@ sema_state_moves_from: fn(walk: SemaStateWalk, owner: String, state: String) -> 
 // result carries the new one.
 sema_state_method: fn(tables: ASTTables, walk: ^SemaStateWalk, interner: Interner, tree: BodyTree, receiver: ExprNode, method: String, method_span: Span, args: [ExprNode]) {
     ^typed_owner: sema_state_node_type(walk, interner, tree, sema_state_expr_id(tables, receiver))
-    if typed_owner == None { typed_owner = sema_state_static_type(tables, receiver) }
+    if typed_owner == None { typed_owner = sema_state_static_type(interner.names, tables, receiver) }
     if typed_owner == .Val(typed_name) {
         sema_state_check_needs(tables, ^walk, interner, tree, "{typed_name}.{method}", method, Val(receiver), args, method_span)
     }
@@ -1047,17 +1047,17 @@ sema_state_call: fn(tables: ASTTables, walk: ^SemaStateWalk, interner: Interner,
 
 // The local a receiver or first argument names, if it is a bare local or a
 // marked one (`order.move()`, `^order`).
-sema_state_local: fn(tables: ASTTables, value: ExprNode) -> String? {
+sema_state_local: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
     if ast_expr_kind(tables, value) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
             name: ident_view.name
-            Val(name)
+            Val(ast_name_text(ast_names, name))
         }
         .Place -> {
             place_view: ast_expr_place(tables, value)
             inner: place_view.value
-            sema_state_local(tables, inner)
+            sema_state_local(ast_names, tables, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
     }
@@ -1079,7 +1079,7 @@ sema_state_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sema
             sema_state_expr(^type_delta, tables, ^walk, interner, tree, receiver)
             loop arg in args { sema_state_expr(^type_delta, tables, ^walk, interner, tree, arg.expr) }
             if !sema_state_table_empty(walk.table) {
-                sema_state_method(tables, ^walk, interner, tree, receiver, method, method_span, [loop arg in args { arg.expr }])
+                sema_state_method(tables, ^walk, interner, tree, receiver, ast_name_text(interner.names, method), method_span, [loop arg in args { arg.expr }])
             }
         }
         .OptMethodCall -> {
@@ -1094,7 +1094,7 @@ sema_state_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sema
             call: call_view.call
             loop arg in call.args { sema_state_expr(^type_delta, tables, ^walk, interner, tree, arg.expr) }
             if call.args.len() > 0 && !sema_state_table_empty(walk.table) {
-                sema_state_call(tables, ^walk, interner, tree, call.name, [loop arg in call.args { arg.expr }])
+                sema_state_call(tables, ^walk, interner, tree, ast_name_text(interner.names, call.name), [loop arg in call.args { arg.expr }])
             }
         }
         .Tainted -> {
@@ -1297,8 +1297,8 @@ sema_state_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, walk: ^Sema
                 pattern_test_view_2: ast_expr_pattern_test(tables, cond)
                 subject: pattern_test_view_2.subject.move()
                 pattern: pattern_test_view_2.pattern.move()
-                local = sema_state_local(tables, subject) ?? ""
-                narrowed = sema_state_pattern_case(tables, pattern, sema_state_subject_cases(tables, walk, interner, tree, subject))
+                local = sema_state_local(interner.names, tables, subject) ?? ""
+                narrowed = sema_state_pattern_case(interner.names, tables, pattern, sema_state_subject_cases(tables, walk, interner, tree, subject))
             }
             if narrowed == .Val(arm_state) {
                 id: sema_state_local_id(^walk, local)

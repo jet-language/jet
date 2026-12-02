@@ -361,13 +361,13 @@ sema_check_view_summary_jobs: fn(type_delta: ^[InternerDelta], environment: Sema
     graph: program.registration_graph
     loop item_index in 0..<graph.modules[module_index_value].program.items.len() {
         if graph.modules[module_index_value].program.items[item_index] == .Func(func) {
-            if func.inline_foreign != None || sema_function_is_guest_import(graph.modules[module_index_value].program.tables, func) { skip }
+            if func.inline_foreign != None || sema_function_is_guest_import(program.registration_graph.interner.names, graph.modules[module_index_value].program.tables, func) { skip }
             return_type: func.return_type ?? skip
             ^seen: [U32:Bool]{}
             return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, return_type)
             if sema_check_type_contains_view(^type_delta, graph, graph.modules[module_index_value].module_identity, return_type_id, ^seen) {
                 jobs.push(item_index)
-                names.push(func.name)
+                names.push(sema_program_name_text(program, func.name))
             }
         }
     }
@@ -493,7 +493,7 @@ priv sema_check_view_summaries_with: fn(type_delta: ^[InternerDelta], tables: AS
 // (sema_check_registration_top_level).
 sema_check_view_summary_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, item_index: Int, module_index_value: Int, memory_plan: SemaFunctionMemoryPlan, environment: ^SemaScopeEnvironment, program: SemaProgramTables, scopes: ^SemaScopeTable, host_hooks: SemaHostServices, comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, return_view_rows: ^[U32:Int], summary_functions_checked: ^Int) -> ViewProvenanceMap? {
     if graph.modules[module_index_value].program.items[item_index] == .Func(declaration) {
-        if !sema_check_top_level_function_registered(graph, module_index_value, declaration.name) { return None }
+        if !sema_check_top_level_function_registered(graph, module_index_value, sema_program_name_text(program, declaration.name)) { return None }
         job: SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: item_index}
         owner_id: sema_check_registered_function_id(job, declaration, module_index_value, environment, program)
         cached: sema_comptime_find_checked_function(comptime_functions, comptime_rows, environment.module_identity, sema_program_symbol_key(program, owner_id))
@@ -537,7 +537,7 @@ sema_check_view_summary_method_jobs: fn(type_delta: ^[InternerDelta], program: S
 }
 
 sema_check_view_summary_method_selected: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index_value: Int, declaration: Func) -> Bool {
-    if declaration.compiler_generated || declaration.inline_foreign != None || sema_function_is_guest_import(graph.modules[module_index_value].program.tables, declaration) {
+    if declaration.compiler_generated || declaration.inline_foreign != None || sema_function_is_guest_import(graph.interner.names, graph.modules[module_index_value].program.tables, declaration) {
         return false
     }
     return_type: declaration.return_type ?? return false
@@ -562,7 +562,7 @@ sema_check_view_summary_method: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     environment.generic_params = input.generic_params.move()
     // copy: `previous_location` restores scopes.location_function after the check overwrites it.
     previous_location: scopes.location_function.copy()
-    sema_function_check_registered_location(declaration, memory_plan, input.memory_position, ^scopes)
+    sema_function_check_registered_location(program.registration_graph.interner.names, declaration, memory_plan, input.memory_position, ^scopes)
     ^summary_diagnostics: [Diagnostic]{}
     ^summary_calls: [SemaCallSiteFact]{}
     ^summary_comptime_requests: [SemaComptimeRequest]{}

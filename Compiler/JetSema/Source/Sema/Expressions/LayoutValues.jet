@@ -1,6 +1,8 @@
 // Axis-aware layout producers, the `name: Layout{ … }` statement and
 // generic Measurement<T> accessors.
 use jet_foundation.[
+    ast_over_name_text,
+    NameTable,
     BodyHandleOp,
     AccessConvention,
     BinOp,
@@ -331,7 +333,7 @@ sema_stmt_check_layout: fn(type_delta: ^[InternerDelta], tables: ASTTables, name
                 complete = false
                 skip
             }
-            if sema_layout_element_key(program.registration_graph.interner, ^type_delta, tables, check.tables_own, expr) == .Val(element_key) {
+            if sema_layout_element_key(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, expr) == .Val(element_key) {
                 if seen.contains(element_key) {
                     check.diagnostics.push(sema_lint("E2934", ast_over_expr_span(tables, check.tables_own, expr), "This constraint repeats one already written in this `Layout{{ … }}` body", "An exact duplicate constraint doesn't tighten the layout — it's almost always a copy-paste leftover", "Remove the duplicate line, or change it if a different constraint was meant"))
                 } else { seen.push(element_key) }
@@ -346,12 +348,12 @@ sema_stmt_check_layout: fn(type_delta: ^[InternerDelta], tables: ASTTables, name
 
 // The spelling of a layout element with spans and node ids left out, for
 // the duplicate-constraint lint (E2934): equal keys are one constraint.
-sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
+sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode) -> String? {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: ast_over_expr_ident(tables, own, expr)
             name: ident_view.name
-            Val(name)
+            Val(ast_over_name_text(ast_names, own, name))
         }
         .Int -> {
             int_view: ast_over_expr_int(tables, own, expr)
@@ -366,15 +368,15 @@ sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], 
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             value: paren_view.value
-            sema_layout_element_key(type_table, ^type_delta, tables, own, value)
+            sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, value)
         }
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, expr)
             op: binary_view.op
             left: binary_view.left
             right: binary_view.right
-            lhs: sema_layout_element_key(type_table, ^type_delta, tables, own, left) ?? return None
-            rhs: sema_layout_element_key(type_table, ^type_delta, tables, own, right) ?? return None
+            lhs: sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, left) ?? return None
+            rhs: sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, right) ?? return None
             Val("({lhs} {sema_expr_binary_name(op)} {rhs})")
         }
         .MethodCall -> {
@@ -382,10 +384,10 @@ sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             receiver: method_call_view.receiver
             method: method_call_view.method
             args: method_call_view.args
-            base: sema_layout_element_key(type_table, ^type_delta, tables, own, receiver) ?? return None
-            ^key: "{base}.{method}("
+            base: sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, receiver) ?? return None
+            ^key: "{base}.{ast_over_name_text(ast_names, own, method)}("
             loop argument in args {
-                item: sema_layout_element_key(type_table, ^type_delta, tables, own, argument.expr) ?? return None
+                item: sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, argument.expr) ?? return None
                 key = "{key}{item},"
             }
             Val("{key})")
@@ -395,7 +397,7 @@ sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             parts: str_view.parts
             ^text: ""
             loop part in parts {
-                if part == .Lit(piece) { text = "{text}{piece}" } else { return None }
+                if part == .Lit(piece) { text = "{text}{ast_over_name_text(ast_names, own, piece)}" } else { return None }
             }
             Val("\"{text}\"")
         }
@@ -407,12 +409,12 @@ sema_layout_element_key: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             if type_is_none(if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }) { return None }
             if body == {
                 .Value(value) -> {
-                    item: sema_layout_element_key(type_table, ^type_delta, tables, own, value) ?? return None
+                    item: sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, value) ?? return None
                     return Val("{type_name(types_syntax(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }))}{{{item}}}")
                 }
                 .Elements(elements) -> {
                     if elements.len() != 1 { return None }
-                    item: sema_layout_element_key(type_table, ^type_delta, tables, own, elements[0]) ?? return None
+                    item: sema_layout_element_key(type_table, ^type_delta, ast_names, tables, own, elements[0]) ?? return None
                     return Val("{type_name(types_syntax(type_table, type_delta, if ty == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }))}{{{item}}}")
                 }
                 .Fields(_) | .Entries(_) | .ByteText(_) | .Empty -> return None
@@ -487,7 +489,7 @@ sema_expression_core_source_call: fn(type_delta: [InternerDelta], module_name: S
     source_identity: sema_call_core_module_identity(environment, program, module_name) ?? return None
     graph: program.registration_graph
     source_index: sema_registration_module_index(graph, source_identity) ?? return None
-    callee: sema_registration_direct_symbol(graph.modules[source_index], function) ?? return None
+    callee: sema_registration_direct_symbol(program.registration_graph.interner.names, graph.modules[source_index], function) ?? return None
     callee_id: sema_registration_callable_id(graph, callee.symbol.id) ?? return None
     arguments: [loop value in values { TCallArg{value: value.copy(), template_items: [SymbolID]{}, borrow: !sema_call_is_scalar(program.registration_graph.interner, type_delta, value.ty), mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false} }]
     Val(sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee_id, type_args: type_args, args: arguments}, span))

@@ -2,6 +2,9 @@
 // Core demands of loaded units, and the order Core modules load in.
 use {
     jet_foundation.[
+        NameTable,
+        ast_name_text,
+
         CORE_BUILTINS_MODULE,
         CORE_MODULE_EXPORTS,
         Diagnostic,
@@ -258,12 +261,12 @@ jet_driver_core_part_unit: fn(source_units: ^[JetDriverSourceUnit], queued: ^[Bo
 // Schedules each part of the Core module `owner` that owns no member and
 // that the owner's imports (`scoped_imports`) never name: it loads with its
 // owner.
-jet_driver_owned_parts: fn(source_units: ^[JetDriverSourceUnit], queued: ^[Bool], pending: ^[Int], generated: ^[SourceFile], core_sources: [JetDriverCoreSource], owner: String, scoped_imports: [JetDriverScopedImport]) {
+jet_driver_owned_parts: fn(ast_names: NameTable, source_units: ^[JetDriverSourceUnit], queued: ^[Bool], pending: ^[Int], generated: ^[SourceFile], core_sources: [JetDriverCoreSource], owner: String, scoped_imports: [JetDriverScopedImport]) {
     loop row in core_sources {
         if row.owner != owner || row.owned_members.len() > 0 { skip }
         ^imported: false
         loop scoped in scoped_imports {
-            if scoped.declaration.kind == .Module(name, _) && name == row.alias { imported = true }
+            if scoped.declaration.kind == .Module(name, _) && ast_name_text(ast_names, name) == row.alias { imported = true }
         }
         if imported { skip }
         index: jet_driver_core_part_unit(^source_units, ^queued, ^generated, core_sources, row.alias) ?? skip
@@ -330,10 +333,10 @@ jet_driver_place_core_module: fn(modules: [JetDriverLoadedModule], source_units:
 // table order, each followed by the private parts it owns; then, breadth first,
 // the Core modules those import, in import order. Host-only Core modules come
 // last in load order.
-jet_driver_order_core_modules: fn(modules: ^^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], bare_modules: [String]) -> [JetDriverLoadedModule] {
+jet_driver_order_core_modules: fn(ast_names: NameTable, modules: ^^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], bare_modules: [String]) -> [JetDriverLoadedModule] {
     // Discover the complete index order before taking any module. Pop and
     // keyed removal transfer ownership without shifting a vector per module.
-    final_order: jet_driver_core_module_order(modules, source_units, core_sources, bare_modules)
+    final_order: jet_driver_core_module_order(ast_names, modules, source_units, core_sources, bare_modules)
     ^slots: [Int:JetDriverLoadedModule]{}
     ^remaining: modules.move()
     loop remaining.len() > 0 {
@@ -354,7 +357,7 @@ jet_driver_order_core_modules: fn(modules: ^^[JetDriverLoadedModule], source_uni
 // The load order of `modules` as positions. `modules` is a read parameter, so
 // planning reads every module row through a borrow instead of copying the
 // consumed list (or a module) per Core source row.
-jet_driver_core_module_order: fn(modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], bare_modules: [String]) -> [Int] {
+jet_driver_core_module_order: fn(ast_names: NameTable, modules: [JetDriverLoadedModule], source_units: [JetDriverSourceUnit], core_sources: [JetDriverCoreSource], bare_modules: [String]) -> [Int] {
     ^placed: [Bool]{}
     ^direct: [Bool]{}
     loop _ in 0..<modules.len() {
@@ -364,7 +367,7 @@ jet_driver_core_module_order: fn(modules: [JetDriverLoadedModule], source_units:
     loop module_row in modules {
         if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
         loop declaration in module_row.program.imports {
-            core_name: jet_driver_core_import_module(declaration) ?? skip
+            core_name: jet_driver_core_import_module(ast_names, declaration) ?? skip
             position: jet_driver_core_module_position(modules, source_units, core_name) ?? skip
             direct[position] = true
         }
@@ -385,7 +388,7 @@ jet_driver_core_module_order: fn(modules: [JetDriverLoadedModule], source_units:
     ^cursor: 0
     loop cursor < order.len() {
         loop declaration in modules[order[cursor]].program.imports {
-            core_name: jet_driver_core_import_module(declaration) ?? skip
+            core_name: jet_driver_core_import_module(ast_names, declaration) ?? skip
             position: jet_driver_core_module_position(modules, source_units, core_name) ?? skip
             if source_units[modules[position].source_unit_index].file_index >= 0 {
                 jet_driver_place_core_module(modules, source_units, core_sources, position, ^placed, ^order)
@@ -426,11 +429,11 @@ jet_driver_loaded_module: fn(source_unit_index: Int, unit: JetDriverSourceUnit, 
 // of the compile reads as a value (sema_module_meta_mark_reads). A read may
 // come from any source, so this is known only once every source is loaded.
 // Core declares no record and reads none.
-jet_driver_module_meta_needed: fn(request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], modules: [JetDriverLoadedModule]) -> Bool {
+jet_driver_module_meta_needed: fn(ast_names: NameTable, request: JetDriverCompileRequest, source_units: [JetDriverSourceUnit], modules: [JetDriverLoadedModule]) -> Bool {
     ^names: name_table_sized(2)
     loop module_row in modules {
         if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
-        sema_module_meta_declared_names(module_row.program.items, module_row.declared_module, ^names)
+        sema_module_meta_declared_names(ast_names, module_row.program.items, module_row.declared_module, ^names)
     }
     if name_count(names) <= 1 { return false }
     ^reads: name_table_sized(2)
@@ -440,7 +443,7 @@ jet_driver_module_meta_needed: fn(request: JetDriverCompileRequest, source_units
     }
     loop module_row in modules {
         if jet_driver_unit_is_embedded(source_units[module_row.source_unit_index]) { skip }
-        if sema_module_meta_carries(module_row.program.items, module_row.declared_module, reads) {
+        if sema_module_meta_carries(ast_names, module_row.program.items, module_row.declared_module, reads) {
             return true
         }
     }

@@ -22,7 +22,7 @@ use {
         jet_driver_display_path,
         jet_driver_doc_callee_key,
     ]
-    jet_foundation.[NameLedger, ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_visit_body, diagnostic_line_at, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while]
+    jet_foundation.[NameLedger, ASTTables, EffectRowEntry, ExprNode, Func, Item, ModuleCap, Span, StmtNode, ast_visit_body, diagnostic_line_at, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, NameTable, ast_name_text, name_empty]
     jet_sema.[sema_inline_decode_generated_suffix]
     jet_semindex.[SemSummary, SemWitnesses, semindex_module_alias, semindex_summaries, semindex_summary, semindex_witness, semindex_witnesses]
 }
@@ -62,10 +62,16 @@ JetCLIEffectsScope: struct {
 // The innermost function holding the site, its effect-graph key, and the
 // inline module, type and trait caps around the site, outermost first; each
 // cap's `scope` names its rung.
+JetCLIEffectsCap: struct {
+    scope: String,
+    entries: [EffectRowEntry],
+    span: Span,
+}
+
 JetCLIEffectsSite: struct {
     key: String,
     function: Func?,
-    caps: [ModuleCap],
+    caps: [JetCLIEffectsCap],
 }
 
 // One written cap for `--caps`: `kind` is `file`, `module`, `type` or
@@ -242,7 +248,7 @@ jet_cli_effects_holds: fn(span: Span, offset: Int) -> Bool {
 // Every `#FX` block and comptime scope of `statements` that holds `offset`.
 // Bodies inside expressions (`if` arms, lambdas) are reached through
 // jet_cli_effects_note_expr.
-jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offset: Int, scopes: ^[JetCLIEffectsScope]) {
+jet_cli_effects_body_scopes: fn(ast_names: NameTable, tables: ASTTables, statements: [StmtNode], offset: Int, scopes: ^[JetCLIEffectsScope]) {
     loop statement in statements {
         if ast_stmt_kind(tables, statement) == {
             .AuthorityScope -> {
@@ -256,7 +262,7 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
                     names: [loop cap in caps { cap.name }]
                     scopes.push(jet_cli_effects_scope_rung("block", "#FX({names.join(", ")})", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, statement)
@@ -266,7 +272,7 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
                 if jet_cli_effects_holds(span, offset) {
                     scopes.push(jet_cli_effects_scope_rung("comptime", "Mem only; other effects need `#Impure(\"reason\")`", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
@@ -275,126 +281,127 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
                 body: impure_view.body.copy()
                 span: impure_view.span
                 if jet_cli_effects_holds(span, offset) {
-                    scopes.push(jet_cli_effects_scope_rung("comptime", "`#Impure(\"{reason ?? "…"}\")` lifts the Mem-only rule", span))
+                    reason_text: if reason != name_empty() { ast_name_text(ast_names, reason) } else { "…" }
+                    scopes.push(jet_cli_effects_scope_rung("comptime", "`#Impure(\"{reason_text}\")` lifts the Mem-only rule", span))
                 }
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: while_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: for_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: loop_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: counted_loop_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: unsafe_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: reactive_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: shield_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: defer_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: switched_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: region_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: policy_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: task_group_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: layout_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: context_block_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: live_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: assume_det_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: transact_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: scope_member_view.body.copy()
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: switch_view.arms.copy()
                 else_body: switch_view.else_body.move()
-                loop arm in arms { jet_cli_effects_body_scopes(tables, arm.body, offset, ^scopes) }
+                loop arm in arms { jet_cli_effects_body_scopes(ast_names, tables, arm.body, offset, ^scopes) }
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                    jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
                 }
             }
             .ComptimeSwitch -> {
@@ -402,9 +409,9 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: comptime_switch_view.arms.copy()
                 else_body: comptime_switch_view.else_body.move()
-                loop arm in arms { jet_cli_effects_body_scopes(tables, arm.body, offset, ^scopes) }
+                loop arm in arms { jet_cli_effects_body_scopes(ast_names, tables, arm.body, offset, ^scopes) }
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                    jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
                 }
             }
             .ComptimeIf -> {
@@ -412,9 +419,9 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 then_body: comptime_if_view.then_body.copy()
                 else_body: comptime_if_view.else_body.move()
-                jet_cli_effects_body_scopes(tables, then_body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, then_body, offset, ^scopes)
                 if else_body == .Val(body) {
-                    jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                    jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
                 }
             }
             .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
@@ -424,7 +431,7 @@ jet_cli_effects_body_scopes: fn(tables: ASTTables, statements: [StmtNode], offse
 
 // The expression bodies that hold statements: a lambda holding `offset` is
 // its own function rung, with the effect facts sema settled for it.
-jet_cli_effects_note_expr: fn(tables: ASTTables, scopes: ^[JetCLIEffectsScope], expression: ExprNode, offset: Int) {
+jet_cli_effects_note_expr: fn(ast_names: NameTable, tables: ASTTables, scopes: ^[JetCLIEffectsScope], expression: ExprNode, offset: Int) {
     if ast_expr_kind(tables, expression) == {
         .Lambda -> {
             lambda_view: ast_expr_lambda(tables, expression)
@@ -435,15 +442,15 @@ jet_cli_effects_note_expr: fn(tables: ASTTables, scopes: ^[JetCLIEffectsScope], 
                 scopes.push(JetCLIEffectsScope{rung: "function", text: text, span: lambda.span, lambda: true, direct: lambda.meta.effect_direct.copy(), edges: lambda.meta.effect_call_edges.copy()})
             }
             if lambda.body == .Block(body) {
-                jet_cli_effects_body_scopes(tables, body, offset, ^scopes)
+                jet_cli_effects_body_scopes(ast_names, tables, body, offset, ^scopes)
             }
         }
         .If -> {
             if_view: ast_expr_if(tables, expression)
             then_body: if_view.then_body
             else_body: if_view.else_body
-            jet_cli_effects_body_scopes(tables, then_body, offset, ^scopes)
-            jet_cli_effects_body_scopes(tables, else_body, offset, ^scopes)
+            jet_cli_effects_body_scopes(ast_names, tables, then_body, offset, ^scopes)
+            jet_cli_effects_body_scopes(ast_names, tables, else_body, offset, ^scopes)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
@@ -472,7 +479,7 @@ jet_cli_effects_scopes_sorted: fn(scopes: [JetCLIEffectsScope]) -> [JetCLIEffect
 // where the module is written, outermost first), so a function an inline
 // module or a generic module instance lowered to a file-level copy keeps
 // them; `caps` adds the type and trait caps around it.
-jet_cli_effects_take: fn(found: ^JetCLIEffectsSite, key: String, function: Func, caps: [ModuleCap], offset: Int) {
+jet_cli_effects_take: fn(ast_names: NameTable, found: ^JetCLIEffectsSite, key: String, function: Func, caps: [JetCLIEffectsCap], offset: Int) {
     if function.compiler_generated || !jet_cli_effects_holds(function.span, offset) {
         return
     }
@@ -483,10 +490,8 @@ jet_cli_effects_take: fn(found: ^JetCLIEffectsSite, key: String, function: Func,
     }
     found.key = key
     found.function = Val(function.copy())
-    // copy: the site keeps its own caps; `function` stays the caller's.
-    found.caps = function.module_caps.copy()
+    found.caps = [loop cap in function.module_caps { JetCLIEffectsCap{scope: ast_name_text(ast_names, cap.scope), entries: cap.entries.copy(), span: cap.span} }]
     loop cap in caps {
-        // copy: each type or trait cap is the site's own.
         if cap.scope != "module" { found.caps.push(cap.copy()) }
     }
 }
@@ -494,51 +499,54 @@ jet_cli_effects_take: fn(found: ^JetCLIEffectsSite, key: String, function: Func,
 // The innermost function holding `offset`, keyed as `jet inspect rights`
 // keys it (jet_cli_rights_collect), and the inline module, type and trait
 // caps around it.
-jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offset: Int, caps: [ModuleCap], found: ^JetCLIEffectsSite) {
+jet_cli_effects_locate: fn(ast_names: NameTable, items: [Item], alias: String, namespace: String, offset: Int, caps: [JetCLIEffectsCap], found: ^JetCLIEffectsSite) {
     loop item in items {
         if item == {
             .Func(function) -> {
-                jet_cli_effects_take(^found, "{alias}.{namespace}{function.name}", function, caps, offset)
+                jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{ast_name_text(ast_names, function.name)}", function, caps, offset)
             }
             .Impl(definition) -> {
-                ^typed: jet_cli_effects_with_cap(caps, jet_cli_effects_type_cap(items, definition.type_name), "type")
-                if definition.trait_name == .Val(trait_name) {
-                    typed = jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, trait_name), "trait")
+                type_name: ast_name_text(ast_names, definition.type_name)
+                ^typed: jet_cli_effects_with_cap(caps, jet_cli_effects_type_cap(ast_names, items, type_name), "type")
+                if definition.trait_name != name_empty() {
+                    typed = jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(ast_names, items, ast_name_text(ast_names, definition.trait_name)), "trait")
                 }
                 loop method in definition.methods {
-                    jet_cli_effects_take(^found, "{alias}.{namespace}{definition.type_name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{type_name}.{ast_name_text(ast_names, method.name)}", method, typed, offset)
                 }
             }
             .Struct(definition) -> {
+                def_name: ast_name_text(ast_names, definition.name)
                 typed: jet_cli_effects_with_cap(caps, definition.cap, "type")
                 loop method in definition.methods {
-                    jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, typed, offset)
                 }
                 loop block in definition.trait_impls {
-                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, block.trait_name), "trait")
+                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(ast_names, items, ast_name_text(ast_names, block.trait_name)), "trait")
                     loop method in block.methods {
-                        jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
+                        jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, traited, offset)
                     }
                 }
             }
             .Enum(definition) -> {
+                def_name: ast_name_text(ast_names, definition.name)
                 typed: jet_cli_effects_with_cap(caps, definition.cap, "type")
                 loop method in definition.methods {
-                    jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, typed, offset)
+                    jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, typed, offset)
                 }
                 loop block in definition.trait_impls {
-                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(items, block.trait_name), "trait")
+                    traited: jet_cli_effects_with_cap(typed, jet_cli_effects_trait_cap(ast_names, items, ast_name_text(ast_names, block.trait_name)), "trait")
                     loop method in block.methods {
-                        jet_cli_effects_take(^found, "{alias}.{namespace}{definition.name}.{method.name}", method, traited, offset)
+                        jet_cli_effects_take(ast_names, ^found, "{alias}.{namespace}{def_name}.{ast_name_text(ast_names, method.name)}", method, traited, offset)
                     }
                 }
             }
             .CodeModule(nested) -> {
                 if nested.body == .Val(body) && jet_cli_effects_holds(nested.span, offset) {
                     ^inner: caps.copy()
-                    if nested.cap == .Val(cap) { inner.push(cap.copy()) }
+                    if nested.cap == .Val(cap) { inner.push(JetCLIEffectsCap{scope: ast_name_text(ast_names, cap.scope), entries: cap.entries.copy(), span: cap.span}) }
                     if found.function == None { found.caps = inner.copy() }
-                    jet_cli_effects_locate(body, alias, "{namespace}{nested.name}__", offset, inner, ^found)
+                    jet_cli_effects_locate(ast_names, body, alias, "{namespace}{ast_name_text(ast_names, nested.name)}__", offset, inner, ^found)
                 }
             }
             .GenericModule(nested) -> {
@@ -548,10 +556,10 @@ jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offs
                     // copy: the nested caps extend the caller's, which stay its own.
                     ^inner: caps.copy()
                     // copy: the template keeps its cap.
-                    if nested.cap == .Val(cap) { inner.push(cap.copy()) }
+                    if nested.cap == .Val(cap) { inner.push(JetCLIEffectsCap{scope: ast_name_text(ast_names, cap.scope), entries: cap.entries.copy(), span: cap.span}) }
                     // copy: the site keeps the caps; the walk goes on with `inner`.
                     if found.function == None { found.caps = inner.copy() }
-                    jet_cli_effects_locate(nested.body, alias, "{namespace}{nested.name}__", offset, inner, ^found)
+                    jet_cli_effects_locate(ast_names, nested.body, alias, "{namespace}{ast_name_text(ast_names, nested.name)}__", offset, inner, ^found)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -561,31 +569,31 @@ jet_cli_effects_locate: fn(items: [Item], alias: String, namespace: String, offs
 
 // `caps` with a type or trait cap innermost, on the `scope` rung, when one
 // is written.
-jet_cli_effects_with_cap: fn(caps: [ModuleCap], cap: ModuleCap?, scope: String) -> [ModuleCap] {
+jet_cli_effects_with_cap: fn(caps: [JetCLIEffectsCap], cap: ModuleCap?, scope: String) -> [JetCLIEffectsCap] {
     ^typed: caps.copy()
     if cap == .Val(value) {
-        typed.push(ModuleCap{owner: value.owner, scope: scope, entries: value.entries.copy(), span: value.span})
+        typed.push(JetCLIEffectsCap{scope: scope, entries: value.entries.copy(), span: value.span})
     }
     typed
 }
 
 // The cap of the trait `name` declared beside an impl of it.
-jet_cli_effects_trait_cap: fn(items: [Item], name: String) -> ModuleCap? {
+jet_cli_effects_trait_cap: fn(ast_names: NameTable, items: [Item], name: String) -> ModuleCap? {
     loop item in items {
-        if item == .Trait(definition) && definition.name == name { return definition.cap }
+        if item == .Trait(definition) && ast_name_text(ast_names, definition.name) == name { return definition.cap }
     }
     None
 }
 
 // The cap of the struct or enum `name` declared beside an impl of it.
-jet_cli_effects_type_cap: fn(items: [Item], name: String) -> ModuleCap? {
+jet_cli_effects_type_cap: fn(ast_names: NameTable, items: [Item], name: String) -> ModuleCap? {
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if definition.name == name { return definition.cap }
+                if ast_name_text(ast_names, definition.name) == name { return definition.cap }
             }
             .Enum(definition) -> {
-                if definition.name == name { return definition.cap }
+                if ast_name_text(ast_names, definition.name) == name { return definition.cap }
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -612,7 +620,7 @@ jet_cli_effects_file_caps: fn(modules: [JetDriverDocModule], index: Int, depth: 
         directory: jet_cli_parent(parent.physical_path) ?? skip
         loop item in parent.items {
             if item == .CodeModule(definition) && definition.body == None {
-                if !jet_cli_effects_declares(directory, definition.name, target) { skip }
+                if !jet_cli_effects_declares(directory, ast_name_text(parent.ast_names, definition.name), target) { skip }
                 if definition.cap == .Val(cap) {
                     rungs.push(JetCLIEffectsRung{rung: "module", text: jet_cli_effects_cap_text(cap.entries), written: true, site: jet_cli_effects_site(parent, cap.span.start)})
                 }
@@ -829,15 +837,15 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     witnesses: semindex_witnesses(summaries, modules, result.doc_name_ledger)
     ^offset: -1
     if job.line > 0 { offset = jet_cli_effects_line_offset(doc_module.source, job.line) }
-    ^found: JetCLIEffectsSite{key: "", function: None, caps: [ModuleCap]{}}
+    ^found: JetCLIEffectsSite{key: "", function: None, caps: [JetCLIEffectsCap]{}}
     if {
         offset >= 0 -> {
-            jet_cli_effects_locate(doc_module.items, alias, "", offset, [ModuleCap]{}, ^found)
+            jet_cli_effects_locate(doc_module.ast_names, doc_module.items, alias, "", offset, [JetCLIEffectsCap]{}, ^found)
         }
         else -> {
             // A whole file is its module, plus its `run` when it has one.
             loop item in doc_module.items {
-                if item == .Func(function) && function.name == "run" && !function.compiler_generated {
+                if item == .Func(function) && ast_name_text(doc_module.ast_names, function.name) == "run" && !function.compiler_generated {
                     found.key = "{alias}.run"
                     found.function = Val(function.copy())
                 }
@@ -850,11 +858,11 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
     ^header: "Effects at {site}, nearest first"
     if {
         found.function == .Val(function) -> {
-            header = "Effects at {site}, in `{jet_cli_effects_source_name(function.name)}`, nearest first"
+            header = "Effects at {site}, in `{jet_cli_effects_source_name(ast_name_text(doc_module.ast_names, function.name))}`, nearest first"
             ^scopes: [JetCLIEffectsScope]{}
             if offset >= 0 {
-                jet_cli_effects_body_scopes(doc_module.tables, function.body, offset, ^scopes)
-                ast_visit_body(doc_module.tables, doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.tables, ^scopes, inner, offset) }, true)
+                jet_cli_effects_body_scopes(doc_module.ast_names, doc_module.tables, function.body, offset, ^scopes)
+                ast_visit_body(doc_module.tables, doc_module.tables, function.body, fn(inner: ExprNode) { jet_cli_effects_note_expr(doc_module.ast_names, doc_module.tables, ^scopes, inner, offset) }, true)
             }
             ordered: jet_cli_effects_scopes_sorted(scopes)
             loop scope in ordered {
@@ -886,7 +894,7 @@ jet_cli_explain_effects_report: fn(result: JetDriverCompileResult, job: JetCLIIn
         else -> {
             // A line outside every function: what the module's functions reach.
             ^views: [JetCLICallableView]{}
-            jet_cli_rights_collect(doc_module.items, alias, "", doc_module.path, ^views)
+            jet_cli_rights_collect(doc_module.ast_names, doc_module.items, alias, "", doc_module.path, ^views)
             loop view in jet_cli_rights_sorted(views) {
                 jet_cli_effects_function_reaches(doc_module, view.key, summaries, witnesses, ^reaches)
             }
@@ -959,7 +967,7 @@ jet_cli_effects_cap_add: fn(rows: ^[JetCLIEffectsCapRow], row: ^^JetCLIEffectsCa
 // template's name.
 jet_cli_effects_function_caps: fn(doc_module: JetDriverDocModule, function: Func, rows: ^[JetCLIEffectsCapRow]) {
     loop cap in function.module_caps {
-        jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", cap.owner))
+        jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", ast_name_text(doc_module.ast_names, cap.owner)))
     }
 }
 
@@ -968,7 +976,7 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
         if item == {
             .CodeModule(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", ast_name_text(doc_module.ast_names, definition.name)))
                 }
                 if definition.body == .Val(body) {
                     jet_cli_effects_collect_caps(doc_module, body, ^rows)
@@ -976,7 +984,7 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
             }
             .GenericModule(nested) -> {
                 if nested.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", nested.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "module", ast_name_text(doc_module.ast_names, nested.name)))
                 }
                 jet_cli_effects_collect_caps(doc_module, nested.body, ^rows)
             }
@@ -988,7 +996,7 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
             }
             .Struct(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", ast_name_text(doc_module.ast_names, definition.name)))
                 }
                 loop method in definition.methods {
                     jet_cli_effects_function_caps(doc_module, method, ^rows)
@@ -1001,7 +1009,7 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
             }
             .Enum(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "type", ast_name_text(doc_module.ast_names, definition.name)))
                 }
                 loop method in definition.methods {
                     jet_cli_effects_function_caps(doc_module, method, ^rows)
@@ -1014,7 +1022,7 @@ jet_cli_effects_collect_caps: fn(doc_module: JetDriverDocModule, items: [Item], 
             }
             .Trait(definition) -> {
                 if definition.cap == .Val(cap) {
-                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "trait", definition.name))
+                    jet_cli_effects_cap_add(^rows, jet_cli_effects_cap_row(doc_module, cap, "trait", ast_name_text(doc_module.ast_names, definition.name)))
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}

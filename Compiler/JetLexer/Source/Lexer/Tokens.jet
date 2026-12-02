@@ -83,13 +83,20 @@ TokenTables: struct {
     // Set by `lexed_sweep_names`: `name_remap[local_id]` is the compilation
     // `Name` id for each local spelling, `global_slots` maps `global_id ->
     // local_id` in O(1) (`(global_id << 32) | (local_id + 1)`), and
-    // `global_next` is the next unused synthetic id if a late expansion
-    // (such as fence expansion) adds a new spelling after the sweep.
+    // `late_local_start`/`late_global_start`/`global_next` track synthetic
+    // spellings minted by the parser after the sweep so the caller merges
+    // them into the compilation `NameTable` and remaps their ids.
     name_remap: [Name]{[Name]{}},
     global_slots: [Int]{[Int]{}},
     global_mask: Int{0},
     global_next: Int{0},
+    late_local_start: Int{0},
+    late_global_start: Int{0},
 }
+
+// Sentinel base for parser-interned spellings minted after `lexed_sweep_names`
+// (bit 29: disjoint from compilation Name ids and safe under `<< 32`).
+TOKEN_LATE_NAME_BASE: 536870912
 
 Lexed: struct {
     tokens: [Token],
@@ -124,6 +131,9 @@ token_global_slot_insert: fn(slots: ^[Int], mask: Int, global_id: Int, local_id:
 token_local_name: fn(tables: TokenTables, name: Name) -> Name {
     if tables.global_mask == 0 { return Name{id: name.id} }
     g: name_index(name)
+    if g >= TOKEN_LATE_NAME_BASE {
+        return Name{id: U32{tables.late_local_start + (g - TOKEN_LATE_NAME_BASE)}}
+    }
     if g < tables.name_remap.len() && tables.name_remap[g] == name { return Name{id: name.id} }
     mask: tables.global_mask
     ^slot: Int{wrapping(I64{g} * I64{2654435761}) & I64{mask}}
@@ -152,7 +162,9 @@ token_find_name: fn(tables: TokenTables, text: String) -> Name? {
 // Returns `text`'s existing `Name` id in `tables` without interning when
 // already present (well-known spellings, pre-interned marker paths); falls
 // back to interning into `tables.names` for late synthetic spellings (e.g.
-// fence expansions).
+// compound import paths, raw DSL slices, fence expansions), assigning a
+// disjoint provisional id `>= TOKEN_LATE_NAME_BASE` that `ast_merge_late_names`
+// later interns into the compilation `NameTable`.
 token_intern_name: fn(tables: ^TokenTables, text: String) -> Name {
     if token_find_name(tables, text) == .Val(existing) { return existing }
     local: name_intern(^tables.names, text)
@@ -162,21 +174,6 @@ token_intern_name: fn(tables: ^TokenTables, text: String) -> Name {
     tables.global_next += 1
     loop tables.name_remap.len() <= local_id { tables.name_remap.push(name_empty()) }
     tables.name_remap[local_id] = Name{id: U32{g}}
-    if {
-        tables.name_remap.len() * 2 > tables.global_mask -> {
-            new_cap: (tables.global_mask + 1) * 2
-            new_mask: new_cap - 1
-            ^new_slots: [Int]{}
-            new_slots.try_reserve(new_cap) !! ()
-            loop _ in 0..<new_cap { new_slots.push(0) }
-            loop lid in 0..<tables.name_remap.len() {
-                token_global_slot_insert(^new_slots, new_mask, name_index(tables.name_remap[lid]), lid)
-            }
-            tables.global_slots = new_slots.move()
-            tables.global_mask = new_mask
-        }
-        else -> token_global_slot_insert(^tables.global_slots, tables.global_mask, g, local_id)
-    }
     Name{id: U32{g}}
 }
 
@@ -217,18 +214,18 @@ lexed_sweep_names: fn(lexed: ^Lexed, remap: [Name]) {
     loop _ in 0..<capacity { slots.push(0) }
     ^local_to_global: [Name]{}
     local_to_global.try_reserve(count) !! ()
-    ^max_global: 0
     loop local_id in 0..<count {
         global_name: remap[local_id]
         g: name_index(global_name)
-        if g > max_global { max_global = g }
         local_to_global.push(global_name)
         token_global_slot_insert(^slots, mask, g, local_id)
     }
     lexed.tables.name_remap = local_to_global.move()
     lexed.tables.global_slots = slots.move()
     lexed.tables.global_mask = mask
-    lexed.tables.global_next = max_global + 1
+    lexed.tables.late_local_start = count
+    lexed.tables.late_global_start = TOKEN_LATE_NAME_BASE
+    lexed.tables.global_next = TOKEN_LATE_NAME_BASE
 }
 
 // A token with no spelling and no literal facts.
@@ -271,6 +268,11 @@ token_decimal: fn(tables: TokenTables, token: Token) -> Float? {
 token_suffix: fn(tables: TokenTables, token: Token) -> String {
     if token.literal < 0 { return "" }
     token_name_text(tables, tables.literals[token.literal].suffix)
+}
+
+token_suffix_name: fn(tables: TokenTables, token: Token) -> Name {
+    if token.literal < 0 { return name_empty() }
+    tables.literals[token.literal].suffix
 }
 
 token_interpolations: fn(tables: TokenTables, token: Token) -> Int {

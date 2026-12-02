@@ -1,6 +1,7 @@
 // One canonical loader/schema pass, no semantic compilation or CLI migration
 // checker. Direct reports are not renderables.
 use {
+    jet_foundation.[ast_name_text]
     jet_driver.[JetDriverCompileRequest, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, jet_driver_source_query, jet_driver_load_schema_snapshots, jet_driver_schema_pending_breaks, load_all_snapshots, save_snapshot]
     jet_sema.[SchemaSnapshot, snapshot_from_struct]
 }
@@ -33,7 +34,7 @@ jet_cli_schema_status_host: fn(root: String, request: JetDriverCompileRequest?) 
         loaded: jet_driver_source_query(prepared)!
         if loaded.complete {
             items: [loop source_module in loaded.modules { source_module.program.items }]
-            pending = jet_driver_schema_pending_breaks(items, jet_driver_load_schema_snapshots(root))
+            pending = jet_driver_schema_pending_breaks(loaded.ast_names, items, jet_driver_load_schema_snapshots(root))
         }
     }
     JetDriverVerbOutput{stdout: jet_cli_schema_status_text(snapshots, pending), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
@@ -61,12 +62,12 @@ jet_cli_schema_squash_host: fn(root: String, request: JetDriverCompileRequest?, 
                 // Squash uses the legacy single-marker flag, not the
                 // full-build grouped-marker registry's broader predicate.
                 if !definition.is_published_schema { skip }
-                ^snapshot: snapshot_from_struct(definition, version)
+                ^snapshot: snapshot_from_struct(loaded.ast_names, definition, version)
                 snapshot.squashed_before = Val(before)
                 if save_snapshot(root, snapshot) == {
                     .Ok(_) -> {
                         count += 1
-                        out = "{out}  re-baselined `{definition.name}` to version {version} (squashed before {before})\n"
+                        out = "{out}  re-baselined `{ast_name_text(loaded.ast_names, definition.name)}` to version {version} (squashed before {before})\n"
                     }
                     // Individual failed saves deliberately do not become
                     // reports; count only successfully saved rows.
