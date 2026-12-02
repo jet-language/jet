@@ -1,0 +1,44 @@
+use xml: core.encoding.xml
+
+#Codable
+Message: struct {
+    text: String,
+}
+
+run: fn() {
+    // 1. Numeric character references including non-BMP Unicode (&#x1F600;, &#128512;).
+    opts_resolve: xml.XMLParseOptions{entities: .Resolve([String: String]{}), limits: xml.XMLLimits.safe()}
+    msg: xml.decode<Message>("<message><text>&#65;&#x42;&#x1F600;&#128512;</text></message>", opts_resolve) !! panic("decode refs: {err}")
+    assert_eq(msg.text, "AB😀😀")
+    print("refs: {msg.text}")
+
+    // Preserve mode keeps raw syntax lossless while Resolve fills resolved_value.
+    tree: xml.parse_with("<r>&#65;&#x42;&#x1F600;</r>", opts_resolve) !! panic("parse ref tree: {err.reason}")
+    rendered: xml.to_string(tree) !! panic("render ref tree: {err.reason}")
+    assert_eq(rendered, "<r>&#65;&#x42;&#x1F600;</r>")
+    print("preserved: {rendered}")
+
+    // Invalid surrogate and out-of-range numeric character references fail closed.
+    if xml.parse("<r>&#xD800;</r>") == {
+        .Ok(_) -> { panic("surrogate ref must fail") }
+        .Err(e) -> print("surrogate_rejected: {e.kind == .Entity}")
+    }
+    if xml.parse("<r>&#x110000;</r>") == {
+        .Ok(_) -> { panic("out-of-range ref must fail") }
+        .Err(e) -> print("oob_rejected: {e.kind == .Entity}")
+    }
+
+    // 2. Deeply nested XML parses, renders, and drops cleanly without hitting recursion limits.
+    ^deep_limits: xml.XMLLimits.safe()
+    deep_limits.max_depth = 1024
+    deep_opts: xml.XMLParseOptions{entities: .Preserve, limits: deep_limits}
+    loop depth in [256, 512, 1000] {
+        open: "<a>".repeat(depth)
+        close: "</a>".repeat(depth)
+        deep_tree: xml.parse_with("{open}&#x1F600;{close}", deep_opts) !! panic("parse deep {depth}: {err.reason}")
+        deep_out: xml.to_string(deep_tree) !! panic("render deep {depth}: {err.reason}")
+        expected_len: depth * 7 + 9
+        assert_eq(deep_out.len(), expected_len)
+        print("deep_{depth}: ok ({deep_out.len()} bytes)")
+    }
+}

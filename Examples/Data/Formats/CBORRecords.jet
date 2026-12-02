@@ -1,0 +1,78 @@
+// core.encoding.cbor typed records and [U8] round-trip through cbor.to_bytes,
+// cbor.to_bytes_canonical, and cbor.decode<T>, with located errors on malformed
+// bytes and type mismatches.
+use cbor: core.encoding.cbor
+
+#Codable
+Meta: struct {
+    source: String,
+    ok: Bool,
+}
+
+#Codable
+Reading: struct {
+    sensor: String,
+    delta: Int,
+    payload: [U8],
+    samples: [Int],
+    note: String?,
+    meta: Meta,
+}
+
+run: fn() {
+    original: Reading{
+        sensor: "temp-01",
+        delta: -42,
+        payload: [U8]{0, 1, 127, 128, 255},
+        samples: [Int]{10, -20, 30},
+        note: Val("calibrated"),
+        meta: Meta{source: "field", ok: true},
+    }
+    encoded: cbor.to_bytes(original) !! panic("encode record: {err.reason}")
+    decoded: cbor.decode<Reading>(encoded) !! panic("decode record: {err}")
+    print("record: sensor={decoded.sensor} delta={decoded.delta} payload_len={decoded.payload.len()} first={decoded.payload[0]} last={decoded.payload[4]} samples={decoded.samples.len()} note={decoded.note ?? "none"} meta={decoded.meta.source}:{decoded.meta.ok}")
+
+    // Canonical bytes also decode cleanly when an optional field is absent.
+    minimal: Reading{
+        sensor: "temp-02",
+        delta: 9223372036854775807,
+        payload: [U8]{},
+        samples: [Int]{},
+        note: None,
+        meta: Meta{source: "lab", ok: false},
+    }
+    canon_bytes: cbor.to_bytes_canonical(minimal) !! panic("encode canonical: {err.reason}")
+    canon_decoded: cbor.decode<Reading>(canon_bytes) !! panic("decode canonical: {err}")
+    print("canonical: sensor={canon_decoded.sensor} delta={canon_decoded.delta} payload_len={canon_decoded.payload.len()} note={canon_decoded.note ?? "none"}")
+
+    // Direct [U8] round-trip via cbor.to_bytes and cbor.decode<[U8]>.
+    raw: [U8]{0, 17, 127, 128, 254, 255}
+    raw_cbor: cbor.to_bytes(raw) !! panic("encode [U8]: {err.reason}")
+    raw_back: cbor.decode<[U8]>(raw_cbor) !! panic("decode [U8]: {err}")
+    assert_eq(raw_back.len(), raw.len())
+    assert_eq(raw_back[0], U8{0})
+    assert_eq(raw_back[5], U8{255})
+    print("bytes: len={raw_back.len()} ends={raw_back[0]},{raw_back[5]}")
+
+    empty_cbor: cbor.to_bytes([U8]{}) !! panic("encode empty [U8]: {err.reason}")
+    empty_back: cbor.decode<[U8]>(empty_cbor) !! panic("decode empty [U8]: {err}")
+    print("empty_bytes: len={empty_back.len()}")
+
+    // Located errors: truncated CBOR, trailing byte, and type mismatch.
+    if cbor.decode<Reading>([U8]{161, 99, 106}) == {
+        .Ok(_) -> { panic("truncated CBOR must fail") }
+        .Err(errs) -> print("truncated: {errs[0].reason}")
+    }
+    if cbor.decode<[U8]>([U8]{65, 9, 1}) == {
+        .Ok(_) -> { panic("trailing byte must fail") }
+        .Err(errs) -> print("trailing: {errs[0].reason}")
+    }
+    if cbor.decode<[U8]>([U8]{1}) == {
+        .Ok(_) -> { panic("integer as [U8] must fail") }
+        .Err(errs) -> print("wrong_type_bytes: {errs[0].reason}")
+    }
+    if cbor.decode<Reading>([U8]{161, 102, 115, 101, 110, 115, 111, 114, 1}) == {
+        .Ok(_) -> { panic("wrong field type must fail") }
+        .Err(errs) -> print("wrong_field: path={errs[0].path} reason={errs[0].reason}")
+    }
+}
