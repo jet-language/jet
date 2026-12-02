@@ -1705,20 +1705,20 @@ priv select_project: fn(tree: Dyn, paths: [[String]], depth: Int, prefix: String
                 if p[depth] == pair.key {
                     if p.len() == depth + 1 {
                         select_whole = true
-                        break
+                    } else {
+                        child_paths.push(p.copy())
                     }
-                    child_paths.push(p.copy())
                 }
+            }
+            child_path: "{prefix}/{pointer_escape(pair.key)}"
+            if child_paths.len() > 0 && pair.value == .Array(_) {
+                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
             }
             if select_whole {
                 out.push({key: pair.key.copy(), value: pair.value.copy()})
                 skip
             }
             if child_paths.len() == 0 { skip }
-            child_path: "{prefix}/{pointer_escape(pair.key)}"
-            if pair.value == .Array(_) {
-                return Err(value_error(EncodingErrorKind.Unsupported, child_path, "array-element projection is not supported at `{child_path}`"))
-            }
             if pair.value == .Object(_) {
                 projected: select_project(pair.value, child_paths, depth + 1, child_path) !! return Err(err)
                 if projected == .Object(sub) && sub.len() > 0 {
@@ -2202,6 +2202,22 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
             assert_eq(error.path, "/roles")
         }
     }
+    if to_string_selected(doc, [String]{"roles", "roles.0"}) == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/roles")
+        }
+    }
+    if to_string_selected(doc, [String]{"roles.0", "roles"}) == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Unsupported)
+            assert_eq(error.path, "/roles")
+        }
+    }
+    excl_dyn: exclude(doc, [String]{"name", "address", "roles"}) !! Dyn.Null
+    assert_eq(to_string(excl_dyn) !! "", "{{\"account_id\":7,\"price\":1.50,\"exp\":1e400}}")
     assert_eq(to_string_excluding(doc, [String]{}) !! panic("excl empty"), "{{\"account_id\":7,\"name\":\"Ada\",\"address\":{{\"city\":\"London\",\"zip\":\"SW1\"}},\"price\":1.50,\"exp\":1e400,\"roles\":[\"admin\",\"owner\"]}}")
     assert_eq(to_string_excluding(doc, [String]{"name", "name", "missing", "address", "roles"}) !! panic("excl some"), "{{\"account_id\":7,\"price\":1.50,\"exp\":1e400}}")
     assert_eq(to_string_excluding(doc, [String]{"account_id", "name", "address", "price", "exp", "roles"}) !! panic("excl all"), "{{}}")

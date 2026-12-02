@@ -380,10 +380,66 @@ priv typed_errors: module {
     // Tag 28 (value sharing) and tag 29 (sharedref) fail closed as Unsupported.
     if parse([U8]{216, 28, 1}) == {
         .Ok(_) -> { panic("CBOR tag 28 must be refused") }
-        .Err(error) -> assert_eq(error.kind, CBORErrorKind.Unsupported)
+        .Err(error) -> {
+            assert_eq(error.kind, CBORErrorKind.Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 28 is refused")
+        }
     }
     if parse([U8]{216, 29, 0}) == {
         .Ok(_) -> { panic("CBOR tag 29 must be refused") }
-        .Err(error) -> assert_eq(error.kind, CBORErrorKind.Unsupported)
+        .Err(error) -> {
+            assert_eq(error.kind, CBORErrorKind.Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 29 is refused")
+        }
+    }
+}
+
+priv CBORTestBytesReader: struct {
+    data: [U8],
+    pos: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -[IO, Time.Wait]> [U8] IOError! {
+            if limit <= 0 || self.pos >= self.data.len() { return Ok([U8]{}) }
+            stop: if self.pos + limit < self.data.len() { self.pos + limit } else { self.data.len() }
+            ^out: [U8]{}
+            loop i in self.pos..<stop { out.push(self.data[i]) }
+            self.pos = stop
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -[IO, Time.Wait]> Int IOError! {
+            if limit <= 0 || self.pos >= self.data.len() { return Ok(0) }
+            stop: if self.pos + limit < self.data.len() { self.pos + limit } else { self.data.len() }
+            loop i in self.pos..<stop { buffer.push(self.data[i]) }
+            count: stop - self.pos
+            self.pos = stop
+            Ok(count)
+        }
+    }
+}
+
+#Test("CBOR streaming reader refuses value-sharing tags 28 and 29") {
+    ^r28: reader<CBORTestBytesReader>(CBORTestBytesReader{data: [U8]{216, 28, 1}, pos: 0}) !! {
+        assert(false)
+        return
+    }
+    if r28.next() == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert(error.kind == .Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 28 is refused")
+        }
+    }
+    ^r29: reader<CBORTestBytesReader>(CBORTestBytesReader{data: [U8]{216, 29, 0}, pos: 0}) !! {
+        assert(false)
+        return
+    }
+    if r29.next() == {
+        .Ok(_) -> assert(false)
+        .Err(error) -> {
+            assert(error.kind == .Unsupported)
+            assert_eq(error.reason, "CBOR value-sharing tag 29 is refused")
+        }
     }
 }
