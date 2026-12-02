@@ -194,8 +194,8 @@ A violation stops the affected work until fixed at the root.
   - At most **5 worktrees** exist at any time (master checkout and `dev`
     worktree included; git hooks hard-cap at 10). Each worktree has one live
     owner, holds no commits of its own, and is removed once its work lands.
-  - At most **8 subagents** run at a time (reviewers and helpers included).
-    Workers do not spawn workers.
+  - At most **4 subagents** run at a time (reviewers and helpers included;
+    stay at **1–2** during daytime/peak hours). Workers do not spawn workers.
 - **Machine safety:** Keep build output and scratch outside the repo using
   `Tools/Agent/roots.env`. Run at most one heavy job (compiler build, full
   suite, timed benchmark, release admit) on the machine at a time. Never let the
