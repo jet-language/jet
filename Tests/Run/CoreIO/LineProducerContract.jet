@@ -1,0 +1,67 @@
+// Line producer contract: LF and CRLF delimiter stripping (preserving empty
+// lines), partial final line without a trailing delimiter, invalid UTF-8 byte
+// errors, and clean resumption after an error per source.
+package: {
+    name: "line_producer_contract"
+    authority: { allow: [FS, FS.Read, FS.Write, IO, Mem.Alloc] }
+}
+
+use files: core.files
+
+run: fn() {
+    scratch: files.temp_dir("line-producer") !! panic("temp dir")
+
+    // 1. Delimiter stripping (\n, \r\n, empty line) + partial final line.
+    delims_path: files.join(scratch.path, "delims.txt")
+    files.write_bytes(delims_path, "first\nsecond\r\n\n\r\npartial".bytes()) !! panic("write delims")
+    ^reader: files.open(delims_path) !! panic("open delims")
+    ^got: [String]{}
+    loop {
+        line: reader.read_line() !! panic("read delims")
+        if line == {
+            .Val(text) -> got.push(text)
+            .None -> break
+        }
+    }
+    print("read_line: count={got.len()} items=[{got.join("|")}]")
+    // Calling read_line again at EOF stays None.
+    again_eof: (reader.read_line() !! panic("eof again")) == None
+    print("eof_sticky: {again_eof}")
+
+    // Streaming handle.lines() produces the same stripped sequence.
+    stream_reader: files.open(delims_path) !! panic("open stream")
+    ^streamed: [String]{}
+    loop line in stream_reader.lines() { streamed.push(line) }
+    print("handle_lines: count={streamed.len()} match={streamed == got}")
+
+    // 2. Invalid UTF-8 byte error + clean resumption on the same source,
+    //    while an independent reader on another file is unaffected.
+    mixed_path: files.join(scratch.path, "mixed.bin")
+    ^mixed: [U8]{}
+    loop b in "before\n".bytes() { mixed.push(b) }
+    mixed.push(U8{255})
+    mixed.push(U8{254})
+    mixed.push(U8{10})
+    loop b in "after-error\r\ntail".bytes() { mixed.push(b) }
+    files.write_bytes(mixed_path, mixed) !! panic("write mixed")
+
+    other_path: files.join(scratch.path, "other.txt")
+    files.write(other_path, "independent\n") !! panic("write other")
+
+    ^bad_reader: files.open(mixed_path) !! panic("open mixed")
+    ^other_reader: files.open(other_path) !! panic("open other")
+
+    l1: bad_reader.read_line() !! panic("before")
+    err_kind: if bad_reader.read_line() == {
+        .Ok(_) -> "unexpected-ok"
+        .Err(.InvalidInput(ctx)) -> if ctx.operation == .Read { "invalid-read" } else { "wrong-op" }
+        .Err(_) -> "other-err"
+    }
+    // Independent source stays clean.
+    other_line: other_reader.read_line() !! panic("other line")
+    // Resuming the same reader after the byte error yields subsequent lines then EOF.
+    resumed1: bad_reader.read_line() !! panic("resumed 1")
+    resumed2: bad_reader.read_line() !! panic("resumed 2")
+    resumed_eof: (bad_reader.read_line() !! panic("resumed eof")) == None
+    print("resume: before={l1 ?? ""} err={err_kind} other={other_line ?? ""} next={resumed1 ?? ""} tail={resumed2 ?? ""} eof={resumed_eof}")
+}

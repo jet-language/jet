@@ -1,0 +1,112 @@
+package: {
+    name: "handle_abi_lifecycle"
+    authority: { allow: [FS, FS.Read, FS.Write, Env, IO, Mem.Alloc, Time.Wait] }
+}
+
+use files: core.files
+
+make_and_drop_temp_dir: fn() -[FS]> String {
+    dir: files.temp_dir("abi-dir") !! panic("temp dir")
+    captured: dir.path.copy()
+    if !files.exists(captured) { panic("temp dir missing while owned") }
+    moved: dir.move()
+    if !files.exists(moved.path) { panic("temp dir missing after move") }
+    captured
+}
+
+make_and_drop_temp_file: fn() -[FS, Time.Wait]> String {
+    tf: files.temp_file("abi-file") !! panic("temp file")
+    captured: tf.path.copy()
+    if !files.exists(captured) { panic("temp file missing while owned") }
+    worker: task ^^tf {
+        files.exists(tf.path)
+    }
+    inside_task: worker.join() !! panic("temp file task")
+    if !inside_task { panic("temp file missing in task") }
+    captured
+}
+
+hold_lock_in_task: fn(lock_path: String) -[FS, Env, Time.Wait]> Bool {
+    held: files.lock(lock_path) !! panic("lock")
+    // Second try_lock while held must see contention (None).
+    second: files.try_lock(lock_path) !! panic("try_lock while held")
+    blocked_while_held: second == None
+    // Move lock into task; it stays held inside task and releases once when task ends.
+    holder: task ^^held {
+        inner: files.try_lock(held.path) !! panic("try_lock inside task")
+        inner == None
+    }
+    still_blocked_in_task: holder.join() !! panic("lock task")
+    if !still_blocked_in_task { panic("lock released prematurely in task") }
+    blocked_while_held
+}
+
+try_lock_and_close: fn(lock_path: String) -[FS, Env]> Bool {
+    acquired: files.try_lock(lock_path) !! panic("try_lock")
+    if acquired == {
+        .Val(lk) -> {
+            close(lk)
+            true
+        }
+        .None -> false
+    }
+}
+
+alias_close_keeps_lock_until_final_drop: fn(lock_path: String) -[FS, Env]> Bool {
+    // `acquired` holds the lock; extracting `lk` via pattern match creates an
+    // alias whose explicit `close(lk)` must not release the lock while `acquired`
+    // still owns it — the lock releases once when `acquired` drops on return.
+    acquired: files.try_lock(lock_path) !! panic("try_lock alias")
+    if acquired == .Val(lk) {
+        close(lk)
+        still_held: (files.try_lock(lock_path) !! panic("try_lock while alias alive")) == None
+        return still_held
+    }
+    false
+}
+
+lock_lifecycle: fn(root: String) -[FS, Env, Time.Wait]> String {
+    lock_path: files.join(root, "abi.lock")
+    blocked_while_held: hold_lock_in_task(lock_path)
+    released_after_task: try_lock_and_close(lock_path)
+    alias_kept_lock: alias_close_keeps_lock_until_final_drop(lock_path)
+    reacquire_after_close: try_lock_and_close(lock_path)
+    "lock_blocked={blocked_while_held} lock_released={released_after_task} alias_kept={alias_kept_lock} after_close={reacquire_after_close}"
+}
+
+write_and_replace_writers: fn(p1: String, p2: String) -[FS, Time.Wait]> {
+    // Replace/rebind writer drops first cleanly (flushing buffered data) before second closes.
+    ^w: files.create(p1) !! panic("create p1")
+    w.write_all("first-payload".bytes()) !! panic("write p1")
+    w = files.create(p2) !! panic("create p2")
+    w.write_all("second-payload".bytes()) !! panic("write p2")
+    close(w)
+}
+
+reader_writer_lifecycle: fn(root: String) -[FS, Time.Wait]> String {
+    p1: files.join(root, "rw1.txt")
+    p2: files.join(root, "rw2.txt")
+    write_and_replace_writers(p1, p2)
+    c1: files.read(p1) !! panic("read p1")
+    c2: files.read(p2) !! panic("read p2")
+    // Move FileReader into task and read once; explicit close releases cleanly without double-close.
+    r: files.open(p1) !! panic("open p1")
+    read_task: task ^^r {
+        ^owned: r
+        bytes: owned.read_bytes(64) !! panic("read_bytes in task")
+        close(owned)
+        String.from_bytes(bytes) !! panic("utf8")
+    }
+    from_task: read_task.join() !! panic("reader task")
+    "rw_ok={c1 == "first-payload" && c2 == "second-payload" && from_task == "first-payload"}"
+}
+
+run: fn() {
+    dir_path: make_and_drop_temp_dir()
+    print("temp_dir_gone={!files.exists(dir_path)}")
+    file_path: make_and_drop_temp_file()
+    print("temp_file_gone={!files.exists(file_path)}")
+    scratch: files.temp_dir("abi-root") !! panic("root")
+    print(lock_lifecycle(scratch.path))
+    print(reader_writer_lifecycle(scratch.path))
+}
