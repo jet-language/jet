@@ -637,10 +637,10 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
     }
 }
 
-// A dependency failure, startup failure, or `down` is terminal evidence
-// that a later cleanup must not overwrite.
+// Any terminal phase (Failed or Stopped) is durable evidence that a later
+// cleanup must not overwrite.
 services_is_terminal_evidence: fn(facts: LifecycleFacts) -> Bool {
-    (facts.phase == ServicePhase.Failed && (facts.recovery == "dependency-failed" || facts.recovery == "startup-failed")) || (facts.phase == ServicePhase.Stopped && facts.recovery == "down")
+    !facts.phase.is_live()
 }
 
 // Stop every live service that names `dependency` in `after`, dependents of
@@ -678,7 +678,8 @@ services_stop_dependents: fn(project_dir: String, dependency: String, visited: ^
             services_remove_quiet(services_pid_path(dir))
             services_remove_quiet(services_ports_path(dir))
             services_remove_quiet(services_stopping_path(dir))
-            services_write_atomic(services_supervisor_error_path(dir), "dependency `{dependency}` failed".bytes()).drop("supervisor error evidence is best-effort")
+            dep_message: services_bound_failure_text("dependency `{dependency}` failed")
+            services_write_atomic(services_supervisor_error_path(dir), dep_message.bytes()).drop("supervisor error evidence is best-effort")
             ^updated: facts
             updated.phase = ServicePhase.Failed
             updated.recovery = "dependency-failed"

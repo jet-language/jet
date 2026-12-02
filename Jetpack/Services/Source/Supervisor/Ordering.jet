@@ -106,8 +106,13 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
             #Shield {
                 ^rollback: started.copy()
                 if in_flight == .Val(pending) { rollback.push(pending) }
-                if rollback.len() > 0 {
-                    services_down_ordered(host, project_dir, plans, rollback).drop("cancel rollback is best-effort")
+                ^pos: rollback.len() - 1
+                loop pos >= 0 {
+                    idx: rollback[pos]
+                    pos -= 1
+                    if idx >= 0 && idx < plans.len() {
+                        services_down_one(host, project_dir, plans[idx]).drop("cancel rollback is best-effort")
+                    }
                 }
             }
         }
@@ -117,14 +122,16 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
         plan: plans[index]
         was_running: services_health_one(project_dir, ^env, plan).is_running()
         if before_start(plan) == .Err(error) {
+            cleanup: #Shield { services_down_ordered(host, project_dir, plans, started) }
             committed = true
-            return Err(services_with_cleanup(error, services_down_ordered(host, project_dir, plans, started)))
+            return Err(services_with_cleanup(error, cleanup))
         }
         if !was_running { in_flight = Val(index) }
         if services_up_one(host, project_dir, ^env, plan) == .Err(error) {
             in_flight = None
+            cleanup: #Shield { services_down_ordered(host, project_dir, plans, started) }
             committed = true
-            return Err(services_with_cleanup(error, services_down_ordered(host, project_dir, plans, started)))
+            return Err(services_with_cleanup(error, cleanup))
         }
         // A detached supervisor's `services_up_one` returns only after its
         // service ended and `services_finish_supervisor` recorded the outcome;
@@ -146,11 +153,13 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
                 cleanup_indexes.push(index)
             }
             in_flight = None
-            committed = true
-            cleanup: if services_down_ordered(host, project_dir, plans, cleanup_indexes) == {
-                .Ok(_) -> ServicesError?{None}
-                .Err(failure) -> Val(failure)
+            cleanup: #Shield {
+                if services_down_ordered(host, project_dir, plans, cleanup_indexes) == {
+                    .Ok(_) -> ServicesError?{None}
+                    .Err(failure) -> Val(failure)
+                }
             }
+            committed = true
             cleanup_failed: cleanup != None
             if !was_running && !cleanup_failed {
                 dir: services_service_dir(project_dir, plan.name)
