@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7082,
-    "rev": 116143,
+    "rev": 116146,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -50,7 +50,7 @@
         "board-ideas"
       ]
     },
-    "completionCursor": "2026-12-02T06:46:58.961Z",
+    "completionCursor": "2026-12-02T12:04:31.796Z",
     "dayStart": {
       "date": "2026-12-02",
       "openCards": 309,
@@ -59790,8 +59790,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-12-01T20:31:23.794Z",
-      "updated": "2026-12-02T11:56:47.261Z",
-      "updatedBy": "Orchestrator",
+      "updated": "2026-12-02T12:25:17.589Z",
+      "updatedBy": "Owner",
       "criteriaLastN": 7
     },
     {
@@ -121038,13 +121038,13 @@
       "explainer": "Jet's language-is-a-library principle says domain frameworks belong in ordinary libraries, not private compiler passes. Wave 2 moves roughly 20,443 lines of domain logic out of the compiler into Core. Only core multi-target codegen partitioning and core equality key laws stay in the compiler.\n\nFive existing passes inspect call-site closures to generate SQL, live query keys, background job envelopes, and frame schedules, while autodiff reads parameter names in `wrt:`. This ballot decides whether one general read-only quotation hook replaces the five closure scrapers or whether those APIs switch to explicit builders.",
       "story": "Nadia builds a full-stack Jet service with database filters, live queries, background jobs, and a small config grammar. She wants ordinary Jet closures like `users.filter(fn(r) { r.age > 18 })` to keep working without boilerplate.\n\nLater she writes a third-party query library and expects the same compile-time power Core enjoys. Option A keeps her existing code unchanged and opens the same read-only quotation and item-expansion hooks to every package.",
       "inWild": "// C# EF Core: https://learn.microsoft.com/en-us/dotnet/csharp/advanced-topics/expression-trees/\nvar adults = users.Where(r => r.Age > 18);\n// F# Quotations: https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/code-quotations\nlet pred = <@ fun (r: User) -> r.Age > 18 @>\n// Swift SE-0389: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0389-attached-macros.md\n@Grammar struct Pair { ... }",
-      "detail": "This ballot settles four owner choices for card `#7077` (Wave 2 magic extraction). It uses the Wave 2 design review (`Docs/Audits/2026-12-02-magic-extraction-wave2-review.md`, `dev 885661e0fb5`). Live compiler code for these five domain frameworks totals 20,443 primary LOC (24,870 LOC including coupled CLI, driver, foundation, and runtime files).\n\nChoice 1 — Scope boundaries (shared across Options A, B, and C). Keep JS/Wasm backend partitioning in `Compiler/` (`WebPartition.jet` core: `FnBody.web_bucket` and `E-WEB-ABI-TYPE`). Also keep `E-WEB-TARGET-BROWSER` and `E-WEB-CROSS-PARTITION` in `Compiler/`. Keep `Compiler/JetSema/Source/Sema/Registration/KeyBy.jet` (677 LOC) in `Compiler/` because it enforces core `==`, `<`, `Map`, and `Set` identity laws (`E0502`, `E0908`) coupled to `Comparability.jet`.\n\nExtract `WebPartition.jet`'s app-boundary placement pass (`sema_web_placement_check`, lines 214-268: `E2823` and `E2824`) into `Core/App/` via `#On(compiler.settled)` (`Compiler/Prelude/Markers.jet:759-769`). Assign `BuildGame.jet` and `JetRuntime/Game.jet` deletion to Wave 2C alongside `Calls/Game.jet` (409 LOC). That removes duplicate scope from `#7078 c5` so `Core/Game` migrates atomically.\n\nChoice 2 — Call-site AST scrapers in `Compiler/JetSema/Source/Sema/`. Five passes inspect type-checked closures. Data and DB use `Calls/DataFilterSQL.jet` (1,003 LOC, `query.filter`) and `Calls/DBPolicySQL.jet` (1,058 LOC, `table.guard`). App and Game use `Calls/Live.jet` (602 LOC, `app.live`, `E2816`), `Calls/AppJobs.jet` (379 LOC, `app.enqueue`, `E2817`), and `Scheduling/Frames.jet` (710 LOC, `scene.on_frame`).\n\nOption A introduces one general compile-time typed quotation hook (`#Quote` / `ExprInfo`, Seam S4) replacing those five closure scrapers (5-out, 1-in under I8). Every quoted closure is already type-checked and read-only, never untyped token injection. Runtime evaluation keeps single evaluation of captured arguments (`Live.jet:9-12`, `DataFilterSQL.jet:15-16`), and non-pushable SQL predicates keep safe per-row fallback visible in `jet inspect choices` (`DBPolicySQL.jet:6-8`).\n\nAutodiff `wrt:` (`Calls/ComputeModels.jet:271-305,428-437`) is distinct because `wrt: [x]` names a parameter of `loss`, not a local in caller scope. Under Option A and Option C, `wrt:` migrates cleanly to parameter-name strings or indices (`wrt: [\"x\"]` or `wrt: [0]`), preserving the strict invariant that `#Quote` only quotes type-checked expressions.\n\nChoice 3 — Grammar declaration form. Today `Spellings.jet:83` registers `Name: Grammar{...}`, backed by 2,749 Sema LOC (`Grammar{Items,Parse,Walk,Print}.jet`), 230 Driver LOC (`Pipeline.jet` `GrammarBatch`), and hidden `ImportDecl` injection (`GrammarParse.jet:12-13`). Options A and C keep `Name: Grammar{...}` unchanged via `impl T.ExpandItems` plus hygienic package paths (Seam S2). That same mechanism serves `#7066` Migration and Protocol DSLs.\n\nOption B rejects implicit binding expansion and requires an explicit `#Grammar` marker, amending `Spellings.jet:83` and migrating every grammar binding. Generated items under every option re-enter sema as ordinary checked Jet source and remain inspectable with `jet inspect expand`.\n\nChoice 4 — SQL statement classes and purge safety (`Jet.DSLRejected` `E2712`, shared across A, B, and C). Today `Compiler/JetDriver/Source/Driver/SQLRowLoop.jet` (lines 93-155) emits `E2712` post-sema for statement-class mismatches (`:146`) and missing `WHERE` clauses (`:149`). That violates I3 (sema owns checks) and I4 (`Diagnostics.jet:20085` reserves `E2712` for `DSL.parse`).\n\nAll options delete `SQLRowLoop.jet` from `JetDriver` and move statement-class safety into `Core/DB/DB.jet` (`SQL`, `SQLClass`, `allow_purge`, and `impl SQL.DSL` at `:598-740+`). `SQL{...}` produces class-typed values (`SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, `SQLSchema`, `SQLDynamic`). `db.execute` rejects `SQLUnfilteredMutation` at compile time unless `.allow_purge(\"reason\")` converts it to `SQLMutation`, and `L0308` moves to a `Core/DB` `#On(compiler.settled)` check.\n\nPeer evidence. C# `Expression<Func<T, bool>>` (EF Core) and F# quotations (`<@ expr @>`) prove typed read-only expression trees let database libraries own SQL pushdown outside the compiler. Swift macros (`SE-0389`) and Scala 3 quoted staging prove hygienic compile-time expansion without hidden imports. Rust `serde_derive` and `sqlx` show zero compiler magic, while Jet avoids eager proc-macro costs via lazy templates (Seam S1) and typed reflection.\n\nWhole-mechanism cutover and I1-I9 parity. Sub-waves `2A`-`2E` delete all hardcoded domain passes across `JetSema`, `JetDriver`, `JetCLI`, `JetIR/BuildGame.jet`, and `JetRuntime/Game.jet` named in the Wave 2 audit. Domain markers move out of `Compiler/Prelude/Markers.jet` via Wave 1 re-exports. Every extracted check keeps identical meaning across O0, O1, O2, comptime, and web with zero I9 carve-outs.\n\nBeginner and expert paths. Under Option A, beginners keep writing ordinary Jet closures, `SQL{...}`, and `Name: Grammar{...}` with zero boilerplate. Experts build third-party ORMs, RPC clients, autodiff tools, or DSLs using the same public `#Quote`, `impl T.ExpandItems`, and `#On(compiler.settled)` hooks Core uses (Pillar 5). Teams audit every expansion and pushdown via `jet inspect expand` and `jet inspect choices`.",
+      "detail": "This ballot settles four owner choices for card `#7077` (Wave 2 magic extraction). It uses the Wave 2 design review (`Docs/Audits/2026-12-02-magic-extraction-wave2-review.md`, `dev 885661e0fb5`). Live compiler code for these five domain frameworks totals 20,443 primary LOC (24,870 LOC including coupled CLI, driver, foundation, and runtime files).\n\nChoice 1 — Scope boundaries (shared across Options A, B, and C). Keep JS/Wasm backend partitioning in `Compiler/` (`WebPartition.jet` core: `FnBody.web_bucket` and `E-WEB-ABI-TYPE`). Also keep `E-WEB-TARGET-BROWSER` and `E-WEB-CROSS-PARTITION` in `Compiler/`. Keep `Compiler/JetSema/Source/Sema/Registration/KeyBy.jet` (677 LOC) in `Compiler/` because it enforces core `==`, `<`, `Map`, and `Set` identity laws (`E0502`, `E0908`) coupled to `Comparability.jet`.\n\nExtract `WebPartition.jet`'s app-boundary placement pass (`sema_web_placement_check`, lines 214-268: `E2823` and `E2824`) into `Core/App/` via `#On(compiler.settled)` (`Compiler/Prelude/Markers.jet:759-769`). Assign `BuildGame.jet` and `JetRuntime/Game.jet` deletion to Wave 2C alongside `Calls/Game.jet` (409 LOC). That removes duplicate scope from `#7078 c5` so `Core/Game` migrates atomically.\n\nChoice 2 — Call-site AST scrapers in `Compiler/JetSema/Source/Sema/`. Five passes inspect type-checked closures. Data and DB use `Calls/DataFilterSQL.jet` (1,003 LOC, `query.filter`) and `Calls/DBPolicySQL.jet` (1,058 LOC, `table.guard`). App and Game use `Calls/Live.jet` (602 LOC, `app.live`, `E2816`), `Calls/AppJobs.jet` (379 LOC, `app.enqueue`, `E2817`), and `Scheduling/Frames.jet` (710 LOC, `scene.on_frame`).\n\nOption A introduces one general compile-time typed quotation hook (`CompilerArg.expr: ExprInfo?` + `Marker` call-site expand, Seam S4) replacing those five closure scrapers (5-out, 1-in under I8). Every quoted closure is already type-checked and read-only, never untyped token injection. Runtime evaluation keeps single evaluation of captured arguments (`Live.jet:9-12`, `DataFilterSQL.jet:15-16`), and non-pushable SQL predicates keep safe per-row fallback visible in `jet inspect choices` (`DBPolicySQL.jet:6-8`).\n\nAutodiff `wrt:` (`Calls/ComputeModels.jet:271-305,428-437`) is distinct because `wrt: [x]` names a parameter of `loss`, not a local in caller scope. Under Option A and Option C, `wrt:` migrates cleanly to parameter-name strings or indices (`wrt: [\"x\"]` or `wrt: [0]`), preserving the strict invariant that `CompilerArg.expr` only exposes type-checked expressions.\n\nChoice 3 — Grammar declaration form. Today `Spellings.jet:83` registers `Name: Grammar{...}`, backed by 2,749 Sema LOC (`Grammar{Items,Parse,Walk,Print}.jet`), 230 Driver LOC (`Pipeline.jet` `GrammarBatch`), and hidden `ImportDecl` injection (`GrammarParse.jet:12-13`). Options A and C keep `Name: Grammar{...}` unchanged via `impl T.ExpandItems` plus hygienic package paths (Seam S2). That same mechanism serves `#7066` Migration and Protocol DSLs.\n\nOption B rejects implicit binding expansion and requires an explicit `#Grammar` marker, amending `Spellings.jet:83` and migrating every grammar binding. Generated items under every option re-enter sema as ordinary checked Jet source and remain inspectable with `jet inspect expand`.\n\nChoice 4 — SQL statement classes and purge safety (`Jet.DSLRejected` `E2712`, shared across A, B, and C). Today `Compiler/JetDriver/Source/Driver/SQLRowLoop.jet` (lines 93-155) emits `E2712` post-sema for statement-class mismatches (`:146`) and missing `WHERE` clauses (`:149`). That violates I3 (sema owns checks) and I4 (`Diagnostics.jet:20085` reserves `E2712` for `DSL.parse`).\n\nAll options delete `SQLRowLoop.jet` from `JetDriver` and move statement-class safety into `Core/DB/DB.jet` (`SQL`, `SQLClass`, `allow_purge`, and `impl SQL.DSL` at `:598-740+`). `SQL{...}` produces class-typed values (`SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, `SQLSchema`, `SQLDynamic`). `db.execute` rejects `SQLUnfilteredMutation` at compile time unless `.allow_purge(\"reason\")` converts it to `SQLMutation`, and `L0308` moves to a `Core/DB` `#On(compiler.settled)` check.\n\nPeer evidence. C# `Expression<Func<T, bool>>` (EF Core) and F# quotations (`<@ expr @>`) prove typed read-only expression trees let database libraries own SQL pushdown outside the compiler. Swift macros (`SE-0389`) and Scala 3 quoted staging prove hygienic compile-time expansion without hidden imports. Rust `serde_derive` and `sqlx` show zero compiler magic, while Jet avoids eager proc-macro costs via lazy templates (Seam S1) and typed reflection.\n\nWhole-mechanism cutover and I1-I9 parity. Sub-waves `2A`-`2E` delete all hardcoded domain passes across `JetSema`, `JetDriver`, `JetCLI`, `JetIR/BuildGame.jet`, and `JetRuntime/Game.jet` named in the Wave 2 audit. Domain markers move out of `Compiler/Prelude/Markers.jet` via Wave 1 re-exports. Every extracted check keeps identical meaning across O0, O1, O2, comptime, and web with zero I9 carve-outs.\n\nBeginner and expert paths. Under Option A, beginners keep writing ordinary Jet closures, `SQL{...}`, and `Name: Grammar{...}` with zero boilerplate. Experts build third-party ORMs, RPC clients, autodiff tools, or DSLs using the same public `Marker` / `CompilerArg.expr`, `impl T.ExpandItems`, and `#On(compiler.settled)` hooks Core uses (Pillar 5). Teams audit every expansion and pushdown via `jet inspect expand` and `jet inspect choices`.",
       "options": [
         {
           "key": "A",
-          "name": "Quotation hook plus item expansion",
-          "detail": "Keep `WebPartition` JS/Wasm backend partitioning and `KeyBy` core trait-law checking in `Compiler/`. Extract `E2823` and `E2824` app placement to `Core/App/`. Assign `BuildGame.jet` and `JetRuntime/Game.jet` deletion to Wave 2C (`#7077`).\n\nAdd one general compile-time typed quotation hook (`#Quote` / `ExprInfo`, Seam S4) replacing all five closure scrapers (5-out, 1-in), while migrating `wrt:` to typed names or indices. Keep `Name: Grammar{...}` unchanged via `impl T.ExpandItems` plus hygienic package paths (Seam S2). Move `E2712` out of `JetDriver` into `Core/DB/DB.jet` class-typed SQL values (`SQLUnfilteredMutation` requiring `.allow_purge(\"reason\")`).",
-          "technical": "Seam S4 exposes read-only, type-checked `ExprInfo` values for `#Quote` parameters at compile time, preserving single evaluation of captured locals and exact diagnostics (`E2816`, `E2817`). Autodiff `wrt:` moves to `[\"x\"]` or `[0]` so `#Quote` never scrapes unresolved identifiers. Seam S2 replaces `GrammarBatch` and hidden `ImportDecl` injection (`GrammarParse.jet:12-13`) with `impl T.ExpandItems` emitting hygienic package-qualified items.\n\n`SQLRowLoop.jet` is deleted from `JetDriver`. `Core/DB/DB.jet` (`SQL` / `impl SQL.DSL`) returns class-typed `SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, `SQLSchema`, or `SQLDynamic` from `SQL{...}`. `db.execute` rejects `SQLUnfilteredMutation` unless `.allow_purge(\"reason\")` converts it to `SQLMutation`, and `L0308` runs via `#On(compiler.settled)` (Seam S3). Remove `BuildGame.jet` from `#7078 c5`.",
+          "name": "Extend Marker/CompilerCall plus item expansion",
+          "detail": "Keep `WebPartition` JS/Wasm backend partitioning and `KeyBy` core trait-law checking in `Compiler/`. Extract `E2823` and `E2824` app placement to `Core/App/`. Assign `BuildGame.jet` and `JetRuntime/Game.jet` deletion to Wave 2C (`#7077`).\n\nAdd one general compile-time typed quotation hook (`CompilerArg.expr: ExprInfo?` + `Marker` call-site expand, Seam S4) replacing all five closure scrapers (5-out, 1-in), while migrating `wrt:` to typed names or indices. Keep `Name: Grammar{...}` unchanged via `impl T.ExpandItems` plus hygienic package paths (Seam S2). Move `E2712` out of `JetDriver` into `Core/DB/DB.jet` class-typed SQL values (`SQLUnfilteredMutation` requiring `.allow_purge(\"reason\")`).",
+          "technical": "Seam S4 exposes read-only, type-checked `ExprInfo` values on `CompilerArg.expr` in `Marker` call rules at compile time, preserving single evaluation of captured locals and exact diagnostics (`E2816`, `E2817`). Autodiff `wrt:` moves to `[\"x\"]` or `[0]` so `CompilerArg.expr` never scrapes unresolved identifiers. Seam S2 replaces `GrammarBatch` and hidden `ImportDecl` injection (`GrammarParse.jet:12-13`) with `impl T.ExpandItems` emitting hygienic package-qualified items.\n\n`SQLRowLoop.jet` is deleted from `JetDriver`. `Core/DB/DB.jet` (`SQL` / `impl SQL.DSL`) returns class-typed `SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, `SQLSchema`, or `SQLDynamic` from `SQL{...}`. `db.execute` rejects `SQLUnfilteredMutation` unless `.allow_purge(\"reason\")` converts it to `SQLMutation`, and `L0308` runs via `#On(compiler.settled)` (Seam S3). Remove `BuildGame.jet` from `#7078 c5`.",
           "code": "adults: users.filter(fn(r) { r.age > 18 })        // quoted in Core\nlive: app.live(fn() { remote.list(org_id) })      // quoted in Core\napp.enqueue(fn() { self.send_receipt(order_id) }) // quoted in Core\ngrads: compute.gradient(loss, wrt: [\"x\"])         // typed param name\nPair: Grammar{pair : KEY '=' VAL ;}               // impl ExpandItems\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
         },
         {
@@ -121094,8 +121094,8 @@
         ],
         "losses": [
           {
-            "loss": "Quotation exposes checked expression trees to libraries.",
-            "mitigation": "Quotation is read-only over checked trees, never mutates ASTs, and shows expansions in jet inspect."
+            "loss": "CompilerArg.expr exposes checked expression trees to libraries.",
+            "mitigation": "CompilerArg.expr is read-only over checked trees, never mutates ASTs, and shows expansions in jet inspect."
           },
           {
             "loss": "Expression reflection adds one new compiler metadata schema.",
@@ -121139,8 +121139,8 @@
         "options": [
           {
             "key": "A",
-            "name": "Quotation hook plus item expansion",
-            "gist": "Add one compile-time quotation hook and item expansion; keep closures and grammars.",
+            "name": "Extend Marker/CompilerCall plus item expansion",
+            "gist": "Extend Marker/CompilerCall with checked expressions and item expansion; keep closures and grammars.",
             "gains": [
               "Deletes five hardcoded passes for one reusable hook.",
               "Keeps natural closures and grammar blocks unchanged.",
@@ -121196,8 +121196,8 @@
           ],
           "losses": [
             {
-              "loss": "Quotation exposes checked expression trees to libraries.",
-              "mitigation": "Quotation is read-only over checked trees, never mutates ASTs, and shows expansions in jet inspect."
+              "loss": "CompilerArg.expr exposes checked expression trees to libraries.",
+              "mitigation": "CompilerArg.expr is read-only over checked trees, never mutates ASTs, and shows expansions in jet inspect."
             },
             {
               "loss": "Expression reflection adds one new compiler metadata schema.",
@@ -121245,8 +121245,10 @@
       "draftedBy": "Orchestrator",
       "reviewedBy": "aaf603c3-94d8-44f3-a01d-8f5709fafd1d",
       "draft": false,
-      "status": "open",
-      "created": "2026-12-02T11:56:47.260Z"
+      "status": "ratified",
+      "created": "2026-12-02T11:56:47.260Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-12-02"
     },
     {
       "id": "D-MAGIC-W3-SEAMS1",
@@ -123720,6 +123722,27 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-02T12:25:17.589Z",
+      "by": "Owner",
+      "action": "decision.ratify",
+      "ref": "D-MAGIC-W2-SEAMS1",
+      "note": "A (by Owner, quoting owner: \"let's go with extending/enhancing existing mechanisms rather than adding new ones\")"
+    },
+    {
+      "at": "2026-12-02T12:24:49.585Z",
+      "by": "Orchestrator",
+      "action": "decision.update",
+      "ref": "D-MAGIC-W2-SEAMS1",
+      "note": ""
+    },
+    {
+      "at": "2026-12-02T12:04:31.796Z",
+      "by": "owner",
+      "action": "done.clear",
+      "ref": null,
+      "note": "2026-12-02T12:04:31.796Z"
+    },
     {
       "at": "2026-12-02T11:56:48.079Z",
       "by": "Orchestrator",
