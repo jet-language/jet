@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7082,
-    "rev": 115997,
+    "rev": 115999,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -31904,7 +31904,7 @@
       "parentId": "c0lscvc9",
       "needsAcceptance": false,
       "created": "2026-11-08T15:54:55.014Z",
-      "updated": "2026-11-26T02:04:25.500Z",
+      "updated": "2026-12-02T03:51:12.393Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 2
     },
@@ -41923,7 +41923,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T03:25:54.433Z",
-      "updated": "2026-11-24T02:27:41.294Z",
+      "updated": "2026-12-02T03:51:11.024Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 16
     },
@@ -120150,6 +120150,419 @@
       "draft": false,
       "status": "open",
       "created": "2026-12-02T03:45:42.717Z"
+    },
+    {
+      "id": "D-FMT-METHODS1",
+      "cardId": "c0r8ohhq",
+      "group": "syntax",
+      "title": "Retire colon format selectors; make 9 formatting trait methods prelude-available and default pad fill",
+      "situation": "String formatting controls how numbers, text, and debug values print inside strings, such as two decimal places or aligned table columns. Today Jet carries a second colon grammar inside braces that cannot chain two styles, while chaining normal methods requires importing a formatting module and repeating a space fill argument. Every user who formats logs or tables must learn two formatting syntaxes for one job. Under the owner's direction to retire colon selectors, this ballot picks how prelude formatting methods handle name reuse and padding names, recommending Option A.",
+      "gist": "After retiring colon selectors, how should prelude formatting methods handle name collisions and padding names?",
+      "lesson": "Today Jet supports both colon format selectors inside strings and normal method calls, but style methods like fixed and hex require an import and padding requires a fill string. Retiring colon selectors leaves one method syntax everywhere. Whichever option wins, debug labels like {x=}, loop failure marks, and ties-to-even decimal rounding stay owed.",
+      "explainer": "Today `{price.fixed(2).pad_start(10, \" \")}` already chains in Jet once you import `core.text.fmt`. Without that import, `fixed` and `hex` fail as unknown methods, and `pad_start` always asks for a fill string. Retiring colon selectors removes the second mini-language inside strings. This vote picks between three clean ways to make formatting methods work out of the box.",
+      "story": "Maya formats a billing table with two decimal places right-aligned to ten columns. Writing `{price:Fixed(2):PadLeft(10)}` fails to parse because colon selectors cannot chain. Switching to `{price.fixed(2).pad_start(10, \" \")}` works, but only after she imports the formatting module and passes an explicit space fill.",
+      "inWild": "# Python allows both format() outside strings and method calls inside f-strings:\n# https://docs.python.org/3/library/string.html#formatspec\nformat(price, \">10.2f\")\n# Swift uses ordinary methods inside interpolation:\n# https://developer.apple.com/documentation/foundation/floatingpointformatstyle\n\"\\(price.formatted(.number.precision(.fractionLength(2))))\"",
+      "detail": "This ballot carries out the owner's 2026-12-01 direction to retire `:Selector` interpolation syntax and make a small set of formatting methods work out of the box.\n\nReversal notice. On 2026-11-29, `D-LOOP-SELECTOR-MARK1` rejected Option C (retiring failing selectors). This ballot revisits that choice under the owner's explicit 2026-12-01 instruction. It retires the selector half of `D-LOOP-SELECTOR-MARK1=A` (keeping `loop!` untouched), retires `:Selector` sugar from `D-FORMAT-TRAIT1=A` (keeping its seven traits), and retires computed-selector syntax from `D-SCRIPT-LOCAL-CLOCK1=A`. It also re-spells the `{x:Debug}` cutover sites in `D-DEBUG-ESCAPES1=A` (comptime, `jet debug`, `emit-ast`, `Session.jet`, `BuildReports.jet`) to `.debug()`, keeping its escaping rules unchanged.\n\nPreserved rulings. `D-EFF-FORMAT-WRITER1=A` stays intact: `Display`, `Debug`, and the seven traits in `Core/Text/Fmt.jet:77-157` return `String` or `String Err!` with no writer parameter. `D-FORMAT-TRAIT1=A` forbade compiler routing by method name, so Option A adds zero compiler-magic method dispatch or fusion. Short formatted results stay inline in 24-byte `String` storage (`D-STRING-ONE1=A`). Debug labels (`{x=}`) stay unchanged.\n\nPadding unification (I8). `Core/Text/String.jet:219-237` already defines `pad_start`, `pad_end`, and `center` using grapheme display columns, whereas `Core/Text/Fmt.jet:41-53` pads by scalar count. Adding `.pad_left` beside `pad_start` would create two conflicting padding rules. Option A keeps `pad_start`, `pad_end`, and `center` on `String` only, with no new numeric pad methods. Numeric `:Pad` sites migrate to `\"{n}\".pad_end(w, \".\")`. It adds default `fill: String{\" \"}` and deletes duplicate `Fmt.jet` pad helpers plus `rjust`/`ljust`.\n\nExact prelude formatting methods (9 trait methods plus 3 defaulted pad methods = 12 total). Option A re-exports the 7 existing traits from `Core/Text/Fmt.jet:77-157` (`.hex(digits: Int{0})`, `.bin()`, `.oct()`, `.fixed(digits: Int)`, `.grouped(digits: Int{0})`, `.sci(digits: Int)`, `.percent(digits: Int)`). It keeps `Debug.debug()` and adds default `Debug.pretty() -> String` via a Prelude helper. Moving `fmt.pretty`'s string-indentation helper into Prelude avoids any Core import inside `Traits.jet`. Trait methods keep `String Err!` return contracts.\n\nWhy `:Unit(name)` and `:Unit(bare)` drop with no new methods (I8). Today `:Unit` is a compiler special case (`Selectors.jet:172-204`). Plain `Display` (`{dist}`) already prints `12 meter`, and `:Unit(bare)` migrates directly to `fmt.quantity(d.raw())` using existing `.raw()` (`Examples/Types/Units/UnitFamily.jet:6`). Retiring `:Unit` without inventing `.with_unit()` or `.magnitude()` avoids duplicating `Display` and avoids compiler-magic dispatch.\n\nWhy Option A does not hard-reserve names. Live `E0105` (`Checked.jet:4279-4321`) only blocks repeating a method name on the same type. Today `Core/Crypto/Crypto.jet:103,115` defines `Digest256.hex()` and `Digest512.hex()` cleanly. Making the formatting traits prelude-available without a global name ban keeps `Digest256.hex()` valid and adds zero new restriction rules. Option B instead hard-reserves all 12 names globally with a new diagnostic and migrates `Digest256`/`Digest512`.\n\nBinding cutover list (greenfield: removed `:Selector` syntax gets ordinary parse errors, no retired diagnostic rows). Delete selector rows in `EffectsSurface.jet:151-161`, AST selector types in `AST/Expressions.jet:336-395`, and parser helpers in `Parser/Expressions.jet:1632,1692,1727,1761,1790`. Remove selector formatting in `JetParser/Source/Formatter/Expressions.jet`, delete `Sema/Expressions/Selectors.jet`, and delete `sema_failure_marks_require_selector` in `FailureMarks.jet:268-279`.\n\nFinish cutover by deleting `E0914 UnknownInterpolationSelector` (`Compiler/Prelude/Diagnostics.jet:12359`) and all selector UI snapshots. Delete `debug_unknown_selector`, `E0112_selector_number_not_int`, `E0112_style_selector_needs_trait_impl`, `failure_mark_selector_*`, and `Tests/UI/failure_mark_unused_on_core_selector.{jet,stderr}`. Update `AST/Expressions.jet:267` (`Interp`), `Prelude/Traits.jet:250`, `Diagnostics.jet:5590,6750` (`E0434`, `L0537`), `CoreUsage.jet`, `BuildTypes.jet`, `EmitAST.jet`, `ASTCodec.jet`, and `SyntaxCodec.jet`.\n\nAlso update `Fmt.jet:6-9,61-157`, `spec.md:75-89,2320-2326,2350,2356`, `#6885 c3`, and editor grammars. Migrate `Tests/UI/crypto_secret_debug.jet` (keep it), add `pretty` to `E0311`, and migrate `FormatSelectors.jet`, `ComputedSelectors.jet`, `LanguageFormTraits.jet`, and ~287–308 `.jet` files.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Prelude-available trait methods, reuse pad_start",
+          "detail": "Retire colon selectors and make the 9 trait methods (`.debug`, default `Debug.pretty`, plus the 7 `Fmt.jet` traits `.hex`, `.bin`, `.oct`, `.fixed`, `.grouped`, `.sci`, `.percent`) available without importing `core.text.fmt`. Reuse `String.pad_start`, `pad_end`, and `center` with default `fill: String{\" \"}` and display-column widths. Drop `:Unit` without adding duplicate methods; keep `Digest256.hex()` valid.",
+          "technical": "Re-exports the 7 traits in `Core/Text/Fmt.jet:77-157` from Prelude. Adds default `Debug.pretty(self) -> String` via a self-contained Prelude helper (no Core import in `Traits.jet`), and adds `pretty` to `E0311` (`MethodRoutes.jet:170`). Defaults `digits: Int{0}` on `hex`/`grouped` and `fill: String{\" \"}` on `String.pad_start`/`pad_end`/`center` (`String.jet:219-237`; no numeric pad methods), retiring duplicate `Fmt.jet` pad helpers.\n\nNo global reservation rule is added: `E0105` (`Checked.jet:4279-4321`) keeps blocking duplicates on the same type while `Digest256.hex()` (`Crypto.jet:103,115`) stays valid. Retires `:Unit` (`Selectors.jet:172-204`), `E0914`, `Selectors.jet`, and all selector parser/AST/formatter/snapshot paths.",
+          "code": "price: Float{42.5}\ncode: 255\nprint(\"[{price.fixed(2).pad_start(10)}]\")   // [     42.50]\nprint(\"[{code.hex(4).pad_start(8)}]\")       // [    00ff]\nprint(price.debug())\nprint(price.pretty())"
+        },
+        {
+          "key": "B",
+          "name": "Hard-reserve 12 formatting names globally",
+          "detail": "Retire colon selectors and reuse `pad_start`, `pad_end`, and `center`. Add a new compiler rule forbidding unrelated inherent methods on any of the 12 formatting names. Existing collisions such as `Digest256.hex()` must either implement `HexFormat` or be renamed.",
+          "technical": "Adds a new sema check, registered diagnostic code, registry row, and UI snapshot (I4) rejecting inherent declarations on the 12 reserved formatting names outside the standard traits. Migrates `Core/Crypto/Crypto.jet:103,115` (`Digest256.hex`, `Digest512.hex`) and any matching user methods.\n\nDeletes `:Selector` syntax, `E0914`, and `Selectors.jet` identically to Option A, while spending one extra compiler restriction rule under I8.",
+          "code": "price: Float{42.5}\nprint(\"[{price.fixed(2).pad_start(10)}]\")   // [     42.50]\n// User struct defining unrelated `hex: fn(self) -> Int`\n// -> compile error: `hex` is a reserved formatting name"
+        },
+        {
+          "key": "C",
+          "name": "Prelude trait methods with pad_left names",
+          "detail": "Retire colon selectors and make the 9 trait methods prelude-available without hard-reserving names, as in Option A. Rename `String.pad_start`, `pad_end`, and `center` to `pad_left`, `pad_right`, and `pad_center`. Delete the old names so one display-column family remains.",
+          "technical": "Renames `Core/Text/String.jet:219-237` (`pad_start`, `pad_end`, `center`) to `pad_left`, `pad_right`, and `pad_center` with default `fill: String{\" \"}` and display-column widths. Deletes `pad_start`, `pad_end`, `center`, `rjust`, and `ljust` across Core, Compiler, Examples, and Tests.\n\nSame prelude trait availability and `:Selector` deletion as Option A, plus a repo-wide rename of existing padding callers.",
+          "code": "price: Float{42.5}\ncode: 255\nprint(\"[{price.fixed(2).pad_left(10)}]\")    // [     42.50]\nprint(\"[{code.hex(4).pad_left(8)}]\")        // [    00ff]"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "Python allows method calls inside f-strings and `format(value, spec)` outside strings, while keeping a compact colon format mini-language for alignment, radix, and precision. Source: https://docs.python.org/3/library/string.html#formatspec.",
+          "code": "f\"[{price:>10.2f}]\"  # or format(price, \">10.2f\")"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust uses a colon format mini-language in format macros; `Display` impls can call `f.pad(...)` without a temporary, while arbitrary custom formatting chains still allocate an intermediate `String`. Source: https://doc.rust-lang.org/std/fmt/.",
+          "code": "format!(\"[{price:>10.2}] [{code:04x}]\")"
+        },
+        {
+          "lang": "Swift",
+          "note": "Swift uses ordinary `.formatted(...)` method calls inside string interpolation with no separate colon mini-language, keeping one expression grammar everywhere. Source: https://developer.apple.com/documentation/foundation/floatingpointformatstyle.",
+          "code": "\"\\(price.formatted(.number.precision(.fractionLength(2))))\""
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A retires colon selectors cleanly, uses ordinary traits with zero compiler-magic dispatch, reuses existing display-column padding methods under one mechanism, and keeps existing `.hex()` methods like `Digest256.hex()` intact.",
+        "gains": [
+          "Formatting trait methods work everywhere with zero imports.",
+          "Reuses existing display-column pad_start, pad_end, and center."
+        ],
+        "losses": [
+          {
+            "loss": "Chaining two formatting calls creates one intermediate String.",
+            "mitigation": "Short outputs up to 23 bytes stay inline in 24-byte String storage with zero heap allocation."
+          },
+          {
+            "loss": "Method calls add parentheses over bare colon words.",
+            "mitigation": "Autocomplete fills names and defaults, and the same call works outside strings."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Adds a new global name-ban rule and breaks existing inherent methods like Digest256.hex()."
+          },
+          {
+            "key": "C",
+            "reason": "Chases a repo-wide rename of pad_start, pad_end, and center without adding any new power."
+          }
+        ],
+        "tradeoff": "Short inline String chains and method parentheses in exchange for one unified formatting surface."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Claude (Opus 5.5 High). Fresh agent: agy-opus55-v5-D-FMT-METHODS1. Verdict: PASS on 2026-12-01 against dev 156b8da6c76 and live Tower."
+      },
+      "checkInstructions": "Verify citations on dev (156b8da6c76): `Core/Text/Fmt.jet:6-11,41-53,61-157,349`, `Core/Text/String.jet:219-237`, and `Core/Crypto/Crypto.jet:103,115`. Also check `Prelude/Traits.jet:250`. Also check `EffectsSurface.jet:151-161`, `AST/Expressions.jet:267,336-395`, and `Parser/Expressions.jet:1632,1692,1727,1761,1790`.\n\nCheck `Sema/Expressions/Selectors.jet:172-204`, `FailureMarks.jet:268-279`, `Checked.jet:4279-4321`, and `Prelude/Diagnostics.jet:12359` (`E0914`). Also check `Tests/UI/failure_mark_unused_on_core_selector.{jet,stderr}`, `spec.md:75-89,2320-2326,2350,2356`, `Diagnostics.jet:5590,6750`, and `#6885 c3`.\n\nAfter ratification, prove on O0, O1, O2, comptime, and web: all 9 trait methods plus defaulted `pad_start`, `pad_end`, and `center` work without imports. Prove `Digest256.hex()`, `{x=}`, `loop!`, `D-DEBUG-ESCAPES1` `.debug()` sites, and `Tests/UI/crypto_secret_debug.jet` stay intact, and prove `secret.pretty()` fails with `E0311`. Prove removed `:Selector` syntax gives ordinary parse errors with `E0914` and selector snapshots deleted.",
+      "surface": {
+        "gist": "After retiring colon selectors, how should prelude formatting methods handle name collisions and padding?",
+        "lesson": "Today Jet has both colon selectors inside strings and normal methods. Style methods need an import and padding needs a fill string. Retiring colon selectors leaves one method syntax everywhere. Whichever option wins, debug labels like {x=}, loop failure marks, and ties-to-even decimal rounding stay owed.",
+        "trio": {
+          "current": {
+            "note": "Chaining needs an import for fixed and an explicit space fill for pad_start.",
+            "code": "use fmt: core.text.fmt\nprice: Float{42.5}\n// \"{price:Fixed(2):PadLeft(10)}\" -> parse error\nprint(\"[{price.fixed(2).pad_start(10, \" \")}]\")"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "Swift uses methods inside strings; see https://developer.apple.com/documentation/foundation/floatingpointformatstyle.",
+            "code": "let price = 42.5\nprint(\"\\(price.formatted(.number.precision(.fractionLength(2))))\")"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Prelude trait methods, reuse pad_start",
+            "gist": "Expose 9 trait methods everywhere; default fill on existing pad_start, pad_end, center.",
+            "gains": [
+              "Formatting works out of the box without imports.",
+              "One display-column padding family on String.",
+              "Keeps existing inherent methods like Digest256.hex() working."
+            ],
+            "losses": [
+              "Chaining creates one intermediate String.",
+              "Method calls use parentheses."
+            ],
+            "proposed": {
+              "code": "price: Float{42.5}\ncode: 255\nprint(\"[{price.fixed(2).pad_start(10)}]\")   // [     42.50]\nprint(\"[{code.hex(4).pad_start(8)}]\")       // [    00ff]"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Hard-reserve 12 formatting names",
+            "gist": "Add a compiler rule banning unrelated inherent methods on the 12 formatting names.",
+            "gains": [
+              "Every formatting name means one thing everywhere."
+            ],
+            "losses": [
+              "Adds a new global name-ban compiler rule.",
+              "Breaks existing inherent methods like Digest256.hex()."
+            ],
+            "proposed": {
+              "code": "price: Float{42.5}\nprint(\"[{price.fixed(2).pad_start(10)}]\")   // [     42.50]\n// Unrelated `hex: fn(self) -> Int` -> compile error"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Prelude methods with pad_left names",
+            "gist": "Expose the 9 trait methods everywhere and rename pad_start, pad_end, center to pad_left, pad_right, pad_center.",
+            "gains": [
+              "Left and right padding names read literally.",
+              "Keeps existing inherent methods like Digest256.hex()."
+            ],
+            "losses": [
+              "Breaks all existing pad_start and pad_end callers.",
+              "Chaining still creates one intermediate String."
+            ],
+            "proposed": {
+              "code": "price: Float{42.5}\ncode: 255\nprint(\"[{price.fixed(2).pad_left(10)}]\")    // [     42.50]\nprint(\"[{code.hex(4).pad_left(8)}]\")        // [    00ff]"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Retires colon selectors cleanly with ordinary traits and zero compiler dispatch magic. Reuses existing padding methods and keeps Digest256.hex() intact.",
+          "gains": [
+            "Zero-import formatting with one padding family.",
+            "No new global name-ban rule or Crypto breakage."
+          ],
+          "losses": [
+            {
+              "loss": "Chaining two formatting calls creates one intermediate String.",
+              "mitigation": "Short outputs up to 23 bytes stay inline in 24-byte String storage with zero heap allocation."
+            },
+            {
+              "loss": "Method calls add parentheses over colon words.",
+              "mitigation": "Autocomplete fills names and defaults, and the same call works outside strings."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Adds a new compiler ban rule and breaks existing Digest256.hex() methods."
+            },
+            {
+              "key": "C",
+              "reason": "Renames existing String padding methods repo-wide with no new capability."
+            }
+          ],
+          "tradeoff": "Inline String chains and method parentheses for one unified formatting surface."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Chaining two formatting methods creates an intermediate String instead of writing into one buffer.",
+          "attempts": [
+            "Attempt 1: add compiler-magic method fusion for formatting calls inside interpolation. Rejected because D-FORMAT-TRAIT1 explicitly forbade compiler-only style routing by method name.",
+            "Attempt 2: return lazy borrowed adapter structs implementing Display. Rejected because lazy adapters delay fallible formatting errors past the call site and break `x.hex(4) == \"00ff\"`."
+          ],
+          "resolution": "Mitigated by Jet's 24-byte inline String representation (D-STRING-ONE1=A), which holds short formatted strings up to 23 bytes inline with zero heap allocation."
+        },
+        {
+          "loss": "Formatting methods add parentheses compared to bare colon selector words.",
+          "attempts": [
+            "Attempt 1: allow zero-argument property syntax without parentheses. Rejected under I8 because Jet methods always use parentheses consistently.",
+            "Attempt 2: keep colon selectors alongside methods. Rejected by owner's 2026-12-01 direction to remove the second mini-language."
+          ],
+          "resolution": "Mitigated by uniform method syntax with editor autocomplete and defaulted arguments (`digits: Int{0}`, `fill: String{\" \"}`)."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Claude Opus 5.5 (High) [agy-opus55-v5]",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-02T03:51:11.024Z"
+    },
+    {
+      "id": "D-MAP-WRITE1",
+      "cardId": "c0cs6xlg",
+      "group": "CoreLib",
+      "title": "Expose writable file mappings only through #Unsafe RawMap with an I9 web exception",
+      "situation": "Writable memory-mapped files let a program write directly into file-backed virtual memory pages and flush them to disk without copying bytes through read and write calls. Today Jet provides safe read-only maps, path-based positional file calls, and sealed shared memory, but offers no writable file mapping or msync flush call. Systems authors porting mapped storage engines like LMDB or SQLite's mmap mode need to know whether Jet exposes writable mappings and how browsers behave. Because writable mappings cannot keep identical behavior on web, this ballot asks whether to add an unsafe RawMap API with a web I9 exception, recommending Option A.",
+      "gist": "Should Jet add an #Unsafe RawMap API for writable file maps with a web I9 exception?",
+      "lesson": "A writable file map exposes file bytes directly as memory pointers, but truncation, disk-full sparse writes, or I/O errors can kill the process with SIGBUS. Safe Jet already ships sealed SharedMemory and path-based read_at and write_at. Whichever option wins, safe read-only maps keep no writable alias, #6706 finishes read-only truncation safety, and mprotect splits into its own census row.",
+      "explainer": "Unlike read-only maps, a writable shared file map cannot safely hide behind ordinary safe Jet references. Another process can shrink the file or write concurrently, and writing into a sparse hole on a full disk can trigger SIGBUS. Under the owner's Q18 rule, Core APIs need a ballot when carrying an invariant exception because browsers have no OS file mappings. Option A puts writable maps strictly behind `#Unsafe` with explicit sync, keeping safe Jet untouched.",
+      "story": "Tariq builds a high-throughput local database engine in Jet. He wants optional zero-copy mapped writes like LMDB without writing C wrappers, while keeping safe Jet free of SIGBUS hazards. He needs explicit `#Unsafe` control over raw mapped pointers and clear durability guarantees on sync.",
+      "inWild": "// Rust memmap2: file-backed raw pointer map is unsafe without creating safe &[u8] references\n// https://docs.rs/memmap2/latest/memmap2/struct.MmapRaw.html\nlet raw = MmapOptions::new().map_raw(&file)?;\nunsafe { *raw.as_mut_ptr() = 7; }\nraw.flush()?;",
+      "detail": "This ballot settles writable file mappings (`msync` and `PROT_WRITE` `mmap`) on card `#6696`. It requests an explicit `I9` exception for **web only** (per Q18, Core APIs need a ballot when carrying an invariant exception). Main's 2026-11-21 note on `#6696` ruled that declining writable maps merely to close the card is not an option; Option C is weighed strictly on safety and surface merits.\n\nWhat Jet ships today on dev (`156b8da6c76`). `Core/DB/Engine/OS.jet:18-24` ships a pure-Jet SQLite 3.45 engine using internal descriptor calls (`rt.vfs_read` at `:435`, `rt.vfs_write` at `:452`), not public Core APIs. Public Core offers path-based `files.read_at` and `files.write_at` (`Files.jet:1363,1369`), read-only 16 MiB-capped `sys.Fd.read_at` (`Sys.jet:1557`), and sealed `SharedMemory` (`Sys.jet:1637-1776`).\n\nOther shipped file tools. `Files.jet` also provides `MappedFile.advise` (`:371`), `FileWriter.allocate` (`:634`), `Directory.fsync` (`:856`), `file_writer_refusal` (`:1249`), `write_atomic` (`:1303`), and `truncate` (`:3055`).\n\nMapped runtime and fault state (`156b8da6c76`). `CompilerMapped.jet:153-165` (`jet_std_files_writer_refusal`) refuses same-process writers while a safe map is live. Lines `:290-305` register pages with the memory sentry, and `:577` implements `jet_std_fs_map_advise`. `Fault.jet:77-173` keeps a fatal handler installed (no `SA_RESETHAND`) with a once-per-process latch and never recovers. Safe read-only truncation safety stays on `#6706 c1/c2/c5`.\n\nPrior 2026-11-08 audit. `Docs/Audits/2026-11-08-D-MAP-WRITE1-review.md` leaned toward safe signal recovery (Option B) as a direction (`:7`), rejected reusing the fatal handler (`:28`), and required proofs G2-G5 (`:56-59`). It also split Option E (`:9`, `:62`) into volatile IPC (covered by `SharedMemory`) and durable ordinary files (unbuildable because Linux seals work only on memfd/shmem). This ballot reverses that lean toward `#Unsafe` to avoid complex per-thread signal recovery in safe runtime paths.\n\nWhy safe holds cannot extend to writable shared maps. `D-MMAP-STABLE1=A` stabilizes read-only maps via file-system clones, Linux read leases (breaking to a private copy), or Windows deny-share holds. Extending holds to writable shared maps fails. Linux write leases expire on a deadline, and Windows deny-share blocks concurrent shared writers. File-system clones and private-copy fallbacks silently lose shared writes.\n\nOption A design (`#Unsafe` `RawMap`). `D-MMAP-STABLE1=A` (`#6706 c5`) reserved an `#Unsafe` raw map for live shared bytes. Option A adds `files.map_raw_read(path) -[FS.Read]> RawMapRead IOError!` and `files.map_raw_write(path) -[FS.Read, FS.Write]> RawMap IOError!`. Splitting `RawMapRead` from `RawMap` (which carries `sync() -[FS.Write]> IOError!`) keeps read-only and writable handles distinct. Both are `#[!Equatable, !Comparable]` and `impl Close`, with `ptr() -> *U8` and `len() -> Int` (writing through `RawMapRead.ptr()` faults on the read-only page inside `#Unsafe`).\n\nDurability contract (audit G4) and SIGBUS hazards. Unix `sync()` calls `msync(MS_SYNC)`; Windows calls `FlushViewOfFile` then `FlushFileBuffers` on the file handle so writeback finishes. On `EIO`, `sync()` returns typed `IOError`; writeback errors on Linux are non-idempotent, so retrying `sync()` cannot guarantee recovery of lost dirty pages. `msync` gives no transactions, no torn-page protection, and no directory or file-size persistence. Call `files.fsync(path)` (`Files.jet:1376`) or `FileWriter.fsync` (`:640`) for size and inode metadata, `Directory.fsync` (`:856`) for directory entries, and `FileWriter.allocate` against sparse-hole `SIGBUS`.\n\nConcurrent writers coordinate with `FileLock`, `AdvisoryLock`, or `SharedMemory` since `Core/Mem` lacks raw-pointer atomics.\n\nTiers and comptime. Native O0, O1, O2, and `#Impure` comptime (`Meta.Host`, `CoreSurface.jet:516`) run `RawMap` identically, with no comptime exception needed. Only **web** takes an explicit `I9` exception, returning `IOError.Unsupported`. Speed over `pwrite` is unmeasured (`2026-11-08-D-MAP-WRITE1-review.md:66`).\n\nCensus and `mprotect`. `LibcCensus.jet:255` pairs `msync mprotect` on one `.Gap` row. `mprotect` is runtime-internal for guard pages and JIT/stub execute pages (`Alloc.jet:294,3039`, `Fiber.jet:548`, `Thread.jet:597`, `StackSegment.jet:284`, `Fault.jet:245`, `PerfSamples.jet:2985`). Under this owner ruling (`LibcCensus.jet:537`), `mprotect` splits onto its own `NotNeeded` row.",
+      "options": [
+        {
+          "key": "A",
+          "name": "#Unsafe RawMap/RawMapRead with sync and web I9 exception",
+          "detail": "Add `#Unsafe` `files.map_raw_read(path)` (`-[FS.Read]> RawMapRead`) and `files.map_raw_write(path)` (`-[FS.Read, FS.Write]> RawMap`) with `ptr()`, `len()`, and `RawMap.sync()`. Unix `sync()` calls `msync(MS_SYNC)`; Windows calls `FlushViewOfFile` plus `FlushFileBuffers`. O0, O1, O2, and `#Impure` comptime behave identically; web returns `IOError.Unsupported` under an explicit I9 exception.",
+          "technical": "Declares `RawMap` and `RawMapRead` (`#[!Equatable, !Comparable]`, `impl Close`, `mem.mapped`/`mem.unmapping` sentry hooks) with fixed compile-time effect rows. Same-process writer refusal (`Files.jet:1249`, `CompilerMapped.jet:153-165`) checks both directions: opening a safe `files.map` while a `RawMap` is live is refused, and vice versa.\n\nSpecifies G4 durability (`EIO` non-idempotence, no transactions/torn-page guarantee, `files.fsync`/`FileWriter.fsync` for size/inode metadata, `Directory.fsync` for directory entries, `FileWriter.allocate` against sparse-hole `SIGBUS`). Adds `msync` (syscall 26) to `X64_COMPTIME_FILE_CALLS` (`ComptimeWire.jet:159`) and splits `mprotect` onto its own `NotNeeded` row (`LibcCensus.jet:537`).",
+          "code": "use { files: core.files, mem: core.mem }\n#Unsafe(\"file stays pre-allocated; accesses stay within map.len()\") {\n    map: files.map_raw_write(\"page.dat\")!\n    p: map.ptr()\n    p.* = U8{7}\n    map.sync()!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Safe MappedWrite with SIGBUS signal recovery",
+          "detail": "Follow the 2026-11-08 audit's original direction with a safe `files.map_write(path)` handle carrying bounds-checked `read_at` and `write_at`. Install a dedicated recoverable `SIGBUS` handler so truncation or disk-full sparse writes return a typed `IOError`.",
+          "technical": "Builds a dedicated per-thread recovery jump table separate from the fatal handler (`Fault.jet:77-173`, per audit `:28`), closing audit G2 proofs for handler re-entry, thread/fiber nesting, and address-reuse races.\n\nStill requires the same web I9 exception as Option A and pays per-access bounds and recovery-window overhead on every read and write.",
+          "code": "use files: core.files\n^map: files.map_write(\"page.dat\")!\nmap.write_at(0, [U8]{7})!   // recoverable SIGBUS on truncate\nmap.sync()!"
+        },
+        {
+          "key": "C",
+          "name": "No writable file maps; use read_at, write_at, and SharedMemory",
+          "detail": "Decline writable file mappings and `msync` in Core. Third-party engines use public path-based `files.read_at`, `files.write_at`, and `fsync` (public Core lacks descriptor-based positional write today, unlike internal `OS.jet:435,452`). Sealed `SharedMemory` covers IPC, and C FFI covers mapped writes.",
+          "technical": "No new Core API and no web I9 exception. Marks `msync` `NotNeeded` in `LibcCensus.jet` (with this owner ruling per `:537`) while keeping `mprotect` on its own row.\n\nHonest cost: third-party pure-Jet storage engines give up both zero-copy mapped writes (`mmap_size > 0` / `MDB_WRITEMAP`) and descriptor-level positional writes until a public `Fd.write_at` API exists.",
+          "code": "use files: core.files\nfiles.write_at(\"page.dat\", 0, [U8]{7})!\nfiles.fsync(\"page.dat\")!"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust (memmap2)",
+          "note": "Rust's `memmap2` marks all file-backed map constructors `unsafe` and provides `MmapRaw` exposing raw pointers without creating safe `&[u8]` references. Closest match to Option A. Source: https://docs.rs/memmap2/latest/memmap2/struct.MmapRaw.html.",
+          "code": "let raw = MmapOptions::new().map_raw(&file)?;\nunsafe { *raw.as_mut_ptr() = 7; }"
+        },
+        {
+          "lang": "Java",
+          "note": "Java's `MappedByteBuffer` gives direct mapped access, not forced copies; on Linux x86 HotSpot catches mapped-access `SIGBUS` into `InternalError`, though the portable API guarantees only an unspecified exception. Source: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/nio/MappedByteBuffer.html.",
+          "code": "MappedByteBuffer buf = ch.map(READ_WRITE, 0, 4096);\nbuf.put(0, (byte) 7);\nbuf.force();"
+        },
+        {
+          "lang": "Go",
+          "note": "Go's `syscall.Mmap` returns a raw byte slice directly; `debug.SetPanicOnFault` allows per-goroutine recovery from truncation faults rather than always killing the process. Source: https://pkg.go.dev/runtime/debug#SetPanicOnFault.",
+          "code": "debug.SetPanicOnFault(true)\nbuf, err := syscall.Mmap(fd, 0, 4096, PROT_READ|PROT_WRITE, MAP_SHARED)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A exposes writable file maps strictly inside `#Unsafe` with explicit durable sync, avoids complex per-thread SIGBUS recovery machinery in safe runtime paths, and scopes the I9 exception strictly to web.",
+        "gains": [
+          "Enables pure-Jet mapped I/O strictly inside #Unsafe.",
+          "Avoids complex signal-recovery handlers in safe runtime paths."
+        ],
+        "losses": [
+          {
+            "loss": "Web cannot execute OS file mappings.",
+            "mitigation": "Web returns typed IOError.Unsupported under an explicit web-only I9 exception; native and #Impure comptime match."
+          },
+          {
+            "loss": "RawMap carries no raw-pointer atomics yet.",
+            "mitigation": "Multi-process writers coordinate cleanly with FileLock, AdvisoryLock, or SharedMemory."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Requires complex per-thread SIGBUS recovery proofs (re-entry, nesting, address reuse) inside safe runtime paths."
+          },
+          {
+            "key": "C",
+            "reason": "Leaves third-party pure-Jet engines without zero-copy mapped writes or public descriptor-level positional writes."
+          }
+        ],
+        "tradeoff": "An explicit #Unsafe gate and web-only I9 exception in exchange for direct mapped file writes."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Claude (Opus 5.5 High). Fresh agent: agy-opus55-v5-D-MAP-WRITE1. Verdict: PASS on 2026-12-01 against dev 156b8da6c76 and live Tower."
+      },
+      "checkInstructions": "Verify citations on dev (`156b8da6c76`): `Tools/Agent/LibcCensus.jet:49-55,254-255,537`, `Core/DB/Engine/OS.jet:18-24,435,452`, and `Core/Sys/Sys.jet:1557,1637-1776`. Also check `Core/Files/Files.jet:371,634,640,856,1249,1303,1363-1389,3055`, `ComptimeWire.jet:151,159`, `CoreSurface.jet:516`, and `Docs/Audits/2026-11-08-D-MAP-WRITE1-review.md`.\n\nCheck `CompilerMapped.jet:153-165,290-305,577`, `Fault.jet:77-173,245`, `Alloc.jet:294,3039`, `Fiber.jet:548`, `Thread.jet:597`, `StackSegment.jet:284`, `PerfSamples.jet:2985`, and `D-MMAP-STABLE1=A` (`#6706`).\n\nAfter ratification, prove on O0, O1, O2, `#Impure` comptime, and web: `map_raw_write` writes and persists via `sync()`. Prove audit G7 cases (zero-length/resize, initialization, replace/unlink, close lifetime, authority checks, and inode-alias refusal beyond path-string lookup at `CompilerMapped.jet:154-158`) and bidirectional conflict refusal. Prove web `IOError.Unsupported` and split `mprotect` onto its own `NotNeeded` row in `LibcCensus.jet` citing this ruling.",
+      "surface": {
+        "gist": "Should Jet add an #Unsafe RawMap API for writable file maps with a web I9 exception?",
+        "lesson": "A writable file map exposes file bytes as memory pointers, but truncation or disk-full writes can trigger SIGBUS. Safe Jet offers SharedMemory and path-based read_at and write_at. Whichever option wins, safe read-only maps keep no writable alias, #6706 finishes read-only truncation safety, and mprotect splits into its own census row.",
+        "trio": {
+          "current": {
+            "note": "Jet has read-only maps and path-based writes, but no writable file map or msync.",
+            "code": "use files: core.files\nfiles.write_at(\"page.dat\", 0, [U8]{7})!\nfiles.fsync(\"page.dat\")!\n// No writable file mapping or msync in Core today."
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust memmap2 keeps raw file maps unsafe; see https://docs.rs/memmap2/latest/memmap2/struct.MmapRaw.html.",
+            "code": "let raw = MmapOptions::new().map_raw(&file)?;\nunsafe { *raw.as_mut_ptr() = 7; }\nraw.flush()?;"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "#Unsafe RawMap with web I9 exception",
+            "gist": "Add #Unsafe map_raw_read and map_raw_write with sync; web returns Unsupported.",
+            "gains": [
+              "Enables pure-Jet mapped file writes inside #Unsafe.",
+              "Avoids signal-recovery handlers in safe runtime.",
+              "Native and #Impure comptime match identically."
+            ],
+            "losses": [
+              "Web returns IOError.Unsupported (I9 exception).",
+              "RawMap has no raw-pointer atomics yet."
+            ],
+            "proposed": {
+              "code": "#Unsafe(\"file pre-allocated; within map.len()\") {\n    map: files.map_raw_write(\"page.dat\")!\n    p: map.ptr()\n    p.* = U8{7}\n    map.sync()!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Safe MappedWrite with SIGBUS recovery",
+            "gist": "Add safe bounds-checked writable maps backed by a dedicated recoverable SIGBUS handler.",
+            "gains": [
+              "Callable from safe Jet without #Unsafe."
+            ],
+            "losses": [
+              "Needs complex per-thread signal recovery proofs.",
+              "Still needs the same web I9 exception."
+            ],
+            "proposed": {
+              "code": "^map: files.map_write(\"page.dat\")!\nmap.write_at(0, [U8]{7})!\nmap.sync()!"
+            }
+          },
+          {
+            "key": "C",
+            "name": "No writable file maps in Core",
+            "gist": "Keep path-based read_at/write_at and SharedMemory; use C FFI for mapped writes.",
+            "gains": [
+              "Zero new #Unsafe surface or web I9 exception."
+            ],
+            "losses": [
+              "No pure-Jet zero-copy mapped file writes.",
+              "Public Core lacks descriptor-based positional write."
+            ],
+            "proposed": {
+              "code": "files.write_at(\"page.dat\", 0, [U8]{7})!\nfiles.fsync(\"page.dat\")!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Exposes writable file maps strictly inside #Unsafe with explicit sync. Avoids complex SIGBUS recovery in safe code and scopes the I9 exception to web.",
+          "gains": [
+            "Direct mapped file writes gated inside #Unsafe.",
+            "No complex signal recovery in safe runtime paths."
+          ],
+          "losses": [
+            {
+              "loss": "Web cannot run OS file mappings.",
+              "mitigation": "Web returns IOError.Unsupported under a web-only I9 exception; native and comptime match."
+            },
+            {
+              "loss": "RawMap has no raw-pointer atomics yet.",
+              "mitigation": "Multi-process writers coordinate cleanly with FileLock, AdvisoryLock, or SharedMemory."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Requires complex per-thread SIGBUS recovery proofs inside safe runtime paths."
+            },
+            {
+              "key": "C",
+              "reason": "Leaves third-party pure-Jet engines without zero-copy mapped writes or descriptor-level writes."
+            }
+          ],
+          "tradeoff": "An explicit #Unsafe gate and web-only exception for direct mapped file writes."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Raw writable maps cannot provide OS virtual-memory behavior on web (I9 exception).",
+          "attempts": [
+            "Attempt 1: emulate writable maps on web with a private in-memory byte copy flushed on close. Rejected in the 2026-11-08 audit because it silently breaks shared visibility and ordering.",
+            "Attempt 2: also exclude comptime via an I9 exception. Rejected because comptime already runs native file I/O inside `#Impure` with `Meta.Host`, so no comptime exception is needed."
+          ],
+          "resolution": "Mitigated by scoping the owner-ratified I9 exception strictly to web (`IOError.Unsupported`), keeping O0, O1, O2, and `#Impure` comptime identical."
+        },
+        {
+          "loss": "RawMap exposes raw pointers inside `#Unsafe` with no raw-pointer atomics yet.",
+          "attempts": [
+            "Attempt 1: expose safe bounds-checked writable maps via recoverable SIGBUS handlers (Option B). Deferred in favor of Option A to avoid complex re-entry, nesting, and address-reuse recovery proofs in safe runtime paths.",
+            "Attempt 2: extend `D-MMAP-STABLE1` read leases or Windows deny-share holds to writable shared maps. Rejected because Linux write leases expire, deny-share blocks shared writers, and private copies lose writes."
+          ],
+          "resolution": "Mitigated by gating every `RawMap` call in `#Unsafe`, pre-allocating with `FileWriter.allocate`, and coordinating writers with `FileLock`, `AdvisoryLock`, or `SharedMemory`."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Claude Opus 5.5 (High) [agy-opus55-v5]",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-02T03:51:12.393Z"
     }
   ],
   "questions": [
@@ -122388,6 +122801,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-02T03:51:12.393Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-MAP-WRITE1",
+      "note": "Expose writable file mappings only through #Unsafe RawMap with an I9 web exception"
+    },
+    {
+      "at": "2026-12-02T03:51:11.024Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-FMT-METHODS1",
+      "note": "Retire colon format selectors; make 9 formatting trait methods prelude-available and default pad fill"
+    },
     {
       "at": "2026-12-02T03:45:42.717Z",
       "by": "Orchestrator",
@@ -125880,713 +126307,6 @@
       "action": "decision.ratify",
       "ref": "D-POOL-CROSS-ID1",
       "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:45.139Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-VALIDATE-NAME1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:45.138Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-PAR-FOLD1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:45.138Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DOT-STATIC1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:45.138Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DYNDATA-ROLE1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:45.138Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-VIA-FATE1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:45.138Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.257Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-GROUP-JUMP1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.257Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-STATE-EFFECT1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.257Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DEFER-CAPTURE1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.257Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-CLEANUP-FAIL1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.257Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-TAKE-MARK-COPY1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.257Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-FNFIELD-ROW1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.256Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DYN-CEILING1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.252Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DEBUG-DENY1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.252Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-POOL-STALE-GET1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.252Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-POOL-CROSS-ID1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.252Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-VALIDATE-NAME1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-PAR-FOLD1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DOT-STATIC1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c000ls9h",
-      "note": "8 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c000ls9h",
-      "note": "#8 snapshots re-blessed"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c000ls9h",
-      "note": "7 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c000ls9h",
-      "note": "#7 editor grammars regenerated (jet self devtools grammars)"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c000ls9h",
-      "note": "#6 syntax-decisions.md log entry"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c000ls9h",
-      "note": "#5 Data/Syntax registry entry updated"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DYNDATA-ROLE1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-VIA-FATE1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0fwmv7h",
-      "note": "8 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0fwmv7h",
-      "note": "#8 snapshots re-blessed"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0fwmv7h",
-      "note": "7 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0fwmv7h",
-      "note": "#7 editor grammars regenerated (jet self devtools grammars)"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0fwmv7h",
-      "note": "#6 syntax-decisions.md log entry"
-    },
-    {
-      "at": "2026-11-28T20:08:36.251Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0fwmv7h",
-      "note": "#5 Data/Syntax registry entry updated"
-    },
-    {
-      "at": "2026-11-28T20:08:36.248Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T20:04:51.097Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c07z82uc",
-      "note": "#2"
-    },
-    {
-      "at": "2026-11-28T20:04:45.547Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-meet",
-      "ref": "c0hx4sjb",
-      "note": "#3"
-    },
-    {
-      "at": "2026-11-28T20:04:30.019Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0tcufgj",
-      "note": "#1: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Honest Pool<T>/ID<T>: clean Pool<T> indexing & optional stale-ID safety (people[bob]?.name, people[bob]?.hp -= 1) with zero ambient pool-guessing magic, O0/O1/O2 goldens + UI snapshots + full suite gr"
-    },
-    {
-      "at": "2026-11-28T20:04:23.178Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0im9zg7",
-      "note": "#3: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Extract constant-time IR checking into Core/Crypto compiler plugin (keeping taint tags in core) and extract C, Python (high priority), Rust, and other FFI bridges into external Jet libraries (ForeignB"
-    },
-    {
-      "at": "2026-11-28T20:04:17.307Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0mvk3ul",
-      "note": "#4: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Unified #Task marker family (#Task, #Task(.All|.Race|.Any), #Task(.Group) + inner #Task spawn): Stage 2 migrates every task.* caller repo-wide to the marker and retires the task.all/race/any/group for"
-    },
-    {
-      "at": "2026-11-28T20:04:11.089Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0mvk3ul",
-      "note": "#3: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Unify Cell into thread-confined Shared (zero lock overhead when confined, verified by IR/asm), replace *_within with #Deadline (task.timeout as sugar), replace para_* with xs.par() adapter, and move 8"
-    },
-    {
-      "at": "2026-11-28T20:04:04.718Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c08123r9",
-      "note": "#3: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Simplify #Transact to pure atomic multi-Shared commit (deleting on_rollback/on_commit/Rollback in favor of #Defer(.Err)/#Defer(.Ok)), delete defer keyword & scope.guard built-in, move #Close out of Pr"
-    },
-    {
-      "at": "2026-11-28T20:03:55.427Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0l6uetj",
-      "note": "#4: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Unify TypeId into Type (comptime .kind/.fields/.variants reflection + runtime identity handle under one Type name) and delete TypeId across Compiler/Core/Tests/Docs (O0/O1/O2 + full suite)"
-    },
-    {
-      "at": "2026-11-28T20:03:45.900Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c000ls9h",
-      "note": "#3: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Role-trait law: replace ~150 hardcoded Core type-name string matches in JetSema with declared role traits and verify .new carries zero compiler magic (O0/O1/O2 + full suite)"
-    },
-    {
-      "at": "2026-11-28T20:03:38.750Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c00j49ue",
-      "note": "#3: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Make jet check Core/<file>.jet recognize Core/package.jet identically to jet test, and split Core/Math/Math.jet, Sema/Expressions.jet, and Loader.jet into clean focused submodules with S2==S3 fixed-po"
-    },
-    {
-      "at": "2026-11-28T20:03:28.503Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0aularf",
-      "note": "#6: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Full repo sweep, golden examples across O0/O1/O2, and full test suite pass cleanly on the batch compiler"
-    },
-    {
-      "at": "2026-11-28T20:03:22.258Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0vwceve",
-      "note": "#6: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: A8: Rename loop next -> skip in greenfield cutover across Compiler, Core, Examples, Tests, Tools, Docs, syntax registries, formatter, and editor grammars (freeing next as an ordinary variable name), w"
-    },
-    {
-      "at": "2026-11-28T20:03:14.574Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0o31o03",
-      "note": "#5: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Golden feature examples prove Optional (? / ?. / ??), Fallible (! / !(context) / !!), and combined T? E! (find_user(id)! ?? guest) identically across O0, O1, O2, comptime, and web + full suite passes "
-    },
-    {
-      "at": "2026-11-28T20:03:04.847Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0hx4sjb",
-      "note": "#6: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Golden examples for SQL, HTML, Sh, Regex, Complex (constants + runtime vars), Quaternion, and unbalanced {{{...}}} pass across O0/O1/O2 + full suite passes cleanly"
-    },
-    {
-      "at": "2026-11-28T20:02:56.604Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-edit",
-      "ref": "c0yzwara",
-      "note": "#4: Owner instruction 2026-11-28 (express permission, no ballot): cards close on the targeted close gate; full-suite health moves to #7071; was: Full repo sweep + full test suite passes cleanly on the batch compiler with zero regressions"
-    },
-    {
-      "at": "2026-11-28T19:59:26.613Z",
-      "by": "Orchestrator",
-      "action": "card.over-limit",
-      "ref": "c0oqc4tt",
-      "note": "7 criteria, soft limit 6: gate card owns every suite profile plus the gate timing"
-    },
-    {
-      "at": "2026-11-28T19:59:26.613Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#7 Measured: the targeted close gate (feature proof + repo-wide"
-    },
-    {
-      "at": "2026-11-28T19:58:45.807Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#6 Every regression found by a cadence full-suite run is record"
-    },
-    {
-      "at": "2026-11-28T19:58:36.188Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#5 Two consecutive self-builds of the batch compiler are byte-i"
-    },
-    {
-      "at": "2026-11-28T19:58:29.167Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#4 jet test Compiler --profile guards passes with zero failures"
-    },
-    {
-      "at": "2026-11-28T19:58:17.027Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#3 jet test Compiler --profile golden -O0 -O1 -O2 (and web wher"
-    },
-    {
-      "at": "2026-11-28T19:58:12.004Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#2 jet test Compiler --profile ui reports zero FAIL rows and ze"
-    },
-    {
-      "at": "2026-11-28T19:58:05.643Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0oqc4tt",
-      "note": "#1 jet test Compiler --profile cases reports zero FAIL, ERROR a"
-    },
-    {
-      "at": "2026-11-28T19:57:49.352Z",
-      "by": "Orchestrator",
-      "action": "card.add",
-      "ref": "c0oqc4tt",
-      "note": "All suites green: cases, UI, golden and guards clean on the batch compiler (gate to G7)"
-    },
-    {
-      "at": "2026-11-28T19:13:13.247Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-RECOVER-UNIT1",
-      "note": "A `!!` or `??` recovery block has its ordinary type: a block ending in a statement, or an empty one, gives nothing, which fits a call that returns nothing"
-    },
-    {
-      "at": "2026-11-28T19:13:11.469Z",
-      "by": "Orchestrator",
-      "action": "decision.add",
-      "ref": "D-LOOP-SELECTOR-MARK1",
-      "note": "A failing loop is written `loop!`; a failing format selector keeps its sugar and is marked `{gauge:Hex(4)!}`"
-    },
-    {
-      "at": "2026-11-28T19:06:53.011Z",
-      "by": "Orchestrator",
-      "action": "card.over-limit",
-      "ref": "c0o31o03",
-      "note": "8 criteria, soft limit 6: semantic defect in the c2 split, found during ballot review"
-    },
-    {
-      "at": "2026-11-28T19:06:53.011Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0o31o03",
-      "note": "#8 `!!` on a combined `T? E!` value recovers only the failure a"
-    },
-    {
-      "at": "2026-11-28T18:59:08.604Z",
-      "by": "Orchestrator",
-      "action": "card.over-limit",
-      "ref": "c0o31o03",
-      "note": "7 criteria, soft limit 6: tooling bugs on the #7047 surface found during ballot drafting"
-    },
-    {
-      "at": "2026-11-28T18:59:08.604Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0o31o03",
-      "note": "#7 The fallible-mark tooling bugs found while drafting the c1/c"
-    },
-    {
-      "at": "2026-11-28T17:42:53.999Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0hsgoa6",
-      "note": "#6 Safe code that writes through a missing parent field of a Dy"
-    },
-    {
-      "at": "2026-11-28T17:16:12.023Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-DOT-STATIC1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T17:08:28.350Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-PYTHON-MODE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T17:01:46.206Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-VALIDATE-NAME1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:52:41.942Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-CLI-OPTVALUE-SPLIT1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:45:09.990Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-STRING-ONE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:39:49.103Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-POOL-CROSS-ID1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:38:29.608Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-POOL-STALE-GET1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:34:53.712Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-WEAK-STALE-WRITE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:29:19.515Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c0tcufgj",
-      "note": "#5 Copying a pool (Slots) never lets two copies mint the same f"
-    },
-    {
-      "at": "2026-11-28T16:29:11.840Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-PAR-FOLD1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:21:11.467Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-GROUP-JUMP1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:21:09.461Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-CLEANUP-FAIL1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:21:07.778Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-DEFER-CAPTURE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:21:05.731Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-CLOSURE-WRITE-ACCESS1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:21:04.480Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-TAKE-AUTOCOPY1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:11:32.091Z",
-      "by": "Orchestrator",
-      "action": "card.over-limit",
-      "ref": "c028o7uk",
-      "note": "8 criteria, soft limit 6: regression found by the suite repair; it belongs with the leaf classes c2 builds"
-    },
-    {
-      "at": "2026-11-28T16:11:32.091Z",
-      "by": "Orchestrator",
-      "action": "card.criteria-add",
-      "ref": "c028o7uk",
-      "note": "#8 A GET route can open and read a database: Core/DB open, open"
-    },
-    {
-      "at": "2026-11-28T16:10:26.461Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-TAKE-MARK-COPY1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:10:24.618Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-DEBUG-DENY1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:10:23.064Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-STATE-EFFECT1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:10:21.138Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-DYN-CEILING1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:10:19.289Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-FNFIELD-ROW1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:10:17.525Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-ROW-CALLBACK1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:10:00.369Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-FX-EMPTY1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T16:09:43.241Z",
-      "by": "Orchestrator",
-      "action": "decision.update",
-      "ref": "D-VIA-FATE1",
-      "note": ""
-    },
-    {
-      "at": "2026-11-28T15:58:31.245Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0nnf642",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T15:58:29.538Z",
-      "by": "Orchestrator",
-      "action": "card.update",
-      "ref": "c0on083p",
-      "note": "logEntry"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DISJOINT-EDIT1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-STATE-TEACH1",
-      "note": "B"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-DEFER-TXSCOPE1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "decision.ratify",
-      "ref": "D-FAIL-INFER-MARK1",
-      "note": "A"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "card.over-limit",
-      "ref": "c0ql4qd5",
-      "note": "7 criteria, soft limit 6: the standard syntax ratification chores"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0ql4qd5",
-      "note": "#7 snapshots re-blessed"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0ql4qd5",
-      "note": "#6 editor grammars regenerated (jet self devtools grammars)"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0ql4qd5",
-      "note": "#5 syntax-decisions.md log entry"
-    },
-    {
-      "at": "2026-11-28T15:06:27.088Z",
-      "by": "owner",
-      "action": "card.criteria-add",
-      "ref": "c0ql4qd5",
-      "note": "#4 Data/Syntax registry entry updated"
     }
   ],
   "nextNum": 368,
