@@ -96646,6 +96646,299 @@
       "outcome": "A",
       "ratifiedAt": "2026-11-28",
       "retiredAt": "2026-12-02T16:56:56.397Z"
+    },
+    {
+      "id": "D-FN-TYPE-NOFAIL1",
+      "cardId": "c0ql4qd5",
+      "group": "language",
+      "title": "Function types share the no-error default",
+      "situation": "A function type describes a callback's inputs, result, and possible errors. Jet currently gives a plain callback parameter an implicit error route, while ordinary declarations are moving to a no-error default. Keeping different defaults would make matching signatures misleading for library users. We recommend the same no-error default for function types, using named or generic error types for callbacks that can fail.",
+      "gist": "Should function types share the no-error default, or require every error contract to be written?",
+      "lesson": "A callback is a function passed as a value. Its type must say whether calls can return errors. A plain callback parameter currently permits Err. The owner picked no errors by default. Failing callbacks can name a fixed error type or use generic E! to pass their errors on.",
+      "explainer": "",
+      "story": "Sam passes a doubling function to a helper. The helper should not force him to handle a returned error unless its callback can actually return one.",
+      "inWild": "fn apply<E>(step: impl Fn(i32) -> Result<i32, E>, n: i32) -> Result<i32, E> {\n    step(n)\n}",
+      "detail": "The owner picked the same no-error default for function types. `Docs/Spec/spec.md:2033-2046` currently gives a plain function-typed parameter implicit Err, but preserves written contracts inside containers and nested types. Thus the old draft's claim that all plain function types uniformly permit Err was too broad. The specification also distinguishes container types with E0638; a single-value conversion does not imply conversion of a whole list.\n\n`Compiler/JetFoundation/Source/AST/Comptime.jet:91-134`, `failure_contract_from_return_type` and `failure_contract_effective_type`, define the shared contract mapping. `Compiler/JetFoundation/Data/Syntax/Spellings.jet`, the callable-arrow and ! rows, register named error contracts. `Docs/Spec/spec.md:2169-2176` gives generic callback errors and binds E to Never for a callback that returns no errors. The infallibility audit's second attack requires coordinated defaults rather than a declaration/type exception.\n\nExecuted baseline: a0.0.46-dev rejected `step(n)` in a plain callback parameter with Jet.FailureMarkRequired. Adding its old question-mark propagation compiled and ran: `apply(double, 3)` produced 6 and `try_apply(double, 4)` produced 8. Its callable-signature projection showed generic E!. Current dev's registry uses ! instead; no built compiler here proves that cutover or the proposed default.\n\nResearch: the executed Rust comparison uses a generic Result error and forwards it unchanged. Swift typed throws offers a closer nonthrowing default and generic E, with Never as nonthrowing: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0413-typed-throws.md. Its full closure-inference changes remain future work, so it is not evidence that every closure error is inferred.\n\nThe former losing option retained opposite defaults for identical syntax. That conflicts with the one-mechanism rule, so it is replaced by a coherent alternative requiring all callback contracts to be explicit.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Same no-error default",
+          "detail": "A function type without an error contract permits no returned errors. Failing callbacks use a named error domain, Err!, or generic E!. Generic E is useful when passing through arbitrary callback failures; a fixed domain needs no new type parameter. No-error callbacks may still have effects or stop through a panic.",
+          "technical": "Change declarations and every function-type position together: parameters, fields, returns, aliases, optionals, lists, and nested callback arguments. Preserve directionality: a no-error function can fill a failing slot, not the reverse. Do not invent whole-container widening. Test expected-type lambdas, bound methods, trait requirements, generic Never binding, and callable input/output variance.\n\nMigrate all affected Compiler, Core, Examples, Tests, Tools, and Docs in the same cutover. A helper's own allocations can add AllocError even when its callback cannot fail; preserve the ratified recoverable-allocation rule. Reject a lone inferred ! without a body only if the separate inference ballot's proposed bodyless rule is accepted.",
+          "code": "apply: fn(step: fn(Int) -> Int, n: Int) -> Int { step(n) }\ntry_apply: fn<E>(step: fn(Int) -> Int E!, n: Int) -> Int E! {\n    step(n)!\n}"
+        },
+        {
+          "key": "B",
+          "name": "Require written contracts",
+          "detail": "Reject omitted error contracts in function types. Every callback type writes Never!, a fixed error domain, or generic E!. This avoids opposite defaults and makes callable contracts self-contained, at the cost of repeating the no-error promise.",
+          "technical": "Require an explicit contract in every function-type position. Ordinary function declarations still use the owner's no-error default. Diagnostics for omitted contracts offer Never! or a named domain; no implicit Err exception remains.",
+          "code": "apply: fn(step: fn(Int) -> Int Never!, n: Int) -> Int {\n    step(n)\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Generic Result errors preserve a callback's error type.",
+          "code": "fn apply<E>(step: impl Fn(i32) -> Result<i32, E>, n: i32) -> Result<i32, E> {\n    step(n)\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Use the same default everywhere and keep existing named and generic contracts for callbacks that return errors.",
+        "gains": [
+          "No special default for a function used as a value."
+        ],
+        "losses": [
+          {
+            "loss": "Fallible callback types need migration.",
+            "mitigation": "A mismatch names the failing callback and shows a named or generic error contract."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Writing Never on every no-error callback repeats the declaration default without adding information."
+          }
+        ],
+        "tradeoff": "Write error types only where errors are possible."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should function types share the no-error default, or require every error contract to be written?",
+        "lesson": "A callback is a function passed as a value. Its type must say whether calls can return errors. A plain callback parameter currently permits Err. The owner picked no errors by default. Failing callbacks can name a fixed error type or use generic E! to pass their errors on.",
+        "trio": {
+          "current": {
+            "note": "The executable baseline requires propagation on this callback call; its spelling predates the current registry.",
+            "code": "apply: fn(step: fn(Int) -> Int, n: Int) -> Int {\n    step(n)? // executable baseline's old propagation mark\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "A generic Result callback passes its error type through.",
+            "code": "fn apply<E>(step: impl Fn(i32) -> Result<i32, E>, n: i32) -> Result<i32, E> {\n    step(n)\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Same no-error default",
+            "gist": "Omitting an error contract means no returned error.",
+            "gains": [
+              "Declarations and types use the same default.",
+              "Generic helpers preserve the callback's error type."
+            ],
+            "losses": [
+              "Existing fallible callback types need an explicit error contract."
+            ],
+            "proposed": {
+              "code": "apply: fn(step: fn(Int) -> Int, n: Int) -> Int { step(n) }\ntry_apply: fn<E>(step: fn(Int) -> Int E!, n: Int) -> Int E! {\n    step(n)!\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Require written contracts",
+            "gist": "Every function type names its errors, including Never for none.",
+            "gains": [
+              "Every callback type states its full error promise."
+            ],
+            "losses": [
+              "No-error callbacks repeatedly write Never!."
+            ],
+            "proposed": {
+              "code": "apply: fn(step: fn(Int) -> Int Never!, n: Int) -> Int {\n    step(n)\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Use the same default everywhere and keep existing named and generic contracts for callbacks that return errors.",
+          "gains": [
+            "No special default for a function used as a value."
+          ],
+          "losses": [
+            {
+              "loss": "Fallible callback types need migration.",
+              "mitigation": "A mismatch names the failing callback and shows a named or generic error contract."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Writing Never on every no-error callback repeats the declaration default without adding information."
+            }
+          ],
+          "tradeoff": "Write error types only where errors are possible."
+        }
+      },
+      "reports": [
+        {
+          "title": "Infallible-by-default function review",
+          "path": "Docs/Audits/2026-11-27-infallible-default-fn-review.md",
+          "note": "Attack 2 and the coordinated callable cutover."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T01:57:54.954Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-02T22:53:01.143Z"
+    },
+    {
+      "id": "D-FAIL-INFER-MARK1",
+      "cardId": "c0ql4qd5",
+      "group": "syntax",
+      "title": "A lone ! opts into inferred errors",
+      "situation": "A function's error list tells callers which failures they must handle. Jet currently works out some lists from unmarked bodies, but the owner wants ordinary unmarked functions to return no errors. This affects helpers that return a failure without declaring an error type. We recommend a lone ! to request inference; the exact placement and rules for declarations without bodies below are proposals, not prior owner choices.",
+      "gist": "How should a function request an inferred error list under the no-error default?",
+      "lesson": "Inference means working out errors from a body. Unmarked ordinary functions will return no errors; entry and test bodies keep their friendly default. The owner picked a lone ! for inference. Placement and bodyless declarations remain proposals. All choices must preserve recoverable memory errors.",
+      "explainer": "",
+      "story": "Priya writes a helper that returns a not-found error. She wants failure visible in its signature without declaring a new error enum.",
+      "inWild": "fn findUser(id: i32) !i32 {\n    if (id < 0) return error.NotFound;\n    return id;\n}",
+      "detail": "Owner scope: the recorded pick is a lone ! requesting inferred errors. The owner has not separately settled its position, whitespace, unit form, or rules for declarations without bodies. Those are explicit proposals in A and may be rejected without changing the core pick.\n\nSource baseline: `failure_contract_from_return_type` in `Compiler/JetFoundation/Source/AST/Comptime.jet:91-106` initially gives an unwritten contract Err. `sema_failure_union_infer` in `Compiler/JetSema/Source/Sema/FailureUnion.jet:536` joins eligible top-level failures. `sema_failure_union_type_name:192` and `sema_failure_union_mint:273` name and create error enums; clashes report E0105. The infallibility audit explains the separate solve and its exclusions. Unmarked does not therefore mean always fallible today.\n\nExecutable evidence: the available a0.0.46-dev seed predates the current propagation spelling. A compiled and executed helper returned `Err(.NotFound)` and recovery produced `User { id: 0 }`. Its callable-signature projection displayed `User FindUserError!`. Generic callback execution produced 8 and ordinary callback execution produced 6. The seed requires the old question-mark propagation, whereas the current registry specifies !. This is baseline evidence, not proof that current dev has been built.\n\nRegistry: `Compiler/JetFoundation/Data/Syntax/Spellings.jet`, the ! and callable-arrow rows, register named contracts and value propagation, not lone-signature inference. `Docs/Spec/spec.md:547,2178` still requires a named domain. `Compiler/JetParser/Source/Parser/Items.jet:1937` and `Types.jet:908` currently reject a single marked type after a plain arrow. A changes this grammar; it is not existing syntax.\n\nResearch: https://ziglang.org/documentation/master/#Inferred-Error-Sets documents opt-in inference and its recursion and function-pointer limitations. Jet must not inherit those limits by analogy. The Zig example was compiled and tested; the Rust generic callback example was compiled and executed. Swift's typed-throws proposal documents fixed contracts and generic callback errors: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0413-typed-throws.md. Its removed full-inference changes are future work, not evidence that body inference ships generally.\n\nReconciliation: the ratified allocation-failure ruling (2026-11-11, outcome C) covers explicit and implicit allocations. No-error defaults cannot silently turn allocation failures into stops. Functions that may allocate must handle AllocError, declare it, or opt into inference unless the allocation is proved unable to fail. Infallible here means no returned error, not no panic, no effects, or guaranteed success.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Opt into inference",
+          "detail": "Proposed grammar: write `-> T !` for a value or `!` after the parameters for unit success. Whitespace must not select semantics: `-> T!` and `-> T !` mean the same inferred contract, with the formatter choosing one. This intentionally replaces the current rejection of a single marked type after an arrow.\n\nProposed bodyless rule: a lone inferred ! requires a body. A bodyless declaration that permits failures names an error domain or generic E!; an unmarked one permits no errors. A contextually typed lambda follows its expected callable contract. A named or stored body can infer its failures, including methods, recursive groups, and address-taken functions. The current top-level eligibility limits must not become new language exceptions.\n\nAn unmarked ordinary body that lets an error escape gets one registered diagnostic at its first failure, with a signature fix. Only the actual program entry and test bodies retain implicit Err; a library function named run and helpers in test files do not. A marked body with an empty inferred set returns no errors.",
+          "technical": "This is a grammar proposal, not a claim of support. Extend the signature AST and parser with an explicit inferred-contract state. Keep named `T E!`, optional success `T? E!`, unit `E!`, and effect arrows unambiguous. A unit function with effects uses the registered arrow followed by the lone contract mark. Add parser and formatting examples for all combinations before landing.\n\nReuse FailureUnion's joined error sets and enum minting; remove default-triggered infallibility solving and obsolete projection/recheck paths only after every caller is migrated. Preserve payload-clash and name-clash diagnostics. Recursive groups need a convergent common solve, not a recursion ban. Inferred callable contracts must remain usable as values and satisfy trait contracts uniformly.\n\nKeep the retired diagnostic identity `Jet.RetiredBareFailure` retired; never delete its historical code or reuse it for this meaning. Update current parser hints, registry, spec, hover, snapshots, and the audit's binding cutover list. In one bootstrap patch, migrate fallible declarations across Compiler, Core, Examples, Tests, Tools, and Docs and remove redundant Never! annotations.\n\nThe spaced form and the bodyless restriction are review proposals the owner may reject. Rejecting whitespace-sensitive meaning removes an avoidable beginner trap rather than adding a second spelling mechanism.",
+          "code": "// Proposed; not executable on the available seed.\nfind_user: fn(id: Int) -> Int ! {\n    if id < 0 -> return Err(.NotFound)\n    id\n}"
+        },
+        {
+          "key": "B",
+          "name": "Write every contract",
+          "detail": "Require a named domain, a generic domain, or Err! for every failing function. Fixed public contracts are the strongest reason to choose this option. An existing shared domain can be reused; not every helper needs its own enum. Exact anonymous local cases do require declarations. Err! can need a conversion from a typed error.",
+          "technical": "Retire automatic error-enum minting and body-derived contracts. Keep ordinary checking of written contracts, generic callback errors, and conversions. Migrate former inferred cases into explicit domains rather than assuming every typed error converts to Err.",
+          "code": "#Error\nFindUserError: enum { NotFound }\nfind_user: fn(id: Int) -> Int FindUserError! {\n    if id < 0 -> return Err(.NotFound)\n    id\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Zig",
+          "note": "Opt-in inference; its reference explicitly warns about recursion and function pointers.",
+          "code": "fn findUser(id: i32) !i32 { if (id < 0) return error.NotFound; return id; }"
+        },
+        {
+          "lang": "Rust",
+          "note": "A generic Result callback passes its error type through without a handwritten conversion.",
+          "code": "fn apply<E>(step: impl Fn(i32) -> Result<i32, E>, n: i32) -> Result<i32, E> {\n    step(n)\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Keep inference behind a visible opt-in, while allowing named contracts when callers need stability.",
+        "gains": [
+          "Small failing helpers need no handwritten error enum."
+        ],
+        "losses": [
+          {
+            "loss": "A body change can widen an inferred public contract.",
+            "mitigation": "Publish a named error contract when callers need a fixed list."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Fixed contracts are useful, but requiring them everywhere removes concise local error cases."
+          }
+        ],
+        "tradeoff": "Use inference locally and named contracts at stable boundaries."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview1. Checked the registry, parser, inference code, audit, ratified allocation rule, and executed baseline probes; repaired whitespace sensitivity, bodyless-rule provenance, retired-code deletion, and the false delay alternative. Added recursive, callable-value, method, allocation, entry, and stable-contract cases; current dev execution remains unverified because the available seed predates its propagation spelling."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "How should a function request an inferred error list under the no-error default?",
+        "lesson": "Inference means working out errors from a body. Unmarked ordinary functions will return no errors; entry and test bodies keep their friendly default. The owner picked a lone ! for inference. Placement and bodyless declarations remain proposals. All choices must preserve recoverable memory errors.",
+        "trio": {
+          "current": {
+            "note": "The executable baseline infers FindUserError here; no error mark is written.",
+            "code": "find_user: fn(id: Int) -> Int {\n    if id < 0 -> return Err(.NotFound)\n    id\n}\n// inferred: Int FindUserError!"
+          },
+          "wild": {
+            "lang": "Zig",
+            "note": "Zig requests an inferred error set with ! before the success type.",
+            "code": "fn findUser(id: i32) !i32 {\n    if (id < 0) return error.NotFound;\n    return id;\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Opt into inference",
+            "gist": "A lone ! requests errors inferred from the body.",
+            "gains": [
+              "Failure is visible without a handwritten error enum.",
+              "Keeps exact inferred cases for callers."
+            ],
+            "losses": [
+              "Changing a body can change its public error list."
+            ],
+            "proposed": {
+              "code": "// Proposed placement; spaces do not change meaning.\nfind_user: fn(id: Int) -> Int ! {\n    if id < 0 -> return Err(.NotFound)\n    id\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Write every contract",
+            "gist": "Name an error type or use the general Err type.",
+            "gains": [
+              "Public error contracts stay fixed when bodies change."
+            ],
+            "losses": [
+              "Exact local cases need a handwritten error type."
+            ],
+            "proposed": {
+              "code": "#Error\nFindUserError: enum { NotFound }\nfind_user: fn(id: Int) -> Int FindUserError! {\n    if id < 0 -> return Err(.NotFound)\n    id\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Keep inference behind a visible opt-in, while allowing named contracts when callers need stability.",
+          "gains": [
+            "Small failing helpers need no handwritten error enum."
+          ],
+          "losses": [
+            {
+              "loss": "A body change can widen an inferred public contract.",
+              "mitigation": "Publish a named error contract when callers need a fixed list."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Fixed contracts are useful, but requiring them everywhere removes concise local error cases."
+            }
+          ],
+          "tradeoff": "Use inference locally and named contracts at stable boundaries."
+        }
+      },
+      "reports": [
+        {
+          "title": "Infallible-by-default function review",
+          "path": "Docs/Audits/2026-11-27-infallible-default-fn-review.md",
+          "note": "Source baseline, scope limits, and binding cutover list."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T02:14:36.854Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-02T22:53:01.143Z"
     }
   ]
 }
