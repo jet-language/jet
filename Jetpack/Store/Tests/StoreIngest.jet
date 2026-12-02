@@ -420,10 +420,87 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     store_test_drop_roots(roots)
 }
 
+#Test("store nix cas bundle omits unreachable sibling named outputs") {
+    verification: StoreVerification.new()
+    roots: store_test_temp_roots()
+    project: files.join(roots.root, "project")
+    files.create_dir_all(project) !! panic("project dir")
+    dep_base: store_test_ingest_fixture(verification, roots, "multi-dep", [String:String]{"out": "dep-bytes"}, [String]{}).entry
+    multi: store_test_ingest_fixture(verification, roots, "multi-curl", [String:String]{"bin": "bin-bytes", "out": "out-bytes"}, [String]{dep_base.envelope.output_hash}).entry
+    bin_digest: multi.named_outputs.get("bin") ?? panic("missing bin output digest")
+    assert(store_remove_closure_record(verification, roots, multi.id) !! panic("remove multi base record"))
+    assert(store_remove_closure_record(verification, roots, dep_base.id) !! panic("remove dep base record"))
+
+    revision: store_test_repeat("1", 40)
+    signed_manifest: store_test_repeat("2", 64)
+    derivation: store_test_repeat("3", 64)
+    nar_hash: "sha256:{store_test_repeat("4", 64)}"
+    upstream_proof: "sha256-{store_test_repeat("5", 64)}"
+    cache_key: store_test_repeat("6", 64)
+    system: pkg_host_platform()
+
+    ^dep: dep_base.copy()
+    dep.name = "curl-dep"
+    dep.version = "1.0.0"
+    dep.reference = "curl-dep@nixpkgs"
+    dep.id = store_entry_id(dep.name, dep.version, dep.reference, dep.out)
+    dep.cache_identity.source_fingerprint = dep.envelope.output_hash
+    ^dep_producer: ProducerRecord.decode(dep_base.producer_record) !! panic("dep producer")
+    dep_producer.provider = "nix"
+    dep_producer.immutable_source = "nix-source-dep"
+    dep_producer.source_digest = dep.envelope.output_hash
+    dep_producer.facts["nix.store-path"] = "/nix/store/00000000000000000000000000000000-curl-dep"
+    dep_producer.facts["nix.output.out"] = dep.out
+    dep.producer_record = dep_producer.encode()
+    store_test_register_admitted(verification, roots, dep)
+
+    ^realized: multi.copy()
+    realized.name = "curl"
+    realized.version = "8.17.0"
+    realized.reference = "curl@nixpkgs"
+    realized.id = store_entry_id(realized.name, realized.version, realized.reference, realized.out)
+    realized.cache_identity.source_fingerprint = realized.envelope.output_hash
+    ^producer: ProducerRecord.decode(multi.producer_record) !! panic("realized producer")
+    producer.provider = "nix"
+    producer.immutable_source = "nix-source-multi"
+    producer.source_digest = realized.envelope.output_hash
+    extra: [String:String]{
+        "nix.index.channel": "nixpkgs-unstable",
+        "nix.index.revision": revision,
+        "nix.index.system": system,
+        "nix.index.manifest.sha256": signed_manifest,
+        "nix.derivation.sha256": derivation,
+        "nix.output.out": realized.out,
+        "nix.output.bin": files.join(files.join(roots.hangar_dir(), STORE_OBJECTS_DIR), bin_digest),
+        "nix.store-path": "/nix/store/11111111111111111111111111111111-curl",
+        "nix.proof": upstream_proof,
+        "nix.nar-hash": nar_hash,
+        "nix.nar-size": "1",
+        "nix.compression": "none",
+        "nix.cache.key": cache_key,
+    }
+    loop fact in extra { producer.facts[fact.key] = fact.value }
+    realized.producer_record = producer.encode()
+    store_test_register_admitted(verification, roots, realized)
+
+    exported: store_export_nix_cas_bundle(verification, roots, realized.id) !! panic("export multi-output Nix CAS bundle: {err.message()}")
+    decoded: HangarArchive.decode(exported.bytes) !! panic("decode multi-output Nix CAS bundle")
+    store_nix_cas_validate_bundle(decoded, None) !! panic("validate multi-output Nix CAS bundle")
+    manifest: decoded.nix_manifest ?? panic("missing Nix closure manifest")
+    ^keys: [String]{}
+    loop member in manifest.members { keys.push(member.key) }
+    assert(keys.contains(multi.envelope.output_hash))
+    assert(keys.contains(dep.envelope.output_hash))
+    assert(!keys.contains(bin_digest))
+    published: store_publish_nix_cas_bundle(verification, project, roots, realized.id) !! panic("publish multi-output Nix CAS bundle")
+    assert_eq(published, exported.digest)
+    store_test_drop_roots(roots)
+}
+
 // Register admitted Nix entries under the Hangar lock.
 store_test_register_admitted: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) {
     _hangar_lock: env_runtime_lock(roots.root, "hangar") !! panic("hangar lock")
-    assert(store_register_admitted_nix_entries_unlocked(verification, roots, [StoreEntry]{entry}) !! panic("register admitted"))
+    assert(store_register_admitted_nix_entries_unlocked(verification, roots, [StoreEntry]{entry}) !! panic("register admitted: {err.message()}"))
 }
 
 store_test_assert_unrepaired: fn(report: HangarDoctorReport) {

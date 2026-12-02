@@ -77,7 +77,7 @@ EnvReadyStats: struct {
 // Seal every provider record against the final project lock after all
 // package publications; only this post-pass writes the digest that later
 // online and offline replays use.
-cli_seal_project_producer_records: fn(verification: StoreVerification, roots: HangarRoots, project_root: String, ready_stats: EnvReadyStats) -[FS, Env, Time]> CLIError! {
+cli_seal_project_producer_records: fn(verification: StoreVerification, roots: HangarRoots, project_root: String, ready_stats: EnvReadyStats) -[FS, Env, Exec, Time, Time.Wait]> CLIError! {
     lock_digest: provider_project_lock_digest(Val(project_root)) !! return Err(CLIError.Other(err.message()))
     if lock_digest == "" {
         return
@@ -91,7 +91,11 @@ cli_seal_project_producer_records: fn(verification: StoreVerification, roots: Ha
         entry: store_find_by_reference_read_only(roots, reference) ?? skip
         producer: ProducerRecord.decode(entry.producer_record) !! return Err(CLIError.Other("could not decode `{reference}` producer record: {err.message()}"))
         if producer.provider != "nix" && producer.provider != "jetpackage" { skip }
-        store_refresh_lock_digest(verification, roots, entry, lock_digest) !! return Err(CLIError.Other("could not seal `{reference}` producer record: {err.message()}"))
+        refreshed: store_refresh_lock_digest(verification, roots, entry, lock_digest) !! return Err(CLIError.Other("could not seal `{reference}` producer record: {err.message()}"))
+        if refreshed.receipt != "" && refreshed.receipt != entry.receipt {
+            _project_lock: env_runtime_project_lock(project_root, "receipt-projection") !! return Err(CLIError.Other("could not lock `{reference}` receipt projection: {err}"))
+            _: store_record_receipt_projection_checked(project_root, refreshed.name, refreshed.version, refreshed.reference, refreshed.envelope.output_hash, refreshed.receipt, false) !! return Err(CLIError.Other("could not project sealed `{reference}` receipt into project lock: {err.message()}"))
+        }
     }
     // Checked listing completes any closure migration or compaction before
     // the caller records the environment-entry stamp for warm reuse.
@@ -480,8 +484,15 @@ cli_compose_env_scoped_with_warm: fn(verification: StoreVerification, theme: The
     }
     ^composed_vars: [String:String]{}
     // The Nix compatibility provider contributes the fixed builder facts it
-    // recorded at realization; PATH stays composed from verified packages.
-    loop entry in nix_vars { composed_vars[entry.key] = entry.value }
+    // recorded at realization; PATH stays composed from verified packages, and
+    // Nix derivation-sandbox HOME/TMP* paths (/homeless-shelter, /build) never
+    // replace a live runtime environment's home or temp directory.
+    loop entry in nix_vars {
+        if entry.key == "HOME" || entry.key == "TMPDIR" || entry.key == "TMP" || entry.key == "TEMP" || entry.key == "TEMPDIR" {
+            skip
+        }
+        composed_vars[entry.key] = entry.value
+    }
     if plan.environment.selected_preset == .Val(preset) {
         theme.detail("preset: {preset.applied.join(" -> ")}")
         loop entry in preset.variables { composed_vars[entry.key] = entry.value }
