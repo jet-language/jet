@@ -275,7 +275,7 @@ sema_check_type_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegis
             return sema_check_struct_contains_view(^type_delta, graph, module_identity, name, ^seen)
         }
         .Never -> return sema_check_struct_contains_view(^type_delta, graph, module_identity, "Never", ^seen)
-        .Named(name) -> return sema_check_struct_contains_view(^type_delta, graph, module_identity, name, ^seen)
+        .Named(_) -> return sema_check_nominal_id_contains_view(^type_delta, graph, module_identity, ty, ^seen)
         .Option(inner) -> return sema_check_type_contains_view(^type_delta, graph, module_identity, inner, ^seen)
         .List(element) -> return sema_check_type_contains_view(^type_delta, graph, module_identity, element, ^seen)
         .Shared(inner) -> return sema_check_type_contains_view(^type_delta, graph, module_identity, inner, ^seen)
@@ -314,7 +314,14 @@ sema_check_type_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 // each nominal is entered once.
 sema_check_struct_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, name: String, seen: ^[U32:Bool]) -> Bool {
     named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: name})
+    sema_check_nominal_id_contains_view(^type_delta, graph, module_identity, named_id, ^seen)
+}
+
+priv sema_check_nominal_id_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, named_id: TypeID, seen: ^[U32:Bool]) -> Bool {
     nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    if nominal_row.module_index < graph.nominal_contains_view.len() && nominal_row.row < graph.nominal_contains_view[nominal_row.module_index].len() {
+        return graph.nominal_contains_view[nominal_row.module_index][nominal_row.row]
+    }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     if nominal.kind != SemaRegistrationNominalKind.Struct && nominal.kind != SemaRegistrationNominalKind.Enum {
         return false
@@ -349,6 +356,142 @@ sema_check_struct_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaReg
         }
     }
     false
+}
+
+priv sema_index_type_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, ty: TypeID, states: ^[[U8]], seen: ^[U32:Bool], visited: ^[SemaRegistrationRowRef]) -> Bool {
+    if types_view(graph.interner, type_delta, ty) == {
+        .Apply(name, args) -> {
+            if (name == "View" || name == "ViewMut" || name == "Pin") && args.len() == 1 {
+                return true
+            }
+            loop arg in args {
+                if sema_index_type_contains_view(^type_delta, graph, module_identity, arg, ^states, ^seen, ^visited) { return true }
+            }
+            named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: name})
+            return sema_index_nominal_id_contains_view(^type_delta, graph, module_identity, named_id, ^states, ^seen, ^visited)
+        }
+        .Never -> {
+            named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: "Never"})
+            return sema_index_nominal_id_contains_view(^type_delta, graph, module_identity, named_id, ^states, ^seen, ^visited)
+        }
+        .Named(_) -> return sema_index_nominal_id_contains_view(^type_delta, graph, module_identity, ty, ^states, ^seen, ^visited)
+        .Option(inner) -> return sema_index_type_contains_view(^type_delta, graph, module_identity, inner, ^states, ^seen, ^visited)
+        .List(element) -> return sema_index_type_contains_view(^type_delta, graph, module_identity, element, ^states, ^seen, ^visited)
+        .Shared(inner) -> return sema_index_type_contains_view(^type_delta, graph, module_identity, inner, ^states, ^seen, ^visited)
+        .Tagged(_, inner) -> return sema_index_type_contains_view(^type_delta, graph, module_identity, inner, ^states, ^seen, ^visited)
+        .Result(ok, err) -> {
+            if sema_index_type_contains_view(^type_delta, graph, module_identity, ok, ^states, ^seen, ^visited) { return true }
+            return sema_index_type_contains_view(^type_delta, graph, module_identity, err, ^states, ^seen, ^visited)
+        }
+        .Map(key, _, value) -> {
+            if sema_index_type_contains_view(^type_delta, graph, module_identity, key, ^states, ^seen, ^visited) { return true }
+            return sema_index_type_contains_view(^type_delta, graph, module_identity, value, ^states, ^seen, ^visited)
+        }
+        .Tuple(fields) -> {
+            loop field in fields {
+                if sema_index_type_contains_view(^type_delta, graph, module_identity, field.ty, ^states, ^seen, ^visited) {
+                    return true
+                }
+            }
+        }
+        .FixedList(elem, _) -> return sema_index_type_contains_view(^type_delta, graph, module_identity, elem, ^states, ^seen, ^visited)
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if sema_index_type_contains_view(^type_delta, graph, module_identity, param, ^states, ^seen, ^visited) { return true }
+            }
+            if !type_is_none(ret) {
+                value: ret
+                return sema_index_type_contains_view(^type_delta, graph, module_identity, value, ^states, ^seen, ^visited)
+            }
+        }
+        .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+    }
+    false
+}
+
+priv sema_index_nominal_id_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, named_id: TypeID, states: ^[[U8]], seen: ^[U32:Bool], visited: ^[SemaRegistrationRowRef]) -> Bool {
+    nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
+    sema_index_nominal_row_contains_view(^type_delta, graph, nominal_row.module_index, nominal_row.row, ^states, ^seen, ^visited)
+}
+
+priv sema_index_nominal_row_contains_view: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_idx: Int, row_idx: Int, states: ^[[U8]], seen: ^[U32:Bool], visited: ^[SemaRegistrationRowRef]) -> Bool {
+    cached: states[module_idx][row_idx]
+    if cached == U8{2} { return true }
+    if cached == U8{1} { return false }
+    nominal: graph.modules[module_idx].nominals[row_idx]
+    if nominal.kind != SemaRegistrationNominalKind.Struct && nominal.kind != SemaRegistrationNominalKind.Enum {
+        states[module_idx][row_idx] = U8{1}
+        return false
+    }
+    if seen.get(nominal.symbol.id.id) != None { return false }
+    seen[nominal.symbol.id.id] = true
+    visited.push(SemaRegistrationRowRef{module_index: module_idx, row: row_idx})
+    if nominal.kind == SemaRegistrationNominalKind.Struct {
+        loop field in nominal.fields {
+            if sema_index_type_contains_view(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^states, ^seen, ^visited) {
+                states[module_idx][row_idx] = U8{2}
+                return true
+            }
+        }
+        return false
+    }
+    loop variant in nominal.variants {
+        if variant.payload == {
+            .Unit -> {}
+            .Single(payload_ty, _) -> {
+                payload_ty_id: types_intern_syntax(graph.interner, ^type_delta, payload_ty)
+                if sema_index_type_contains_view(^type_delta, graph, nominal.symbol.module_identity, payload_ty_id, ^states, ^seen, ^visited) {
+                    states[module_idx][row_idx] = U8{2}
+                    return true
+                }
+            }
+            .Named(fields) -> {
+                loop field in fields {
+                    ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
+                    if sema_index_type_contains_view(^type_delta, graph, nominal.symbol.module_identity, ty_id, ^states, ^seen, ^visited) {
+                        states[module_idx][row_idx] = U8{2}
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+// Precomputes nominal_contains_view for every nominal in the registered graph
+// once, so body-checking view queries resolve in O(1). A cycle cannot poison
+// a false cache entry: `states` marks `2` immediately on true, and marks `1`
+// for the entire reachable closure only when a top-level walk finishes false.
+sema_registration_index_nominal_views: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph) {
+    ^states: [[U8]]{}
+    loop mod_idx in 0..<graph.modules.len() {
+        ^row_states: [U8]{}
+        loop _ in 0..<graph.modules[mod_idx].nominals.len() { row_states.push(U8{0}) }
+        states.push(row_states.move())
+    }
+    loop mod_idx in 0..<graph.modules.len() {
+        loop row_idx in 0..<graph.modules[mod_idx].nominals.len() {
+            if states[mod_idx][row_idx] != U8{0} { skip }
+            ^seen: [U32:Bool]{}
+            ^visited: [SemaRegistrationRowRef]{}
+            found: sema_index_nominal_row_contains_view(^type_delta, graph, mod_idx, row_idx, ^states, ^seen, ^visited)
+            if found {
+                states[mod_idx][row_idx] = U8{2}
+            } else {
+                loop item in visited {
+                    states[item.module_index][item.row] = U8{1}
+                }
+            }
+        }
+    }
+    ^table: [[Bool]]{}
+    loop mod_states in states {
+        ^row_flags: [Bool]{}
+        loop state in mod_states { row_flags.push(state == U8{2}) }
+        table.push(row_flags.move())
+    }
+    graph.nominal_contains_view = table.move()
 }
 
 // Summary jobs run in name order. A stable bottom-up merge sort of job
@@ -592,8 +735,7 @@ sema_check_from_clauses: fn(type_delta: ^[InternerDelta], func: Func, graph: Sem
         if param.declared_view_from_names != None && sema_type_has_no_borrowed_form(^type_delta, ty_id, graph, table, row, generic_params) {
             sema_report_from_clause(param.ty_span, sema_from_clause_after(raw, param.ty_span.end), raw, ^diagnostics)
         }
-        ty_id2: types_intern_syntax(graph.interner, ^type_delta, param.ty)
-        sema_report_from_clauses_in_type(^type_delta, ty_id2, param.ty_span, raw, graph, table, row, generic_params, ^diagnostics)
+        sema_report_from_clauses_in_type(^type_delta, ty_id, param.ty_span, raw, graph, table, row, generic_params, ^diagnostics)
     }
     if func.return_type == .Val(written) {
         span: func.return_type_span ?? func.name_span
@@ -601,8 +743,7 @@ sema_check_from_clauses: fn(type_delta: ^[InternerDelta], func: Func, graph: Sem
         if func.declared_return_view_provenance != None && sema_type_has_no_borrowed_form(^type_delta, written_id, graph, table, row, generic_params) {
             sema_report_from_clause(span, sema_from_clause_after(raw, span.end), raw, ^diagnostics)
         }
-        written_id2: types_intern_syntax(graph.interner, ^type_delta, written)
-        sema_report_from_clauses_in_type(^type_delta, written_id2, span, raw, graph, table, row, generic_params, ^diagnostics)
+        sema_report_from_clauses_in_type(^type_delta, written_id, span, raw, graph, table, row, generic_params, ^diagnostics)
     }
 }
 
