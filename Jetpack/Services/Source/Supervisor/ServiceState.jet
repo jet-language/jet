@@ -13,6 +13,10 @@ SERVICES_MAX_STATE_BYTES: 4096
 
 SERVICES_MAX_LIFECYCLE_BYTES: 16384
 
+SERVICES_MAX_GENERATION: 1000000
+
+SERVICES_MAX_FAILURE_BYTES: 1024
+
 SERVICES_SUPERVISOR_ENV: ENV_JETPACK_SERVICE_SUPERVISOR
 
 // A service process's saved identity: the PID plus the platform-tagged start
@@ -83,6 +87,39 @@ ServicePhase: enum {
             .Failed | .Stopped -> false
         }
     }
+}
+
+// Lifecycle transitions are strictly forward: terminal phases (Failed, Stopped)
+// never revive, and Ready never regresses to Starting or Running.
+services_phase_can_transition: fn(from: ServicePhase, to: ServicePhase) -> Bool {
+    if from == {
+        .Starting -> to == ServicePhase.Running || to == ServicePhase.Ready || to == ServicePhase.Failed || to == ServicePhase.Stopped
+        .Running -> to == ServicePhase.Ready || to == ServicePhase.Failed || to == ServicePhase.Stopped
+        .Ready -> to == ServicePhase.Failed || to == ServicePhase.Stopped
+        .Failed | .Stopped -> false
+    }
+}
+
+// Failure and recovery text persisted into `lifecycle` / `supervisor.error`
+// stays single-line and strictly bounded to SERVICES_MAX_FAILURE_BYTES.
+services_bound_failure_text: fn(message: String) -> String {
+    ^clean: [U8]{}
+    loop b in message.bytes() {
+        if b == (U8{10}) || b == (U8{13}) {
+            clean.push(U8{32})
+        } else {
+            clean.push(b)
+        }
+    }
+    if clean.len() <= SERVICES_MAX_FAILURE_BYTES {
+        return String.from_bytes_lossy(clean)
+    }
+    suffix: "... (truncated)"
+    keep: SERVICES_MAX_FAILURE_BYTES - suffix.bytes().len()
+    ^out: [U8]{}
+    loop i in 0..<keep { out.push(clean[i]) }
+    loop b in suffix.bytes() { out.push(b) }
+    String.from_bytes_lossy(out)
 }
 
 // Durable facts for one supervised generation: the authority, containment,
@@ -358,7 +395,7 @@ services_lifecycle_for: fn(authority: ServiceAuthority, generation: Int, phase: 
         generation: generation,
         phase: phase,
         containment: authority.containment(),
-        recovery: recovery,
+        recovery: services_bound_failure_text(recovery),
         pid: pid,
         unit: authority.unit(),
         guardian: authority.guardian(),
@@ -454,7 +491,7 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
 
 services_parse_generation: fn(text: String) -> Int? {
     value: Int.parse(text) !! return None
-    if value < 0 { return None }
+    if value <= 0 || value > SERVICES_MAX_GENERATION { return None }
     Val(value)
 }
 

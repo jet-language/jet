@@ -979,3 +979,300 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     services_finish_supervisor(ServiceHost.Platform, project, plan, started, Val("service exited unexpectedly"))
     assert(!files.exists(services_supervisor_error_path(service_dir)), "late supervisor recreated supervisor.error in deleted project")
 }
+
+#Test("restart budget and backoff bounds reject out-of-range inputs and cap delays") {
+    over_max: services_test_error_of(services_validate_restart_budget("api", SERVICES_MAX_RESTARTS + 1, 100))
+    assert(over_max.contains("outside the bounded range"), over_max)
+    neg_max: services_test_error_of(services_validate_restart_budget("api", -1, 100))
+    assert(neg_max.contains("outside the bounded range"), neg_max)
+    over_backoff: services_test_error_of(services_validate_restart_budget("api", 3, SERVICES_MAX_BACKOFF_MS + 1))
+    assert(over_backoff.contains("outside the bounded range"), over_backoff)
+    neg_backoff: services_test_error_of(services_validate_restart_budget("api", 3, -5))
+    assert(neg_backoff.contains("outside the bounded range"), neg_backoff)
+
+    clamped_low: services_bounded_budget(-4, -100, true)
+    assert_eq(clamped_low.max, 0)
+    assert_eq(clamped_low.backoff_ms, 0)
+    clamped_high: services_bounded_budget(SERVICES_MAX_RESTARTS + 50, SERVICES_MAX_BACKOFF_MS + 500, true)
+    assert_eq(clamped_high.max, SERVICES_MAX_RESTARTS)
+    assert_eq(clamped_high.backoff_ms, SERVICES_MAX_BACKOFF_MS)
+
+    assert_eq(services_restart_delay(-10, true, 1), 0)
+    assert_eq(services_restart_delay(100, true, 1), 100)
+    assert_eq(services_restart_delay(100, true, 2), 200)
+    assert_eq(services_restart_delay(100, true, 3), 400)
+    assert_eq(services_restart_delay(1000, true, 100), SERVICES_MAX_RESTART_DELAY_MS)
+    assert_eq(services_restart_delay(40000, true, 5), SERVICES_MAX_RESTART_DELAY_MS)
+}
+
+#Test("watch debounce and watch tree bounds fail closed past limits") {
+    dir: services_test_scratch("watch-bounds")
+    watched: files.join(dir, "config.txt")
+    files.write(watched, "v1\n") !! panic("write initial watched file")
+    paths: [String]{watched}
+    ^stamps: services_watch_stamps(dir, paths) !! panic("baseline stamps")
+    ^pending: WatchPending?{None}
+
+    // No change -> false.
+    assert(!(services_watch_changed_debounced(dir, paths, ^stamps, ^pending) !! panic("no change")))
+    assert(pending == None)
+
+    // First observation of change starts debounce window and returns false.
+    files.write(watched, "v2-changed\n") !! panic("mutate watched file")
+    assert(!(services_watch_changed_debounced(dir, paths, ^stamps, ^pending) !! panic("first change")))
+    assert(pending != None)
+
+    // Rapid second change resets the debounce window and still returns false.
+    time.sleep(time.duration_ms(100))
+    files.write(watched, "v3-rapid-update\n") !! panic("mutate again")
+    assert(!(services_watch_changed_debounced(dir, paths, ^stamps, ^pending) !! panic("rapid re-change")))
+    assert(pending != None)
+
+    // After the debounce window stabilizes, reports true once and clears pending.
+    time.sleep(time.duration_ms(SERVICES_WATCH_DEBOUNCE_MS + 60))
+    assert(services_watch_changed_debounced(dir, paths, ^stamps, ^pending) !! panic("debounced change"))
+    assert(pending == None)
+    assert(!(services_watch_changed_debounced(dir, paths, ^stamps, ^pending) !! panic("settled")))
+
+    // Watch depth past SERVICES_MAX_WATCH_DEPTH fails closed.
+    ^depth_entries: [String]{}
+    depth_err: services_test_error_of(services_collect_watch_stamps(dir, watched, 16, SERVICES_MAX_WATCH_DEPTH + 1, ^depth_entries))
+    assert(depth_err.contains("bounded depth"), depth_err)
+
+    // Watch entry count past limit fails closed.
+    ^limit_entries: [String]{"a", "b"}
+    limit_err: services_test_error_of(services_push_watch_stamp(^limit_entries, 2, "c"))
+    assert(limit_err.contains("bounded limit"), limit_err)
+}
+
+#Test("readiness polling and lifecycle phase transitions are bounded and forward-only") {
+    assert(services_phase_can_transition(ServicePhase.Starting, ServicePhase.Running))
+    assert(services_phase_can_transition(ServicePhase.Starting, ServicePhase.Ready))
+    assert(services_phase_can_transition(ServicePhase.Running, ServicePhase.Ready))
+    assert(services_phase_can_transition(ServicePhase.Ready, ServicePhase.Failed))
+    assert(services_phase_can_transition(ServicePhase.Ready, ServicePhase.Stopped))
+    assert(!services_phase_can_transition(ServicePhase.Ready, ServicePhase.Starting))
+    assert(!services_phase_can_transition(ServicePhase.Ready, ServicePhase.Running))
+    assert(!services_phase_can_transition(ServicePhase.Running, ServicePhase.Starting))
+    assert(!services_phase_can_transition(ServicePhase.Failed, ServicePhase.Ready))
+    assert(!services_phase_can_transition(ServicePhase.Failed, ServicePhase.Running))
+    assert(!services_phase_can_transition(ServicePhase.Stopped, ServicePhase.Ready))
+    assert(!services_phase_can_transition(ServicePhase.Stopped, ServicePhase.Starting))
+
+    dir: services_test_scratch("readiness-bounds")
+    ^plan: services_test_plan("probe", "sleep 30")
+    plan.ready = Val("false")
+    ^env: services_test_env()
+    services_up_one(services_test_host(), dir, ^env, plan) !! panic("start probe")
+    defer services_test_down(dir, plan)
+
+    started_ms: services_now_ms()
+    ready: services_wait_healthy_bounded(dir, ^env, plan, time.duration_seconds(5), 2)
+    elapsed_ms: services_now_ms() - started_ms
+    assert(!ready, "never-ready probe must fail bounded poll cap")
+    assert(elapsed_ms < 2000, "bounded poll cap should stop before full timeout, took {elapsed_ms}ms")
+
+    // Terminal phase cannot be revived to Ready by services_mark_lifecycle_ready.
+    service_dir: services_service_dir(dir, "probe")
+    failed: services_lifecycle_for(ServiceAuthority.TestProcessGroup, 3, ServicePhase.Failed, "startup-failed", None, [String]{})
+    services_write_lifecycle(service_dir, failed) !! panic("write failed lifecycle")
+    services_mark_lifecycle_ready(dir, plan) !! panic("mark ready on terminal phase")
+    after_mark: (services_read_lifecycle(service_dir) !! panic("read lifecycle")) ?? panic("missing lifecycle")
+    assert_eq(after_mark.phase, ServicePhase.Failed)
+    assert_eq(after_mark.recovery, "startup-failed")
+}
+
+#Test("generation identity rejects invalid values fails closed at bound and guards stale finish") {
+    assert_eq(services_parse_generation("0"), None)
+    assert_eq(services_parse_generation("-7"), None)
+    assert_eq(services_parse_generation("{SERVICES_MAX_GENERATION + 1}"), None)
+    assert_eq(services_parse_generation("1"), Val(1))
+    assert_eq(services_parse_generation("{SERVICES_MAX_GENERATION}"), Val(SERVICES_MAX_GENERATION))
+
+    dir: services_test_scratch("generation-bound")
+    plan: services_test_plan("gen", "sleep 30")
+    service_dir: services_service_dir(dir, "gen")
+    files.create_dir_all(service_dir) !! panic("create service dir")
+    at_limit: services_lifecycle_for(ServiceAuthority.TestProcessGroup, SERVICES_MAX_GENERATION, ServicePhase.Stopped, "down", None, [String]{})
+    services_write_lifecycle(service_dir, at_limit) !! panic("write max generation")
+    ^env: services_test_env()
+    bound_err: services_test_error_of(services_up_one(services_test_host(), dir, ^env, plan))
+    assert(bound_err.contains("reached the bounded limit"), bound_err)
+
+    // Stale generation finish under the same TestProcessGroup authority must not touch generation 2.
+    dir2: services_test_scratch("generation-stale-finish")
+    plan2: services_test_plan("svc", "sleep 30")
+    ^env2: services_test_env()
+    first: (services_start_one(services_test_host(), dir2, ^env2, plan2) !! panic("start gen 1")) ?? panic("gen 1 missing")
+    assert_eq(first.generation, 1)
+    services_down_one(services_test_host(), dir2, plan2) !! panic("stop gen 1")
+    first.child.wait().drop("reap gen 1")
+    second: (services_start_one(services_test_host(), dir2, ^env2, plan2) !! panic("start gen 2")) ?? panic("gen 2 missing")
+    assert_eq(second.generation, 2)
+    defer {
+        services_down_one(services_test_host(), dir2, plan2).drop("cleanup gen 2")
+        second.child.wait().drop("reap gen 2")
+    }
+    services_finish_supervisor(services_test_host(), dir2, plan2, first, Val("stale exit"))
+    svc_dir: services_service_dir(dir2, "svc")
+    current: (services_read_lifecycle(svc_dir) !! panic("read gen 2 lifecycle")) ?? panic("gen 2 lifecycle missing")
+    assert_eq(current.generation, 2)
+    assert_eq(current.phase, ServicePhase.Running)
+    assert_eq(current.pid, Val(second.state.pid))
+    assert(!files.exists(services_supervisor_error_path(svc_dir)), "stale generation finish wrote supervisor.error")
+}
+
+#Test("failure states bound oversized multi-line errors and reject oversized lifecycle files") {
+    dir: services_test_scratch("failure-bounds")
+    files.create_dir_all(dir) !! panic("create dir")
+    ^big: "first line\nsecond line\r\n"
+    loop _ in 0..<250 { big = "{big}0123456789abcdef" }
+    assert(big.bytes().len() > SERVICES_MAX_FAILURE_BYTES * 3)
+
+    ^lifecycle: services_lifecycle_for(ServiceAuthority.TestProcessGroup, 1, ServicePhase.Starting, big, None, [String]{})
+    assert(lifecycle.recovery.bytes().len() <= SERVICES_MAX_FAILURE_BYTES)
+    assert(!lifecycle.recovery.contains("\n"))
+    assert(!lifecycle.recovery.contains("\r"))
+    assert(lifecycle.recovery.ends_with("... (truncated)"))
+
+    services_record_start_failure(dir, ^lifecycle, big)
+    err_text: files.read(services_supervisor_error_path(dir)) !! panic("read supervisor.error")
+    assert(err_text.bytes().len() <= SERVICES_MAX_FAILURE_BYTES)
+    assert(!err_text.contains("\n"))
+    assert(!err_text.contains("\r"))
+    assert(err_text.ends_with("... (truncated)"))
+    parsed: (services_read_lifecycle(dir) !! panic("read bounded lifecycle")) ?? panic("missing lifecycle")
+    assert_eq(parsed.phase, ServicePhase.Failed)
+    assert_eq(parsed.recovery, "startup-failed")
+
+    // Oversized lifecycle file is rejected cleanly.
+    ^huge_file: "version=1\nbackend=test-process-group\ngeneration=1\nphase=failed\ncontainment=process-group\nrecovery="
+    loop _ in 0..<1200 { huge_file = "{huge_file}0123456789abcdef" }
+    huge_file = "{huge_file}\n"
+    assert(huge_file.bytes().len() > SERVICES_MAX_LIFECYCLE_BYTES)
+    files.write(services_lifecycle_path(dir), huge_file) !! panic("write oversized lifecycle")
+    oversized_err: (if services_read_lifecycle(dir) == {
+        .Ok(_) -> panic("expected oversized lifecycle failure")
+        .Err(failure) -> failure.message
+    })
+    assert(oversized_err.contains("not a bounded regular file"), oversized_err)
+}
+
+#Test("start-before-ready separation keeps phase Running until readiness succeeds") {
+    dir: services_test_scratch("start-before-ready")
+    marker: files.join(dir, "ready.flag")
+    ^plan: services_test_plan("api", "sleep 30")
+    plan.ready = Val("test -f \"{marker}\"")
+    ^env: services_test_env()
+    started: (services_start_one(services_test_host(), dir, ^env, plan) !! panic("start api")) ?? panic("missing started")
+    defer {
+        services_down_one(services_test_host(), dir, plan).drop("cleanup api")
+        started.child.wait().drop("reap api")
+    }
+    svc_dir: services_service_dir(dir, "api")
+    before_ready: (services_read_lifecycle(svc_dir) !! panic("read running lifecycle")) ?? panic("missing lifecycle")
+    assert_eq(before_ready.phase, ServicePhase.Running)
+    assert_eq(services_health_one(dir, ^env, plan), ServiceHealth.Unhealthy)
+
+    files.write(marker, "ok\n") !! panic("write ready marker")
+    assert(services_wait_healthy(dir, ^env, plan, time.duration_seconds(2)), "service should become healthy once marker appears")
+    services_mark_lifecycle_ready(dir, plan) !! panic("mark ready")
+    after_ready: (services_read_lifecycle(svc_dir) !! panic("read ready lifecycle")) ?? panic("missing lifecycle")
+    assert_eq(after_ready.phase, ServicePhase.Ready)
+}
+
+#Test("real port conflict fails start with typed error and succeeds after release") {
+    dir: services_test_scratch("port-conflict")
+    ^port: 0
+    ^plan: services_test_plan("web", "sleep 30")
+    ^env: services_test_env()
+    if true {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("bind ephemeral loopback listener")
+        address: net.listener_local_socket_addr(listener) !! panic("listener local_addr")
+        port = net.socket_port(address)
+        plan.ports = [Int]{port}
+        conflict_err: services_test_error_of(services_up_one(services_test_host(), dir, ^env, plan))
+        assert(conflict_err.contains("is unavailable"), conflict_err)
+        svc_dir: services_service_dir(dir, "web")
+        failed: (services_read_lifecycle(svc_dir) !! panic("read failed lifecycle")) ?? panic("missing failed lifecycle")
+        assert_eq(failed.phase, ServicePhase.Failed)
+        assert_eq(failed.recovery, "startup-failed")
+        assert_eq(services_test_read_pid(svc_dir), None)
+        assert_eq(services_health_one(dir, ^env, plan), ServiceHealth.Unhealthy)
+    }
+    assert(port > 0)
+    services_up_one(services_test_host(), dir, ^env, plan) !! panic("start after releasing port")
+    defer services_test_down(dir, plan)
+    assert(services_test_read_pid(services_service_dir(dir, "web")) != None)
+    assert(services_health_one(dir, ^env, plan).is_running())
+}
+
+#Test("ordered startup cancellation reaps already-started process trees and grandchildren") {
+    dir: services_test_scratch("cancel-cleanup")
+    grandchild_file: files.join(dir, "grandchild.pid")
+    db_cmd: "sleep 30 & echo $! > \"{grandchild_file}\"; wait"
+    db: services_test_plan("db", db_cmd)
+    ^api: services_test_plan("api", "sleep 30")
+    api.after = [String]{"db"}
+    api.ready = Val("false")
+    plans: [DevServicePlan]{db, api}
+
+    worker: task {
+        ^env: services_test_env()
+        if services_up_ordered(services_test_host(), dir, ^env, plans, time.duration_seconds(10)) == {
+            .Ok(_) -> {}
+            .Err(_) -> {}
+        }
+    }
+
+    grandchild_pid: services_test_wait_child_pid(grandchild_file)
+    db_dir: services_service_dir(dir, "db")
+    api_dir: services_service_dir(dir, "api")
+    deadline: services_now_ms() + 3000
+    loop services_test_read_pid(api_dir) == None {
+        assert(services_now_ms() < deadline, "api did not publish pid before cancel")
+        time.sleep(time.duration_ms(20))
+    }
+    db_pid: services_test_read_pid(db_dir) ?? panic("db pid missing")
+    api_pid: services_test_read_pid(api_dir) ?? panic("api pid missing")
+    assert(services_test_is_alive(grandchild_pid), "db grandchild should be alive before cancel")
+
+    worker.cancel()
+    if worker.join() == {
+        .Err(failure) -> {
+            if failure != .Canceled { panic("expected Canceled task failure") }
+        }
+        .Ok(_) -> panic("expected canceled startup task")
+    }
+
+    services_test_wait_swept(api_pid)
+    services_test_wait_swept(db_pid)
+    services_test_wait_swept(grandchild_pid)
+    ^check_env: services_test_env()
+    assert(!services_health_one(dir, ^check_env, api).is_running(), "api must not remain running after cancel")
+    assert(!services_health_one(dir, ^check_env, db).is_running(), "db must not remain running after cancel")
+}
+
+#Test("authority unavailability fails closed with bounded terminal evidence") {
+    dir: services_test_scratch("authority-unavailable")
+    files.create_dir_all(dir) !! panic("create dir")
+    services_record_authority_failure(dir, 2, [String]{"db"}, "Safe service authority is unavailable\non this host.")
+    facts: (services_read_lifecycle(dir) !! panic("read authority failure")) ?? panic("missing lifecycle")
+    assert_eq(facts.backend, "unsupported")
+    assert_eq(facts.containment, "none")
+    assert_eq(facts.generation, 2)
+    assert_eq(facts.phase, ServicePhase.Failed)
+    assert_eq(facts.recovery, "authority-unavailable")
+    assert_eq(facts.pid, None)
+    assert_eq(facts.dependencies, [String]{"db"})
+    err_text: files.read(services_supervisor_error_path(dir)) !! panic("read supervisor.error")
+    assert(!err_text.contains("\n"))
+    assert(err_text.contains("authority is unavailable"), err_text)
+
+    attach_err: (if services_attach_authority(ServiceAuthority.Unsupported) == {
+        .Ok(_) -> panic("expected unsupported authority error")
+        .Err(failure) -> failure.message
+    })
+    assert(attach_err.contains("authority is unavailable"), attach_err)
+}
+

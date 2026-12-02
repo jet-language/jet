@@ -99,20 +99,40 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
     order: services_dependency_order(plans)!
     chosen: services_selected_dependency_order(plans, order, selected)!
     ^started: [Int]{}
+    ^in_flight: Int?{None}
+    ^committed: false
+    defer {
+        if !committed {
+            #Shield {
+                ^rollback: started.copy()
+                if in_flight == .Val(pending) { rollback.push(pending) }
+                if rollback.len() > 0 {
+                    services_down_ordered(host, project_dir, plans, rollback).drop("cancel rollback is best-effort")
+                }
+            }
+        }
+    }
     loop index in order {
         if !chosen.contains(index) { skip }
         plan: plans[index]
         was_running: services_health_one(project_dir, ^env, plan).is_running()
         if before_start(plan) == .Err(error) {
+            committed = true
             return Err(services_with_cleanup(error, services_down_ordered(host, project_dir, plans, started)))
         }
+        if !was_running { in_flight = Val(index) }
         if services_up_one(host, project_dir, ^env, plan) == .Err(error) {
+            in_flight = None
+            committed = true
             return Err(services_with_cleanup(error, services_down_ordered(host, project_dir, plans, started)))
         }
         // A detached supervisor's `services_up_one` returns only after its
         // service ended and `services_finish_supervisor` recorded the outcome;
         // readiness, rollback and the ready phase belong to the parent `up`.
-        if sys.get(SERVICES_SUPERVISOR_ENV) != None { skip }
+        if sys.get(SERVICES_SUPERVISOR_ENV) != None {
+            in_flight = None
+            skip
+        }
         // A restart policy does not weaken readiness: the supervisor owns
         // retries, but dependents still wait for the same healthy state.
         if !services_wait_healthy(project_dir, ^env, plan, timeout) {
@@ -125,6 +145,8 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
             if !was_running && supervisor_error == None && still_running {
                 cleanup_indexes.push(index)
             }
+            in_flight = None
+            committed = true
             cleanup: if services_down_ordered(host, project_dir, plans, cleanup_indexes) == {
                 .Ok(_) -> ServicesError?{None}
                 .Err(failure) -> Val(failure)
@@ -145,8 +167,10 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
             return Err(ServicesError.new(current_error))
         }
         services_mark_lifecycle_ready(project_dir, plan)!
+        in_flight = None
         if !was_running { started.push(index) }
     }
+    committed = true
     Ok(started)
 }
 

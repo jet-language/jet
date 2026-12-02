@@ -136,10 +136,17 @@ services_probe_http_status: fn(address: net.SocketAddr, host: String, path: Stri
     status
 }
 
-// Poll readiness until it passes or `timeout` elapses; false on timeout
-// (the caller renders E1261).
+SERVICES_MAX_READY_POLLS: 2000
+
+// Poll readiness until it passes, `timeout` elapses, or `SERVICES_MAX_READY_POLLS`
+// probes run; false on timeout or poll-bound exhaustion (the caller renders E1261).
 services_wait_healthy: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool {
+    services_wait_healthy_bounded(project_dir, ^env, plan, timeout, SERVICES_MAX_READY_POLLS)
+}
+
+services_wait_healthy_bounded: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration, max_polls: Int) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool {
     if !plan.enable { return true }
+    if max_polls <= 0 { return false }
     // With no readiness probe and no port, a service is healthy only after
     // it stays alive for one bounded window, so a fast exit that a detached
     // reaper has not observed yet is never reported green.
@@ -148,16 +155,18 @@ services_wait_healthy: fn(project_dir: String, env: ^ShellEnv, plan: DevServiceP
         .Err(_) -> false
     }
     ^stable_since: Int?{None}
+    ^polls: 0
     deadline: services_now_ms() + timeout.ns /% 1000000
     loop {
         if services_supervisor_failure(project_dir, plan) != None { return false }
+        polls += 1
         if services_health_one(project_dir, ^env, plan) == ServiceHealth.Healthy {
             if !needs_stability { return true }
             since: stable_since ?? services_now_ms()
             stable_since = Val(since)
             if services_now_ms() - since >= SERVICES_NO_PROBE_STABILITY_MS { return true }
         } else { stable_since = None }
-        if services_now_ms() >= deadline { return false }
+        if polls >= max_polls || services_now_ms() >= deadline { return false }
         time.sleep(time.duration_ms(SERVICES_HEALTH_POLL_MS))
     }
 }

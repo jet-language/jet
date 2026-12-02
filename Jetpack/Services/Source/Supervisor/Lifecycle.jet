@@ -18,12 +18,13 @@ SERVICES_WATCH_DEBOUNCE_MS: 250
 
 SERVICES_STATE_LOCK_SCOPE: "services-state"
 
-// One started generation: the live child, its verified identity, and the
-// authority that contains it.
+// One started generation: the live child, its verified identity, the
+// authority that contains it, and the generation number it owns.
 StartedService: struct {
     child: ProcessChild,
     state: ServiceProcessState,
     authority: ServiceAuthority,
+    generation: Int,
 }
 
 // A watched-tree change that has not yet been stable for the debounce window.
@@ -126,7 +127,12 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
         }
     }
     previous: services_read_lifecycle(resolved.dir)!
-    generation: if previous == .Val(facts) { facts.generation + 1 } else { 1 }
+    generation: if previous == .Val(facts) {
+        if facts.generation >= SERVICES_MAX_GENERATION {
+            return Err(ServicesError.new("service `{plan.name}` generation {facts.generation} reached the bounded limit of {SERVICES_MAX_GENERATION}"))
+        }
+        facts.generation + 1
+    } else { 1 }
     // A dependency's supervisor stops its live dependents under this lock when
     // it fails, so a dependent whose dependency already failed must not start:
     // nothing would ever stop it.
@@ -136,13 +142,11 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
         message: "dependency `{dependency}` failed"
         failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "dependency-failed", None, services_dependency_names(plan))
         services_write_lifecycle_quiet(resolved.dir, failed)
-        services_write_atomic(services_supervisor_error_path(resolved.dir), message.bytes()).drop("supervisor error evidence is best-effort")
+        services_write_atomic(services_supervisor_error_path(resolved.dir), services_bound_failure_text(message).bytes()).drop("supervisor error evidence is best-effort")
         return Err(ServicesError.new("service `{plan.name}` was not started: {message}"))
     }
     authority: services_authority_for(host, project_dir, plan, generation) !! {
-        failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "authority-unavailable", None, services_dependency_names(plan))
-        services_write_lifecycle_quiet(resolved.dir, failed)
-        services_write_atomic(services_supervisor_error_path(resolved.dir), err.message.bytes()).drop("supervisor error evidence is best-effort")
+        services_record_authority_failure(resolved.dir, generation, services_dependency_names(plan), err.message)
         return Err(err)
     }
     ^lifecycle: services_lifecycle_for(authority, generation, ServicePhase.Starting, recovery, None, services_dependency_names(plan))
@@ -202,7 +206,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
         services_remove_quiet(services_ports_path(resolved.dir))
         return Err(ServicesError.new("couldn't publish service lifecycle state: {error}{cleanup}"))
     }
-    Ok(Val(StartedService{child: child, state: state, authority: attached}))
+    Ok(Val(StartedService{child: child, state: state, authority: attached, generation: lifecycle.generation}))
 }
 
 // The spawn specification: the preset rebuilt for allocated ports, preset
@@ -320,6 +324,14 @@ services_publish_process_state: fn(child: ProcessChild, path: String, authority:
     services_publish_identity(child, state, path, authority)!
 }
 
+// Terminal authority failure: the host cannot safely contain a service, so
+// the generation fails closed with bounded evidence.
+services_record_authority_failure: fn(dir: String, generation: Int, dependencies: [String], error: String) -[FS, Env]> {
+    failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "authority-unavailable", None, dependencies)
+    services_write_lifecycle_quiet(dir, failed)
+    services_write_atomic(services_supervisor_error_path(dir), services_bound_failure_text(error).bytes()).drop("supervisor error evidence is best-effort")
+}
+
 // Terminal startup failure: the generation is failed, its runtime files are
 // gone, and the error is kept as supervisor evidence.
 services_record_start_failure: fn(dir: String, lifecycle: ^LifecycleFacts, error: String) -[FS, Env]> {
@@ -330,7 +342,7 @@ services_record_start_failure: fn(dir: String, lifecycle: ^LifecycleFacts, error
     services_remove_quiet(services_ports_path(dir))
     services_remove_quiet(services_stopping_path(dir))
     services_write_lifecycle_quiet(dir, lifecycle)
-    services_write_atomic(services_supervisor_error_path(dir), error.bytes()).drop("supervisor error evidence is best-effort")
+    services_write_atomic(services_supervisor_error_path(dir), services_bound_failure_text(error).bytes()).drop("supervisor error evidence is best-effort")
 }
 
 // Supervise one service until it stops: restart on exit per the restart
@@ -482,9 +494,19 @@ services_restart_budget: fn(plan: DevServicePlan) -> ServiceRestartBudget {
 }
 
 services_bounded_budget: fn(max_value: Int, backoff_ms: Int, exponential: Bool) -> ServiceRestartBudget {
+    bounded_max: if {
+        max_value < 0 -> 0
+        max_value < SERVICES_MAX_RESTARTS -> max_value
+        else -> SERVICES_MAX_RESTARTS
+    }
+    bounded_backoff: if {
+        backoff_ms < 0 -> 0
+        backoff_ms < SERVICES_MAX_BACKOFF_MS -> backoff_ms
+        else -> SERVICES_MAX_BACKOFF_MS
+    }
     ServiceRestartBudget{
-        max: if max_value < SERVICES_MAX_RESTARTS { max_value } else { SERVICES_MAX_RESTARTS },
-        backoff_ms: if backoff_ms < SERVICES_MAX_BACKOFF_MS { backoff_ms } else { SERVICES_MAX_BACKOFF_MS },
+        max: bounded_max,
+        backoff_ms: bounded_backoff,
         exponential: exponential,
     }
 }
@@ -492,6 +514,7 @@ services_bounded_budget: fn(max_value: Int, backoff_ms: Int, exponential: Bool) 
 // The delay before restart `attempt`: the backoff, doubled per attempt when
 // exponential (at most 2^20), capped at 60 s.
 services_restart_delay: fn(backoff_ms: Int, exponential: Bool, attempt: Int) -> Int {
+    if backoff_ms <= 0 { return 0 }
     ^shift: if attempt > 1 { attempt - 1 } else { 0 }
     if shift > 20 { shift = 20 }
     multiplier: if exponential { 1 << shift } else { 1 }
@@ -520,7 +543,7 @@ services_mark_lifecycle_ready: fn(project_dir: String, plan: DevServicePlan) -[F
     dir: services_service_dir(project_dir, plan.name)
     found: services_read_lifecycle(dir)!
     ^facts: found ?? return
-    if !facts.phase.is_live() {
+    if !services_phase_can_transition(facts.phase, ServicePhase.Ready) {
         return
     }
     facts.phase = ServicePhase.Ready
@@ -558,6 +581,9 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
         // An old supervisor can see its child exit after a new generation
         // published state (including a fresh generation 1 at a recreated
         // project path); it must not touch that generation.
+        if facts.generation != started.generation {
+            return
+        }
         if services_authority_from_lifecycle(facts) == .Ok(current) {
             if current != started.authority {
                 return
@@ -573,7 +599,7 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
             services_remove_own_supervisor_pid(dir)
             return
         }
-        message: if error == .Val(text) { "{text}; supervisor cleanup failed: {cleanup_error.message}" } else { "supervisor cleanup failed: {cleanup_error.message}" }
+        message: services_bound_failure_text(if error == .Val(text) { "{text}; supervisor cleanup failed: {cleanup_error.message}" } else { "supervisor cleanup failed: {cleanup_error.message}" })
         services_write_atomic(services_supervisor_error_path(dir), message.bytes()).drop("supervisor error evidence is best-effort")
         if services_read_lifecycle(dir) == .Ok(found) {
             if found == .Val(facts) {
@@ -587,14 +613,15 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
         return
     }
     if !preserve_terminal_state {
-        if error == .Val(text) {
+        bounded_error: if error == .Val(text) { Val(services_bound_failure_text(text)) } else { String?{None} }
+        if bounded_error == .Val(text) {
             services_write_atomic(services_supervisor_error_path(dir), text.bytes()).drop("supervisor error evidence is best-effort")
         } else { services_remove_quiet(services_supervisor_error_path(dir)) }
         if services_read_lifecycle(dir) == .Ok(found) {
             if found == .Val(facts) {
                 ^updated: facts
-                updated.phase = if error != None { ServicePhase.Failed } else { ServicePhase.Stopped }
-                updated.recovery = error ?? "none"
+                updated.phase = if bounded_error != None { ServicePhase.Failed } else { ServicePhase.Stopped }
+                updated.recovery = if bounded_error == .Val(text) && text != "" { text } else { "none" }
                 updated.pid = None
                 services_write_lifecycle_quiet(dir, updated)
             }

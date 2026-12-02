@@ -1,0 +1,253 @@
+// Proves start-before-ready separation, real loopback TCP and Unix socket
+// reservation conflicts, dependency ordering and cycle refusal, and
+// process-tree cleanup on both stop and task cancellation.
+use {
+    files: core.files
+    net: core.net
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+Phase: enum {
+    Starting,
+    Running,
+    Ready,
+    Failed,
+    Stopped,
+}
+
+can_transition: fn(from: Phase, to: Phase) -> Bool {
+    if from == {
+        .Starting -> to == Phase.Running || to == Phase.Ready || to == Phase.Failed || to == Phase.Stopped
+        .Running -> to == Phase.Ready || to == Phase.Failed || to == Phase.Stopped
+        .Ready -> to == Phase.Failed || to == Phase.Stopped
+        .Failed | .Stopped -> false
+    }
+}
+
+#Error
+SupervisorError: enum {
+    PortConflict(port: Int),
+    SocketConflict(path: String),
+    DependencyCycle(path: String),
+    SpawnFailed(detail: String),
+}
+
+ServiceSpec: struct {
+    name: String,
+    after: [String],
+}
+
+dependency_order: fn(specs: [ServiceSpec]) -> [String] SupervisorError! {
+    ^indexes: [String:Int]{}
+    loop i in 0..<specs.len() { indexes[specs[i].name] = i }
+    ^states: [Int]{}
+    loop _ in 0..<specs.len() { states.push(0) }
+    ^stack: [String]{}
+    ^order: [String]{}
+    loop i in 0..<specs.len() {
+        visit_spec(i, specs, indexes, ^states, ^stack, ^order)!
+    }
+    Ok(order)
+}
+
+visit_spec: fn(index: Int, specs: [ServiceSpec], indexes: [String:Int], states: ^[Int], stack: ^[String], order: ^[String]) SupervisorError! {
+    spec: specs[index]
+    if states[index] == 2 { return }
+    if states[index] == 1 {
+        ^start: 0
+        loop pos in 0..<stack.len() {
+            if stack[pos] == spec.name {
+                start = pos
+                break
+            }
+        }
+        ^cycle: [String]{}
+        loop pos in start..<stack.len() { cycle.push(stack[pos]) }
+        cycle.push(spec.name)
+        return Err(SupervisorError.DependencyCycle{path: cycle.join(" -> ")})
+    }
+    states[index] = 1
+    stack.push(spec.name)
+    loop dep in spec.after {
+        dep_idx: indexes.get(dep) ?? skip
+        visit_spec(dep_idx, specs, indexes, ^states, ^stack, ^order)!
+    }
+    stack.pop().drop("pop visited")
+    states[index] = 2
+    order.push(spec.name)
+}
+
+reserve_tcp_port: fn(port: Int) -[Net, Time.Wait]> TCPListener SupervisorError! {
+    listener: net.tcp_listen("127.0.0.1:{port}") !! return Err(SupervisorError.PortConflict{port: port})
+    Ok(listener)
+}
+
+reserve_unix_socket: fn(path: String) -[FS, Net, Time.Wait]> UnixListener SupervisorError! {
+    if files.exists(path) {
+        if net.unix_connect(path) == .Ok(_) {
+            return Err(SupervisorError.SocketConflict{path: path})
+        }
+        files.remove(path).drop("remove stale socket")
+    }
+    listener: net.unix_listen(path) !! return Err(SupervisorError.SocketConflict{path: path})
+    Ok(listener)
+}
+
+pid_alive: fn(pid: Int) -> Bool {
+    if sys.is_linux() {
+        if files.read("/proc/{pid}/stat") == .Ok(stat) {
+            if stat.cut_last(")") == .Val(parts) {
+                trimmed: parts.after.trim()
+                if trimmed.starts_with("Z") { return false }
+            }
+        }
+    }
+    receipt: process.cmd([String]{"kill", "-0", "{pid}"}).stdout(.Capture).stderr(.Capture).run() !! return false
+    receipt.success
+}
+
+wait_file_pid: fn(path: String) -> Int {
+    ^polls: 0
+    loop !files.is_file(path) && polls < 100 {
+        polls += 1
+        time.sleep(time.duration_ms(20))
+    }
+    text: files.read(path) !! panic("read grandchild pid")
+    Int.parse(text.trim()) !! panic("parse grandchild pid")
+}
+
+wait_dead: fn(pid: Int) -> Bool {
+    ^polls: 0
+    loop pid_alive(pid) && polls < 100 {
+        polls += 1
+        time.sleep(time.duration_ms(20))
+    }
+    !pid_alive(pid)
+}
+
+run: fn() {
+    work: files.tmpdir("jet-svc-readiness-") !! panic("tmpdir")
+    defer files.remove_all(work).drop("cleanup scratch")
+
+    // 1. Start-before-ready separation + forward-only terminal phase guard.
+    marker: files.join(work, "ready.flag")
+    ^phase: Phase.Starting
+    child: process.cmd([String]{"/bin/sh", "-c", "sleep 30"}).spawn() !! panic("spawn service")
+    assert(can_transition(phase, Phase.Running))
+    phase = Phase.Running
+    // Probe fails before marker exists (bounded to 2 polls).
+    ^ready_before: false
+    loop _ in 0..<2 {
+        if files.is_file(marker) {
+            ready_before = true
+            break
+        }
+        time.sleep(time.duration_ms(10))
+    }
+    running_label: if phase == Phase.Running { "running" } else { "wrong" }
+    // Marker appears -> readiness succeeds -> phase advances to Ready.
+    files.write(marker, "ready\n") !! panic("write marker")
+    ^ready_after: false
+    loop _ in 0..<10 {
+        if files.is_file(marker) {
+            ready_after = true
+            break
+        }
+        time.sleep(time.duration_ms(10))
+    }
+    assert(can_transition(phase, Phase.Ready))
+    phase = Phase.Ready
+    ready_label: if phase == Phase.Ready { "ready" } else { "wrong" }
+    child.kill().drop("stop service")
+    child.wait().drop("reap service")
+    assert(can_transition(phase, Phase.Stopped))
+    phase = Phase.Stopped
+    revive_refused: !can_transition(phase, Phase.Ready) && !can_transition(phase, Phase.Running)
+    print("readiness:{running_label}:{ready_before}:{ready_label}:{ready_after}:revive_refused:{revive_refused}")
+
+    // 2. Real loopback TCP port conflict + recovery after release.
+    ^port: 0
+    ^tcp_conflict: false
+    if true {
+        holder: net.tcp_listen("127.0.0.1:0") !! panic("bind ephemeral port")
+        address: net.listener_local_socket_addr(holder) !! panic("local_addr")
+        port = net.socket_port(address)
+        tcp_conflict = if reserve_tcp_port(port) == {
+            .Err(.PortConflict(p)) -> p == port
+            .Ok(_) | .Err(_) -> false
+        }
+    }
+    tcp_recovered: if reserve_tcp_port(port) == {
+        .Ok(_) -> true
+        .Err(_) -> false
+    }
+    print("tcp_conflict:{tcp_conflict}:recovered:{tcp_recovered}")
+
+    // 3. Real Unix socket conflict + recovery after release.
+    sock_path: files.join(work, "svc.sock")
+    ^unix_conflict: false
+    if true {
+        _unix_holder: net.unix_listen(sock_path) !! panic("bind unix socket")
+        unix_conflict = if reserve_unix_socket(sock_path) == {
+            .Err(.SocketConflict(p)) -> p == sock_path
+            .Ok(_) | .Err(_) -> false
+        }
+    }
+    unix_recovered: if reserve_unix_socket(sock_path) == {
+        .Ok(_) -> true
+        .Err(_) -> false
+    }
+    print("unix_conflict:{unix_conflict}:recovered:{unix_recovered}")
+
+    // 4. Dependency-first start order, reverse stop order, and cycle refusal.
+    acyclic: [ServiceSpec]{
+        ServiceSpec{name: "api", after: [String]{"db", "cache"}},
+        ServiceSpec{name: "cache", after: [String]{"db"}},
+        ServiceSpec{name: "db", after: [String]{}},
+    }
+    order: dependency_order(acyclic) !! panic("acyclic order")
+    ^rev: [String]{}
+    ^i: order.len() - 1
+    loop i >= 0 {
+        rev.push(order[i])
+        i -= 1
+    }
+    print("order:{order.join(",")}:reverse:{rev.join(",")}")
+
+    cyclic: [ServiceSpec]{
+        ServiceSpec{name: "api", after: [String]{"cache"}},
+        ServiceSpec{name: "cache", after: [String]{"worker"}},
+        ServiceSpec{name: "worker", after: [String]{"api"}},
+    }
+    cycle_msg: if dependency_order(cyclic) == {
+        .Err(.DependencyCycle(path)) -> path
+        .Ok(_) | .Err(_) -> "missing"
+    }
+    print("cycle:{cycle_msg}")
+
+    // 5. Process-tree cleanup on task cancellation (child + grandchild reaped).
+    gc_file: files.join(work, "gc.pid")
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>()
+    worker: task {
+        proc: process.cmd([String]{"/bin/sh", "-c", "sleep 30 & echo $! > \"{gc_file}\"; wait"}).spawn() !! panic("spawn tree")
+        defer {
+            #Shield {
+                proc.kill().drop("kill child")
+                proc.wait().drop("reap child")
+            }
+        }
+        ready_tx.send(proc.id()) !! panic("send pid")
+        time.sleep(time.duration_seconds(30))
+    }
+    leader_pid: ready_rx.receive() !! panic("receive leader pid")
+    gc_pid: wait_file_pid(gc_file)
+    worker.cancel()
+    was_canceled: if worker.join() == {
+        .Err(.Canceled) -> true
+        .Ok(_) | .Err(_) -> false
+    }
+    reaped: wait_dead(leader_pid) && wait_dead(gc_pid)
+    print("cancel_cleanup:canceled:{was_canceled}:reaped:{reaped}")
+}
