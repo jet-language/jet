@@ -17,6 +17,7 @@ body_remap_local: fn(local: ^TLocal, remap: InternerRemap) {
 }
 
 body_remap_capture: fn(capture: ^TCapture, remap: InternerRemap) {
+    body_remap_local(^capture.local, remap)
     capture.ty = type_id_remap(capture.ty, remap)
 }
 
@@ -244,7 +245,12 @@ body_remap_node_kind: fn(kind: ^NodeKind, remap: InternerRemap) {
         .SharedGuardWait(_, _, predicate) -> { body_remap_lambda(^predicate, remap) }
         .HostCall(call) -> { body_remap_host_call(^call, remap) }
         .AllocNew(_, args) -> { body_remap_call_args(^args, remap) }
-        .StaticCall(_, owner_type, _, type_args, args) -> {
+        .StaticCall(owner, owner_type, _, type_args, args) -> {
+            if owner.in_place() == .Prelude(_, _, generics) {
+                loop i in 0..<generics.len() {
+                    if generics[i].in_place() == .Jet(ty) { ty = type_id_remap(ty, remap) }
+                }
+            }
             owner_type = type_id_remap(owner_type, remap)
             body_remap_type_id_list(^type_args, remap)
             body_remap_call_args(^args, remap)
@@ -348,10 +354,21 @@ fn_body_remap_types: fn(body: ^FnBody, remap: InternerRemap) {
     if remap.types.len() == 0 {
         return
     }
+    body_remap_failure_carrier(^body.failure_carrier, remap)
     body.ret = type_id_remap(body.ret, remap)
     loop i in 0..<body.params.len() {
         body.params[i].ty = type_id_remap(body.params[i].ty, remap)
         body_remap_local(^body.params[i].local, remap)
+    }
+    loop i in 0..<body.web_param_reconstructions.len() {
+        body_remap_local(^body.web_param_reconstructions[i].local, remap)
+        body.web_param_reconstructions[i].ty = type_id_remap(body.web_param_reconstructions[i].ty, remap)
+        loop j in 0..<body.web_param_reconstructions[i].fields.len() {
+            body.web_param_reconstructions[i].fields[j].ty = type_id_remap(body.web_param_reconstructions[i].fields[j].ty, remap)
+        }
+    }
+    loop i in 0..<body.origin_facts.len() {
+        comptime_value_remap_types(^body.origin_facts[i].value, remap)
     }
     if body.kind.in_place() == {
         .Method(_, owner_type) -> { owner_type = type_id_remap(owner_type, remap) }
