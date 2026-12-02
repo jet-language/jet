@@ -297,6 +297,10 @@ session_header: fn(s: Session, name: String, value: String) -> Session {
     }
 }
 
+/// Allow at most `n` retries (clamped to `0..=C_MAX_RETRIES`, i.e. 0 or 1)
+/// for idempotent methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT`, `DELETE`)
+/// when a request fails with a transport `HTTPError.IO(_)`. Non-idempotent
+/// methods (`POST`, `PATCH`, custom methods) are never retried.
 session_retries: fn(s: Session, n: Int) -> Session {
     ^r: n
     if r < 0 { r = 0 }
@@ -391,13 +395,15 @@ priv session_follow: fn(s: Session, method: String, url: String, body: String, h
     }
 }
 
+// Single HTTP retry loop: retries at most `s.retries` times (0 or 1) when
+// `retryable_method(method, .Idempotent)` and `retryable_error(error)` hold.
 priv request_with_retries: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time.Wait]> HTTPResponse HTTPError! {
     ^attempts: 0
     loop {
         if request_once(s, method, url, body, headers) == {
             .Ok(response) -> return Ok(response)
             .Err(error) -> {
-                if attempts >= s.retries || !retryable_method(method) || !retryable_error(error) {
+                if attempts >= s.retries || !retryable_method(method, .Idempotent) || !retryable_error(error) {
                     return Err(error)
                 }
                 attempts += 1
@@ -406,9 +412,14 @@ priv request_with_retries: fn(s: Session, method: String, url: String, body: Str
     }
 }
 
-priv retryable_method: fn(method: String) -> Bool {
-    u: ascii_upper(method)
-    u == "GET" || u == "HEAD" || u == "OPTIONS" || u == "TRACE" || u == "PUT" || u == "DELETE"
+// One documented retry rule for every HTTP client path:
+// - `.Safe`: RFC 9110 safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`).
+// - `.Idempotent`: safe methods plus `PUT` and `DELETE`.
+// Non-idempotent methods (`POST`, `PATCH`, and custom tokens) are never retried.
+priv retryable_method: fn(method: String, policy: RetryPolicy) -> Bool {
+    if client_safe_method(method) { return true }
+    if policy == .Idempotent { return method == "PUT" || method == "DELETE" }
+    false
 }
 
 priv retryable_error: fn(error: HTTPError) -> Bool {
@@ -621,15 +632,6 @@ priv slice_text: fn(text: String, start: Int, end: Int) -> String {
         out.push(raw[i])
         i += 1
     }
-}
-
-priv ascii_upper: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: Int{b}
-        if n >= 97 && n <= 122 { out.push(U8{n - 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text
 }
 
 priv ascii_lower: fn(text: String) -> String {
@@ -2045,7 +2047,7 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
             .Err(error) -> {
                 received: reused_wire.buffer.len()
                 client_close(reused_wire)
-                if received > 0 || !client_safe_method(method) { return Err(error) }
+                if received > 0 || !retryable_method(method, .Safe) { return Err(error) }
             }
         }
     }
@@ -2664,7 +2666,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
 }
 
 #Test("An HTTP/2 send over cleartext posts its request and reads the response") {
-    ^listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
+    listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
     addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err}")
     server: task { client_test_h2_serve(listener) }
     fields: [http.Header]{http.Header{name: "Apns-Topic", value: "com.example"}}
@@ -2674,4 +2676,93 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     assert_eq(response.text() !! panic("body: {err}"), "sent")
     seen: server.join() !! panic("the server failed")
     assert_eq(seen, ":method: POST\n:scheme: http\n:authority: 127.0.0.1:{addr.port}\n:path: /3/device/abc\napns-topic: com.example\n{{\"aps\":1}}")
+}
+
+#Test("HTTP retry policy distinguishes safe, idempotent, and non-idempotent methods and bounds session retries") {
+    assert(retryable_method("GET", .Safe))
+    assert(retryable_method("HEAD", .Safe))
+    assert(retryable_method("OPTIONS", .Safe))
+    assert(retryable_method("TRACE", .Safe))
+    assert(!retryable_method("PUT", .Safe))
+    assert(!retryable_method("DELETE", .Safe))
+    assert(!retryable_method("POST", .Safe))
+    assert(!retryable_method("PATCH", .Safe))
+    assert(!retryable_method("get", .Safe))
+
+    assert(retryable_method("GET", .Idempotent))
+    assert(retryable_method("HEAD", .Idempotent))
+    assert(retryable_method("OPTIONS", .Idempotent))
+    assert(retryable_method("TRACE", .Idempotent))
+    assert(retryable_method("PUT", .Idempotent))
+    assert(retryable_method("DELETE", .Idempotent))
+    assert(!retryable_method("POST", .Idempotent))
+    assert(!retryable_method("PATCH", .Idempotent))
+    assert(!retryable_method("put", .Idempotent))
+
+    assert(retryable_error(.IO{operation: "transport"}))
+    assert(!retryable_error(.InvalidFraming))
+    assert(!retryable_error(.Timeout{phase: "transport"}))
+    assert(!retryable_error(.Connect{address: "127.0.0.1"}))
+
+    base: session()
+    assert_eq(base.retries, 0)
+    assert_eq(session_retries(base, -1).retries, 0)
+    assert_eq(session_retries(base, 0).retries, 0)
+    assert_eq(session_retries(base, 1).retries, 1)
+    assert_eq(session_retries(base, 9).retries, 1)
+}
+
+#Test("session_retries retries idempotent PUT once on transport IO failure and never retries POST") {
+    listener: build_net.tcp_listen("127.0.0.1:0") !! {
+        assert(false)
+        return
+    }
+    addr: build_net.listener_local_socket_addr(listener) !! {
+        assert(false)
+        return
+    }
+    server: task {
+        ^puts: 0
+        ^posts: 0
+        if build_net.tcp_accept(listener) == .Ok(s1) {
+            _: s1.read(4096) !! ""
+            puts += 1
+            build_net.tcp_close(s1) !! ()
+        }
+        if build_net.tcp_accept(listener) == .Ok(s2) {
+            _: s2.read(4096) !! ""
+            puts += 1
+            build_net.tcp_reply(s2, "200 OK", "put ok") !! ()
+        }
+        if build_net.tcp_accept(listener) == .Ok(s3) {
+            _: s3.read(4096) !! ""
+            posts += 1
+            build_net.tcp_close(s3) !! ()
+        }
+        if build_net.tcp_accept(listener) == .Ok(s4) {
+            req4: s4.read(4096) !! ""
+            if req4.starts_with("POST ") { posts += 1 }
+            build_net.tcp_reply(s4, "200 OK", "{puts}|{posts}") !! ()
+        }
+        "{puts}|{posts}"
+    }
+    url_base: "http://127.0.0.1:{addr.port}"
+    s: session_retries(session(), 1)
+    put_summary: if session_put(s, "{url_base}/put", "body") == {
+        .Ok(resp) -> "{resp.status()}:{resp.text() !! ""}"
+        .Err(_) -> "err"
+    }
+    post_was_io: if session_post(s, "{url_base}/post", "body") == {
+        .Err(.IO(_)) -> true
+        .Ok(_) | .Err(_) -> false
+    }
+    done_text: if get("{url_base}/done") == {
+        .Ok(resp) -> resp.text() !! ""
+        .Err(_) -> "err"
+    }
+    seen: server.join() !! ""
+    assert_eq(put_summary, "200:put ok")
+    assert(post_was_io)
+    assert_eq(done_text, "2|1")
+    assert_eq(seen, "2|1")
 }
