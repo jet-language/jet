@@ -340,13 +340,19 @@ sema_check_registration_module_program: fn(type_delta: ^[InternerDelta], tables:
     loop diagnostic in sema_footprint_check(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index_value].program.tables, graph.modules[module_index_value].program.items) {
         module_result.diagnostics.push(diagnostic)
     }
-    // Typestate declarations are bundle-wide; collect that view only for
-    // a module that declares a state section or a typestate marker.
+    // Typestate declarations are bundle-wide; collect only the items
+    // relevant to this module's state declarations or state-typed functions
+    // rather than cloning every item of every registered module.
     if sema_state_items_use_typestate(graph.modules[module_index_value].program.items) {
+        ^state_struct_names: [Name]{}
+        ^referenced_owners: [Name]{}
+        sema_state_collect_module_targets(graph.modules[module_index_value].program.items, ^state_struct_names, ^referenced_owners)
         ^bundle_items: [Item]{}
         loop registered_module_index in 0..<graph.modules.len() {
             loop item_index in 0..<graph.modules[registered_module_index].program.items.len() {
-                bundle_items.push(graph.modules[registered_module_index].program.items[item_index])
+                if sema_state_bundle_item_relevant(graph.modules[registered_module_index].program.items[item_index], state_struct_names, referenced_owners) {
+                    bundle_items.push(graph.modules[registered_module_index].program.items[item_index])
+                }
             }
         }
         loop diagnostic in sema_state_validate_declarations(program.registration_graph.interner.names, graph.modules[module_index_value].program.items, bundle_items) {
@@ -1003,5 +1009,72 @@ sema_check_item_kind_label: fn(ast_names: NameTable, item: Item) -> String {
         .ModuleAlias(_) -> "module alias"
         .MarkerDecl(_) -> "marker"
         .FactDecl(_) -> "fact"
+    }
+}
+
+priv sema_state_name_push_unique: fn(names: ^[Name], name: Name) {
+    loop existing in names {
+        if existing == name { return }
+    }
+    names.push(Name{id: name.id})
+}
+
+priv sema_state_name_in: fn(names: [Name], name: Name) -> Bool {
+    loop existing in names {
+        if existing == name { return true }
+    }
+    false
+}
+
+priv sema_state_collect_func_owners: fn(methods: [Func], owners: ^[Name]) {
+    loop method in methods {
+        loop typed in method.state_types {
+            sema_state_name_push_unique(^owners, typed.owner)
+        }
+    }
+}
+
+// Collects the struct names whose state sections this module validates and
+// the owner type names referenced by state-typed functions/methods here.
+priv sema_state_collect_module_targets: fn(items: [Item], state_struct_names: ^[Name], referenced_owners: ^[Name]) {
+    loop item in items {
+        if item == {
+            .Struct(definition) -> {
+                if definition.state != None {
+                    sema_state_name_push_unique(^state_struct_names, definition.name)
+                }
+                sema_state_collect_func_owners(definition.methods, ^referenced_owners)
+            }
+            .Enum(definition) -> {
+                sema_state_collect_func_owners(definition.methods, ^referenced_owners)
+            }
+            .Impl(implementation) -> {
+                sema_state_collect_func_owners(implementation.methods, ^referenced_owners)
+            }
+            .Func(function) -> {
+                loop typed in function.state_types {
+                    sema_state_name_push_unique(^referenced_owners, typed.owner)
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+// Whether `item` from another module can affect typestate validation for
+// `state_struct_names` or `referenced_owners`.
+priv sema_state_bundle_item_relevant: fn(item: Item, state_struct_names: [Name], referenced_owners: [Name]) -> Bool {
+    if item == {
+        .Struct(definition) -> (state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, definition.name)) || (definition.state != None && sema_state_name_in(referenced_owners, definition.name))
+        .Enum(definition) -> definition.state != None && sema_state_name_in(referenced_owners, definition.name)
+        .Impl(implementation) -> state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, implementation.type_name)
+        .Func(function) -> {
+            if state_struct_names.len() == 0 || function.state_types.len() == 0 { return false }
+            loop typed in function.state_types {
+                if sema_state_name_in(state_struct_names, typed.owner) { return true }
+            }
+            false
+        }
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
     }
 }

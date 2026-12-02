@@ -45,8 +45,9 @@ use jet_foundation.[
     Type,
     type_is_unit_callable_return,
     type_name,
+    NAME_TIME,
     TypeParam,
-    unit_family_distinct_defs,
+    unit_family_type_name,
     UnitFamilyDef,
     TypeID,
     Interner,
@@ -302,15 +303,35 @@ sema_public_api_spelled: fn(spellings: SemaPublicAPISpellings, name: String) -> 
 // same name shadows the prelude member and keeps its
 // bare name, its own family row carrying its identity. A type an inline
 // module's lowering lifted reads as its source path (`bench.Report`).
+priv sema_public_api_unit_family_names: fn(ast_names: NameTable, family: UnitFamilyDef) -> [String] {
+    ^names: [String]{}
+    if family.family == NAME_TIME && family.resolved_owner == Val("core.units") { return names }
+    ^affine: false
+    if family.base != None {
+        loop member in family.members {
+            if member.offset.numerator != 0 { affine = true }
+        }
+    }
+    loop member in family.members {
+        base_name: unit_family_type_name(ast_name_text(ast_names, member.name))
+        if affine {
+            names.push("{base_name}Point")
+            names.push("{base_name}Delta")
+        } else {
+            names.push(base_name)
+        }
+    }
+    names
+}
+
 sema_public_api_spellings: fn(ast_names: NameTable, items: [Item], modules: SemaPublicAPIModules, inherited: SemaPublicAPISpellings) -> SemaPublicAPISpellings {
     ^local: name_table_sized(items.len() + 2)
     loop item in items {
         if item == {
             .UnitFamily(definition) -> {
                 if definition.resolved_owner != Val("core.units") {
-                    ^tmp_uf_names1: ast_names.copy()
-                    loop distinct in unit_family_distinct_defs(^tmp_uf_names1, definition) {
-                        ^_: name_intern(^local, ast_name_text(tmp_uf_names1, distinct.name))
+                    loop dname in sema_public_api_unit_family_names(ast_names, definition) {
+                        ^_: name_intern(^local, dname)
                     }
                 }
             }
@@ -339,9 +360,7 @@ sema_public_api_spellings: fn(ast_names: NameTable, items: [Item], modules: Sema
     }
     loop item in items {
         if item == .UnitFamily(definition) && definition.resolved_owner == Val("core.units") && definition.resolved_dimension == .Val(dimension) {
-            ^tmp_uf_names2: ast_names.copy()
-            loop distinct in unit_family_distinct_defs(^tmp_uf_names2, definition) {
-                dname: ast_name_text(tmp_uf_names2, distinct.name)
+            loop dname in sema_public_api_unit_family_names(ast_names, definition) {
                 if name_find(local, dname) == None {
                     sema_public_api_respell(^units, dname, "{dname}[{dimension_identity(dimension)}]")
                 }

@@ -2506,7 +2506,22 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
             }
         }
         if jet_cli_resolve_directory_target("test", directory, None, !show_default, color) == {
-            .File(path, _, _) -> return jet_cli_test_file(jet_argv, path, color, verbose, threads, options, flags, "", quiet)
+            .File(path, _, _) -> {
+                if jet_cli_checked_file(directory, JET_CLI_PACKAGE_FILE) != .None && cli_sys.get(JET_CLI_TEST_SIBLING_ENV) == None {
+                    tests_dir: jet_cli_entry_join(directory, "Tests")
+                    if cli_files.is_file(jet_cli_entry_join(tests_dir, JET_CLI_PACKAGE_FILE)) {
+                        pkg_name: jet_cli_file_name(cli_files.realpath(directory) !! directory)
+                        names: [String]{"{pkg_name}", "{pkg_name}/Tests"}
+                        directories: [String]{directory, tests_dir}
+                        envs: [[String]]{
+                            [String]{TEST_SETTINGS_ENV, cli_sys.get(TEST_SETTINGS_ENV) ?? "", JET_CLI_TEST_SIBLING_ENV, "1"},
+                            [String]{TEST_SETTINGS_ENV, cli_sys.get(TEST_SETTINGS_ENV) ?? "", JET_CLI_TEST_SIBLING_ENV, "1"},
+                        }
+                        return jet_cli_workspace_runs_plan_envs("test", jet_argv, target_at, names, directories, envs, None, color, quiet)
+                    }
+                }
+                return jet_cli_test_file(jet_argv, path, color, verbose, threads, options, flags, "", quiet)
+            }
             .Refused(plan) -> return plan
         }
     }
@@ -2520,6 +2535,10 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
     jet_cli_test_file(jet_argv, file, color, verbose, threads, options, flags, "", quiet)
 }
 
+// Marks a child of a package-plus-sibling-Tests fan-out so the package child
+// does not fan out a second time.
+priv JET_CLI_TEST_SIBLING_ENV: "JET_TEST_SIBLING_PACKAGE"
+
 // Each member's words for a workspace `jet <command>` (`test` or `doc`):
 // `command`, the member directory in place of the workspace target, then
 // every other word of `jet_argv` as written (flags, the filter, words after
@@ -2527,6 +2546,10 @@ jet_cli_test: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, th
 // `jet doc --out`), each member writes under `<out>/<member>`. A child's
 // streams are captured, so a colored run asks for color.
 jet_cli_workspace_runs_plan: fn(command: String, jet_argv: [String], target_at: Int, names: [String], directories: [String], out: String?, color: Bool, quiet: Bool) -> JetCLIPlan {
+    jet_cli_workspace_runs_plan_envs(command, jet_argv, target_at, names, directories, [[String]]{}, out, color, quiet)
+}
+
+priv jet_cli_workspace_runs_plan_envs: fn(command: String, jet_argv: [String], target_at: Int, names: [String], directories: [String], envs: ^^[[String]], out: String?, color: Bool, quiet: Bool) -> JetCLIPlan {
     ^rest: [String]{}
     ^passed: false
     ^skip: false
@@ -2562,7 +2585,7 @@ jet_cli_workspace_runs_plan: fn(command: String, jet_argv: [String], target_at: 
         member_args.push(args)
         at += 1
     }
-    JetCLIPlan.TestWorkspace{names: names, member_args: member_args, envs: [[String]]{}, executable: "", heading: "member", results: "", tiers: [String]{}, quiet: quiet}
+    JetCLIPlan.TestWorkspace{names: names, member_args: member_args, envs: envs.move(), executable: "", heading: "member", results: "", tiers: [String]{}, quiet: quiet}
 }
 
 // Where the target of `jet <command> [flags] [<target>]` is in `jet_argv`:

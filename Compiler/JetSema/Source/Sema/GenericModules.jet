@@ -10,6 +10,7 @@ use jet_foundation.[
     GenericModuleDef,
     GenericModuleParam,
     ImportedItem,
+    Interner,
     InternerDelta,
     Item,
     ModuleAliasDef,
@@ -18,6 +19,7 @@ use jet_foundation.[
     ModuleInstanceApplication,
     ModuleInstanceIdentity,
     ModuleTable,
+    Name,
     NameTable,
     Program,
     Span,
@@ -56,6 +58,8 @@ use jet_foundation.[
     ast_over_name_text,
     ast_program,
     ast_tables,
+    delta_name_intern,
+    delta_name_text,
     interner,
     module_text,
     name_column,
@@ -1893,12 +1897,12 @@ sema_genmod_setting_literals: fn(ast_names: ^NameTable, tables: ^ASTTables, sett
 }
 
 // The Tier-0 type of each readable setting, under its full path.
-sema_genmod_setting_types: fn(ast_names: NameTable, settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineTypes {
+sema_genmod_setting_types: fn(_ast_names: NameTable, settings: [SemaBuildSetting], enums: SemaGenericModuleEnums) -> SemaInlineTypes {
     // The literals are built and read only here, so they live in tables of their own.
     ^literal_tables: ast_tables()
+    ^local_names: name_table_sized(8)
     ^values: SemaInlineTypes{}
     loop setting in settings {
-        ^local_names: ast_names.copy()
         literal: sema_genmod_setting_literal(^local_names, ^literal_tables, setting, enums) ?? skip
         value_type: sema_genmod_value_type(local_names, literal_tables, literal_tables, literal, SemaInlineTypes{}, enums) ?? skip
         sema_inline_type_put(^values, "#build.settings.{setting.name}", value_type)
@@ -2209,5 +2213,218 @@ sema_genmod_literal_type: fn(ast_names: NameTable, tables: ASTTables, value: Exp
             Val(Type.Named{name: ast_name_text(ast_names, type_name)})
         }
         .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+// Read-only fold over the shared Interner with any newly constructed string
+// literals interned into `delta` instead of copying the global NameTable.
+sema_genmod_fold_ro: fn(shared: Interner, delta: ^InternerDelta, tables: ^ASTTables, expression: ExprNode, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> ExprNode? {
+    if ast_expr_kind(tables, expression) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, expression)
+            number: int_view.value
+            span: int_view.span
+            node: int_view.id
+            Val(ast_add_expr_int(^tables, number, span, None, name_empty(), node))
+        }
+        .Bool | .Char -> Val(ExprNode{id: expression.id})
+        .Str -> {
+            span: ast_expr_str(tables, expression).span
+            node: ast_expr_str(tables, expression).id
+            text: sema_genmod_text_ro(shared, delta, tables, expression) ?? return None
+            Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: delta_name_intern(shared, ^delta, text)}}, span, node))
+        }
+        .Paren -> {
+            paren_view: ast_expr_paren(tables, expression)
+            value: paren_view.value
+            sema_genmod_fold_ro(shared, ^delta, ^tables, value, values, enums)
+        }
+        .Ident -> {
+            ident_view: ast_expr_ident(tables, expression)
+            name: ident_view.name
+            sema_inline_value_of(values, delta_name_text(shared, delta, name))
+        }
+        .Unary -> {
+            unary_view: ast_expr_unary(tables, expression)
+            op: unary_view.op
+            operand: unary_view.operand
+            span: unary_view.span
+            inner: sema_genmod_fold_ro(shared, ^delta, ^tables, operand, values, enums) ?? return None
+            if op == {
+                .Neg -> if ast_expr_kind(tables, inner) == {
+                    .Int -> {
+                        int_view: ast_expr_int(tables, inner)
+                        number: int_view.value
+                        node: int_view.id
+                        Val(ast_add_expr_int(^tables, 0 - number, span, None, name_empty(), node))
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+                }
+                .Not -> if ast_expr_kind(tables, inner) == {
+                    .Bool -> {
+                        bool_view: ast_expr_bool(tables, inner)
+                        flag: bool_view.value
+                        node: bool_view.id
+                        Val(ast_add_expr_bool(^tables, !flag, span, node))
+                    }
+                    .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+                }
+                .Complement -> if ast_expr_kind(tables, inner) == .Int { iv: ast_expr_int(tables, inner); Val(ast_add_expr_int(^tables, 0 - iv.value - 1, span, None, name_empty(), iv.id)) } else { None }
+            }
+        }
+        .Binary -> {
+            binary_view: ast_expr_binary(tables, expression)
+            op: binary_view.op
+            left: binary_view.left
+            right: binary_view.right
+            span: binary_view.span
+            lhs: sema_genmod_fold_ro(shared, ^delta, ^tables, left, values, enums) ?? return None
+            rhs: sema_genmod_fold_ro(shared, ^delta, ^tables, right, values, enums) ?? return None
+            if ast_expr_kind(tables, lhs) == .Int {
+                int_view_2: ast_expr_int(tables, lhs)
+                left_number: int_view_2.value
+                if ast_expr_kind(tables, rhs) == .Int {
+                    int_view_3: ast_expr_int(tables, rhs)
+                    right_number: int_view_3.value
+                    if op == BinOp.Add {
+                        return Val(ast_add_expr_int(^tables, left_number + right_number, span, None, name_empty(), AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Sub {
+                        return Val(ast_add_expr_int(^tables, left_number - right_number, span, None, name_empty(), AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Mul {
+                        return Val(ast_add_expr_int(^tables, left_number * right_number, span, None, name_empty(), AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Lt {
+                        return Val(ast_add_expr_bool(^tables, left_number < right_number, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Le {
+                        return Val(ast_add_expr_bool(^tables, left_number <= right_number, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Gt {
+                        return Val(ast_add_expr_bool(^tables, left_number > right_number, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Ge {
+                        return Val(ast_add_expr_bool(^tables, left_number >= right_number, span, AST_NODE_GENERATED))
+                    }
+                }
+            }
+            if ast_expr_kind(tables, lhs) == .Bool {
+                bool_view_2: ast_expr_bool(tables, lhs)
+                left_flag: bool_view_2.value
+                if ast_expr_kind(tables, rhs) == .Bool {
+                    bool_view_3: ast_expr_bool(tables, rhs)
+                    right_flag: bool_view_3.value
+                    if op == BinOp.And {
+                        return Val(ast_add_expr_bool(^tables, left_flag && right_flag, span, AST_NODE_GENERATED))
+                    }
+                    if op == BinOp.Or {
+                        return Val(ast_add_expr_bool(^tables, left_flag || right_flag, span, AST_NODE_GENERATED))
+                    }
+                }
+            }
+            if op == BinOp.Eq || op == BinOp.Ne {
+                left_key: sema_genmod_literal_key_ro(shared, delta, tables, lhs) ?? return None
+                right_key: sema_genmod_literal_key_ro(shared, delta, tables, rhs) ?? return None
+                if left_key != right_key { return None }
+                same: sema_genmod_literal_text_ro(shared, delta, tables, lhs) == sema_genmod_literal_text_ro(shared, delta, tables, rhs)
+                return Val(ast_add_expr_bool(^tables, if op == BinOp.Eq { same } else { !same }, span, AST_NODE_GENERATED))
+            }
+            if op != BinOp.Add { return None }
+            left_text: sema_genmod_text_ro(shared, delta, tables, lhs) ?? return None
+            right_text: sema_genmod_text_ro(shared, delta, tables, rhs) ?? return None
+            Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: delta_name_intern(shared, ^delta, "{left_text}{right_text}")}}, span, AST_NODE_GENERATED))
+        }
+        .Field -> {
+            field_view: ast_expr_field(tables, expression)
+            base: field_view.base
+            member: field_view.member
+            span: field_view.span
+            if sema_fact_build_rooted(shared.names, tables, tables, base) {
+                path: sema_fact_path_text(shared.names, tables, tables, base, delta_name_text(shared, delta, member)) ?? return None
+                setting: sema_inline_value_of(values, path) ?? return None
+                return Val(sema_genmod_setting_at(^tables, setting, span))
+            }
+            if ast_expr_kind(tables, base) == .Ident {
+                ident_view_2: ast_expr_ident(tables, base)
+                enum_name: ident_view_2.name
+                fieldless: sema_genmod_enum_fieldless(enums, delta_name_text(shared, delta, enum_name))
+                if fieldless {
+                    return Val(ast_add_expr_enum_lit(^tables, Name{id: enum_name.id}, Name{id: member.id}, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED))
+                }
+            }
+            None
+        }
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, expression)
+            enum_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            span: enum_lit_view.span
+            node: enum_lit_view.id
+            fieldless: sema_genmod_enum_fieldless(enums, delta_name_text(shared, delta, enum_name))
+            if enum_lit_view.args.len() == 0 && fieldless {
+                return Val(ast_add_expr_enum_lit(^tables, Name{id: enum_name.id}, Name{id: variant.id}, None, [EnumLitArg]{}, false, span, node))
+            }
+            None
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+    }
+}
+
+priv sema_genmod_text_ro: fn(shared: Interner, delta: InternerDelta, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == .Str {
+        str_view: ast_expr_str(tables, value)
+        ^text: ""
+        loop part in str_view.parts {
+            if part == {
+                .Lit(literal) -> text = "{text}{delta_name_text(shared, delta, literal)}"
+                .Interp(_, _) | .Byte(_) -> return None
+            }
+        }
+        return Val(text)
+    }
+    None
+}
+
+priv sema_genmod_literal_key_ro: fn(shared: Interner, delta: InternerDelta, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == {
+        .Int -> Val("Int")
+        .Bool -> Val("Bool")
+        .Char -> Val("Char")
+        .Str -> Val("String")
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            Val("enum {delta_name_text(shared, delta, type_name)}")
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
+    }
+}
+
+priv sema_genmod_literal_text_ro: fn(shared: Interner, delta: InternerDelta, tables: ASTTables, value: ExprNode) -> String {
+    if ast_expr_kind(tables, value) == {
+        .Int -> {
+            int_view: ast_expr_int(tables, value)
+            number: int_view.value
+            "Int:{number}"
+        }
+        .Bool -> {
+            bool_view: ast_expr_bool(tables, value)
+            flag: bool_view.value
+            if flag { "Bool:true" } else { "Bool:false" }
+        }
+        .Char -> {
+            char_view: ast_expr_char(tables, value)
+            text: char_view.value
+            "Char:{delta_name_text(shared, delta, text)}"
+        }
+        .Str -> "String:{sema_genmod_text_ro(shared, delta, tables, value) ?? ""}"
+        .EnumLit -> {
+            enum_lit_view: ast_expr_enum_lit(tables, value)
+            type_name: enum_lit_view.type_name
+            variant: enum_lit_view.variant
+            "{delta_name_text(shared, delta, type_name)}.{delta_name_text(shared, delta, variant)}"
+        }
+        .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
     }
 }
