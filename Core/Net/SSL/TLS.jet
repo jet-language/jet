@@ -4166,7 +4166,7 @@ ct_envelope_opened: fn(identity: X25519SecretKey, box: Sealed) -> Int {
 #Unsafe("a timing run's test key, used for that run only")
 ct_key_unwrapped: fn(holder: X25519SecretKey, wrapped: WrappedKey) -> Int {
     key: core.crypto.unwrap(holder, wrapped) !! return 0
-    key.bytes.len()
+    core.crypto.expert.secret_bytes(key).len()
 }
 
 /// The length of core.crypto's X25519 shared secret of the private key
@@ -4175,7 +4175,7 @@ ct_key_unwrapped: fn(holder: X25519SecretKey, wrapped: WrappedKey) -> Int {
 ct_shared: fn(secret: [U8], peer: X25519PublicKey) -> Int {
     key: X25519SecretKey.from_bytes(secret) !! return 0
     shared: core.crypto.x25519(key, peer) !! return 0
-    shared.bytes.len()
+    core.crypto.expert.shared_secret_bytes(shared).len()
 }
 
 /// The length of core.crypto's Ed25519 signature of `msg` by the seed `seed`.
@@ -4733,12 +4733,12 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     holder: X25519SecretKey.from_bytes(ct_bytes(^r, 32)) !! panic("holder")
     holder_public: core.crypto.x25519_public(holder) !! panic("holder public key")
     wrapped: core.crypto.wrap(Secret.from_bytes(ct_bytes(^r, 32)), holder_public) !! panic("wrap")
-    assert_eq((core.crypto.unwrap(holder, wrapped) !! panic("unwrap")).bytes.len(), 32)
+    unwrapped: core.crypto.unwrap(holder, wrapped) !! panic("unwrap")
     signer: SigningKey.from_bytes(ct_bytes(^r, 32)) !! panic("signer")
     assert_eq((core.crypto.sign(signer, plain) !! panic("sign")).bytes.len(), 64)
-    assert_eq((core.crypto.x25519(identity, holder_public) !! panic("x25519")).bytes.len(), 32)
+    shared: core.crypto.x25519(identity, holder_public) !! panic("x25519")
     assert_eq(core.crypto.hmac_sha256(key, plain).len(), 32)
-    assert_eq((core.crypto.hkdf_sha256(key, aad, aad, 42) !! panic("hkdf")).bytes.len(), 42)
+    hkdf_secret: core.crypto.hkdf_sha256(key, aad, aad, 42) !! panic("hkdf")
     assert_eq((core.crypto.pbkdf2_hmac(key, aad, 2, 40) !! panic("pbkdf2")).len(), 40)
     assert_eq(core.crypto.sha1(plain).bytes().len(), 40)
     assert_eq(core.crypto.sha224(plain).bytes().len(), 56)
@@ -4754,11 +4754,14 @@ ct_entry: fn(r: ^CtRand, ctx: ^rsa.RSAContext, rng: ^drbg.HMACDrbg, rsa_der: [U8
     assert_eq(hasher.digest().bytes().len(), 64)
     password: Secret.from_bytes(ct_bytes(^r, 16))
     assert(!core.crypto.constant_time_equal(password, Secret.from_bytes(ct_bytes(^r, 16))))
-    ^argon_dk: Secret{bytes: [U8]{}}
-    #Unsafe("constant-time audit: Argon2id with deterministic salt") {
+    ^argon_dk: Secret.from_bytes([U8]{})
+    #Unsafe("constant-time audit: Argon2id with deterministic salt and derived key length checks") {
+        assert_eq(core.crypto.expert.secret_bytes(unwrapped).len(), 32)
+        assert_eq(core.crypto.expert.shared_secret_bytes(shared).len(), 32)
+        assert_eq(core.crypto.expert.secret_bytes(hkdf_secret).len(), 42)
         argon_dk = core.crypto.expert.argon2id(password, ct_bytes(^r, 16), 65536, 3, 1, 32) !! panic("argon2id")
+        assert_eq(core.crypto.expert.secret_bytes(argon_dk).len(), 32)
     }
-    assert_eq(argon_dk.bytes.len(), 32)
 }
 
 // ---------------------------------------------------------------------------

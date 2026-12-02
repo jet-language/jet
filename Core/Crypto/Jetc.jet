@@ -308,10 +308,15 @@ writer: fn(
     if file_id.len() != 16 || secret_length(file_key) != 32 || secret_length(ephemeral_secret) != 32 || nonce_prefix.len() != 16 {
         return Err(.SealFailed)
     }
-    ^ephemeral_key: crypto.X25519SecretKey{bytes: [U8]{}}
+    ^ephemeral_raw: [U8]{}
     #Unsafe("Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty") {
-        ephemeral_key = crypto.X25519SecretKey.from_bytes(expert.secret_bytes(ephemeral_secret)) !! return Err(.SealFailed)
+        ephemeral_raw = expert.secret_bytes(ephemeral_secret)
     }
+    ephemeral_key: crypto.X25519SecretKey.from_bytes(ephemeral_raw) !! {
+        crypto.wipe(^ephemeral_raw)
+        return Err(.SealFailed)
+    }
+    crypto.wipe(^ephemeral_raw)
     ephemeral: if crypto.x25519_public(ephemeral_key) == {
         .Ok(value) -> value.move()
         .Err(_) -> {
@@ -528,8 +533,8 @@ finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
             identity_bytes.push(U8{7})
             other_bytes.push(U8{9})
         }
-        identity: crypto.X25519SecretKey{bytes: identity_bytes}
-        other: crypto.X25519SecretKey{bytes: other_bytes}
+        identity: crypto.X25519SecretKey.from_bytes(identity_bytes) !! panic("identity")
+        other: crypto.X25519SecretKey.from_bytes(other_bytes) !! panic("other")
         public: crypto.x25519_public(identity) !! panic("identity")
         other_public: crypto.x25519_public(other) !! panic("other identity")
         recipients: canonical([other_public, public]) !! panic("recipients")
@@ -541,8 +546,8 @@ finish: fn(state: ChunkReader, trailing: [U8]) crypto.FileCryptoError! {
         loop i in 16..<48 { key.push(U8{i}) }
         loop i in 48..<80 { ephemeral.push(U8{i}) }
         loop i in 80..<96 { prefix.push(U8{i}) }
-        file_key: crypto.Secret{bytes: key}
-        ephemeral_secret: crypto.Secret{bytes: ephemeral}
+        file_key: crypto.Secret.from_bytes(key)
+        ephemeral_secret: crypto.Secret.from_bytes(ephemeral)
         ^state: writer(
             recipients,
             lengths[case],

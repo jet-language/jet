@@ -146,19 +146,47 @@ update: fn(hasher: ^Hasher, bytes: [U8]) { hasher.update(bytes) }
 
 digest: fn(hasher: ^^Hasher) -> String { hasher.digest() }
 
-#!Codable
+priv secret_adopt: fn(bytes: ^[U8]) -> Secret {
+    handle: crypto_rt.secret_from_bytes(^bytes)
+    view_bytes: crypto_rt.secret_borrow(handle) ?? [U8]{}
+    Secret{handle: handle, view_bytes: view_bytes}
+}
+
+priv secret_read: fn(secret: Secret) -> [U8] { secret.view_bytes }
+
+priv __secret_borrow: fn(secret: Secret) -> [U8] { secret.view_bytes }
+
+priv __signing_key_borrow: fn(key: SigningKey) -> [U8] { key.secret.view_bytes }
+
+priv __x25519_secret_borrow: fn(key: X25519SecretKey) -> [U8] { key.secret.view_bytes }
+
+priv __shared_secret_borrow: fn(secret: SharedSecret) -> [U8] { secret.secret.view_bytes }
+
+priv __secret_view: fn(secret: Secret) -> View<U8> from secret {
+    secret.view_bytes[0..<secret.view_bytes.len()]
+}
+
+priv __x25519_secret_view: fn(key: X25519SecretKey) -> View<U8> from key {
+    key.secret.view_bytes[0..<key.secret.view_bytes.len()]
+}
+
+#[!Codable, !Equatable]
 Secret: struct {
-    bytes: [U8],
+    priv handle: I64,
+    priv view_bytes: [U8],
 
     /// The UTF-8 bytes of `text` as secret material.
-    from_text: fn(text: String) -> Secret { Secret.from_bytes(text.bytes()) }
+    from_text: fn(text: String) -> Secret {
+        ^raw: text.bytes()
+        secret_adopt(^raw)
+    }
 
-    /// `bytes` as secret material. While the Secret lives, a crash dump
-    /// zeroes every run of its bytes and a process end wipes them.
+    /// `bytes` as secret material. While the Secret lives, its pages are
+    /// guarded, a crash dump zeroes every run of its bytes, and process end or
+    /// Close wipes the buffer including spare capacity.
     from_bytes: fn(bytes: [U8]) -> Secret {
-        ^secret: Secret{bytes: bytes}
-        crypto_rt.secret_keep(^secret.bytes)
-        secret
+        ^owned: bytes
+        secret_adopt(^owned)
     }
 
     // Configuration codecs construct the nominal secret from text.
@@ -170,44 +198,35 @@ Secret: struct {
         }
     }
 
-    // Secret-bearing values wipe their bytes when they close.
-    // Close takes the resident buffer out of the consumed receiver and zeroes that
-    // same allocation before it is released. Rebinding `self.move()` instead would make a
-    // second owner whose scope-end Close re-enters this one.
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(^bytes)
+            crypto_rt.secret_drop(self.handle)
         }
     }
 }
 
+#[!Codable, !Equatable]
 SigningKey: struct {
-    bytes: [U8],
+    priv secret: Secret,
 
     /// A fresh Ed25519 seed from the OS CSPRNG. There is no fallback generator.
     new_random: fn() -[Rand]> SigningKey CryptoError! {
-        seed: random.bytes(32) !! return Err(CryptoError.Unavailable)
-        ^key: SigningKey{bytes: seed}
-        crypto_rt.secret_keep(^key.bytes)
-        Ok(key)
+        ^seed: random.bytes(32) !! return Err(CryptoError.Unavailable)
+        Ok(SigningKey{secret: secret_adopt(^seed)})
     }
 
     /// An Ed25519 seed. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> SigningKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
-        ^key: SigningKey{bytes: bytes}
-        crypto_rt.secret_keep(^key.bytes)
-        Ok(key)
+        Ok(SigningKey{secret: Secret.from_bytes(bytes)})
     }
 
     /// The RFC 8032 public key for this seed.
-    public_key: fn(self) -> VerifyKey { VerifyKey{bytes: ed25519_public_raw(self.bytes)} }
+    public_key: fn(self) -> VerifyKey { VerifyKey{bytes: ed25519_public_raw(secret_read(self.secret))} }
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(^bytes)
+            close(self.secret.move())
         }
     }
 }
@@ -222,35 +241,31 @@ VerifyKey: struct {
     }
 }
 
+#[!Codable, !Equatable]
 X25519SecretKey: struct {
-    bytes: [U8],
+    priv secret: Secret,
 
     /// A fresh X25519 private key from the OS CSPRNG.
     new_random: fn() -[Rand]> X25519SecretKey CryptoError! {
-        key: random.bytes(32) !! return Err(CryptoError.Unavailable)
-        ^secret_key: X25519SecretKey{bytes: key}
-        crypto_rt.secret_keep(^secret_key.bytes)
-        Ok(secret_key)
+        ^key: random.bytes(32) !! return Err(CryptoError.Unavailable)
+        Ok(X25519SecretKey{secret: secret_adopt(^key)})
     }
 
     /// A raw X25519 private key. It must be exactly 32 bytes.
     from_bytes: fn(bytes: [U8]) -> X25519SecretKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
-        ^secret_key: X25519SecretKey{bytes: bytes}
-        crypto_rt.secret_keep(^secret_key.bytes)
-        Ok(secret_key)
+        Ok(X25519SecretKey{secret: Secret.from_bytes(bytes)})
     }
 
     /// The RFC 7748 public key. A key that isn't 32 bytes stops with a panic;
     /// `x25519_public` is the checked form.
     public_key: fn(self) -> X25519PublicKey {
-        X25519PublicKey{bytes: x25519_scalarmult(self.bytes, x25519_base_point())}
+        X25519PublicKey{bytes: x25519_scalarmult(secret_read(self.secret), x25519_base_point())}
     }
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(^bytes)
+            close(self.secret.move())
         }
     }
 }
@@ -275,13 +290,13 @@ X25519PublicKey: struct {
     text: fn(self) -> String { x25519_recipient_encode(self.bytes) }
 }
 
+#[!Codable, !Equatable]
 SharedSecret: struct {
-    bytes: [U8],
+    priv secret: Secret,
 
     impl Close {
         close: fn(^^self) {
-            ^bytes: self.bytes.move()
-            core.crypto.wipe(^bytes)
+            close(self.secret.move())
         }
     }
 }
@@ -396,8 +411,8 @@ hmac_sha256: fn(key: [U8], data: [U8]) -> [U8] {
 /// is a `Secret` so callers cannot print it by accident.
 hkdf_sha256: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -> Secret CryptoError! {
     if len < 0 || len > 8160 { return Err(CryptoError.Length) }
-    out: hashes.hkdf_with(hashes.SHA256Hash{}, .SHA256, salt, ikm, info, len) ?? return Err(CryptoError.Length)
-    Ok(Secret.from_bytes(out))
+    ^out: hashes.hkdf_with(hashes.SHA256Hash{}, .SHA256, salt, ikm, info, len) ?? return Err(CryptoError.Length)
+    Ok(secret_adopt(^out))
 }
 
 /// PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2).
@@ -430,7 +445,7 @@ constant_time_equal_bytes: fn(a: [U8], b: [U8]) -> Bool {
 }
 
 constant_time_equal: fn(a: Secret, b: Secret) -> Bool {
-    constant_time_equal_bytes(a.bytes, b.bytes)
+    constant_time_equal_bytes(secret_read(a), secret_read(b))
 }
 
 // X25519 recipients + XChaCha20-Poly1305.
@@ -455,8 +470,8 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
     eph_pk: x25519_public(eph_key) !! return Err(CryptoError.KeyRejected)
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
     nonce: random.bytes(24) !! return Err(CryptoError.Unavailable)
-    file_key_raw: random.bytes(32) !! return Err(CryptoError.Unavailable)
-    file_key: Secret.from_bytes(file_key_raw)
+    ^file_key_raw: random.bytes(32) !! return Err(CryptoError.Unavailable)
+    file_key: secret_adopt(^file_key_raw)
     ^header: [U8]{}
     loop b in "JETV".bytes() { header.push(b) }
     header.push(U8{1})
@@ -475,17 +490,17 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
         loop b in "JETV1 wrap".bytes() { key_info.push(b) }
         loop b in eph_pk.bytes { key_info.push(b) }
         loop b in rec.bytes { key_info.push(b) }
-        kek: hkdf_sha256(shared.bytes, salt, key_info, 32) !! return Err(CryptoError.Length)
+        kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
         ^nonce_info: [U8]{}
         loop b in "JETV1 nonce".bytes() { nonce_info.push(b) }
         loop b in eph_pk.bytes { nonce_info.push(b) }
         loop b in rec.bytes { nonce_info.push(b) }
-        wrap_nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) !! return Err(CryptoError.Length)
+        wrap_nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
         ^stanza_aad: [U8]{}
         loop b in "JETV1 stanza".bytes() { stanza_aad.push(b) }
         loop b in header { stanza_aad.push(b) }
         loop b in rec.bytes { stanza_aad.push(b) }
-        wrapped: xchacha_seal(kek.bytes, wrap_nonce.bytes, stanza_aad, file_key.bytes)
+        wrapped: xchacha_seal(secret_read(kek), secret_read(wrap_nonce), stanza_aad, secret_read(file_key))
         if wrapped.len() != 48 { return Err(CryptoError.Length) }
         loop b in rec.bytes { stanzas.push(b) }
         loop b in wrapped { stanzas.push(b) }
@@ -495,7 +510,7 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
     loop b in header { payload_aad.push(b) }
     loop b in stanzas { payload_aad.push(b) }
     loop b in aad { payload_aad.push(b) }
-    body: xchacha_seal(file_key.bytes, nonce, payload_aad, bytes)
+    body: xchacha_seal(secret_read(file_key), nonce, payload_aad, bytes)
     ^out: [U8]{}
     loop b in header { out.push(b) }
     loop b in stanzas { out.push(b) }
@@ -539,22 +554,22 @@ priv open_sealed: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] 
     loop b in "JETV1 wrap".bytes() { key_info.push(b) }
     loop b in eph { key_info.push(b) }
     loop b in own_public.bytes { key_info.push(b) }
-    kek: hkdf_sha256(shared.bytes, salt, key_info, 32) !! return Err(CryptoError.Length)
+    kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
     ^nonce_info: [U8]{}
     loop b in "JETV1 nonce".bytes() { nonce_info.push(b) }
     loop b in eph { nonce_info.push(b) }
     loop b in own_public.bytes { nonce_info.push(b) }
-    wrap_nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) !! return Err(CryptoError.Length)
+    wrap_nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
     ^stanza_aad: [U8]{}
     loop b in "JETV1 stanza".bytes() { stanza_aad.push(b) }
     loop b in slice_u8(raw, 0, 82) { stanza_aad.push(b) }
     loop b in own_public.bytes { stanza_aad.push(b) }
     stanza_start: 82 + stanza_index * 80
     wrapped: slice_u8(raw, stanza_start + 32, stanza_start + 80)
-    file_key_opt: xchacha_open(kek.bytes, wrap_nonce.bytes, stanza_aad, wrapped)
-    file_key_raw: file_key_opt ?? return Err(CryptoError.OpenFailed)
-    file_key: Secret.from_bytes(file_key_raw)
-    if file_key.bytes.len() != 32 { return Err(CryptoError.OpenFailed) }
+    file_key_opt: xchacha_open(secret_read(kek), secret_read(wrap_nonce), stanza_aad, wrapped)
+    ^file_key_raw: file_key_opt ?? return Err(CryptoError.OpenFailed)
+    file_key: secret_adopt(^file_key_raw)
+    if secret_read(file_key).len() != 32 { return Err(CryptoError.OpenFailed) }
     ^payload_aad: [U8]{}
     loop b in "JETV1 payload".bytes() { payload_aad.push(b) }
     loop b in slice_u8(raw, 0, 82) { payload_aad.push(b) }
@@ -562,7 +577,7 @@ priv open_sealed: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] 
     loop b in aad { payload_aad.push(b) }
     nonce: slice_u8(raw, 58, 82)
     body: slice_u8(raw, len_offset + 4, raw.len())
-    opened: xchacha_open(file_key.bytes, nonce, payload_aad, body) ?? return Err(CryptoError.OpenFailed)
+    opened: xchacha_open(secret_read(file_key), nonce, payload_aad, body) ?? return Err(CryptoError.OpenFailed)
     Ok(opened)
 }
 
@@ -610,8 +625,9 @@ open: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] CryptoError!
 }
 
 sign: fn(signing_key: SigningKey, bytes: [U8]) -> Signature CryptoError! {
-    if signing_key.bytes.len() != 32 { return Err(CryptoError.KeyRejected) }
-    Ok(Signature{bytes: ed25519_sign_raw(signing_key.bytes, bytes)})
+    raw: secret_read(signing_key.secret)
+    if raw.len() != 32 { return Err(CryptoError.KeyRejected) }
+    Ok(Signature{bytes: ed25519_sign_raw(raw, bytes)})
 }
 
 verify: fn(verify_key: VerifyKey, bytes: [U8], signature: Signature) -> Bool CryptoError! {
@@ -622,19 +638,19 @@ verify: fn(verify_key: VerifyKey, bytes: [U8], signature: Signature) -> Bool Cry
 }
 
 x25519: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSecret CryptoError! {
-    if secret_key.bytes.len() != 32 || public_key.bytes.len() != 32 {
+    raw: secret_read(secret_key.secret)
+    if raw.len() != 32 || public_key.bytes.len() != 32 {
         return Err(CryptoError.KeyRejected)
     }
-    shared: x25519_scalarmult(secret_key.bytes, public_key.bytes)
+    ^shared: x25519_scalarmult(raw, public_key.bytes)
     if all_zero(shared) { return Err(CryptoError.KeyRejected) }
-    ^result: SharedSecret{bytes: shared}
-    crypto_rt.secret_keep(^result.bytes)
-    Ok(result)
+    Ok(SharedSecret{secret: secret_adopt(^shared)})
 }
 
 x25519_public: fn(secret_key: X25519SecretKey) -> X25519PublicKey CryptoError! {
-    if secret_key.bytes.len() != 32 { return Err(CryptoError.KeyRejected) }
-    Ok(X25519PublicKey{bytes: x25519_scalarmult(secret_key.bytes, x25519_base_point())})
+    raw: secret_read(secret_key.secret)
+    if raw.len() != 32 { return Err(CryptoError.KeyRejected) }
+    Ok(X25519PublicKey{bytes: x25519_scalarmult(raw, x25519_base_point())})
 }
 
 /// The RFC 7748 X25519 base point, u = 9.
@@ -768,7 +784,8 @@ publicencrypt: fn(key: X25519PublicKey, bytes: [U8]) -[Rand]> Sealed CryptoError
 }
 
 wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoError! {
-    if recipient.bytes.len() != 32 || key.bytes.len() > 1048576 {
+    key_bytes: secret_read(key)
+    if recipient.bytes.len() != 32 || key_bytes.len() > 1048576 {
         return Err(CryptoError.KeyRejected)
     }
     eph_key: X25519SecretKey.new_random()!
@@ -779,12 +796,12 @@ wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoErro
     loop b in "JETW1 key".bytes() { key_info.push(b) }
     loop b in eph_pk.bytes { key_info.push(b) }
     loop b in recipient.bytes { key_info.push(b) }
-    kek: hkdf_sha256(shared.bytes, salt, key_info, 32) !! return Err(CryptoError.Length)
+    kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
     ^nonce_info: [U8]{}
     loop b in "JETW1 nonce".bytes() { nonce_info.push(b) }
     loop b in eph_pk.bytes { nonce_info.push(b) }
     loop b in recipient.bytes { nonce_info.push(b) }
-    nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) !! return Err(CryptoError.Length)
+    nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
     ^header: [U8]{}
     loop b in "JETW".bytes() { header.push(b) }
     header.push(U8{1})
@@ -794,13 +811,13 @@ wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoErro
     loop b in recipient.bytes { header.push(b) }
     loop b in eph_pk.bytes { header.push(b) }
     loop b in salt { header.push(b) }
-    _: append_be32(^header, key.bytes.len()) !! return Err(CryptoError.Length)
+    _: append_be32(^header, key_bytes.len()) !! return Err(CryptoError.Length)
     // JETW1 AAD is the domain label followed by the 92-byte header; `unwrap`
     // authenticates the same bytes.
     ^wrap_aad: [U8]{}
     loop b in "JETW1 wrap".bytes() { wrap_aad.push(b) }
     loop b in header { wrap_aad.push(b) }
-    body: xchacha_seal(kek.bytes, nonce.bytes, wrap_aad, key.bytes)
+    body: xchacha_seal(secret_read(kek), secret_read(nonce), wrap_aad, key_bytes)
     ^out: [U8]{}
     loop b in header { out.push(b) }
     loop b in body { out.push(b) }
@@ -827,34 +844,34 @@ unwrap: fn(recipient: X25519SecretKey, wrapped: WrappedKey) -> Secret CryptoErro
     loop b in "JETW1 key".bytes() { key_info.push(b) }
     loop b in eph { key_info.push(b) }
     loop b in expected_recipient { key_info.push(b) }
-    kek: hkdf_sha256(shared.bytes, salt, key_info, 32) !! return Err(CryptoError.Length)
+    kek: hkdf_sha256(secret_read(shared.secret), salt, key_info, 32) !! return Err(CryptoError.Length)
     ^nonce_info: [U8]{}
     loop b in "JETW1 nonce".bytes() { nonce_info.push(b) }
     loop b in eph { nonce_info.push(b) }
     loop b in expected_recipient { nonce_info.push(b) }
-    nonce: hkdf_sha256(shared.bytes, salt, nonce_info, 24) !! return Err(CryptoError.Length)
+    nonce: hkdf_sha256(secret_read(shared.secret), salt, nonce_info, 24) !! return Err(CryptoError.Length)
     ^wrap_aad: [U8]{}
     loop b in "JETW1 wrap".bytes() { wrap_aad.push(b) }
     loop b in slice_u8(raw, 0, 92) { wrap_aad.push(b) }
     body: slice_u8(raw, 92, raw.len())
-    plain: xchacha_open(kek.bytes, nonce.bytes, wrap_aad, body) ?? return Err(CryptoError.OpenFailed)
+    ^plain: xchacha_open(secret_read(kek), secret_read(nonce), wrap_aad, body) ?? return Err(CryptoError.OpenFailed)
     if plain.len() != key_len { return Err(CryptoError.OpenFailed) }
-    Ok(Secret.from_bytes(plain))
+    Ok(secret_adopt(^plain))
 }
 
 password_hash: fn(password: Secret) -[Rand]> PasswordHash CryptoError! {
-    if password.bytes.len() > 1048576 { return Err(CryptoError.Length) }
+    if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
-    ^dk: Secret{bytes: [U8]{}}
+    ^dk: Secret.from_bytes([U8]{})
     #Unsafe("crypto expert: Argon2id password hashing") {
         dk = rawcrypto.argon2id(password, salt.copy(), 65536, 3, 1, 32) !! return Err(CryptoError.Unavailable)
     }
-    text: "$argon2id$v=19$m=65536,t=3,p=1${phc_b64_encode(salt)}${phc_b64_encode(dk.bytes)}"
+    text: "$argon2id$v=19$m=65536,t=3,p=1${phc_b64_encode(salt)}${phc_b64_encode(secret_read(dk))}"
     Ok(PasswordHash{text: text})
 }
 
 password_verify: fn(password: Secret, stored: PasswordHash) -> Bool CryptoError! {
-    if password.bytes.len() > 1048576 { return Err(CryptoError.Length) }
+    if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
     parts: split_dollar(stored.text)
     if parts.len() != 6 || parts[1] != "argon2id" || parts[2] != "v=19" {
         return Err(CryptoError.KeyRejected)
@@ -872,11 +889,11 @@ password_verify: fn(password: Secret, stored: PasswordHash) -> Bool CryptoError!
     if salt.len() < 8 || salt.len() > 64 || want.len() < 16 || want.len() > 64 {
         return Err(CryptoError.Length)
     }
-    ^got: Secret{bytes: [U8]{}}
+    ^got: Secret.from_bytes([U8]{})
     #Unsafe("crypto expert: Argon2id password verification") {
         got = rawcrypto.argon2id(password, salt, memory, iterations, lanes, want.len()) !! return Err(CryptoError.Unavailable)
     }
-    Ok(constant_time_equal_bytes(got.bytes, want))
+    Ok(constant_time_equal_bytes(secret_read(got), want))
 }
 
 priv parse_prefixed_int: fn(text: String, prefix: String) -> Int? {

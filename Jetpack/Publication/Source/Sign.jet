@@ -73,10 +73,15 @@ publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand]> Pu
         }
     }
     public: hex.encode(key.public_key().bytes)
-    #Unsafe("export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner is wiped on every outcome") {
-        if publication_sign_write_key_pair(paths, key.bytes, public, force) == {
-            .Ok(_) -> close(key)
+    #Unsafe("export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner and temporary bytes are wiped on every outcome") {
+        ^raw_seed: publication_sign_expert.signing_key_bytes(key)
+        if publication_sign_write_key_pair(paths, raw_seed, public, force) == {
+            .Ok(_) -> {
+                crypto.wipe(^raw_seed)
+                close(key)
+            }
             .Err(error) -> {
+                crypto.wipe(^raw_seed)
                 close(key)
                 return Err(error)
             }
@@ -137,13 +142,16 @@ publication_sign: fn(seed_path: String, content_hash: String) -[FS, Env]> String
             return Err(publication_sign_io_error("signing key", "{error}"))
         }
     }
-    #Unsafe("import the protected seed into Core signing without a second raw-secret copy; close the temporary Core Secret on success and failure") {
-        signature: if publication_sign_bytes(seed.bytes, content_hash) == {
+    #Unsafe("import the protected seed into Core signing; close the Core Secret and wipe temporary bytes on success and failure") {
+        ^raw_seed: publication_sign_expert.secret_bytes(seed)
+        signature: if publication_sign_bytes(raw_seed, content_hash) == {
             .Ok(signed) -> {
+                crypto.wipe(^raw_seed)
                 close(seed)
                 signed
             }
             .Err(error) -> {
+                crypto.wipe(^raw_seed)
                 close(seed)
                 return Err(error)
             }
