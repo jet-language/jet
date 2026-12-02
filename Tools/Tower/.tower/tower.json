@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7082,
-    "rev": 116006,
+    "rev": 116007,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -58206,7 +58206,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-27T21:28:05.024Z",
-      "updated": "2026-12-01T13:29:58.258Z",
+      "updated": "2026-12-02T04:26:11.705Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 11
     },
@@ -120574,6 +120574,214 @@
       "draft": false,
       "status": "open",
       "created": "2026-12-02T03:51:12.393Z"
+    },
+    {
+      "id": "D-ROLE-FACTS1",
+      "cardId": "c000ls9h",
+      "group": "architecture",
+      "title": "Pin the closed kernel type allow-list and retire Core-only Type(...) constructor magic",
+      "situation": "A few built-in types, called kernel types, rely on compiler borrow or concurrency rules that ordinary library code cannot safely express. Today the compiler also checks many ordinary library types by name and lets Core math types use hidden Type(...) calls like Vec3(1, 2, 3) that user structs cannot write. Every library author hits this uneven boundary when Core types follow special rules outside any checked list. This ballot sets the exact closed kernel allow-list and decides how to resolve Core-only Type(...) constructor calls, recommending Option A.",
+      "gist": "Which types belong on Jet's closed kernel allow-list, and how should Core-only Type(...) constructor calls work?",
+      "lesson": "A kernel type is a built-in type whose borrow, pointer, or thread rules only the compiler can prove, like views, pointers, and channels. Today compiler name checks also cover ordinary library types and Core math constructors like Vec3(1, 2, 3). Whichever option wins, declaration markers, Allocator trait work, and E0181 and leading-dot rules are already settled, while marker renames and Cell unification remain owed.",
+      "explainer": "Jet's language-is-a-library principle says ordinary library types should obey the same rules as user packages. Only a closed kernel of borrow, pointer, concurrency, iteration, and literal number types needs compiler-known handling. Outside that list, library types should use ordinary declarations, tags, and static constructors like `Vec3.new(...)` or `Decimal.from(...)` instead of hidden compiler name checks.",
+      "story": "Devon writes a `Point` math struct for a game package. When he writes `Point(1, 2)`, the compiler rejects it even though `Vec3(1, 2, 3)` works right next door. He wants a clear, checkable boundary between true compiler kernel types and ordinary library structs.",
+      "inWild": "// Rust uses static constructors for named-field structs (no stdlib-only Type(...) rewrite):\n// https://doc.rust-lang.org/std/vec/struct.Vec.html#method.new\nlet v = Vec3::new(1.0, 2.0, 3.0);\n// Swift allows Type(...) uniformly for every type:\n// https://docs.swift.org/swift-book/documentation/the-swift-programming-language/initialization/\nlet p = Point(x: 1, y: 2)",
+      "detail": "This ballot settles the two genuinely open choices for card `#7061 c3` after the 2026-11-27 audit (`Docs/Audits/2026-11-27-tier1-policy-roles-ast-review.md:28,250-270`, §2.1). That audit counted 293 name-match sites across 61 Sema files.\n\nSettled rulings preserved here. `D-DECL-FACTS1=A` chose declaration markers (`#MoveOnly`, `#Local`, `#SingleUse`) and ruled that `CellReadGuard`/`CellEditGuard` use Core identity rather than name strings. Live sema honors user `#Local` (`Crossings.jet:163-166`) and user `impl Close` (`Copy.jet:1512-1529`). `D-ALLOC-TRAIT1=A` settled that `Arena`, `Bump`, `Pool`, and `Fixed` become ordinary `Allocator` impls (`Core/Mem/Mem.jet:356-361`). Their hidden `alloc`, `try_alloc`, and `reset` methods (`Calls/Memory.jet:380`) move into Core declarations.\n\nOther settled prerequisites. `D-NEW-RETURN1=A` deleted `E0181`, and `D-DOT-STATIC1=A` (`#7061 c10`) generalized leading-dot static calls. `D-CONVERT-TRAIT1=A` and `D-ROUND-EVEN1=A` made `T{x}` and `T.from(x)` (via `From(S)`) the sole conversion forms; `DirectCalls.jet:96-99` already rejects `Int(n)` and `Float(n)` with `E0102`. Cards `#7056` and `#7059` are done. `Checked.jet:2658-2663` (`E0217`/`E1110`) keeps forbidding `CellReadGuard`, `CellEditGuard`, and `Group` in struct fields.\n\nOpen Choice 1 — Scoped §2.1 guard and closed kernel allow-list (rewording `#7061 c3`). `TYPE_NAMES` (`Spellings.jet:106-154`) is too wide because it includes collections and event types. Option A replaces vague \"~150 -> 0\" text with a deterministic build guard. It scans the union of §2.1 audit names, 22 kernel carriers, and exempt literal types, including `ends_with(\".X\")` forms (`:266-270`).\n\nThe 22 kernel carriers are borrow/pointer (`View`, `ViewMut`, `Pin`, `ViewIter`, `Ptr`) and concurrency/sync (`Group`, `Task`, `Shared`, `SharedGuard`, `Shared.Weak`, `Cell` until `#7064 c3`, `Atomic`, `Atom`, `Mutex`, `Sender`, `Receiver`, `Condition`). They also include runtime/dynamic (`Dyn`, `Authority`) and iteration/compute (`Iter`, `Stream`, `ComputeViewMut`). The guard also exempts literal and precise types (`Decimal`, `Fraction`, `Duration`, sized numbers). See `Conversions.jet:388,393`, `Constructors.jet:3953`, and `Literals.jet:212`.\n\nExplicit out-of-scope leftovers. Fifteen other Core types checked in Sema sit outside §2.1. `HTTPRequest` moves out under `#7077` (`HTTPMount`). The remaining 14 have no card yet and become an explicit follow-up criterion on `#7061` upon ratification. Those 14 are `ScopeGuard`, `Delivery` (`MustUse.jet:32`), `Clock`, `Range` (`Copy.jet:477,801-802`), `ExpiringSecret`, `Reader`, `Cursor`, and `Path`. They also include `Matrix`, `Tensor`, `Vec`, `Measurement`, `Regex`, and `ProcessStdoutStream`. Separately, outside those 15, `Event`, `Hook`, and `Subscription` move out of `TYPE_NAMES` under `#7064 c3` while `EventHandles.jet` stays.\n\nRetiring every non-kernel §2.1 name check with zero new syntax. Secret key types (`SigningKey`, `X25519SecretKey`, `SharedSecret`) hold `#Secret`-tagged fields at existing `.TypeUse` (`Markers.jet:925-930`, keeping `E0734` intact). `Reflection.jet:370-385` then reads field-level `#Secret` propagation like `SerdeItems.jet:484`. `CoreUsage.jet:754-760` replaces its 12-name crypto list with Core module-identity lookup. File and process handles (`Core.jet:1526`) use `D-DECL-FACTS1` markers and `impl Close`; `ID` (`Comparability.jet:681,1087`, `Reflection.jet:480`, `TypeRelations.jet:3496`) uses Core trait impls.\n\nRemaining §2.1 groups retired cleanly. Data-format and date types (`Plugin.jet:117`, `SerdeItems.jet:287`) use ordinary `core.plugin`/`core.data` trait checks (zero new syntax). `Instant` (`Places.jet:696`, `Binary.jet:443`, `Static.jet:2285`) and `Set` (`LoopValues.jet:440,803`) use Core trait/iterable impls.\n\nOpen Choice 2 — Core-only `Type(...)` constructor magic (`Calls/Direct.jet:468-503,794-798`; `DomainOperators.jet:256`). Today `Vec2`, `Vec3`, `Vec4`, `Mat3`, `Mat4`, SIMD types, `Complex`, and `Quaternion` (`Direct.jet:468`, 0 sites) rewrite `Type(...)` to `Type.new(...)` across 20 `Vec3(` files plus 77 other sites in 24 files. `Decimal(\"0.08\")` (`Examples/Math/Decimal.jet:15`, 75 sites) rewrites to `__decimal_from_str`.\n\nNote that `CoreSurface.jet:959` claims `Decimal(\"12.34\")` was \"(ratified 2026-06-26)\", though no Tower record exists (Tower ratifications start 2026-07-10). Option A deletes all Core-only `Type(...)` rewrites. Callers use `Vec3.new(...)`, `Decimal{19.99}`, and `core.math.decimal(\"0.08\")` (`Core/Math/Math.jet:3599`).\n\nCutover scope under Option A. Migrate 20 `Vec3(` files, 77 other math and SIMD sites in 24 files, and 75 `Decimal(\"` sites across Core, Compiler, Examples, and Tests. Update `CoreSurface.jet:959-960`, tag secret key fields at existing `.TypeUse`, and add the 14-name follow-up criterion to `#7061`. Move `Memory.jet:380` allocator methods to Core under `D-ALLOC-TRAIT1=A` and verify on O0, O1, O2, comptime, and web.",
+      "options": [
+        {
+          "key": "A",
+          "name": "22-type kernel guard, delete Type(...) magic",
+          "detail": "Reword `#7061 c3` to enforce a deterministic build guard scanning the §2.1 audit names, 22 kernel carriers, and literal/precise types (plus suffix forms). File the 14 non-§2.1 names as an explicit `#7061` follow-up criterion (`HTTPRequest` sits on `#7077`). Retire all remaining §2.1 non-kernel checks using field-level `#Secret` (`.TypeUse`, zero tag-law change), module identity, `D-DECL-FACTS1` markers, and Core traits. Carry out `D-ALLOC-TRAIT1=A` and delete Core-only `Type(...)` rewrites.",
+          "technical": "Adds a `Tools/Agent/` guard in `Compiler/JetSema/Source` scanning the union of §2.1 audit names, 22 kernel carriers, and literal/precise types, including `ends_with(\".X\")` forms. Literal/precise types are `Decimal`, `Fraction`, `Duration`, and sized numbers. Allow-lists only the 22 kernel carriers and literal/precise types, and files the 14 non-§2.1 leftovers as a `#7061` follow-up criterion.\n\nTags secret key fields with `#Secret` at existing `.TypeUse` (`Markers.jet:925-930`, keeping `E0734` untouched) so `Reflection.jet:370-385` checks field tags like `SerdeItems.jet:484`. Replaces `CoreUsage.jet:754-760` with Core module-identity lookup. Retires handle lists (`Core.jet:1526`), `ID`, `Plugin.jet:117`/`SerdeItems.jet:287`, `Instant`, and `Set`. Moves `Memory.jet:380` to Core, deletes `Direct.jet:468-503,794-798`, and migrates all math, SIMD, and `Decimal` sites.",
+          "code": "use math: core.math\nprice: Decimal{19.99}\ntax: math.decimal(\"0.08\")\npos: Vec3.new(1.0, 2.0, 3.0)\npt: Point.new(1, 2)"
+        },
+        {
+          "key": "B",
+          "name": "22-type kernel guard, add public Construct trait",
+          "detail": "Enforce the same scoped §2.1 guard, 22-type allow-list, 14-name `#7061` follow-up criterion, and non-kernel cleanup as Option A. Introduce a public `Construct` trait so any Core or user type can opt into `Type(...)` constructor calls alongside `Vec3(...)` and `Decimal(...)`.",
+          "technical": "Applies the same 22-type kernel guard, `#Secret`/`CoreUsage`/`Plugin` cleanup, and `D-ALLOC-TRAIT1=A` Core allocator declarations as Option A.\n\nReplaces the Core-only branch at `Calls/Direct.jet:468-503` with trait dispatch through a new public `Construct` trait, adding a second constructor surface beside `Type.new(...)` and `Type{...}`.",
+          "code": "tax: Decimal(\"0.08\")           // via Construct trait\npos: Vec3(1.0, 2.0, 3.0)       // via Construct trait\npt: Point(1, 2)                // user type implements Construct"
+        },
+        {
+          "key": "C",
+          "name": "22-type guard, delete Type(...), add Decimal From(String)",
+          "detail": "Enforce the same scoped §2.1 guard, 14-name `#7061` follow-up criterion, and deletion of Core-only `Type(...)` rewrites as in Option A. Implement `Decimal.From(String)` under ratified `D-CONVERT-TRAIT1=A` so string-to-decimal conversion uses `Decimal.from(\"0.08\")` or `Decimal{\"0.08\"}`.",
+          "technical": "Applies the same 22-type kernel guard, literal-type exemption, non-kernel cleanup, and deletion of `Direct.jet:468-503,794-798` as Option A.\n\nImplements `impl Decimal.From(String)` per `D-CONVERT-TRAIT1=A` and retires free function `core.math.decimal` under I8. Migrates 75 `Decimal(\"` sites to `Decimal.from(\"0.08\")!` and migrates all math and SIMD sites to `.new(...)`.",
+          "code": "price: Decimal{19.99}\ntax: Decimal.from(\"0.08\")!     // ratified D-CONVERT-TRAIT1=A\npos: Vec3.new(1.0, 2.0, 3.0)\npt: Point.new(1, 2)"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust keeps borrows and raw pointers in the kernel and uses static constructors like `Vec::new()` for named-field structs. Tuple structs allow `Point(...)` uniformly for stdlib and user code alike, with zero stdlib-only rewrites. Sources: https://doc.rust-lang.org/std/vec/struct.Vec.html#method.new and https://doc.rust-lang.org/reference/items/structs.html#tuple-structs.",
+          "code": "let pos = Vec3::new(1.0, 2.0, 3.0);"
+        },
+        {
+          "lang": "Swift",
+          "note": "Swift makes `Type(...)` initializer syntax uniform across every standard-library and user type alike, never granting `Type(...)` call rewrites to standard library types alone. Source: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/initialization/.",
+          "code": "let p = Point(x: 1, y: 2)"
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig keeps its standard library ordinary code with explicit constructors (`init`) and zero hidden constructor rewrites for math types. Source: https://ziglang.org/documentation/master/#struct.",
+          "code": "const pos = Vec3.init(1.0, 2.0, 3.0);"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A pins an honest, scoped §2.1 guard with a 22-type kernel allow-list, tracks the 14 non-§2.1 leftovers on `#7061`, and deletes Core-only constructor magic. It reuses existing `Vec3.new`, `Decimal{...}`, and `core.math.decimal`.",
+        "gains": [
+          "Strict §2.1 guard blocks audited non-kernel name checks in Sema.",
+          "Every type shares one static-method and typed-literal rule."
+        ],
+        "losses": [
+          {
+            "loss": "Existing math/SIMD and Decimal(\"...\") calls migrate.",
+            "mitigation": "All 20 Vec3 files, 77 math sites, and 75 Decimal sites migrate in one sweep to Vec3.new and math.decimal."
+          },
+          {
+            "loss": "14 non-§2.1 types stay outside c3's guard initially.",
+            "mitigation": "The 14 names become a tracked follow-up criterion on #7061 while the §2.1 guard locks audited names."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Adds a second public constructor mechanism (Construct trait) beside Type.new and typed literals."
+          },
+          {
+            "key": "C",
+            "reason": "Replaces existing infallible/convenient core.math.decimal with a fallible Decimal.from migration across 75 sites."
+          }
+        ],
+        "tradeoff": "One math/SIMD/Decimal call migration and a 14-name #7061 follow-up for an honest §2.1 guard."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: OpenAI (Codex). Fresh agent: codex-v10-D-ROLE-FACTS1. Verdict: PASS on 2026-12-01 against dev b5c44eabdc7 and live Tower (building on Claude Opus 5.5 V1-V7)."
+      },
+      "checkInstructions": "Verify citations on dev (`b5c44eabdc7`): `Spellings.jet:106-154`, `Markers.jet:925-930`, `Crossings.jet:163-166,388`, `Copy.jet:477,801-802,1512-1529`, `MustUse.jet:32`, and `Calls/Memory.jet:126-139,380,718`. Check `Pointers.jet:125,154`, `Places.jet:375,528,696`, `Checks.jet:997,1016-1022`, and `Checked.jet:2658-2663,3296,3347`. Also check `Scopes.jet:3558`, `Concurrency.jet:596,624`, and `ForIn.jet:477,1806`.\n\nCheck `Calls/Direct.jet:468-503,794-798`, `DirectCalls.jet:96-99`, `DomainOperators.jet:111-119,256`, `Conversions.jet:388,393`, `Constructors.jet:474,3953`, and `Literals.jet:212`. Check `Reflection.jet:370-385`, `SerdeItems.jet:484`, `CoreUsage.jet:754-760`, `Plugin.jet:117`, and `Core/Mem/Mem.jet:356-361`. Also check `Core/Math/Math.jet:3599,5336`, `CoreSurface.jet:959-960`, and `Examples/Math/Decimal.jet:15`.\n\nVerify live Tower: `D-DECL-FACTS1=A`, `D-ALLOC-TRAIT1=A`, `D-NEW-RETURN1=A`, `D-DOT-STATIC1=A`, `D-CONVERT-TRAIT1=A`, `D-ROUND-EVEN1=A`, `#7056`, and `#7059`. After ratification, reword `#7061 c3` and add the 14-name follow-up criterion to `#7061`. Land the §2.1 guard (including suffix forms), migrate all math, SIMD, and Decimal sites, and verify O0, O1, O2, comptime, and web.",
+      "surface": {
+        "gist": "Which types belong on Jet's closed kernel allow-list, and how should Core-only Type(...) calls work?",
+        "lesson": "A kernel type is a built-in type whose borrow, pointer, or thread rules only the compiler can prove. Today compiler name checks also cover library types and Core math calls like Vec3(1, 2, 3). Whichever option wins, declaration markers and Allocator trait work are settled, while marker renames and Cell unification stay owed.",
+        "trio": {
+          "current": {
+            "note": "Core math types allow hidden Type(...) calls while user structs must use static methods.",
+            "code": "tax: Decimal(\"0.08\")           // Core-only rewrite\npos: Vec3(1.0, 2.0, 3.0)       // Core-only rewrite to Vec3.new\n// pt: Point(1, 2)             // fails for user structs"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust uses static constructors for named-field structs and tuple calls uniformly. See https://doc.rust-lang.org/reference/items/structs.html#tuple-structs.",
+            "code": "let pos = Vec3::new(1.0, 2.0, 3.0);\nlet pt = Point::new(1, 2);"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "22-type guard, delete Type(...) magic",
+            "gist": "Guard §2.1 names plus 22 kernel types and literals; track 14 leftovers on #7061; delete Type(...) magic.",
+            "gains": [
+              "Blocks §2.1 non-kernel name checks in Sema.",
+              "One constructor rule for Core and user types.",
+              "Reuses existing Vec3.new and math.decimal."
+            ],
+            "losses": [
+              "Migrates math/SIMD and 75 Decimal sites.",
+              "14 non-§2.1 types move to a #7061 follow-up."
+            ],
+            "proposed": {
+              "code": "use math: core.math\ntax: math.decimal(\"0.08\")\npos: Vec3.new(1.0, 2.0, 3.0)\npt: Point.new(1, 2)"
+            }
+          },
+          {
+            "key": "B",
+            "name": "22-type guard, add Construct trait",
+            "gist": "Use the same 22-type guard and add a public Construct trait for Type(...) calls.",
+            "gains": [
+              "Blocks §2.1 non-kernel name checks in Sema.",
+              "User types can opt into Type(...) calls."
+            ],
+            "losses": [
+              "Adds a second constructor surface beside Type.new.",
+              "14 non-§2.1 types move to a #7061 follow-up."
+            ],
+            "proposed": {
+              "code": "tax: Decimal(\"0.08\")           // Construct trait\npos: Vec3(1.0, 2.0, 3.0)       // Construct trait\npt: Point(1, 2)                // user Construct impl"
+            }
+          },
+          {
+            "key": "C",
+            "name": "22-type guard, Decimal.from(String)",
+            "gist": "Delete Type(...) magic and use Decimal.from(\"0.08\") via ratified From(String).",
+            "gains": [
+              "Matches ratified D-CONVERT-TRAIT1 From(S) form.",
+              "Removes hidden Type(...) rewrites completely."
+            ],
+            "losses": [
+              "Retires existing core.math.decimal helper.",
+              "Migrates math/SIMD and 75 Decimal sites."
+            ],
+            "proposed": {
+              "code": "tax: Decimal.from(\"0.08\")!     // From(String)\npos: Vec3.new(1.0, 2.0, 3.0)\npt: Point.new(1, 2)"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Pins an honest §2.1 guard with a 22-type kernel allow-list, tracks 14 leftovers on #7061, and deletes Core-only constructor magic. Reuses Vec3.new and math.decimal.",
+          "gains": [
+            "Strict §2.1 guard blocks audited non-kernel checks.",
+            "One uniform constructor rule across Jet."
+          ],
+          "losses": [
+            {
+              "loss": "Existing math/SIMD and Decimal(\"...\") calls migrate.",
+              "mitigation": "All 20 Vec3 files, 77 math sites, and 75 Decimal sites migrate in one sweep to Vec3.new and math.decimal."
+            },
+            {
+              "loss": "14 non-§2.1 types stay outside c3 initially.",
+              "mitigation": "The 14 names become an explicit follow-up criterion on #7061 while the §2.1 guard locks audited names."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Adds a second public constructor mechanism beside Type.new and typed literals."
+            },
+            {
+              "key": "C",
+              "reason": "Retires existing core.math.decimal in favor of a fallible Decimal.from migration across 75 sites."
+            }
+          ],
+          "tradeoff": "One math/SIMD/Decimal call migration and a 14-name #7061 follow-up for an honest §2.1 guard."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Existing Vec3(...), math/SIMD, and Decimal(\"...\") calls must migrate.",
+          "attempts": [
+            "Attempt 1: keep Core-only Type(...) rewrites silently. Rejected under Philosophy Pillar 5 because Core would keep call syntax user structs cannot write.",
+            "Attempt 2: allow-list all of TYPE_NAMES. Rejected because TYPE_NAMES includes collections and event types that belong in ordinary libraries."
+          ],
+          "resolution": "Mitigated by migrating all 20 Vec3 files, 77 math/SIMD sites, and 75 Decimal sites in one automated sweep to static methods (`Vec3.new`) and existing `core.math.decimal` (or `Decimal.from` under Option C)."
+        },
+        {
+          "loss": "Twenty-two kernel carriers, literal types, and 14 non-§2.1 types stay outside c3's deletion scope.",
+          "attempts": [
+            "Attempt 1: shrink the list to ten types by omitting `Ptr`, `SharedGuard`, `Shared.Weak`, `Atomic`, `Atom`, `Mutex`, `Sender`, `Receiver`, `Condition`, and iteration carriers. Rejected because Sema enforces safety rules on them today without a trait replacement.",
+            "Attempt 2: allow user types to implement a `Borrowed` trait for `View`. Rejected because Sema cannot soundly prove user lifetime discipline (I1)."
+          ],
+          "resolution": "Mitigated by locking the §2.1 scan union with a deterministic guard and filing the 14 non-§2.1 names as a tracked follow-up criterion on `#7061`."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "OpenAI Codex [codex-v10] + Claude Opus 5.5 (V1-V7)",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-02T04:26:11.705Z"
     }
   ],
   "questions": [
@@ -122823,6 +123031,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-02T04:26:11.705Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-ROLE-FACTS1",
+      "note": "Pin the closed kernel type allow-list and retire Core-only Type(...) constructor magic"
+    },
     {
       "at": "2026-12-02T04:20:57.448Z",
       "by": "Orchestrator",
