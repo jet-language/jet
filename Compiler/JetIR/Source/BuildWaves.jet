@@ -25,7 +25,7 @@ IR_BUILD_NS_PER_FUNCTION: 160000
 IRWaveJob: struct {
     key: String,
     row: Int,
-    args: [TypeID],
+    args: [Type],
     lambda: Int,
     part: Int,
     local: Int,
@@ -390,15 +390,17 @@ ir_wave_entry: fn(m: ^IRModule, p: IRProgram, part: Int, entry: Int) -> IRWaveBu
     before: m.queue.len()
     ^failures: [IRBuildFailure]{}
     local: ir_entry_function(^m, p, entry, ^failures)
-    IRWaveBuilt{index: -1, local: local, found: ir_wave_found(m, part, before), failures: failures}
+    IRWaveBuilt{index: -1, local: local, found: ir_wave_found(m, p, part, before), failures: failures}
 }
 
 // Builds `job` in part `part`'s module: a checked function's id there first
 // (its stub, when an earlier job only referenced it), then its body.
 ir_wave_job: fn(m: ^IRModule, p: IRProgram, job: IRWaveJob, part: Int) -> IRWaveBuilt {
     ^local: job.local
+    ^args: [TypeID]{}
+    loop arg in job.args { args.push(ir_intern_tid(^m, p, arg)) }
     if job.lambda < 0 {
-        local = ir_function_id(^m, p, p.functions[job.row].key, job.args) ?? panic("an IR build job names no checked function")
+        local = ir_function_id(^m, p, p.functions[job.row].key, args) ?? panic("an IR build job names no checked function")
         rebuilt: ir_name(m, m.functions[local].key)
         if rebuilt != job.key {
             panic("IR build job {job.key} rebuilt as {rebuilt}")
@@ -406,17 +408,19 @@ ir_wave_job: fn(m: ^IRModule, p: IRProgram, job: IRWaveJob, part: Int) -> IRWave
     }
     before: m.queue.len()
     ^failures: [IRBuildFailure]{}
-    ir_build_queued(^m, p, ^failures, IRQueued{row: job.row, id: local, args: job.args.copy(), lambda: job.lambda})
-    IRWaveBuilt{index: -1, local: local, found: ir_wave_found(m, part, before), failures: failures}
+    ir_build_queued(^m, p, ^failures, IRQueued{row: job.row, id: local, args: args.move(), lambda: job.lambda})
+    IRWaveBuilt{index: -1, local: local, found: ir_wave_found(m, p, part, before), failures: failures}
 }
 
 // The functions queued in part `part` from queue row `before` on, as jobs.
-ir_wave_found: fn(m: IRModule, part: Int, before: Int) -> [IRWaveJob] {
+ir_wave_found: fn(m: IRModule, p: IRProgram, part: Int, before: Int) -> [IRWaveJob] {
     ^found: [IRWaveJob]{}
     loop at in before..<m.queue.len() {
         id: m.queue[at].id
         lambda: m.queue[at].lambda
-        found.push(IRWaveJob{key: ir_name(m, m.functions[id].key), row: m.queue[at].row, args: m.queue[at].args.copy(), lambda: lambda, part: if lambda >= 0 { part } else { -1 }, local: if lambda >= 0 { id } else { -1 }})
+        ^args: [Type]{}
+        loop arg in m.queue[at].args { args.push(ir_tid_syntax(m, p, arg)) }
+        found.push(IRWaveJob{key: ir_name(m, m.functions[id].key), row: m.queue[at].row, args: args.move(), lambda: lambda, part: if lambda >= 0 { part } else { -1 }, local: if lambda >= 0 { id } else { -1 }})
     }
     found
 }
@@ -457,7 +461,7 @@ ir_wave_glues: fn(p: IRProgram, owned: ^^[IRModule]) -> IRWaveGlued {
 // the part given it fails.
 ir_build_stop_test_run: fn(count: Int) -> String {
     p: ir_program_declared([TTypeDef]{}, [TImplDef]{}, [TConstantDef]{}, [FnBody]{}, symbol_table(), interner_empty())
-    roots: [IRWaveJob]{IRWaveJob{key: "test:stop.jet.gone", row: 0, args: [TypeID]{TYPE_ID_INT}, lambda: -1, part: -1, local: -1}}
+    roots: [IRWaveJob]{IRWaveJob{key: "test:stop.jet.gone", row: 0, args: [Type]{Type.Int}, lambda: -1, part: -1, local: -1}}
     kept: ir_build_waves_parted(p.move(), roots.move(), false, count, None)
     "the build ended with {kept.result.failures.len()} failures"
 }
