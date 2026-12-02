@@ -170,7 +170,9 @@ use jet_foundation.[
     effect_scope_descriptor,
     function_metadata_is_once,
     interner,
+    interner_fork_delta_from_marks,
     name_empty,
+    name_intern,
     name_start,
     sema_effect_covers,
     symbol_key_text,
@@ -2892,6 +2894,14 @@ sema_expression_lambda_merge_context_facts: fn(source: ^SemaCheckContext, target
     // A snapshot starts with no `T.reflect()` reads, so every one it holds
     // is this lambda's, and the compile-time site around it reads them.
     target.generic_reflections.extend(source.generic_reflections.move())
+    if source.type_delta.len() > 0 && source.type_delta[0].names.texts.len() > 1 {
+        if target.type_delta.len() == 0 {
+            target.type_delta.push(interner_fork_delta_from_marks(source.type_delta[0].base))
+        }
+        loop idx in 1..<source.type_delta[0].names.texts.len() {
+            ^_: name_intern(^target.type_delta[0].names, "{source.type_delta[0].names.texts[idx]}")
+        }
+    }
     sema_check_context_merge_expr_ids(source, ^target)
 }
 
@@ -2904,8 +2914,8 @@ sema_expression_lambda_type_is_result: fn(type_table: Interner, type_delta: [Int
 // returns) hands back what its `return`s gave: that row is the callback's
 // type, not `Never`, so a task joins to the value it returned.
 sema_expression_lambda_diverging_tail: fn(type_table: Interner, type_delta: [InternerDelta], tail: TypeID, returned: TypeID) -> TypeID {
-    if types_view(type_table, type_delta, tail) == .Never && !type_is_none(returned) && !(types_view(type_table, type_delta, returned) == .Result(_, _)) { return returned.copy() }
-    tail.copy()
+    if types_view(type_table, type_delta, tail) == .Never && !type_is_none(returned) && !(types_view(type_table, type_delta, returned) == .Result(_, _)) { return TypeID{id: returned.id} }
+    TypeID{id: tail.id}
 }
 
 sema_expression_lambda: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
@@ -3652,7 +3662,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
         if check.context.lambda_lending_views && types_view(program.registration_graph.interner, type_delta, parameter_type) == .Apply(view_name, view_args) && view_name == "ViewMut" && view_args.len() == 1 {
             sema_ownership_declare_binding(^lambda_state, parameter_symbol, true)
             // copy: the parameter keeps its name; the place read owns one.
-            parameter_read: ast_add_expr_ident(^check.tables_own, parameter.name.copy(), parameter.name_span, AST_NODE_GENERATED)
+            parameter_read: ast_add_expr_ident(^check.tables_own, parameter.name, parameter.name_span, AST_NODE_GENERATED)
             source: sema_ownership_place_from_expr_inner(program.registration_graph.interner.names, tables, check.tables_own, parameter_read, check.scopes) ?? return None
             ^_: sema_ownership_record_view_fact(^lambda_state, sema_name_text(program, check.context, parameter.name), parameter.name_span, source, [String]{}, AccessConvention.Write, check.scopes, -1)
             lambda_context.lending_view_parameter_keys.push(parameter_key.copy())
@@ -3675,7 +3685,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             // carrier like a function does, so `return Ok(v)`, `return
             // Err(e)` and a match whose arms are `Ok`/`Err` fit it; a plain
             // returned value is lifted through `Ok`.
-            check.scopes.return_type = if expected_ret == .Val(.Result(_, _)) && (!task_body || task_result_carrier) { if expected_ret.copy() == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } } else { if body_expected.copy() == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } }
+            check.scopes.return_type = if expected_ret == .Val(.Result(_, _)) && (!task_body || task_result_carrier) { if expected_ret == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } } else { if body_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() } }
             if task_body && !task_result_carrier {
                 // A callback carrier is inferred only for an expected
                 // callable; a plain `task` body has none. A failure it
@@ -3769,7 +3779,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
             executable = Val(TLambdaBody.Expr{value: checked})
         }
         .Block(statements) -> {
-            statement_return: if inline_loop { outer_return_type } else { check.scopes.return_type.copy() }
+            statement_return: if inline_loop { outer_return_type } else { check.scopes.return_type }
             // A callback that returns through an expected Result checks its
             // last line as a function body's value line, so a value table or a
             // block-armed `if` whose arms end in `Ok`/`Err` builds that carrier.

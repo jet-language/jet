@@ -121,8 +121,7 @@ use {
 // A checked node of `kind`. The kind moves in: callers build it as a literal
 // around their checked children, and copying it copied the whole subtree.
 sema_tree_node: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, kind: ^^TExprKind, span: Span) -> TExpr {
-    // copy: node types are shared with the caller's checked children and context.
-    TExpr{ty: ty.copy(), kind: kind.move(), span: span, type_id: if ty.id <= TYPE_ID_POINTER.id { ty } else { type_none() }}
+    TExpr{ty: ty, kind: kind.move(), span: span, type_id: if ty.id <= TYPE_ID_POINTER.id { ty } else { type_none() }}
 }
 
 // A checked node of `kind` built flat: a row of the context's arena, whose
@@ -134,8 +133,7 @@ sema_node: fn(type_table: Interner, context: ^SemaCheckContext, ty: TypeID, kind
     wk: if ty.id <= TYPE_ID_POINTER.id { ty } else { type_none() }
     row_type: body_flat_record_type(type_table, [InternerDelta]{}, ^context.arena, ty, wk)
     context.arena.tree.expr_types.push(TExprType{id: AST_NODE_GENERATED, ty: row_type})
-    // copy: the row keeps its type; the handle carries its own.
-    TExpr{ty: ty.copy(), kind: .Flat{index: context.arena.tree.node_base + context.arena.tree.nodes.len() - 1}, span: span, type_id: wk}
+    TExpr{ty: ty, kind: .Flat{index: context.arena.tree.node_base + context.arena.tree.nodes.len() - 1}, span: span, type_id: wk}
 }
 
 // The arena row index of checked child `value`, for a flat node's kind: a
@@ -189,9 +187,7 @@ sema_expr_unwrap_tag: fn(type_table: Interner, type_delta: [InternerDelta], ty: 
         .Tagged(_, inner) -> return sema_expr_unwrap_tag(type_table, type_delta, inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
-    // copy: the unwrapped type is a new owned Type. For an untagged type it equals `ty`, the
-    // caller's checked type (a read parameter), which stays on its node.
-    ty.copy()
+    TypeID{id: ty.id}
 }
 
 sema_expr_reject_unlowered: fn(span: Span, diagnostics: ^[Diagnostic]) -> TExpr? {
@@ -866,8 +862,7 @@ sema_expr_check_method_call_expr: fn(type_delta: ^[InternerDelta], tables: ASTTa
         moved_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: method_span.end}
         if ast_over_expr_kind(tables, check.tables_own, receiver) == {
             .Ident | .Field -> {
-                // copy: the method call keeps its receiver; the take owns its place.
-                taken: ast_add_expr_place(^check.tables_own, receiver.copy(), PlaceAccess.Take, moved_span, AST_NODE_GENERATED)
+                taken: ast_add_expr_place(^check.tables_own, receiver, PlaceAccess.Take, moved_span, AST_NODE_GENERATED)
                 return sema_check_expression(^type_delta, tables, taken, expected, program, environment, ^check)
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -918,8 +913,7 @@ sema_expr_check_method_call_expr: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // `cell.place.method()` was. The built place spans its value, so it
     // carries no written mark.
     if !written_place && sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) != None {
-        // copy: the shared-cell probe reads the written place; `receiver` stays the call's receiver.
-        place: ast_add_expr_place(^check.tables_own, receiver.copy(), PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
+        place: ast_add_expr_place(^check.tables_own, receiver, PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
         if sema_shared_access_call_place(^type_delta, tables, place, method_span, program, environment, ^check) == .Val(cell) {
             if sema_expr_shared_place_call_writes(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, program, environment, ^check) {
                 sema_shared_access_refuse_locking_edit(^type_delta, tables, cell.handle, cell.place, args, program, environment, ^check)
@@ -936,8 +930,7 @@ sema_expr_check_method_call_expr: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // method keeps the plain range value.
     if !written_place && ast_over_expr_kind(tables, check.tables_own, receiver) == .Slice && sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) != None {
         if sema_expr_shared_place_call_writes(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, program, environment, ^check) {
-            // copy: the window owns its range; `receiver` stays the written call's receiver.
-            window: ast_add_expr_place(^check.tables_own, receiver.copy(), PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
+            window: ast_add_expr_place(^check.tables_own, receiver, PlaceAccess.Write, ast_over_expr_span(tables, check.tables_own, receiver), AST_NODE_GENERATED)
             return sema_expr_check_method_call_expr(^type_delta, tables, window, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
         }
     }
@@ -1125,8 +1118,7 @@ sema_check_expression: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
                 }
                 if ranged && sema_expression_is_place(tables, check.tables_own, expr) {
                     span: ast_over_expr_span(tables, check.tables_own, expr)
-                    // copy: the expression is still checked as written; the window owns its place.
-                    window: ast_add_expr_place(^check.tables_own, expr.copy(), PlaceAccess.Read, span, AST_NODE_GENERATED)
+                    window: ast_add_expr_place(^check.tables_own, expr, PlaceAccess.Read, span, AST_NODE_GENERATED)
                     return sema_check_expression_recorded(type_delta, tables, check.tables_own, expr, sema_expr_check_place_expr(^type_delta, tables, window, expr, PlaceAccess.Read, span, expected, program, environment, ^check), program, ^check.context)
                 }
             }

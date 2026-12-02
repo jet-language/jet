@@ -99,78 +99,75 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             ^current: [SnapshotField]{}
             loop field in definition.fields {
                 if sema_serde_items_is_wire_field(sema_program_name_text(program, field.name)) { skip }
-                // copy: the definition keeps its field's name
-                current.push(SnapshotField{name: sema_program_name_text(program, field.name.copy()), ty: type_name(field.ty)})
+                current.push(SnapshotField{name: sema_program_name_text(program, field.name), ty: type_name(field.ty)})
             }
             old: baseline.fields
-            ^indices: [Int]{}
-            if name_column_get(migrated_names, migrated_rows, sema_program_name_text(program, definition.name)) == .Val(row) {
-                // copy: a record declared twice reads the same rows again
-                indices = migrated[row].copy()
-            }
+            migrated_row: name_column_get(migrated_names, migrated_rows, sema_program_name_text(program, definition.name))
             name: definition.name
-            loop migration_index in indices {
-                if items[migration_index] == .Migration(migration) {
-                    loop operation in migration.ops {
-                        if operation == {
-                            .Remove(field, _) -> {
-                                if {
-                                    sema_schema_field_type(current, sema_program_name_text(program, field)) != None -> {
-                                        diagnostics.push(sema_schema_remove_present(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
-                                    }
-                                    sema_schema_field_type(old, sema_program_name_text(program, field)) == None -> {
-                                        diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "remove", span))
+            if migrated_row == .Val(row) {
+                loop migration_index in migrated[row] {
+                    if items[migration_index] == .Migration(migration) {
+                        loop operation in migration.ops {
+                            if operation == {
+                                .Remove(field, _) -> {
+                                    if {
+                                        sema_schema_field_type(current, sema_program_name_text(program, field)) != None -> {
+                                            diagnostics.push(sema_schema_remove_present(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
+                                        }
+                                        sema_schema_field_type(old, sema_program_name_text(program, field)) == None -> {
+                                            diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "remove", span))
+                                        }
                                     }
                                 }
-                            }
-                            .Add(field, _, ty, _, _, _, _) -> {
-                                declared: type_name(ty)
-                                if {
-                                    sema_schema_field_type(old, sema_program_name_text(program, field)) != None -> {
-                                        diagnostics.push(sema_schema_add_old(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
-                                    }
-                                    sema_schema_field_type(current, sema_program_name_text(program, field)) == .Val(actual) -> {
-                                        if {
-                                            actual != declared -> {
-                                                diagnostics.push(sema_schema_add_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared, actual, span))
-                                            }
-                                            sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
-                                                loop added in definition.fields {
-                                                    ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
-                                                    if added.name == field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
-                                                        diagnostics.push(sema_schema_add_decode(sema_program_name_text(program, name), sema_program_name_text(program, field), actual, span))
+                                .Add(field, _, ty, _, _, _, _) -> {
+                                    declared: type_name(ty)
+                                    if {
+                                        sema_schema_field_type(old, sema_program_name_text(program, field)) != None -> {
+                                            diagnostics.push(sema_schema_add_old(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
+                                        }
+                                        sema_schema_field_type(current, sema_program_name_text(program, field)) == .Val(actual) -> {
+                                            if {
+                                                actual != declared -> {
+                                                    diagnostics.push(sema_schema_add_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared, actual, span))
+                                                }
+                                                sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
+                                                    loop added in definition.fields {
+                                                        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
+                                                        if added.name == field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
+                                                            diagnostics.push(sema_schema_add_decode(sema_program_name_text(program, name), sema_program_name_text(program, field), actual, span))
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
+                                        else -> diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "add", span))
                                     }
-                                    else -> diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "add", span))
                                 }
-                            }
-                            .Change(field, _, from, _, to, _, _, _, _) -> {
-                                old_type: sema_schema_field_type(old, sema_program_name_text(program, field))
-                                new_type: sema_schema_field_type(current, sema_program_name_text(program, field))
-                                if {
-                                    old_type == .Val(old_ty) -> {
-                                        if {
-                                            new_type == .Val(new_ty) -> {
-                                                declared_from: type_name(from)
-                                                declared_to: type_name(to)
-                                                if old_ty != declared_from || new_ty != declared_to {
-                                                    diagnostics.push(sema_schema_change_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared_from, declared_to, old_ty, new_ty, span))
+                                .Change(field, _, from, _, to, _, _, _, _) -> {
+                                    old_type: sema_schema_field_type(old, sema_program_name_text(program, field))
+                                    new_type: sema_schema_field_type(current, sema_program_name_text(program, field))
+                                    if {
+                                        old_type == .Val(old_ty) -> {
+                                            if {
+                                                new_type == .Val(new_ty) -> {
+                                                    declared_from: type_name(from)
+                                                    declared_to: type_name(to)
+                                                    if old_ty != declared_from || new_ty != declared_to {
+                                                        diagnostics.push(sema_schema_change_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared_from, declared_to, old_ty, new_ty, span))
+                                                    }
+                                                }
+                                                else -> {
+                                                    diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
                                                 }
                                             }
-                                            else -> {
-                                                diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
-                                            }
+                                        }
+                                        else -> {
+                                            diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
                                         }
                                     }
-                                    else -> {
-                                        diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
-                                    }
                                 }
+                                .Rename(_, _, _, _) -> {}
                             }
-                            .Rename(_, _, _, _) -> {}
                         }
                     }
                 }
@@ -178,19 +175,21 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             loop field in baseline.fields {
                 if sema_schema_field_type(current, field.name) != None { skip }
                 ^bridged: false
-                loop migration_index in indices {
-                    if items[migration_index] == .Migration(migration) {
-                        loop operation in migration.ops {
-                            if operation == {
-                                .Rename(from, _, to, _) -> {
-                                    if sema_schema_field_type(current, sema_program_name_text(program, to)) == .Val(actual) {
-                                        if sema_program_name_text(program, from) == field.name && actual == field.ty { bridged = true }
+                if migrated_row == .Val(row) {
+                    loop migration_index in migrated[row] {
+                        if items[migration_index] == .Migration(migration) {
+                            loop operation in migration.ops {
+                                if operation == {
+                                    .Rename(from, _, to, _) -> {
+                                        if sema_schema_field_type(current, sema_program_name_text(program, to)) == .Val(actual) {
+                                            if sema_program_name_text(program, from) == field.name && actual == field.ty { bridged = true }
+                                        }
                                     }
+                                    .Remove(removed, _) -> {
+                                        if sema_program_name_text(program, removed) == field.name { bridged = true }
+                                    }
+                                    .Add(_, _, _, _, _, _, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
                                 }
-                                .Remove(removed, _) -> {
-                                    if sema_program_name_text(program, removed) == field.name { bridged = true }
-                                }
-                                .Add(_, _, _, _, _, _, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
                             }
                         }
                     }
@@ -204,18 +203,20 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                 new_ty: type_name(field.ty)
                 if old_ty == new_ty { skip }
                 ^converter: Bool?{None}
-                loop migration_index in indices {
-                    if items[migration_index] == .Migration(migration) {
-                        loop operation in migration.ops {
-                            if operation == .Change(changed, _, from, _, to, _, via, _, _) {
-                                if changed == field.name && type_name(from) == old_ty && type_name(to) == new_ty {
-                                    converter = Val(via != None)
-                                    break
+                if migrated_row == .Val(row) {
+                    loop migration_index in migrated[row] {
+                        if items[migration_index] == .Migration(migration) {
+                            loop operation in migration.ops {
+                                if operation == .Change(changed, _, from, _, to, _, via, _, _) {
+                                    if changed == field.name && type_name(from) == old_ty && type_name(to) == new_ty {
+                                        converter = Val(via != None)
+                                        break
+                                    }
                                 }
                             }
                         }
+                        if converter != None { break }
                     }
-                    if converter != None { break }
                 }
                 if converter == {
                     .Val(has_converter) -> {
@@ -240,17 +241,19 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                 if sema_serde_items_is_wire_field(sema_program_name_text(program, field.name)) { skip }
                 if sema_schema_field_type(old, sema_program_name_text(program, field.name)) != None { skip }
                 ^supplied: false
-                loop migration_index in indices {
-                    if items[migration_index] == .Migration(migration) {
-                        loop operation in migration.ops {
-                            if operation == {
-                                .Rename(_, _, to, _) -> {
-                                    if to == field.name { supplied = true }
+                if migrated_row == .Val(row) {
+                    loop migration_index in migrated[row] {
+                        if items[migration_index] == .Migration(migration) {
+                            loop operation in migration.ops {
+                                if operation == {
+                                    .Rename(_, _, to, _) -> {
+                                        if to == field.name { supplied = true }
+                                    }
+                                    .Add(added, _, _, _, _, _, _) -> {
+                                        if added == field.name { supplied = true }
+                                    }
+                                    .Remove(_, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
                                 }
-                                .Add(added, _, _, _, _, _, _) -> {
-                                    if added == field.name { supplied = true }
-                                }
-                                .Remove(_, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
                             }
                         }
                     }

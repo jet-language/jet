@@ -103,7 +103,7 @@ parser_overflow_declaration: fn(tables: ASTTables, marker: Marker, scope: Policy
 parser_overflow_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode {
     ^declarations: [PolicyDeclaration]{}
     if parser_overflow_declaration(state.ast[0], marker, PolicyScope.Block, Val(span)) == .Val(declaration) {
-        state.block_policy_declarations.push(declaration.copy())
+        state.block_policy_declarations.push(PolicyDeclaration{key: declaration.key, value: declaration.value, scope: declaration.scope, span: declaration.span, target: declaration.target, source: MARKER_OVERFLOW})
         declarations.push(declaration)
     }
     // copy: `ast_add_stmt_policy` stores its own `body`; the caller keeps it.
@@ -117,9 +117,9 @@ parser_overflow_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [St
 parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode {
     ^declarations: [PolicyDeclaration]{}
     if runtime_marker_mode(state.ast[0], marker) == .Val(value) {
-        declaration: PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME}
-        state.block_policy_declarations.push(declaration.copy())
-        declarations.push(declaration)
+        second: if value == .NoEager { PolicyValue.NoEager } else { PolicyValue.Only }
+        state.block_policy_declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
+        declarations.push(PolicyDeclaration{key: PolicyKey.Runtime, value: second, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME})
     }
     // copy: `ast_add_stmt_policy` stores its own `body`; the caller keeps it.
     ast_add_stmt_policy(^state.ast[0], declarations, body.copy(), span)
@@ -177,12 +177,11 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
             parser_marker_shape_error(^state, marker)
             return None
         }
-        label: parser_marker_label(state, marker, index)
-        ^name: label.copy()
+        ^name: parser_marker_label(state, marker, index)
         ^name_span: marker.span
         ^mode: PolicyValue?{None}
         if {
-            label == "copies" || label == "writes" || label == "sentries" -> {
+            name == "copies" || name == "writes" || name == "sentries" -> {
                 variant: if ast_expr_kind(state.ast[0], expr) == {
                     .EnumLit -> {
                         enum_lit_view: ast_expr_enum_lit(state.ast[0], expr)
@@ -195,10 +194,10 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
                     .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
                 }
                 mode = if {
-                    variant == "Explicit" && label == "copies" -> Val(PolicyValue.Explicit)
-                    variant == "Explicit" && label == "writes" -> Val(PolicyValue.Explicit)
-                    variant == "On" && label == "sentries" -> Val(PolicyValue.On)
-                    variant == "Off" && label == "sentries" -> Val(PolicyValue.Off)
+                    variant == "Explicit" && name == "copies" -> Val(PolicyValue.Explicit)
+                    variant == "Explicit" && name == "writes" -> Val(PolicyValue.Explicit)
+                    variant == "On" && name == "sentries" -> Val(PolicyValue.On)
+                    variant == "Off" && name == "sentries" -> Val(PolicyValue.Off)
                     else -> {
                         parser_marker_shape_error(^state, marker)
                         return None

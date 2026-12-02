@@ -296,8 +296,7 @@ sema_stmt_switch_has_text_or_bytes: fn(tables: ASTTables, own: ASTTables, arms: 
 // checked once and bound to INTERNAL_TABLE_SUBJECT.
 sema_stmt_check_subject_switch: fn(type_delta: ^[InternerDelta], environment_tables: ASTTables, subject: ExprNode, arms: [SwitchArm], else_body: [StmtNode]?, span: Span, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> SemaStatementResult {
     subject_span: ast_over_expr_span(environment_tables, check.tables_own, subject)
-    // copy: the constant names every subject switch's local; this node owns its own name
-    local: ast_add_expr_ident(^check.tables_own, INTERNAL_TABLE_SUBJECT.copy(), subject_span, AST_NODE_GENERATED)
+    local: ast_add_expr_ident(^check.tables_own, INTERNAL_TABLE_SUBJECT, subject_span, AST_NODE_GENERATED)
     if sema_expression_if_subject_is_place(environment_tables, check.tables_own, subject) {
         place_arms: sema_stmt_rebind_switch_arms(environment_tables, arms, subject_span, subject, ^check)
         return sema_stmt_check_switch(^type_delta, environment_tables, local, place_arms, else_body, span, return_type, program, environment, ^check, loop_depth)
@@ -372,8 +371,7 @@ sema_stmt_rebind_switch_arms: fn(tables: ASTTables, arms: [SwitchArm], subject_s
 
 // The type of a checked loop condition; an unchecked one reads as Bool.
 sema_stmt_condition_type: fn(condition: TExpr?) -> TypeID {
-    // copy: the condition keeps its type; the caller compares or reports this one.
-    if condition == .Val(value) { return value.ty.copy() }
+    if condition == .Val(value) { return value.ty }
     TYPE_ID_BOOL
 }
 
@@ -484,7 +482,7 @@ sema_stmt_check_unit_if_arms: fn(type_delta: ^[InternerDelta], tables: ASTTables
         if !type_is_none(return_type) {
             declared: TypeID{id: return_type.id}
             names: [String]{param.copy()}
-            actuals: [Type]{types_syntax(program.registration_graph.interner, type_delta, target.copy())}
+            actuals: [Type]{types_syntax(program.registration_graph.interner, type_delta, target)}
             actuals_id: [loop each_type in actuals { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
             then_return_substituted = Val(types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, names, actuals_id)))
         }
@@ -712,7 +710,7 @@ sema_stmt_check_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables, subj
                 arm_type: type_or(target, TYPE_ID_UNIT)
                 if !type_is_none(return_type) {
                     declared: TypeID{id: return_type.id}
-                    arm_return = Val(types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, [String]{param.copy()}, [TypeID]{arm_type.copy()})))
+                    arm_return = Val(types_syntax(program.registration_graph.interner, type_delta, sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, declared, [String]{param.copy()}, [TypeID]{arm_type})))
                 }
                 conditions.push(Val(sema_stmt_type_test_condition(^type_delta, program.registration_graph.interner, param, arm_type, ast_over_expr_span(tables, check.tables_own, arms[arm_index].cond), ^check.context)))
                 type_arms.push(arm_type)
@@ -1026,7 +1024,7 @@ sema_stmt_type_switch_param: fn(tables: ASTTables, subject: ExprNode, program: S
             name: ident_view.name
             if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) != None { return None }
             loop parameter in environment.generic_params {
-                if parameter.name == sema_name_text(program, check.context, name) { return Val(sema_name_text(program, check.context, name.copy())) }
+                if parameter.name == sema_name_text(program, check.context, name) { return Val(sema_name_text(program, check.context, name)) }
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
@@ -1063,8 +1061,7 @@ sema_stmt_type_switch_head: fn(ast_names: NameTable, tables: ASTTables, own: AST
                     ident_view: ast_over_expr_ident(tables, own, right)
                     name: ident_view.name
                     span: ident_view.span
-                    // copy: the result owns its `name`; `name` is used again below.
-                    return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name.copy()), span: span})
+                    return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name), span: span})
                 }
                 .Field -> {
                     field_view: ast_over_expr_field(tables, own, right)
@@ -1158,7 +1155,7 @@ sema_stmt_type_switch_list_element: fn(ast_names: NameTable, tables: ASTTables, 
                 ident_view_2: ast_over_expr_ident(tables, own, elements[0])
                 name: ident_view_2.name
                 span: ident_view_2.span
-                return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name.copy()), span: span})
+                return Val(SemaTypeSwitchHead{name: ast_over_name_text(ast_names, own, name), span: span})
             }
         }
     }
@@ -1186,7 +1183,7 @@ sema_stmt_type_switch_head_span: fn(tables: ASTTables, own: ASTTables, condition
 // arm's type, which the IR folds per instance (ir_folded_type_test).
 sema_stmt_type_test_condition: fn(type_delta: ^[InternerDelta], type_table: Interner, param: String, target: TypeID, span: Span, context: ^SemaCheckContext) -> SemaCheckedCondition {
     subj_ty: types_make(type_table, ^type_delta, TypeView.Named{name: param.copy()})
-    test: sema_node(type_table, ^context, TYPE_ID_BOOL, NodeKind.TypeTest{subject: subj_ty, target: target.copy()}, span)
+    test: sema_node(type_table, ^context, TYPE_ID_BOOL, NodeKind.TypeTest{subject: subj_ty, target: target}, span)
     SemaCheckedCondition{condition: TIfCond.Plain{value: test.copy()}, value: test, bindings: [SemaConditionBinding]{}}
 }
 

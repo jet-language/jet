@@ -326,16 +326,20 @@ ASTPatternKind: enum {
 
 // --- Direct column readers (O(1), zero allocation) ---
 
+ast_tag_at: fn<T>(items: [T], id: U32, base: U32) -> T {
+    items[Int{id - base}].copy()
+}
+
 ast_expr_kind: fn(tables: ASTTables, node: ExprNode) -> ASTExprKind {
-    tables.expr_tag[Int{node.id - tables.expr_base}].copy()
+    ast_tag_at<ASTExprKind>(tables.expr_tag, node.id, tables.expr_base)
 }
 
 ast_stmt_kind: fn(tables: ASTTables, node: StmtNode) -> ASTStmtKind {
-    tables.stmt_tag[Int{node.id - tables.stmt_base}].copy()
+    ast_tag_at<ASTStmtKind>(tables.stmt_tag, node.id, tables.stmt_base)
 }
 
 ast_pattern_kind: fn(tables: ASTTables, node: PatternNode) -> ASTPatternKind {
-    tables.pattern_tag[Int{node.id - tables.pattern_base}].copy()
+    ast_tag_at<ASTPatternKind>(tables.pattern_tag, node.id, tables.pattern_base)
 }
 
 // The span a diagnostic about the expression points at.
@@ -668,8 +672,12 @@ ast_push_opt_string: fn(t: ^ASTTables, v: ^^String?) -> U32 {
     if v == .Val(s) { ast_push_string(^t, s) + U32{1} } else { U32{0} }
 }
 
+ast_dec_opt_pool: fn<T>(items: [T], w: U32) -> T? {
+    if w == 0 { None } else { Val(items[Int{w - U32{1}}].copy()) }
+}
+
 ast_dec_opt_string: fn(t: ASTTables, w: U32) -> String? {
-    if w == 0 { None } else { Val(t.strings[Int{w - U32{1}}].copy()) }
+    ast_dec_opt_pool<String>(t.strings, w)
 }
 
 // --- Flat side-pool push/decode helpers for auxiliary records ---
@@ -685,7 +693,7 @@ ast_push_opt_type: fn(t: ^ASTTables, v: ^^Type?) -> U32 {
 }
 
 ast_dec_opt_type: fn(t: ASTTables, w: U32) -> Type? {
-    if w == 0 { None } else { Val(t.list_type[Int{w - U32{1}}].copy()) }
+    ast_dec_opt_pool<Type>(t.list_type, w)
 }
 
 ast_push_index_kind: fn(t: ^ASTTables, v: ^^IndexKind) -> U32 {
@@ -735,7 +743,7 @@ ast_push_opt_ct_value: fn(t: ^ASTTables, v: ^^CtValue?) -> U32 {
 }
 
 ast_dec_opt_ct_value: fn(t: ASTTables, w: U32) -> CtValue? {
-    if w == 0 { None } else { Val(t.ct_values[Int{w - U32{1}}].copy()) }
+    ast_dec_opt_pool<CtValue>(t.ct_values, w)
 }
 
 ast_push_opt_named_span: fn(t: ^ASTTables, v: NamedSpan?) -> U32 {
@@ -775,7 +783,7 @@ ast_push_opt_auto_vec_facts: fn(t: ^ASTTables, v: ^^AutoVectorizationFacts?) -> 
 }
 
 ast_dec_opt_auto_vec_facts: fn(t: ASTTables, w: U32) -> AutoVectorizationFacts? {
-    if w == 0 { None } else { Val(t.auto_vec_facts[Int{w - U32{1}}].copy()) }
+    ast_dec_opt_pool<AutoVectorizationFacts>(t.auto_vec_facts, w)
 }
 
 ast_push_marker: fn(t: ^ASTTables, v: ^^Marker) -> U32 {
@@ -815,7 +823,9 @@ ast_push_opt_list_pat_rest: fn(t: ^ASTTables, v: ListPatRest?) -> U32 {
 }
 
 ast_dec_opt_list_pat_rest: fn(t: ASTTables, w: U32) -> ListPatRest? {
-    if w == 0 { None } else { Val(t.list_pat_rests[Int{w - U32{1}}].copy()) }
+    if w == 0 { return None }
+    item: t.list_pat_rests[Int{w - U32{1}}]
+    Val(ListPatRest{name: if item.name == .Val(b) { Val(BindName{name: Name{id: b.name.id}, span: Span{start: b.span.start, end: b.span.end}, rename: if b.rename == .Val(r) { Val(BindNameRename{name: Name{id: r.name.id}, span: Span{start: r.span.start, end: r.span.end}}) } else { None }, mutable: b.mutable}) } else { None }, span: Span{start: item.span.start, end: item.span.end}})
 }
 
 // --- Flat side-pool list push helpers returning NodeRange{start, len} ---
