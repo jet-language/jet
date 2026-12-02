@@ -154,8 +154,7 @@ ir_core_reach_lambda_keys: fn(interner: Interner, tree: BodyTree, value: BodyLam
 // FileReader or StdinHandle, or for a child's ProcessStdoutStream /
 // ProcessStderrStream the Core function that fills its line reader's role
 // (ir_process_line_role); "" when the program holds none.
-ir_line_reader_key: fn(table: Interner, functions: [FnBody], handle: TypeID) -> String {
-    owner: ir_line_reader_owner(table, handle)
+ir_line_reader_key_for_owner: fn(table: Interner, functions: [FnBody], owner: String) -> String {
     if owner == "" { return "" }
     role: ir_process_line_role(owner)
     loop function in functions {
@@ -173,17 +172,33 @@ ir_line_reader_key: fn(table: Interner, functions: [FnBody], handle: TypeID) -> 
     ""
 }
 
+ir_line_reader_key: fn(table: Interner, functions: [FnBody], handle: TypeID) -> String {
+    ir_line_reader_key_for_owner(table, functions, ir_line_reader_owner(table, handle))
+}
+
+ir_line_reader_key_in: fn(m: IRModule, p: IRProgram, handle: TypeID) -> String {
+    ir_line_reader_key_for_owner(p.interner, p.functions, ir_line_reader_owner_in(m, p, handle))
+}
+
 // The unqualified nominal name of `ty`, or "".
-ir_line_reader_owner: fn(table: Interner, ty: TypeID) -> String {
-    name: ir_interner_nominal_name(table, ir_interner_untag(table, ty)) ?? return ""
+ir_line_reader_owner_leaf: fn(name: String) -> String {
     parts: name.split(".").to_list()
     parts[parts.len() - 1].copy()
 }
 
+ir_line_reader_owner: fn(table: Interner, ty: TypeID) -> String {
+    name: ir_interner_nominal_name(table, ir_interner_untag(table, ty)) ?? return ""
+    ir_line_reader_owner_leaf(name)
+}
+
+ir_line_reader_owner_in: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String {
+    name: ir_nominal_name(m, p, ir_untag(m, p, ty)) ?? return ""
+    ir_line_reader_owner_leaf(name)
+}
+
 // The key of encoding reader `reader`'s Core `next` method, which a loop over
 // it calls each step (TForInMethod.EncodingReader), or "".
-ir_encoding_reader_next_key: fn(table: Interner, functions: [FnBody], reader: TypeID) -> String {
-    owner: ir_line_reader_owner(table, reader)
+ir_encoding_reader_next_key_for_owner: fn(table: Interner, functions: [FnBody], owner: String) -> String {
     if owner == "" { return "" }
     loop function in functions {
         if function.name != "next" || !module_is_core(function.module_identity) { skip }
@@ -192,6 +207,14 @@ ir_encoding_reader_next_key: fn(table: Interner, functions: [FnBody], reader: Ty
         }
     }
     ""
+}
+
+ir_encoding_reader_next_key: fn(table: Interner, functions: [FnBody], reader: TypeID) -> String {
+    ir_encoding_reader_next_key_for_owner(table, functions, ir_line_reader_owner(table, reader))
+}
+
+ir_encoding_reader_next_key_in: fn(m: IRModule, p: IRProgram, reader: TypeID) -> String {
+    ir_encoding_reader_next_key_for_owner(p.interner, p.functions, ir_line_reader_owner_in(m, p, reader))
 }
 
 // A line or encoding reader loop has no keyed NodeKind.Call: it roots its
