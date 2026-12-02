@@ -326,6 +326,34 @@
         },
         "verdict": "win",
         "verdict_reason": "Strict win on the native tier: median ratio 0.849, paired-bootstrap 95% upper bound 0.947 (100 trials, 10 warmups); allocations per read and peak live heap win; peak RSS ratio 0.9995 with its 95% interval 0.9984..1.0008 across 1, inconclusive at page resolution."
+      },
+      {
+        "id": "json_selected_vs_dto",
+        "surface": "json.to_string_selected over a Codable record",
+        "plain": "hand-written projection DTO followed by json.to_string",
+        "workload": "500 iterations projecting account_id, name, address.city and tag from a Codable Account carrying an unselected payload, skipped and secret fields, and roles array with identical final stdout",
+        "surface_program": "gauntlet:performance-surface:json_selected_vs_dto:surface",
+        "plain_program": "gauntlet:performance-surface:json_selected_vs_dto:plain",
+        "evidence_key": "json_selected_vs_dto",
+        "evidence_file": "Tools/Gauntlet/performance-surface-json-selected-evidence.json",
+        "surface_field": "surface_wall_time_ms",
+        "plain_field": "plain_wall_time_ms",
+        "surface_source": "// Real paired workload: json_selected_vs_dto surface spelling\nuse json: core.encoding.json\n\n#Codable\nAddress: struct {\n    city: String,\n    zip: String,\n    country: String,\n}\n\n#Codable\nCustomTag: struct {\n    raw: String,\n\n    impl Encode {\n        encode: fn(self) -> Dyn { Dyn.Text(\"tag:{self.raw}\") }\n    }\n}\n\n#Codable\nAccount: struct {\n    #Rename(\"account_id\") id: Int,\n    name: String,\n    #Codable(.Skip) internal_cache: String,\n    api_token: #Secret String,\n    address: Address,\n    tag: CustomTag,\n    roles: [String],\n    bio: String,\n}\n\nrun: fn() {\n    bio: \"unselected-payload-block-0123456789abcdef-unselected-payload-block-0123456789abcdef-unselected-payload-block-0123456789abcdef-unselected-payload-block-0123456789abcdef\"\n    account: Account{\n        id: 7,\n        name: \"Ada\",\n        internal_cache: \"never-wire\",\n        api_token: \"super-secret\",\n        address: Address{city: \"London\", zip: \"SW1\", country: \"GB\"},\n        tag: CustomTag{raw: \"vip\"},\n        roles: [String]{\"admin\", \"owner\", \"billing\", \"audit\"},\n        bio: bio,\n    }\n    fields: [String]{\"account_id\", \"name\", \"address.city\", \"tag\"}\n    expected: \"{{\\\"account_id\\\":7,\\\"name\\\":\\\"Ada\\\",\\\"address\\\":{{\\\"city\\\":\\\"London\\\"}},\\\"tag\\\":\\\"tag:vip\\\"}}\"\n    ^total: 0\n    loop _ in 0..<500 {\n        out: json.to_string_selected(account, fields) !! panic(\"select\")\n        if out != expected { panic(\"mismatch\") }\n        total += out.bytes().len()\n    }\n    print(\"performance-surface:json_selected_vs_dto:{total}\")\n}",
+        "plain_source": "// Real paired workload: json_selected_vs_dto plain spelling\nuse json: core.encoding.json\n\n#Codable\nAddress: struct {\n    city: String,\n    zip: String,\n    country: String,\n}\n\n#Codable\nCustomTag: struct {\n    raw: String,\n\n    impl Encode {\n        encode: fn(self) -> Dyn { Dyn.Text(\"tag:{self.raw}\") }\n    }\n}\n\n#Codable\nAccount: struct {\n    #Rename(\"account_id\") id: Int,\n    name: String,\n    #Codable(.Skip) internal_cache: String,\n    api_token: #Secret String,\n    address: Address,\n    tag: CustomTag,\n    roles: [String],\n    bio: String,\n}\n\n#Codable\nAddressDTO: struct {\n    city: String,\n}\n\n#Codable\nAccountDTO: struct {\n    #Rename(\"account_id\") id: Int,\n    name: String,\n    address: AddressDTO,\n    tag: CustomTag,\n}\n\nrun: fn() {\n    bio: \"unselected-payload-block-0123456789abcdef-unselected-payload-block-0123456789abcdef-unselected-payload-block-0123456789abcdef-unselected-payload-block-0123456789abcdef\"\n    account: Account{\n        id: 7,\n        name: \"Ada\",\n        internal_cache: \"never-wire\",\n        api_token: \"super-secret\",\n        address: Address{city: \"London\", zip: \"SW1\", country: \"GB\"},\n        tag: CustomTag{raw: \"vip\"},\n        roles: [String]{\"admin\", \"owner\", \"billing\", \"audit\"},\n        bio: bio,\n    }\n    expected: \"{{\\\"account_id\\\":7,\\\"name\\\":\\\"Ada\\\",\\\"address\\\":{{\\\"city\\\":\\\"London\\\"}},\\\"tag\\\":\\\"tag:vip\\\"}}\"\n    ^total: 0\n    loop _ in 0..<500 {\n        dto: AccountDTO{\n            id: account.id,\n            name: account.name.copy(),\n            address: AddressDTO{city: account.address.city.copy()},\n            tag: CustomTag{raw: account.tag.raw.copy()},\n        }\n        out: json.to_string(dto) !! panic(\"dto\")\n        if out != expected { panic(\"mismatch\") }\n        total += out.bytes().len()\n    }\n    print(\"performance-surface:json_selected_vs_dto:{total}\")\n}",
+        "input_range": "0..<500",
+        "inputs": {
+          "iterations": 500,
+          "range": "0..<500",
+          "expected_total": 36500
+        },
+        "expected_output": "performance-surface:json_selected_vs_dto:36500\n",
+        "measured": {
+          "surface_wall_time_ms": 93.613,
+          "plain_wall_time_ms": 85.679,
+          "ratio": 1.0926014542653393
+        },
+        "verdict": "loss",
+        "verdict_reason": "Measured loss on the native tier: median ratio 1.093, paired-bootstrap 95% interval 1.043..1.191 (100 trials, 10 warmups); to_string_selected encodes the full Dyn tree before projecting whereas the hand-written DTO encodes only the projected fields."
       }
     ]
   },

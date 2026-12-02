@@ -156,9 +156,10 @@ run: fn() {
 
     print("-- passwords")
     password: crypto.Secret{bytes: "password".bytes()}
-    stored: crypto.password_hash_with_salt(password, "saltsalt".bytes()) !! return
-    print("password_hash_with_salt {stored.text}")
-    print("password_verify {crypto.password_verify(password, stored) !! false} {crypto.password_verify(crypto.Secret{bytes: "wrong".bytes()}, stored) !! true}")
+    stored: crypto.PasswordHash{text: "$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHQ$pq+p3LZqU67wF5b5KbRQdbc/ij+Q3RIR9Du4YZ7OVZk"}
+    fresh: crypto.password_hash(password) !! return
+    print("password_hash {fresh.text.starts_with("$argon2id$v=19$m=65536,t=3,p=1$")}")
+    print("password_verify {crypto.password_verify(password, stored) !! false} {crypto.password_verify(crypto.Secret{bytes: "wrong".bytes()}, stored) !! true} {crypto.password_verify(password, fresh) !! false}")
 
     #Unsafe("expert known-answer vectors need raw key bytes") {
         print("-- expert")
@@ -185,6 +186,8 @@ run: fn() {
         print("xchacha_a31 {hex.encode(xbox)}")
         xopen: expert.xchacha20poly1305_open(xkey, xnonce, xbox, xaad) !! return
         print("xchacha_open {xopen == xplain}")
+        argon_fixed: expert.argon2id(password, "saltsalt".bytes(), 65536, 3, 1, 32) !! return
+        print("argon2id_m65536_t3_p1 {hex.encode(expert.secret_bytes(argon_fixed))}")
         argon_a: expert.argon2id(password, "somesalt".bytes(), 8192, 1, 1, 16) !! return
         print("argon2id_m8192_t1_p1 {hex.encode(expert.secret_bytes(argon_a))}")
         argon_b: expert.argon2id(password, "somesalt".bytes(), 8192, 2, 2, 32) !! return
@@ -261,7 +264,7 @@ run: fn() {
         .Ok(_) -> { print("seal_no_recipients accepted") }
         .Err(_) -> print("seal_no_recipients Err")
     }
-    if crypto.password_hash_with_salt(password, "short".bytes()) == {
+    if crypto.password_verify(password, crypto.PasswordHash{text: "$argon2id$v=19$m=65536,t=3,p=1$c2hvcnQ$pq+p3LZqU67wF5b5KbRQdbc/ij+Q3RIR9Du4YZ7OVZk"}) == {
         .Ok(_) -> { print("password_short_salt accepted") }
         .Err(_) -> print("password_short_salt Err")
     }

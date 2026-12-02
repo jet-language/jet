@@ -471,13 +471,18 @@ log_fields_json_push: fn(target: I64, data_value: I64, count: I64) {
         log_json_escape_push(target, wrapping(field + LOG_FIELD_KEY))
         jet_rt_string_builder_push(target, rt_static_text("\":"))
         kind: wrapping(field + LOG_FIELD_KIND)
-        raw: log_text_is(kind, rt_static_text("int")) || log_text_is(kind, rt_static_text("float")) || log_text_is(kind, rt_static_text("bool")) || log_text_is(kind, rt_static_text("counter"))
-        if raw {
-            jet_rt_string_builder_push(target, wrapping(field + LOG_FIELD_VALUE))
+        redacted: rt_text_word(wrapping(field + LOG_FIELD_REDACTED)) != I64{0} || log_text_is(kind, rt_static_text("redacted"))
+        if redacted {
+            jet_rt_string_builder_push(target, rt_static_text("\"[redacted]\""))
         } else {
-            jet_rt_string_builder_push(target, rt_static_text("\""))
-            log_json_escape_push(target, wrapping(field + LOG_FIELD_VALUE))
-            jet_rt_string_builder_push(target, rt_static_text("\""))
+            raw: log_text_is(kind, rt_static_text("int")) || log_text_is(kind, rt_static_text("float")) || log_text_is(kind, rt_static_text("bool")) || log_text_is(kind, rt_static_text("counter"))
+            if raw {
+                jet_rt_string_builder_push(target, wrapping(field + LOG_FIELD_VALUE))
+            } else {
+                jet_rt_string_builder_push(target, rt_static_text("\""))
+                log_json_escape_push(target, wrapping(field + LOG_FIELD_VALUE))
+                jet_rt_string_builder_push(target, rt_static_text("\""))
+            }
         }
         at += I64{1}
     }
@@ -530,8 +535,10 @@ log_emit_json: fn(state: I64, level: I64, message: I64, ts: I64, fields: I64, co
     line: jet_rt_string_builder_new()
     jet_rt_string_builder_push(line, rt_static_text("{{\"level\":\""))
     jet_rt_string_builder_push(line, level)
-    jet_rt_string_builder_push(line, rt_static_text("\",\"body\":\""))
-    log_json_escape_push(line, message)
+    if (rt_text_len(message) != I64{0}) {
+        jet_rt_string_builder_push(line, rt_static_text("\",\"body\":\""))
+        log_json_escape_push(line, message)
+    }
     trace: rt_text_word(wrapping(state + LOG_STATE_TRACE))
     if (trace != I64{0}) {
         jet_rt_string_builder_push(line, rt_static_text("\",\"trace_id\":\""))
@@ -622,16 +629,24 @@ log_emit_text: fn(state: I64, level: I64, message: I64, ts: I64, fields: I64, co
         jet_rt_string_builder_push(line, rt_static_text(" trace="))
         jet_rt_string_builder_push(line, trace)
     }
-    jet_rt_string_builder_push(line, rt_static_text(" | "))
-    jet_rt_string_builder_push(line, message)
-    if (count != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
+    if (rt_text_len(message) != I64{0}) {
+        jet_rt_string_builder_push(line, rt_static_text(" | "))
+        jet_rt_string_builder_push(line, message)
+        if (count != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
+    } else if (count != I64{0}) {
+        jet_rt_string_builder_push(line, rt_static_text(" | "))
+    }
     ^at: I64{0}
     loop at < count {
         field: rt_text_word(wrapping(fields + at * I64{8}))
         if (at != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
         jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_KEY))
         jet_rt_string_builder_push(line, rt_static_text("="))
-        jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_VALUE))
+        if (rt_text_word(wrapping(field + LOG_FIELD_REDACTED)) != I64{0} || log_text_is(wrapping(field + LOG_FIELD_KIND), rt_static_text("redacted"))) {
+            jet_rt_string_builder_push(line, rt_static_text("[redacted]"))
+        } else {
+            jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_VALUE))
+        }
         at += I64{1}
     }
     context_frame_push_text(line)

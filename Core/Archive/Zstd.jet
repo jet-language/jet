@@ -931,7 +931,7 @@ priv zml_code: fn(length: Int) -> Int {
 /// or a dictionary frame `ZstdFileError.Unsupported`.
 decompress: fn(data: [U8]) -> [U8] ZstdFileError! {
     if data.len() < 5 { return Err(ZstdFileError.Malformed) }
-    ^decoder: decoder()
+    ^decoder: bounded_decoder(C_OUTPUT_MAX)
     decoder.feed(data)
     ^out: [U8]{}
     loop {
@@ -958,6 +958,8 @@ ZstdDecoder: struct {
     priv state: ZState,
     priv ready: Int,
     priv produced: Int,
+    priv total_produced: Int,
+    priv output_limit: Int,
     priv hash: ZHash,
 
     feed: fn(^self, bytes: [U8]) {
@@ -1008,6 +1010,9 @@ ZstdDecoder: struct {
             if magic != C_MAGIC { return Err(ZstdFileError.Malformed) }
             found: zframe_header(self.input, self.consumed + 4)!
             frame: found ?? return Ok(false)
+            if self.output_limit >= 0 && frame.content >= 0 && frame.content > self.output_limit - self.total_produced {
+                return Err(ZstdFileError.Unsupported)
+            }
             self.consumed += 4 + frame.size
             self.frame = frame
             self.state = zstate()
@@ -1022,8 +1027,13 @@ ZstdDecoder: struct {
             block: self.state.next_block(self.input, self.consumed, self.frame.window)!
             if block.after < 0 { return Ok(false) }
             self.consumed = block.after
+            delta: self.state.out.len() - before
+            if self.output_limit >= 0 && delta > self.output_limit - self.total_produced {
+                return Err(ZstdFileError.Unsupported)
+            }
             self.hash.update(self.state.out, before, self.state.out.len())
-            self.produced += self.state.out.len() - before
+            self.produced += delta
+            self.total_produced += delta
             if self.frame.content >= 0 && self.produced > self.frame.content {
                 return Err(ZstdFileError.Malformed)
             }
@@ -1045,9 +1055,13 @@ ZstdDecoder: struct {
     }
 }
 
+priv bounded_decoder: fn(limit: Int) -> ZstdDecoder {
+    ZstdDecoder{input: [U8]{}, consumed: 0, phase: 0, frame: ZFrame{size: 0, content: -1, window: 0, checksum: false}, state: zstate(), ready: 0, produced: 0, total_produced: 0, output_limit: limit, hash: zhash()}
+}
+
 /// A fresh incremental decoder.
 decoder: fn() -> ZstdDecoder {
-    ZstdDecoder{input: [U8]{}, consumed: 0, phase: 0, frame: ZFrame{size: 0, content: -1, window: 0, checksum: false}, state: zstate(), ready: 0, produced: 0, hash: zhash()}
+    bounded_decoder(-1)
 }
 
 /// A `FileReader` decoded as Zstandard frames: `read_bytes(limit)` returns at
@@ -1815,4 +1829,29 @@ decompress_file: fn(src: String, dst: String) -> Bool ZstdFileError! {
     data: host_read_bytes(src)!
     body: decompress(data)!
     host_write_bytes(dst, body)!
+}
+
+#Test("zstd frames whose declared output exceeds the 64 MiB bound report Unsupported") {
+    // Single-segment 8-byte declared content size 64 MiB + 1 (0x04000001).
+    single_8: [U8]{40, 181, 47, 253, 224, 1, 0, 0, 4, 0, 0, 0, 0, 1, 0, 0}
+    assert(decompress(single_8) == .Err(.Unsupported))
+
+    // Single-segment 4-byte declared content size 64 MiB + 1 (FHD 0xA0).
+    single_4: [U8]{40, 181, 47, 253, 160, 1, 0, 0, 4, 1, 0, 0}
+    assert(decompress(single_4) == .Err(.Unsupported))
+
+    // Windowed frame with small window (1 KiB) and 4-byte declared content size 64 MiB + 1 (FHD 0x80).
+    windowed_4: [U8]{40, 181, 47, 253, 128, 0, 1, 0, 0, 4, 1, 0, 0}
+    assert(decompress(windowed_4) == .Err(.Unsupported))
+
+    // Single-segment 8-byte declared content size with high bit set (2^63).
+    high_bit_8: [U8]{40, 181, 47, 253, 224, 0, 0, 0, 0, 0, 0, 0, 128, 1, 0, 0}
+    assert(decompress(high_bit_8) == .Err(.Unsupported))
+
+    // Two concatenated frames whose cumulative declared output exceeds 64 MiB
+    // must report Unsupported even when the second frame stops after its header.
+    first: compress("a".bytes()) !! panic("compress")
+    ^multi: first.copy()
+    loop b in ([U8]{40, 181, 47, 253, 224, 0, 0, 0, 4, 0, 0, 0, 0}) { multi.push(b) }
+    assert(decompress(multi) == .Err(.Unsupported))
 }

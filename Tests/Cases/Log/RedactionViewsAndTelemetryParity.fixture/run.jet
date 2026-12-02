@@ -83,10 +83,25 @@ run: fn() {
     row0: rows[0]
     sink_ok: row0.get("trace_id") == None && row0.get("spans") == None && (row0["password"].text() !! "") == "[redacted]" && (row0["api_token"].text() !! "") == "[redacted]" && (row0["session_cookie"].text() !! "") == "[redacted]"
 
-    // 3. Absent payloads stay absent (not empty strings) across text, JSON, and OTLP views.
-    absent_rec: log.record(.Warn, "", [log.int("retry", 1)])
+    // 3. Absent payloads stay absent (not empty strings) across text, JSON, sinks, and OTLP views.
+    absent_fields: [log.LogField]{
+        log.int("retry", 1),
+        log.LogField{key: "token", value: secret_token, kind: "string", redacted: true},
+    }
+    absent_rec: log.record(.Warn, "", absent_fields)
     absent_text: log.format(log.formatter("text"), absent_rec)
     absent_json: log.format(log.formatter("json"), absent_rec)
+    absent_text_path: "{scratch.path}/absent.log"
+    absent_json_path: "{scratch.path}/absent.jsonl"
+    log.set_sink("text", absent_text_path)
+    log.warn_fields("", absent_fields)
+    log.set_sink("jsonl", absent_json_path)
+    log.warn_fields("", absent_fields)
+    log.flush()
+    absent_text_sink: files.read(absent_text_path) !! ""
+    absent_json_sink: files.read(absent_json_path) !! ""
+    absent_rows: jsonl.parse(absent_json_sink) !! [Dyn]{}
+    absent_row0: absent_rows[0]
     absent_otlp: log.otlp_traces_json("api", [log.TraceSpan]{
         log.TraceSpan{
             trace_id: "",
@@ -96,11 +111,12 @@ run: fn() {
             kind: .Internal,
             start_ns: 10,
             end_ns: 20,
-            attributes: [log.LogField]{},
+            attributes: absent_rec.fields,
             status: .Error(""),
         },
     })
-    absent_ok: absent_text == "warn retry=1" && absent_json == "{{\"level\":\"warn\",\"retry\":1}}" && !absent_json.contains("\"msg\"") && !absent_otlp.contains("\"traceId\"") && !absent_otlp.contains("\"spanId\"") && !absent_otlp.contains("\"parentSpanId\"") && !absent_otlp.contains("\"name\":\"\"") && !absent_otlp.contains("\"message\"") && !text_sink.contains("trace=")
+    absent_sinks_ok: absent_row0.get("body") == None && !absent_json_sink.contains("\"body\"") && (absent_row0["retry"].int() !! 0) == 1 && (absent_row0["token"].text() !! "") == "[redacted]" && !absent_json_sink.contains(secret_token) && !absent_text_sink.contains(" |  ") && absent_text_sink.contains(" | module=") && absent_text_sink.contains("retry=1") && absent_text_sink.contains("token=[redacted]") && !absent_text_sink.contains(secret_token)
+    absent_ok: absent_text == "warn retry=1 token=[redacted]" && absent_json == "{{\"level\":\"warn\",\"retry\":1,\"token\":\"[redacted]\"}}" && !absent_json.contains("\"msg\"") && !absent_otlp.contains("\"traceId\"") && !absent_otlp.contains("\"spanId\"") && !absent_otlp.contains("\"parentSpanId\"") && !absent_otlp.contains("\"name\":\"\"") && !absent_otlp.contains("\"message\"") && !absent_otlp.contains(secret_token) && !text_sink.contains("trace=") && absent_sinks_ok
 
     print("scrubbed={rec_scrubbed} no_secret={no_secret_anywhere}")
     print("views parity: text={text_ok} json={json_ok} otlp={otlp_ok} sink={sink_ok}")
