@@ -1,0 +1,108 @@
+package: {
+    name: "http_request_json_body"
+    authority: { allow: [FS.Read, IO, Net, Time] }
+}
+
+use {
+    client: core.http.client
+    math: core.math
+    net: core.net
+    server: core.http.server
+    web: core.web
+}
+
+#Codable
+OrderRequest: struct {
+    item: String,
+    qty: Int,
+    note: String,
+}
+
+#Codable
+OrderReceipt: struct {
+    accepted: Bool,
+    item: String,
+    total_qty: Int,
+    note: String,
+    content_type: String,
+}
+
+#Codable
+FloatPayload: struct {
+    ratio: Float,
+}
+
+handle_order: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    ct: req.header("content-type") ?? "missing"
+    order: req.json<OrderRequest>() !! return Ok(server.response(400, "decode_failed:{err}"))
+    // Second decode on the same request must fail with BodyConsumed.
+    if req.json<OrderRequest>() == {
+        .Ok(_) -> return Ok(server.response(500, "unexpected_second_read"))
+        .Err(second_err) -> assert(second_err == .BodyConsumed, "second request json read must be BodyConsumed")
+    }
+    receipt: OrderReceipt{
+        accepted: true,
+        item: order.item,
+        total_qty: order.qty * 2,
+        note: order.note,
+        content_type: ct,
+    }
+    Ok(server.json(201, receipt)!)
+}
+
+run: fn() {
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    addr: listener.local_addr() !! panic("addr")
+    mux: web.app()
+    mux.post("/orders", fn(req: HTTPRequest) { handle_order(req)! })
+
+    serving: task {
+        mux.serve_once(listener) !! panic("serve 1")
+        mux.serve_once(listener) !! panic("serve 2")
+        mux.serve_once(listener) !! panic("serve 3")
+    }
+
+    // 1. Typed Codable request.json(value) sets JSON framing, escapes quotes/newlines
+    //    via the typed encoder, and does not conflict with decode-side inference.
+    payload: OrderRequest{
+        item: "mug \"blue\"",
+        qty: 3,
+        note: "line1\nline2",
+    }
+    built: client.request("POST", "http://{addr}/orders").json(payload)
+    assert((built.header("content-type") ?? "") == "application/json", "request content-type")
+
+    resp: built.send() !! panic("send typed json")
+    assert(resp.status() == 201, "created status")
+    receipt: resp.json<OrderReceipt>() !! panic("decode receipt")
+    print("roundtrip.ok={receipt.accepted}|{receipt.item}|{receipt.total_qty}|{receipt.content_type}")
+    print("roundtrip.note_has_nl={receipt.note == "line1\nline2"}")
+
+    // 2. Malformed JSON body sent to the same endpoint is rejected cleanly (400).
+    malformed_resp: client.request("POST", "http://{addr}/orders")
+        .header("content-type", "application/json")
+        .body("{{not json")
+        .send() !! panic("send malformed")
+    malformed_text: malformed_resp.body().text(256) !! panic("malformed body")
+    print("malformed.status={malformed_resp.status()} body={malformed_text}")
+
+    // 3. Wrong field type in JSON body is rejected cleanly (400).
+    wrong_type_resp: client.request("POST", "http://{addr}/orders")
+        .header("content-type", "application/json")
+        .body("{{\"item\":\"mug\",\"qty\":\"three\",\"note\":\"ok\"}}")
+        .send() !! panic("send wrong type")
+    wrong_type_text: wrong_type_resp.body().text(256) !! panic("wrong type body")
+    print("wrong_type.status={wrong_type_resp.status()} body={wrong_type_text}")
+
+    // 4. Non-finite Float in Codable value fails typed JSON encoding before transport.
+    bad_float: client.request("POST", "http://{addr}/orders").json(FloatPayload{ratio: math.NAN})
+    if bad_float.send() == {
+        .Ok(_) -> panic("non-finite json request unexpectedly succeeded")
+        .Err(error) -> {
+            assert(error == .InvalidFraming, "encode failure must report InvalidFraming")
+            print("encode_err={error}")
+        }
+    }
+
+    serving.join() !! panic("serve join")
+}
