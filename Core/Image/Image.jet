@@ -23,6 +23,11 @@ use core: core
 // writes the same bytes. Progressive, lossless, arithmetic-coded, 12-bit,
 // CMYK and multi-scan frames are `ImageError.Unsupported`.
 //
+// GIF87a and GIF89a single-frame images inspect and decode here too:
+// dimensions and pixel budgets are checked before allocation, and LZW
+// decoding stops with `ImageError.Limit` if a stream exceeds the declared
+// pixel count.
+//
 // PNG encodes here: 8-bit RGB when every pixel is opaque, else RGBA, each
 // row under the filter whose bytes sum smallest as signed values, in one
 // zlib stream deflated by core.archive, every chunk with its CRC-32.
@@ -260,13 +265,11 @@ priv GIFHeader: struct {
 }
 
 // Reads and checks a GIF87a/GIF89a Logical Screen Descriptor against `limits`.
-// A bare 6-byte signature without a screen descriptor remains `Unsupported`;
-// truncated or invalid headers are `Malformed`, and dimensions above `limits`
+// Truncated or invalid headers are `Malformed`, and dimensions above `limits`
 // are `TooLarge`.
 priv gif_header: fn(data: [U8], limits: Limits) -> GIFHeader ImageError! {
     valid_sig: starts_with_bytes(data, [Int]{71, 73, 70, 56, 55, 97}) || starts_with_bytes(data, [Int]{71, 73, 70, 56, 57, 97})
     if !valid_sig { return Err(.Malformed) }
-    if data.len() == 6 { return Err(.Unsupported) }
     if data.len() < 13 { return Err(.Malformed) }
     width: le16(data, 6)
     height: le16(data, 8)
@@ -2108,7 +2111,7 @@ priv decode_error: fn(data: [U8], limits: Limits) -> ImageError {
     assert(decode_error(png_bytes(2, 2, 8, 0, 0, [U8]{}, [U8]{}, [U8]{0, 1, 2}), C_TEST_LIMITS) == .Malformed)
     assert(decode_error(png_bytes(1, 1, 3, 0, 0, [U8]{}, [U8]{}, [U8]{0, 0}), C_TEST_LIMITS) == .Unsupported)
     assert(decode_error([U8]{0xFF, 0xD8, 0xFF, 0xE0}, C_TEST_LIMITS) == .Malformed)
-    assert(decode_error([U8]{71, 73, 70, 56, 57, 97}, C_TEST_LIMITS) == .Unsupported)
+    assert(decode_error([U8]{71, 73, 70, 56, 57, 97}, C_TEST_LIMITS) == .Malformed)
     // 9 x 8 is 72 pixels, above the 64 the limits allow.
     big: png_bytes(9, 8, 8, 0, 0, [U8]{}, [U8]{}, [U8]{})
     assert(decode_error(big, C_TEST_LIMITS) == .TooLarge)
