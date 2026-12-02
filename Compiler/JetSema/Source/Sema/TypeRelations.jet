@@ -1036,11 +1036,10 @@ sema_type_graph_resolve_named: fn(type_delta: ^[InternerDelta], graph: SemaRegis
             }
         }
     }
-    // A bare `Group` the caller neither declares nor imports is the task
-    // group handle `task.group` binds, never a Core struct spelled `Group`
-    // (core.data's carrier, core.sys's group entry, core.ui.xkb's key group)
-    // that happens to be loaded.
-    if name == "Group" && (caller < 0 || sema_registration_lookup_name_at(graph, caller, graph.modules[caller].module_identity, name) == None) {
+    // A bare `Group` or `Value` the caller neither declares nor imports is the
+    // compiler-owned handle (`task.group` / reflection `Value`), never a Core
+    // struct of the same name that happens to be loaded.
+    if (name == "Group" || name == "Value") && (caller < 0 || sema_registration_lookup_name_at(graph, caller, graph.modules[caller].module_identity, name) == None) {
         return types_make(graph.interner, ^type_delta, TypeView.Named{name: name})
     }
     resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name) ?? return sema_type_graph_resolve_unbound(^type_delta, graph, name, caller)
@@ -2840,6 +2839,9 @@ sema_type_graph_scan_type_owners: fn(type_delta: ^[InternerDelta], graph: SemaRe
             // another package spells it bare where the caller holds its owner-qualified name.
             // A Core root trait (the TypedDecodeSource filler, the source a generated
             // decode reads) is seen bare wherever Core is loaded, as a Core root value type is.
+            skip
+        }
+        if caller_is_core && owner.module_index != caller_index && nominal.symbol.visibility == 0 {
             skip
         }
         if !sema_registration_visible(nominal.symbol.visibility, graph.modules[caller_index].module_identity, graph.modules[caller_index].package_identity, owner_row.module_identity, owner_row.package_identity) {

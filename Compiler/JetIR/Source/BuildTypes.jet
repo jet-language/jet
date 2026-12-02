@@ -4512,6 +4512,35 @@ ir_compiler_owned_syntax_nominal: fn(ty: Type) -> String? {
     }
 }
 
+IRCompilerOwnedRecordSpec: struct {
+    name: String,
+    fields: [TypeTupleField],
+    boxed_edges: [String],
+}
+
+ir_compiler_owned_record_specs: fn() -> [IRCompilerOwnedRecordSpec] {
+    ^records: [String]{"FieldError", IR_RANGE_RECORD}
+    loop name in IR_COMPILER_OWNED_CARRIER_RECORDS { records.push(name) }
+    loop record in IR_COMPILER_OWNED_CORE_RECORDS { records.push(record.name) }
+    loop record in IR_COMPILER_OWNED_MATH_RECORDS { records.push(record.name) }
+    core: ir_compiler_owned_core_fields()
+    ^record_fields: [loop name in records { ir_compiler_owned_record_fields(name, core) ?? build_time_refused("compiler-owned record `{name}` has no field rows") }]
+    ^boxed: ir_compiler_owned_boxed_edges(records, record_fields)
+    ^specs: [IRCompilerOwnedRecordSpec]{}
+    records.reverse()
+    record_fields.reverse()
+    boxed.reverse()
+    loop records.len() > 0 {
+        name: records.pop() ?? break
+        fields: record_fields.pop() ?? break
+        edges: boxed.pop() ?? break
+        specs.push(IRCompilerOwnedRecordSpec{name: name, fields: fields, boxed_edges: edges})
+    }
+    specs
+}
+
+IR_COMPILER_OWNED_RECORD_SPECS: #run ir_compiler_owned_record_specs()
+
 ir_compiler_owned_type_rows: fn(table: ^Interner) -> [IRCompilerOwnedTypeRow] {
     ^rows: [IRCompilerOwnedTypeRow]{}
     loop row in IR_COMPILER_OWNED_ENUMS {
@@ -4524,16 +4553,9 @@ ir_compiler_owned_type_rows: fn(table: ^Interner) -> [IRCompilerOwnedTypeRow] {
             rows.push(IRCompilerOwnedTypeRow{class: .CoreEnum, definition: ir_compiler_owned_def(module_none(), core_row.name, TTypeDefKind.Enum{variants: variants, methods: [String]{}})})
         }
     }
-    ^records: [String]{"FieldError", IR_RANGE_RECORD}
-    loop name in IR_COMPILER_OWNED_CARRIER_RECORDS { records.push(name) }
-    loop record in IR_COMPILER_OWNED_CORE_RECORDS { records.push(record.name) }
-    loop record in IR_COMPILER_OWNED_MATH_RECORDS { records.push(record.name) }
-    core: ir_compiler_owned_core_fields()
-    record_fields: [loop name in records { ir_compiler_owned_record_fields(name, core) ?? build_time_refused("compiler-owned record `{name}` has no field rows") }]
-    boxed: ir_compiler_owned_boxed_edges(records, record_fields)
-    loop (index, name) in records {
-        ^definition: ir_compiler_owned_def(module_none(), name, TTypeDefKind.Struct{fields: ir_compiler_owned_fields(^table, record_fields[index]), methods: [String]{}})
-        definition.boxed_edges = boxed[index]
+    loop index in 0..<IR_COMPILER_OWNED_RECORD_SPECS.len() {
+        ^definition: ir_compiler_owned_def(module_none(), IR_COMPILER_OWNED_RECORD_SPECS[index].name, TTypeDefKind.Struct{fields: ir_compiler_owned_fields(^table, IR_COMPILER_OWNED_RECORD_SPECS[index].fields), methods: [String]{}})
+        definition.boxed_edges = [loop edge in IR_COMPILER_OWNED_RECORD_SPECS[index].boxed_edges { "{edge}" }]
         rows.push(IRCompilerOwnedTypeRow{class: .Record, definition: definition})
     }
     rows

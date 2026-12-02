@@ -932,10 +932,11 @@ sema_comptime_enter_module: fn(environment: SemaScopeEnvironment, program: SemaP
     if sema_registration_module_index(graph, module_identity) == .Val(module_index) {
         scope_items = graph.modules[module_index].program.items.len()
     }
+    popped: comptime_scopes.slots.pop() ?? panic("the precheck scopes lost the slot they prepared")
     slot: if move_table_to_env {
-        sema_comptime_precheck_scope_to_environment(^comptime_scopes, ^entered_environment, module_identity)
+        sema_comptime_precheck_scope_to_environment(popped.move(), ^entered_environment, module_identity)
     } else {
-        comptime_scopes.slots.pop() ?? panic("the precheck scopes lost the slot they prepared")
+        popped.move()
     }
     SemaPrecheckEntered{offset: offset, kept: true, scope_items: scope_items, environment: Val(entered_environment.move()), slot: Val(slot)}
 }
@@ -949,10 +950,10 @@ sema_comptime_precheck_enter_one: fn(environment: SemaScopeEnvironment, program:
 // Moves the one slot that fresh scopes just prepared for `module_identity`
 // into `environment` as its module scope; the result keeps the slot's other
 // prepared facts beside an empty table.
-sema_comptime_precheck_scope_to_environment: fn(comptime_scopes: ^SemaComptimeScopes, environment: ^SemaScopeEnvironment, module_identity: ModuleID) -> SemaComptimeModuleScope {
-    slot: comptime_scopes.slots.pop() ?? panic("the precheck scopes lost the slot they prepared")
-    environment.module_scope = Val(slot.table.move())
-    SemaComptimeModuleScope{module_identity: slot.module_identity, table: sema_scope_init(module_identity), applied: slot.applied, diagnostics: slot.diagnostics.move(), constants: slot.constants.move(), version: slot.version}
+sema_comptime_precheck_scope_to_environment: fn(slot: ^^SemaComptimeModuleScope, environment: ^SemaScopeEnvironment, module_identity: ModuleID) -> SemaComptimeModuleScope {
+    held: slot.move()
+    environment.module_scope = Val(held.table.move())
+    SemaComptimeModuleScope{module_identity: held.module_identity, table: sema_scope_init(module_identity), applied: held.applied, diagnostics: held.diagnostics.move(), constants: held.constants.move(), version: held.version}
 }
 
 // One entering thread: enters the wave modules it claims until none is left.
