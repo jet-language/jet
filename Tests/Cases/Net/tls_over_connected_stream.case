@@ -1,0 +1,30 @@
+# TLS consumes one opaque connected TCPStream carrier (no host/port redial, no
+# raw descriptor alias) and agrees on typed success and failure across O0, O1,
+# and O2.
+requires: tool:openssl
+fixture: TLSOverConnectedStream.fixture
+copy: {root}/Tests/Fixtures/TLS/custom-root.ca.cert.pem ca.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.cert.pem server.cert.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.key.pem server.key.pem
+copy: {root}/Tests/Fixtures/TLS/localhost.cert.pem unrelated.pem
+env: NO_COLOR=1
+env: SSL_CERT_FILE={work}/unrelated.pem
+session tls raw: openssl s_server -quiet -rev -accept {free-port:tls} -cert server.cert.pem -key server.key.pem -alpn http/1.1
+sleep: 250ms
+write: main.jet TLSOverConnectedStream.fixture/main.template
+step run_o0: jet run -O0 main.jet
+exit: 0
+stdout: = "localhost\nCN=localhost\nCN=Jet-Test-CA\nlocalhost\nTLSv1.3\ntrue\ngnip\ntrue\ntrue\nTLSv1.2\ntrue\ngnip\nTLS handshake with `127.0.0.1` failed: invalid peer certificate: NotValidForName\nTLS handshake with `localhost` failed: invalid peer certificate: UnknownIssuer\n"
+step build_o1: jet build -O1 main.jet
+exit: 0
+step run_o1: built
+exit: 0
+stdout: = "localhost\nCN=localhost\nCN=Jet-Test-CA\nlocalhost\nTLSv1.3\ntrue\ngnip\ntrue\ntrue\nTLSv1.2\ntrue\ngnip\nTLS handshake with `127.0.0.1` failed: invalid peer certificate: NotValidForName\nTLS handshake with `localhost` failed: invalid peer certificate: UnknownIssuer\n"
+step build_o2: jet build -O2 main.jet
+exit: 0
+step run_o2: built
+exit: 0
+stdout: = "localhost\nCN=localhost\nCN=Jet-Test-CA\nlocalhost\nTLSv1.3\ntrue\ngnip\ntrue\ntrue\nTLSv1.2\ntrue\ngnip\nTLS handshake with `127.0.0.1` failed: invalid peer certificate: NotValidForName\nTLS handshake with `localhost` failed: invalid peer certificate: UnknownIssuer\n"
+signal tls: KILL
+close tls
+exit: any # s_server is killed by the case; its exit status is not part of the contract
