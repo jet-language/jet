@@ -369,6 +369,7 @@ jet_driver_orchestrate_comptime_bodies: fn(
     load: JetDriverLoadResult,
     request: JetDriverCompileRequest,
     diagnostics: ^[Diagnostic],
+    carried_staging: ^[JetDriverComptimeStaging],
     core_cache: ^SemaCoreBodiesCache,
 ) -> JetDriverComptimeBodyResult Err! {
     ^default_cache: SemaRunDefaultCache{}
@@ -384,6 +385,7 @@ jet_driver_orchestrate_comptime_bodies: fn(
         ^diagnostics,
         0,
         ^default_cache,
+        ^carried_staging,
         ^core_cache,
     )!
 }
@@ -403,6 +405,7 @@ jet_driver_comptime_body_pass: fn(
     diagnostics: ^[Diagnostic],
     completed_passes: Int,
     default_cache: ^SemaRunDefaultCache,
+    carried_staging: ^[JetDriverComptimeStaging],
     core_cache: ^SemaCoreBodiesCache,
 ) -> JetDriverComptimeBodyResult Err! {
     ^registration: graph.move()
@@ -536,6 +539,7 @@ jet_driver_comptime_body_pass: fn(
             ^diagnostics,
             pass,
             ^default_cache,
+            ^carried_staging,
             ^core_cache,
         )!
     }
@@ -543,9 +547,18 @@ jet_driver_comptime_body_pass: fn(
     jet_driver_trace_body_begin(request.trace_sink, "comptime.body.run", run_sources, pass)
     ^memory_plan: [SemaFunctionMemoryPlan]{}
     ^run_diagnostics: [Diagnostic]{}
-    lent_declared: compiler_take_rows<SemaGraphModuleResult>(^current_graph.modules)
-    ^run: jet_driver_run_comptime(registration, lent_declared, None, run_sources, values, functions, request, ^run_diagnostics, ^memory_plan, ^core_cache)!
-    current_graph.modules = run.declared.move()
+    ^body_types: 0
+    ^body_impls: 0
+    loop checked in current_graph.modules {
+        body_types += checked.declarations.type_defs.len()
+        body_impls += checked.declarations.impls.len()
+    }
+    reuse_staging: carried_staging.len() > 0 && carried_staging[0].staged && carried_staging[0].module_count == current_graph.modules.len() && carried_staging[0].type_count == body_types && carried_staging[0].impl_count == body_impls && values.len() >= carried_staging[0].landed
+    lent_declared: if reuse_staging { [SemaGraphModuleResult]{} } else { compiler_take_rows<SemaGraphModuleResult>(^current_graph.modules) }
+    if !reuse_staging { carried_staging = [JetDriverComptimeStaging]{} }
+    ^run: jet_driver_run_comptime_carried(registration, lent_declared, None, run_sources, values, functions, request, ^run_diagnostics, ^memory_plan, ^carried_staging, ^core_cache)!
+    if !reuse_staging { current_graph.modules = run.declared.move() }
+    carried_staging = run.carried_staging.move()
     jet_driver_comptime_diagnostics_add(^diagnostics, run_diagnostics)
     jet_driver_trace_step_end(request.trace_sink, "comptime.body.run", run_sources.len())
     finished_registration: run.graph.move()
@@ -597,7 +610,7 @@ jet_driver_comptime_body_pass: fn(
     // call's errors waiting, changes no checked body: the graph stands.
     if batches.len() > 0 && run_sources.len() == batches.len() && default_aliases.len() == 0 && !held && !rejected && current_graph.complete {
         sema_graph_trail_undo(^registration, ^run.trail)
-        return jet_driver_comptime_body_pass(registration, stage, current_graph, values, functions, trace, load, request, ^diagnostics, pass, ^default_cache, ^core_cache)!
+        return jet_driver_comptime_body_pass(registration, stage, current_graph, values, functions, trace, load, request, ^diagnostics, pass, ^default_cache, ^carried_staging, ^core_cache)!
     }
     // A pass that landed only local values lands them in the bodies that
     // hold them (JetSema Comptime/LocalSplice.jet); under `recheck_verify`
@@ -642,6 +655,7 @@ jet_driver_comptime_body_pass: fn(
             ^diagnostics,
             pass,
             ^default_cache,
+            ^carried_staging,
             ^core_cache,
         )!
     }
@@ -677,6 +691,7 @@ jet_driver_comptime_body_pass: fn(
         ^diagnostics,
         pass,
         ^default_cache,
+        ^carried_staging,
         ^core_cache,
     )!
 }

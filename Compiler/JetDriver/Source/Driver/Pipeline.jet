@@ -214,6 +214,7 @@ use {
     jet_foundation.[
         ast_copy_item,
         ast_tables,
+        ast_tables_transfer,
         ast_name_text,
 
         DSLRegionFact,
@@ -6890,14 +6891,19 @@ jet_driver_registration_module_inputs: fn(
         unit: source_units[unit_index]
         core_source_alias: jet_driver_core_source_alias(unit, modules[loaded_index], core_sources)
         handles: jet_driver_registration_foreign_handle_facts(modules[loaded_index].module_identity, providers, ^diagnostics) ?? return None
-        // The items, the bulk of a parsed program, move out first so the copy
-        // of the rest is small; they then move into the input.
+        // The items and AST tables, the bulk of a parsed program, move out
+        // first so the copy of the rest is small; they then move into the input.
         ^items: [Item]{}
+        ^tables: ast_tables()
         if release_programs {
             compiler_transfer_rows<Item>(^items, ^modules[loaded_index].program.items)
+            ast_tables_transfer(^tables, ^modules[loaded_index].program.tables)
         }
         ^program: modules[loaded_index].program
-        if release_programs { compiler_transfer_rows<Item>(^program.items, ^items) }
+        if release_programs {
+            compiler_transfer_rows<Item>(^program.items, ^items)
+            ast_tables_transfer(^program.tables, ^tables)
+        }
         ^load_error_spans: [Span]{}
         loop diagnostic in diagnostics {
             if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
@@ -7733,7 +7739,7 @@ jet_driver_finalize_program: fn(
         demand_graph = sema_finalize_demand(^td, demand_graph, ^trail, values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
         if functions.len() == held_functions { break }
     }
-    landing.staging = [JetDriverComptimeStaging]{}
+    compiler_transfer_rows<JetDriverComptimeStaging>(^carried_staging, ^landing.staging)
     // A traced run whose Core is the built-in one counts how its Core
     // demand's checks split over the Core facts' sealed and excluded keys
     // (sema_core_bound_counters).
@@ -8265,6 +8271,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         load,
         request,
         ^stage_diagnostics,
+        ^comptime_run.carried_staging,
         ^core_cache,
     )!
     // The body recheck moved the run's values, closures and trace in and

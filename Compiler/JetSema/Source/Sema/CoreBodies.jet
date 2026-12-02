@@ -1056,28 +1056,30 @@ sema_core_derive_decode: fn(bytes: ^^[U8], table: ModuleTable, position: Int, un
     Val(memo)
 }
 
-// Puts into `bodies` the records each Core module of `graph` kept, moved
-// out of its row: those of its derive templates' expansions
-// (SemaRegistrationModule.derive_captures), keyed SEMA_CORE_DERIVE_KEY and
-// the module's text, and of its grammars' plans (grammar_captures), keyed
-// SEMA_CORE_GRAMMAR_KEY and the module's text.
+// Puts into `bodies` the records each Core module of `graph` kept, leaving
+// the module rows intact so a follow-up finalization (such as after Core body
+// `#run` recheck) emits the same captures: those of its derive templates'
+// expansions (SemaRegistrationModule.derive_captures), keyed
+// SEMA_CORE_DERIVE_KEY and the module's text, and of its grammars' plans
+// (grammar_captures), keyed SEMA_CORE_GRAMMAR_KEY and the module's text.
 sema_core_module_bodies: fn(graph: ^SemaRegistrationGraph, bodies: ^[SemaCoreBody]) {
     loop index in 0..<graph.modules.len() {
         owner: module_text(graph.module_table, graph.modules[index].module_identity)
-        loop capture in compiler_take_rows<SemaDeriveCapture>(^graph.modules[index].derive_captures) {
-            sema_core_module_body(graph, "{SEMA_CORE_DERIVE_KEY}{owner}", capture.move(), ^bodies)
+        loop capture_index in 0..<graph.modules[index].derive_captures.len() {
+            sema_core_module_body(graph, "{SEMA_CORE_DERIVE_KEY}{owner}", graph.modules[index].derive_captures[capture_index], ^bodies)
         }
-        loop capture in compiler_take_rows<SemaDeriveCapture>(^graph.modules[index].grammar_captures) {
-            sema_core_module_body(graph, "{SEMA_CORE_GRAMMAR_KEY}{owner}", capture.move(), ^bodies)
+        loop capture_index in 0..<graph.modules[index].grammar_captures.len() {
+            sema_core_module_body(graph, "{SEMA_CORE_GRAMMAR_KEY}{owner}", graph.modules[index].grammar_captures[capture_index], ^bodies)
         }
     }
 }
 
 // Puts into `bodies` the record `capture` of a Core module, keyed `key`.
-sema_core_module_body: fn(graph: SemaRegistrationGraph, key: String, capture: ^^SemaDeriveCapture, bodies: ^[SemaCoreBody]) {
-    held: capture.move()
-    modules: [loop id in held.modules { "{module_text(graph.module_table, id)}" }]
-    bodies.push(SemaCoreBody{key: key, bytes: held.bytes.move(), symbols: [String]{}, decls: [String]{}, modules: modules, strings: held.strings.move()})
+sema_core_module_body: fn(graph: SemaRegistrationGraph, key: String, capture: SemaDeriveCapture, bodies: ^[SemaCoreBody]) {
+    modules: [loop id in capture.modules { "{module_text(graph.module_table, id)}" }]
+    bytes: [loop byte in capture.bytes { byte }]
+    strings: [loop text in capture.strings { "{text}" }]
+    bodies.push(SemaCoreBody{key: key, bytes: bytes, symbols: [String]{}, decls: [String]{}, modules: modules, strings: strings})
 }
 
 // Pushes onto `captures` the record of the grammar plans `plans` a Core

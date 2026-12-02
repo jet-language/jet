@@ -1120,17 +1120,20 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                 }
                 if field_symbol != None {
                     symbol: field_symbol ?? return
-                    // T{expr}` default opportunistically; construction lowers
-                    // the default expression itself, so only a baked default
-                    // must evaluate.
+                    // A baked default (`#Codable`, `#Decode`, `#CLI`) must
+                    // evaluate (E2414). Non-baked defaults lower at construction
+                    // and are only read by Doc/Inspect (`graph.retain_programs`).
                     if field.default_ct == None && field.default == .Val(expression) {
-                        destination_key: symbol_table_key(graph.symbols, symbol.id)
-                        key: "{destination_key}.default"
-                        added: sources.items.len()
-                        ty_id: if Val(field.ty) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-                        sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, field.name)}", SemaComptimeItemKind.FieldDefault, expression, ty_id)
-                        if sources.items.len() > added {
-                            sources.items[added].baked_default = sema_comptime_struct_bakes_defaults(graph.interner.names, definition.derives)
+                        baked: sema_comptime_struct_bakes_defaults(graph.interner.names, definition.derives)
+                        if baked || graph.retain_programs {
+                            destination_key: symbol_table_key(graph.symbols, symbol.id)
+                            key: "{destination_key}.default"
+                            added: sources.items.len()
+                            ty_id: if Val(field.ty) == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
+                            sema_comptime_add_source(^sources, graph, source_module.module_identity, key, destination_key, "{sema_graph_name_text(graph, definition.name)}.{sema_graph_name_text(graph, field.name)}", SemaComptimeItemKind.FieldDefault, expression, ty_id)
+                            if sources.items.len() > added {
+                                sources.items[added].baked_default = baked
+                            }
                         }
                     }
                     // A field marker's argument has its rule's own parameter
