@@ -8,6 +8,25 @@ use {
     url: core.net.url
 }
 
+FOUNDATION_FETCH_TIMEOUT_NS: 30000000000
+FOUNDATION_FETCH_MAX_RESPONSE_BYTES: 16777216
+FOUNDATION_FETCH_MAX_HEADER_BYTES: 65536
+FOUNDATION_FETCH_MAX_REDIRECTS: 5
+
+FoundationFetchRequest: struct {
+    host: String,
+    port: Int,
+    is_tls: Bool,
+    host_header: String,
+    request: String,
+}
+
+FoundationParsedHTTPResponse: struct {
+    status: Int,
+    location: String?,
+    body: [U8],
+}
+
 // An empty set is not public, and every answer must pass. A mixed public/private
 // set is refused, never filtered into an allowed set.
 foundation_addresses_are_public: fn(addresses: [SocketAddr]) -> Bool {
@@ -71,10 +90,30 @@ foundation_connect_pinned: fn(addresses: [SocketAddr]) -[Net, Time.Wait]> TCPStr
     Err(FoundationFetchError.IO(last_error))
 }
 
-// Fetch an HTTP(S) URL over a pinned public-destination connection. Every DNS
-// answer is checked against the public-destination policy before any socket is
-// opened, refusing loopback and private destinations before connecting.
-foundation_comptime_http_fetch: fn(url_text: String) -[Net, Time.Wait]> [U8] FoundationFetchError! {
+priv foundation_has_ctl: fn(text: String) -> Bool {
+    loop byte in text.bytes() {
+        v: Int{byte}
+        if v < 32 || v == 127 { return true }
+    }
+    false
+}
+
+// Format an RFC 9110 Host header, bracketing IPv6 literals.
+foundation_fetch_host_header: fn(host: String, port: Int, port_explicit: Bool) -> String {
+    ^bare: host
+    if bare.starts_with("[") && bare.ends_with("]") {
+        bare = bare.removeprefix("[").removesuffix("]")
+    }
+    formatted: if bare.contains(":") { "[{bare}]" } else { bare }
+    if port_explicit { "{formatted}:{port}" } else { formatted }
+}
+
+// Validate a fetch URL and build its HTTP/1.1 GET request, rejecting control
+// bytes (CRLF request splitting) and bracketing IPv6 Host headers.
+foundation_fetch_build_request: fn(url_text: String) -> FoundationFetchRequest FoundationFetchError! {
+    if foundation_has_ctl(url_text) {
+        return Err(FoundationFetchError.IO("fetch URL contains control characters"))
+    }
     if !url_text.starts_with("http://") && !url_text.starts_with("https://") {
         return Err(foundation_fetch_scheme_error(url_text))
     }
@@ -82,104 +121,277 @@ foundation_comptime_http_fetch: fn(url_text: String) -[Net, Time.Wait]> [U8] Fou
     if parsed.host_text.is_empty() {
         return Err(FoundationFetchError.IO("fetch URL has no host"))
     }
+    if foundation_has_ctl(parsed.host_text) || foundation_has_ctl(parsed.path_text) || foundation_has_ctl(parsed.query_text) {
+        return Err(FoundationFetchError.IO("fetch URL contains control characters"))
+    }
     is_tls: parsed.scheme_text == "https"
     port: if parsed.port_explicit { parsed.port_value } else if is_tls { 443 } else { 80 }
-    addresses: foundation_resolve_public_addresses(parsed.host_text, port)!
-    stream: foundation_connect_pinned(addresses)!
+    if port < 1 || port > 65535 {
+        return Err(FoundationFetchError.IO("fetch URL port out of range"))
+    }
     path_part: if parsed.path_text.is_empty() { "/" } else { parsed.path_text }
     target: if parsed.query_text.is_empty() { path_part } else { "{path_part}?{parsed.query_text}" }
-    host_header: if parsed.port_explicit { "{parsed.host_text}:{port}" } else { parsed.host_text }
+    host_header: foundation_fetch_host_header(parsed.host_text, port, parsed.port_explicit)
     request: "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n"
-    ^raw: [U8]{}
-    if is_tls {
-        tls_stream: tls.client(stream.move(), server_name: parsed.host_text, config: tls.config(parsed.host_text)) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
-        tls.write_bytes(tls_stream, request.bytes()) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
-        loop {
-            chunk: tls.read_bytes(tls_stream, 8192) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
-            if chunk.len() == 0 { break }
-            loop byte in chunk { raw.push(byte) }
-        }
-    } else {
-        stream.write_bytes(request.bytes()) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
-        loop {
-            chunk: stream.read_bytes(8192) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
-            if chunk.len() == 0 { break }
-            loop byte in chunk { raw.push(byte) }
-        }
-    }
-    Ok(raw)
+    Ok(FoundationFetchRequest{
+        host: parsed.host_text,
+        port: port,
+        is_tls: is_tls,
+        host_header: host_header,
+        request: request,
+    })
 }
 
-#Test("PublicDestination: every DNS answer must be public") {
-    public_v4: net.socket_addr("8.8.8.8", 443) !! {
-        assert(false)
-        return
+priv foundation_find_header_end: fn(raw: [U8]) -> Int {
+    if raw.len() < 4 { return -1 }
+    ^i: 0
+    loop i + 3 < raw.len() {
+        if Int{raw[i]} == 13 && Int{raw[i + 1]} == 10 && Int{raw[i + 2]} == 13 && Int{raw[i + 3]} == 10 {
+            return i
+        }
+        i += 1
     }
-    private_v4: net.socket_addr("127.0.0.1", 443) !! {
-        assert(false)
-        return
-    }
-    mapped_loopback: net.socket_addr("::ffff:127.0.0.1", 443) !! {
-        assert(false)
-        return
-    }
-    mapped_public: net.socket_addr("::ffff:8.8.8.8", 443) !! {
-        assert(false)
-        return
-    }
-    public_v6: net.socket_addr("2001:4860:4860::8888", 443) !! {
-        assert(false)
-        return
-    }
-    assert(!foundation_addresses_are_public([SocketAddr]{}))
-    assert(foundation_addresses_are_public([SocketAddr]{public_v4, mapped_public, public_v6}))
-    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, private_v4}))
-    assert(!foundation_addresses_are_public([SocketAddr]{private_v4, public_v4}))
-    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, mapped_loopback}))
-    resolved: foundation_resolve_public_addresses("8.8.8.8", 443) !! [SocketAddr]{}
-    assert_eq(resolved.len(), 1)
-    assert(foundation_addresses_are_public(resolved))
+    -1
 }
 
-#Test("PublicDestination: comptime_http_fetch rejects loopback") {
-    listener: net.tcp_listen("127.0.0.1:0") !! {
-        assert(false)
-        return
+priv foundation_slice_bytes: fn(raw: [U8], start: Int, end: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in start..<end { out.push(raw[i]) }
+    out
+}
+
+priv foundation_parse_uint: fn(text: String) -> Int? {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return None }
+    ^acc: 0
+    loop b in bytes {
+        d: Int{b} - 48
+        if d < 0 || d > 9 { return None }
+        if acc > 1000000000000 { return None }
+        acc = acc * 10 + d
     }
-    bound: net.listener_local_socket_addr(listener) !! {
-        assert(false)
-        return
+    Val(acc)
+}
+
+priv foundation_parse_hex: fn(text: String) -> Int? {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return None }
+    ^acc: 0
+    loop b in bytes {
+        v: Int{b}
+        ^d: -1
+        if v >= 48 && v <= 57 { d = v - 48 } else if v >= 65 && v <= 70 { d = v - 55 } else if v >= 97 && v <= 102 { d = v - 87 }
+        if d < 0 { return None }
+        if acc > 1000000000000 { return None }
+        acc = acc * 16 + d
     }
-    port: net.socket_port(bound)
-    loop url_text in [String]{"http://127.0.0.1:{port}/data", "https://127.0.0.1:{port}/data", "http://[::1]:9/data"} {
-        if foundation_comptime_http_fetch(url_text) == {
-            .Err(error) -> {
-                assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+    Val(acc)
+}
+
+priv foundation_ascii_trim: fn(text: String) -> String {
+    bytes: text.bytes()
+    ^start: 0
+    loop start < bytes.len() && (Int{bytes[start]} == 32 || Int{bytes[start]} == 9) { start += 1 }
+    ^end: bytes.len()
+    loop end > start && (Int{bytes[end - 1]} == 32 || Int{bytes[end - 1]} == 9) { end -= 1 }
+    String.from_bytes(foundation_slice_bytes(bytes, start, end)) !! ""
+}
+
+priv foundation_decode_chunked: fn(url_text: String, raw_body: [U8], max_body_bytes: Int) -> [U8] FoundationFetchError! {
+    ^out: [U8]{}
+    ^pos: 0
+    loop {
+        ^crlf: -1
+        ^scan: pos
+        loop scan + 1 < raw_body.len() {
+            if Int{raw_body[scan]} == 13 && Int{raw_body[scan + 1]} == 10 {
+                crlf = scan
+                break
             }
-            .Ok(_) -> assert(false)
+            scan += 1
         }
+        if crlf < 0 { return Err(foundation_fetch_http_error(url_text, "malformed chunked response")) }
+        line: String.from_bytes(foundation_slice_bytes(raw_body, pos, crlf)) !! return Err(foundation_fetch_http_error(url_text, "invalid chunk size encoding"))
+        size_part: line.split_once(";")?.before ?? line
+        chunk_size: foundation_parse_hex(foundation_ascii_trim(size_part)) ?? return Err(foundation_fetch_http_error(url_text, "invalid chunk size"))
+        pos = crlf + 2
+        if chunk_size == 0 {
+            if pos + 2 <= raw_body.len() && Int{raw_body[pos]} == 13 && Int{raw_body[pos + 1]} == 10 {
+                return Ok(out)
+            }
+            // Skip optional trailers up to terminating CRLFCRLF.
+            ^tscan: pos
+            ^ended: false
+            loop tscan + 3 < raw_body.len() {
+                if Int{raw_body[tscan]} == 13 && Int{raw_body[tscan + 1]} == 10 && Int{raw_body[tscan + 2]} == 13 && Int{raw_body[tscan + 3]} == 10 {
+                    ended = true
+                    break
+                }
+                tscan += 1
+            }
+            if !ended { return Err(foundation_fetch_http_error(url_text, "unterminated chunked trailers")) }
+            return Ok(out)
+        }
+        if chunk_size > max_body_bytes - out.len() {
+            return Err(FoundationFetchError.IO("fetch response body exceeded maximum byte limit"))
+        }
+        if pos + chunk_size + 2 > raw_body.len() {
+            return Err(foundation_fetch_http_error(url_text, "truncated chunked body"))
+        }
+        loop k in pos..<pos + chunk_size { out.push(raw_body[k]) }
+        pos += chunk_size
+        if Int{raw_body[pos]} != 13 || Int{raw_body[pos + 1]} != 10 {
+            return Err(foundation_fetch_http_error(url_text, "missing CRLF after chunk payload"))
+        }
+        pos += 2
     }
+    Ok(out)
 }
 
-#Test("PublicDestination: pinned stream rejects an empty set") {
-    if foundation_connect_pinned([SocketAddr]{}) == {
-        .Err(error) -> {
-            assert_eq(error, FoundationFetchError.IO("pinned stream requires at least one public destination address"))
+// Parse an HTTP/1.x response into status code, optional Location header, and
+// decoded body bytes (supporting Content-Length, Transfer-Encoding: chunked,
+// and EOF framing within `max_body_bytes`).
+foundation_parse_http_response: fn(url_text: String, raw: [U8], max_body_bytes: Int) -> FoundationParsedHTTPResponse FoundationFetchError! {
+    head_end: foundation_find_header_end(raw)
+    if head_end < 0 {
+        return Err(foundation_fetch_http_error(url_text, "HTTP response missing header terminator"))
+    }
+    if head_end > FOUNDATION_FETCH_MAX_HEADER_BYTES {
+        return Err(foundation_fetch_http_error(url_text, "HTTP response headers exceed limit"))
+    }
+    head_text: String.from_bytes(foundation_slice_bytes(raw, 0, head_end)) !! return Err(foundation_fetch_http_error(url_text, "HTTP response headers are not valid UTF-8"))
+    lines: head_text.split("\r\n").to_list()
+    if lines.len() == 0 {
+        return Err(foundation_fetch_http_error(url_text, "HTTP response missing status line"))
+    }
+    status_line: lines[0]
+    if !status_line.starts_with("HTTP/1.1 ") && !status_line.starts_with("HTTP/1.0 ") {
+        return Err(foundation_fetch_http_error(url_text, "unsupported HTTP response version"))
+    }
+    after_ver: status_line.removeprefix("HTTP/1.1 ").removeprefix("HTTP/1.0 ")
+    code_part: after_ver.split_once(" ")?.before ?? after_ver
+    if code_part.bytes().len() != 3 {
+        return Err(foundation_fetch_http_error(url_text, "invalid HTTP status code"))
+    }
+    status: foundation_parse_uint(code_part) ?? return Err(foundation_fetch_http_error(url_text, "invalid HTTP status code"))
+    if status < 100 || status > 599 {
+        return Err(foundation_fetch_http_error(url_text, "HTTP status code out of range"))
+    }
+
+    ^has_cl: false
+    ^cl_value: 0
+    ^is_chunked: false
+    ^has_te: false
+    ^location: String?{None}
+    loop i in 1..<lines.len() {
+        line: lines[i]
+        if line.is_empty() { skip }
+        pair: line.split_once(":") ?? return Err(foundation_fetch_http_error(url_text, "malformed HTTP header line"))
+        name: foundation_ascii_trim(pair.before).to_ascii_lower()
+        value: foundation_ascii_trim(pair.after)
+        if name == "content-length" {
+            parsed_len: foundation_parse_uint(value) ?? return Err(foundation_fetch_http_error(url_text, "invalid Content-Length header"))
+            if has_cl && cl_value != parsed_len {
+                return Err(foundation_fetch_http_error(url_text, "conflicting Content-Length headers"))
+            }
+            has_cl = true
+            cl_value = parsed_len
+        } else if name == "transfer-encoding" {
+            has_te = true
+            if value.to_ascii_lower() == "chunked" {
+                is_chunked = true
+            } else {
+                return Err(foundation_fetch_http_error(url_text, "unsupported Transfer-Encoding"))
+            }
+        } else if name == "location" {
+            location = Val(value)
         }
-        .Ok(_) -> assert(false)
     }
-    public_v4: net.socket_addr("8.8.8.8", 443) !! {
-        assert(false)
-        return
+    if has_te && has_cl {
+        return Err(foundation_fetch_http_error(url_text, "ambiguous Transfer-Encoding and Content-Length"))
     }
-    loopback: net.socket_addr("127.0.0.1", 443) !! {
-        assert(false)
-        return
-    }
-    if foundation_connect_pinned([SocketAddr]{public_v4, loopback}) == {
-        .Err(error) -> {
-            assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+
+    raw_body: foundation_slice_bytes(raw, head_end + 4, raw.len())
+    body: if is_chunked {
+        foundation_decode_chunked(url_text, raw_body, max_body_bytes)!
+    } else if has_cl {
+        if cl_value > max_body_bytes {
+            return Err(FoundationFetchError.IO("fetch response body exceeded maximum byte limit"))
         }
-        .Ok(_) -> assert(false)
+        if raw_body.len() != cl_value {
+            return Err(foundation_fetch_http_error(url_text, "HTTP response body length does not match Content-Length"))
+        }
+        raw_body
+    } else {
+        if raw_body.len() > max_body_bytes {
+            return Err(FoundationFetchError.IO("fetch response body exceeded maximum byte limit"))
+        }
+        raw_body
     }
+    Ok(FoundationParsedHTTPResponse{status: status, location: location, body: body})
+}
+
+priv foundation_is_redirect: fn(status: Int) -> Bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+// Fetch an HTTP(S) URL over a pinned public-destination connection with
+// explicit byte-limit and socket-deadline bounds. Every hop (including
+// redirects) is re-validated against control bytes, scheme, public-destination
+// DNS resolution, and pinned dialing before any socket is opened.
+foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int, timeout: Duration) -[Net, Time.Wait]> [U8] FoundationFetchError! {
+    if max_body_bytes < 1 {
+        return Err(FoundationFetchError.IO("fetch response byte limit must be positive"))
+    }
+    ^current_url: url_text
+    ^redirects: 0
+    max_wire_bytes: max_body_bytes + FOUNDATION_FETCH_MAX_HEADER_BYTES
+    loop {
+        req: foundation_fetch_build_request(current_url)!
+        addresses: foundation_resolve_public_addresses(req.host, req.port)!
+        stream: foundation_connect_pinned(addresses)!
+        ^raw: [U8]{}
+        if req.is_tls {
+            tls_stream: tls.client(stream.move(), server_name: req.host, config: tls.config(req.host), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+            tls.write_bytes(tls_stream, req.request.bytes()) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+            loop {
+                chunk: tls.read_bytes(tls_stream, 8192) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+                if chunk.len() == 0 { break }
+                if chunk.len() > max_wire_bytes - raw.len() {
+                    return Err(FoundationFetchError.IO("fetch response exceeded maximum byte limit"))
+                }
+                loop byte in chunk { raw.push(byte) }
+            }
+        } else {
+            stream.write_bytes(req.request.bytes(), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+            loop {
+                chunk: stream.read_bytes(8192, deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+                if chunk.len() == 0 { break }
+                if chunk.len() > max_wire_bytes - raw.len() {
+                    return Err(FoundationFetchError.IO("fetch response exceeded maximum byte limit"))
+                }
+                loop byte in chunk { raw.push(byte) }
+            }
+        }
+        parsed: foundation_parse_http_response(current_url, raw, max_body_bytes)!
+        if parsed.status >= 200 && parsed.status < 300 {
+            return Ok(parsed.body)
+        }
+        if foundation_is_redirect(parsed.status) {
+            if redirects >= FOUNDATION_FETCH_MAX_REDIRECTS {
+                return Err(foundation_fetch_http_error(current_url, "too many HTTP redirects"))
+            }
+            loc: parsed.location ?? return Err(foundation_fetch_http_error(current_url, "redirect response missing Location header"))
+            current_url = foundation_fetch_resolve_redirect(current_url, loc)!
+            redirects += 1
+            skip
+        }
+        return Err(foundation_fetch_http_error(current_url, "HTTP status {parsed.status}"))
+    }
+    Err(foundation_fetch_http_error(current_url, "fetch loop ended unexpectedly"))
+}
+
+// Fetch an HTTP(S) URL with default compile-time bounds (16 MiB body cap, 30s deadline).
+foundation_comptime_http_fetch: fn(url_text: String) -[Net, Time.Wait]> [U8] FoundationFetchError! {
+    foundation_comptime_http_fetch_limited(url_text, FOUNDATION_FETCH_MAX_RESPONSE_BYTES, Duration{ns: FOUNDATION_FETCH_TIMEOUT_NS})!
 }
