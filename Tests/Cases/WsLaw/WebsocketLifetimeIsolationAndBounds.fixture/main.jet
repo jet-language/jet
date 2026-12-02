@@ -13,7 +13,7 @@ use {
 handle_tight: fn(req: HTTPRequest, closed_tx: Sender<String>) -> HTTPResponse HTTPError! {
     sock: ws.upgrade(req) !! panic("tight upgrade")
     sock.set_max_message(8) !! panic("tight set_max_message")
-    // First message within 8-byte bound succeeds and echoes with tight: prefix.
+    // First message within 8-byte bound succeeds and echoes with t: prefix (4 bytes <= 8).
     msg1: sock.recv() !! panic("tight recv 1")
     assert(msg1.is_text(), "tight msg1 text")
     t1: msg1.text() !! panic("tight text 1")
@@ -40,16 +40,27 @@ handle_tight: fn(req: HTTPRequest, closed_tx: Sender<String>) -> HTTPResponse HT
     Ok(server.response(500, "unused"))
 }
 
-handle_wide: fn(req: HTTPRequest, closed_tx: Sender<String>) -> HTTPResponse HTTPError! {
+handle_wide: fn(req: HTTPRequest, recv_gate: Receiver<Bool>, closed_tx: Sender<String>) -> HTTPResponse HTTPError! {
     sock: ws.upgrade(req) !! panic("wide upgrade")
     sock.set_max_message(32) !! panic("wide set_max_message")
+    ^handled: 0
     loop {
+        // Before reading the queued pair (q1/q2), wait until the client has
+        // already received Ok() from both send_text calls.
+        if handled == 2 {
+            _: recv_gate.receive() !! panic("wide recv_gate")
+        }
         if sock.recv() == {
             .Ok(msg) -> {
                 if msg.is_close() {
+                    if sock.finish(1000, "") == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
                     closed_tx.send("wide:closed") !! panic("wide close signal")
                     break
                 }
+                handled += 1
                 if msg.is_binary() {
                     raw: msg.bytes() !! panic("wide binary")
                     sock.send_bytes(raw) !! panic("wide send binary")
@@ -60,6 +71,10 @@ handle_wide: fn(req: HTTPRequest, closed_tx: Sender<String>) -> HTTPResponse HTT
             }
             .Err(error) -> {
                 if error == .Closed {
+                    if sock.finish(1000, "") == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
                     closed_tx.send("wide:closed") !! panic("wide eof signal")
                     break
                 }
@@ -77,11 +92,12 @@ run: fn() {
     addr_b: listener_b.local_addr() !! panic("addr b")
     { sender: tight_tx, receiver: tight_rx }: channel<String>(capacity: 1)
     { sender: wide_tx, receiver: wide_rx }: channel<String>(capacity: 1)
+    { sender: recv_gate_tx, receiver: recv_gate_rx }: channel<Bool>(capacity: 1)
 
     mux_a: web.app()
     mux_a.get("/tight", fn(req: HTTPRequest) { handle_tight(req, tight_tx)! })
     mux_b: web.app()
-    mux_b.get("/wide", fn(req: HTTPRequest) { handle_wide(req, wide_tx)! })
+    mux_b.get("/wide", fn(req: HTTPRequest) { handle_wide(req, recv_gate_rx, wide_tx)! })
 
     serving_a: task { mux_a.serve_once(listener_a) !! panic("serve a: {err}") }
     serving_b: task { mux_b.serve_once(listener_b) !! panic("serve b: {err}") }
@@ -90,7 +106,7 @@ run: fn() {
     client_a: ws.connect("ws://{addr_a}/tight") !! panic("connect tight: {err}")
     client_b: ws.connect("ws://{addr_b}/wide") !! panic("connect wide: {err}")
 
-    // Wide context accepts 10-byte message; tight context accepts 5-byte message without cross-talk.
+    // Wide context accepts 10-byte message; tight context accepts 2-byte message without cross-talk.
     client_b.send_text("0123456789") !! panic("wide send 10")
     wide_reply_1: client_b.recv() !! panic("wide recv 1")
     print("wide.1={wide_reply_1.text() !! panic("wide text 1")}")
@@ -107,23 +123,36 @@ run: fn() {
     }
     print("tight.err={tight_rx.receive() !! panic("tight_rx")}")
 
-    // Wide context stays isolated and live: raw binary frame round-trips unchanged (raw WS, not Socket.IO).
-    client_b.send_bytes([U8]{U8{1}, U8{2}, U8{254}, U8{255}}) !! panic("wide send binary")
+    // Wide context stays isolated and live: raw binary frame round-trips byte-for-byte (raw WS, not Socket.IO).
+    sent_bin: [U8]{U8{1}, U8{2}, U8{254}, U8{255}}
+    client_b.send_bytes(sent_bin) !! panic("wide send binary")
     bin_reply: client_b.recv() !! panic("wide recv binary")
     assert(bin_reply.is_binary(), "raw binary frame")
     raw: bin_reply.bytes() !! panic("wide binary bytes")
+    assert(raw == sent_bin, "binary bytes preserved exactly")
     print("wide.bin={raw.len()}:{Int{raw[0]}},{Int{raw[3]}}")
 
-    // Send acknowledgement means queued only: two back-to-back sends succeed before any recv().
+    // Send acknowledgement means queued only: handle_wide is gated on recv_gate
+    // and cannot call recv() until after both send_text calls have returned Ok().
     client_b.send_text("q1") !! panic("wide send q1")
     client_b.send_text("q2") !! panic("wide send q2")
+    recv_gate_tx.send(true) !! panic("release recv_gate")
     q1: client_b.recv() !! panic("wide recv q1")
     q2: client_b.recv() !! panic("wide recv q2")
     print("wide.queued={q1.text() !! panic("q1")},{q2.text() !! panic("q2")}")
 
-    // Disconnect cleans up cleanly on both sides.
+    // Disconnect cleans up cleanly on both sides and rejects subsequent send/recv with Closed.
     client_b.finish(1000, "done") !! panic("wide finish")
     print("wide.end={wide_rx.receive() !! panic("wide_rx")}")
+    if client_b.send_text("after-close") == {
+        .Ok(_) -> panic("send after close unexpectedly succeeded")
+        .Err(error) -> assert(error == .Closed, "send after close must return Closed")
+    }
+    if client_b.recv() == {
+        .Ok(_) -> panic("recv after close unexpectedly succeeded")
+        .Err(error) -> assert(error == .Closed, "recv after close must return Closed")
+    }
+    print("wide.post_close=Closed")
 
     serving_a.join() !! panic("join a")
     serving_b.join() !! panic("join b")
