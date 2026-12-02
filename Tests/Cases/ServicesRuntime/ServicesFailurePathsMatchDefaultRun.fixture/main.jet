@@ -1,22 +1,45 @@
 use {
     services: core.service
+    tasks: core.tasks
     testing: core.testing
+    time: core.time
 }
 
-failure_worker: fn() {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+}
+
+failure_worker: fn(state: ^WorkerState, message: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+}
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
     ^tree: services.tree("delivery")
     tree.set_delivery(services.delivery_durable()) !! panic("delivery")
     temp: testing.temp_dir("service-failure")
     store_path: Path.from(temp).join("delivery.state").to_string()
     store: services.state_store(store_path) !! panic("state store")
     tree.set_state_event_log(store, "delivery-events", 1, "reversible") !! panic("state")
-    worker: tree.mailbox_worker("worker", failure_worker, capacity: 1) !! panic("worker")
+    worker: tree.stateful_worker("worker", failure_worker, state: WorkerState{entered: entered, gate: gate, out: tx}, capacity: 1) !! panic("worker")
     tree.start() !! panic("start")
+
+    // Hold capacity-1 worker busy so `"first"` fills the single mailbox place.
+    tree.send(worker, "hold") !! panic("hold")
+    _: entered.acquire()
 
     first: tree.send_durable(worker, "first", key: "k1") !! panic("first")
     first.status() !! panic("first status")
+    loop _ in 0..<500 {
+        if (tree.mailbox_depth(worker) !! panic("depth")) == 1 { break }
+        time.sleep(5ms)
+    }
     duplicate: tree.send_durable(worker, "first", key: "k1") !! panic("duplicate")
     duplicate.status() !! panic("duplicate status")
     if tree.send_durable(worker, "different", key: "k1") == {
@@ -37,10 +60,14 @@ run: fn() {
     }
     print("dead_letters:{tree.dead_letter_count()}")
 
-    tree.receive(worker) !! panic("receive")
+    gate.release()
+    _: rx.receive() !! panic("hold receive")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("receive")
     tree.drain_worker(worker) !! panic("drain")
-    if tree.receive(worker) == {
-        .Ok(_) -> { print("drained_receive:accepted") }
-        .Err(_) -> { print("drained_receive:rejected") }
+    if tree.send(worker, "after-drain") == {
+        .Ok(_) -> { print("drained_send:accepted") }
+        .Err(_) -> { print("drained_send:rejected") }
     }
 }

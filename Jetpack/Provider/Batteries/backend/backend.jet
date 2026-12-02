@@ -282,19 +282,23 @@ queue_state: fn(delivery: ^^Delivery) -[Env, FS.Read, FS.Write, Time]> String {
     }
 }
 
-backend_worker: fn() { log.info_fields("backend.worker", [log.counter("invocations", 1)]) }
+backend_worker: fn(out: ^Sender<String>, message: String) {
+    log.info_fields("backend.worker", [log.counter("invocations", 1)])
+    out.send(message.copy()) !! {}
+}
 
 durable_queue: fn(state_path: String, payload: String, key: String) -> QueueReceipt {
+    { sender: tx, receiver: rx }: channel<String>()
     ^tree: service.tree("backend-battery")
     tree.set_delivery(service.delivery_durable()) !! panic("service.delivery_durable")
     store: service.state_store(state_path) !! panic("service.state_store")
     tree.set_state_event_log(store, "backend-events", 1, "reversible") !! panic("service.event_log")
-    endpoint: tree.mailbox_worker("orders", backend_worker, capacity: 8) !! panic("service.worker")
+    endpoint: tree.stateful_worker("orders", backend_worker, state: tx, capacity: 8) !! panic("service.worker")
     tree.start() !! panic("service.start")
     delivery: tree.send_durable(endpoint, payload.copy(), key: key.copy()) !! panic("service.send_durable")
+    delivered: rx.receive() !! panic("service.receive")
     retry: delivery.retry() !! panic("service.retry")
     status: queue_state(retry)
-    delivered: tree.receive(endpoint) !! panic("service.receive")
     tree.append_event("order-received") !! panic("service.append_event")
     tree.stop() !! panic("service.stop")
     return QueueReceipt{

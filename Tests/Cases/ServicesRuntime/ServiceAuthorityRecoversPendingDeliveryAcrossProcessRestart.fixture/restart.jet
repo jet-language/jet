@@ -1,11 +1,20 @@
 use {
     env: core.sys
     services: core.service
+    tasks: core.tasks
 }
 
-orders_worker: fn() {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+}
 
-receipt_id: fn(receipt: ^^Delivery) -> Delivery { receipt }
+orders_worker: fn(state: ^WorkerState, message: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+}
 
 receipt_kind: fn(receipt: ^^Delivery) -> String {
     state: receipt.status() !! panic("status")
@@ -21,14 +30,21 @@ receipt_kind: fn(receipt: ^^Delivery) -> String {
 }
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
     store: env.get("JET_SERVICE_AUTH_STORE") ?? panic("store")
     phase: env.get("JET_SERVICE_AUTH_PHASE") ?? panic("phase")
     retention: Duration.seconds(86400) !! panic("retention")
     runtime: services.runtime(store, retention: retention)
     ^tree: services.tree("restart-orders")
-    endpoint: tree.mailbox_worker("orders", orders_worker, capacity: 2) !! panic("worker")
+    endpoint: tree.stateful_worker("orders", orders_worker, state: WorkerState{entered: entered, gate: gate, out: tx}, capacity: 2) !! panic("worker")
     tree.group("orders-supervisor", ["orders"]) !! panic("group")
     tree.start() !! panic("start")
+    tree.send(endpoint, "hold-1") !! panic("hold-1")
+    _: entered.acquire()
+    tree.send(endpoint, "hold-2") !! panic("hold-2")
+    tree.send(endpoint, "hold-3") !! panic("hold-3")
     if {
         phase == "send" -> {
             receipt: runtime.send(endpoint, "order", key: "order-restart") !! panic("send")
@@ -42,7 +58,17 @@ run: fn() {
             retry: runtime.retry(receipt) !! panic("retry")
             retry_copy: retry.copy()
             print(receipt_kind(retry_copy))
-            message: tree.receive(endpoint) !! panic("receive")
+            gate.release()
+            _: rx.receive() !! panic("hold-1")
+            _: entered.acquire()
+            gate.release()
+            _: rx.receive() !! panic("hold-2")
+            _: entered.acquire()
+            gate.release()
+            _: rx.receive() !! panic("hold-3")
+            _: entered.acquire()
+            gate.release()
+            message: rx.receive() !! panic("receive")
             print(message)
             runtime.commit(retry) !! panic("commit")
         }

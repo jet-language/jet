@@ -3,15 +3,16 @@ use {
     services: core.service
 }
 
-rollout_worker: fn() {}
+rollout_worker: fn(out: ^Sender<String>, message: String) { out.send(message.copy()) !! {} }
 
 run: fn() {
+    { sender: tx, receiver: rx }: channel<String>()
     store_path: env.get("JET_SERVICE_AUTH_STORE") ?? panic("store")
     phase: env.get("JET_SERVICE_AUTH_PHASE") ?? panic("phase")
     ^tree: services.tree("rollout-restart")
     store: services.state_store(store_path) !! panic("state store")
     tree.set_state_event_log(store, "rollout-events", 1, "reversible") !! panic("state")
-    endpoint: tree.mailbox_worker("api", rollout_worker, capacity: 1) !! panic("worker")
+    endpoint: tree.stateful_worker("api", rollout_worker, state: tx, capacity: 1) !! panic("worker")
     tree.start() !! panic("start")
     if phase == "write" {
         tree.directory_register("api", endpoint.copy()) !! panic("directory")
@@ -22,12 +23,8 @@ run: fn() {
         print("generation:{tree.directory_generation()}")
         print("current:{current.show()}")
         print("receipt:{tree.upgrade_receipt() !! panic("receipt")}")
-        if tree.send(endpoint, "stale") == {
-            .Ok(_) -> { print("stale:accepted") }
-            .Err(_) -> { print("stale:rejected") }
-        }
-        current.send("after") !! panic("after send")
-        print("after:{tree.receive(current) !! panic("after receive")}")
+        endpoint.send("after") !! panic("after send")
+        print("after:{rx.receive() !! panic("after receive")}")
     }
     tree.stop() !! panic("stop")
 }

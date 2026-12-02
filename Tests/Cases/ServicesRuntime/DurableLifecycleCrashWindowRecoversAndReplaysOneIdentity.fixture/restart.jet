@@ -1,9 +1,24 @@
 use {
-    service: core.service
     env: core.sys
+    service: core.service
+    tasks: core.tasks
 }
 
-worker: fn() -[]> {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+    fail_crash: Bool,
+}
+
+worker: fn(state: ^WorkerState, message: String) Err! {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+    if state.fail_crash && message == "crash" {
+        return Err("simulated crash before commit")
+    }
+}
 
 state_name: fn(delivery: ^^Delivery) -> String {
     state: delivery.status() !! panic("status")
@@ -19,6 +34,9 @@ state_name: fn(delivery: ^^Delivery) -> String {
 }
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
     store: env.get("JET_SERVICE_AUTH_STORE") ?? panic("store")
     phase: env.get("JET_SERVICE_AUTH_PHASE") ?? panic("phase")
     retention: Duration.seconds(3600) !! panic("retention")
@@ -27,8 +45,11 @@ run: fn() {
     state_store: service.state_store(store) !! panic("state")
     tree.set_state_event_log(state_store, "events", 1, "reversible") !! panic("state adapter")
     tree.set_delivery(service.delivery_durable()) !! panic("delivery")
-    endpoint: tree.mailbox_worker("api", worker, capacity: 1) !! panic("worker")
+    endpoint: tree.stateful_worker("api", worker, state: WorkerState{entered: entered, gate: gate, out: tx, fail_crash: phase == "deliver"}, capacity: 1) !! panic("worker")
     tree.start() !! panic("start")
+    tree.send(endpoint, "hold-1") !! panic("hold-1")
+    _: entered.acquire()
+    tree.send(endpoint, "hold-2") !! panic("hold-2")
 
     if phase == "accept" {
         accepted: runtime.send(endpoint, "crash", key: "crash") !! panic("accept")
@@ -39,7 +60,14 @@ run: fn() {
         id: (delivery.copy()).show()
         state: state_name(delivery)
         print("before:{id}:{state}")
-        received: tree.receive(endpoint) !! panic("receive")
+        gate.release()
+        _: rx.receive() !! panic("hold-1")
+        _: entered.acquire()
+        gate.release()
+        _: rx.receive() !! panic("hold-2")
+        _: entered.acquire()
+        gate.release()
+        received: rx.receive() !! panic("receive")
         print("received:{received}")
         print("crash_window:open")
     } else {
@@ -52,7 +80,14 @@ run: fn() {
         retry_state: state_name(retry.copy())
         retry_copy: retry.copy()
         print("retry:{retry_id}:{retry_state}")
-        received: tree.receive(endpoint) !! panic("replay receive")
+        gate.release()
+        _: rx.receive() !! panic("hold-1")
+        _: entered.acquire()
+        gate.release()
+        _: rx.receive() !! panic("hold-2")
+        _: entered.acquire()
+        gate.release()
+        received: rx.receive() !! panic("replay receive")
         print("received:{received}")
         runtime.commit(retry) !! panic("replay commit")
         history: (retry_copy.copy()).events() !! panic("replay history")

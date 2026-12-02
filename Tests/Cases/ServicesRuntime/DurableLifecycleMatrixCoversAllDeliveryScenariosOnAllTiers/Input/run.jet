@@ -1,10 +1,31 @@
 use {
     service: core.service
+    tasks: core.tasks
     testing: core.testing
     time: core.time
 }
 
-worker: fn() -[]> {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+    fail_once: Shared<Bool>,
+}
+
+worker: fn(state: ^WorkerState, message: String) Err! {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+    if message == "retry" {
+        ^flag: state.fail_once.guard_edit()
+        if !flag.value {
+            flag.value = true
+            return Err("first retry delivery stays uncommitted")
+        }
+    }
+}
+
+idle_worker: fn(_: String) {}
 
 state_name: fn(delivery: ^^Delivery) -> String {
     state: delivery.status() !! panic("status")
@@ -19,7 +40,29 @@ state_name: fn(delivery: ^^Delivery) -> String {
     "unknown"
 }
 
+fill_two: fn(endpoint: Endpoint<String, ()>, entered: tasks.Semaphore) {
+    endpoint.send("hold-1") !! panic("hold-1")
+    _: entered.acquire()
+    endpoint.send("hold-2") !! panic("hold-2")
+    endpoint.send("hold-3") !! panic("hold-3")
+}
+
+drain_three: fn(entered: tasks.Semaphore, gate: tasks.Semaphore, rx: Receiver<String>) {
+    gate.release()
+    _: rx.receive() !! panic("hold-1")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-2")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-3")
+}
+
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
+    fail_once: Shared<Bool>{false}
     temp: testing.temp_dir("durable-lifecycle-matrix")
     delivery_path: Path.from(temp).join("state.log.delivery").to_string()
     state_path: Path.from(temp).join("state.log").to_string()
@@ -30,8 +73,10 @@ run: fn() {
     tree.set_delivery(service.delivery_durable()) !! panic("delivery")
     state: service.state_store(state_path) !! panic("state store")
     tree.set_state_event_log(state, "lifecycle-events", 1, "reversible") !! panic("state")
-    endpoint: tree.mailbox_worker("api", worker, capacity: 2) !! panic("worker")
+    endpoint: tree.stateful_worker("api", worker, state: WorkerState{entered: entered, gate: gate, out: tx, fail_once: fail_once}, capacity: 2) !! panic("worker")
     tree.start() !! panic("start")
+
+    fill_two(endpoint, entered)
 
     accepted: runtime.send(endpoint, "accepted", key: "same") !! panic("accept")
     accepted_state: state_name(accepted.copy())
@@ -49,7 +94,10 @@ run: fn() {
         }
         .Err(_) -> { print("conflict:Policy") }
     }
-    delivered: tree.receive(endpoint) !! panic("deliver")
+    drain_three(entered, gate, rx)
+    _: entered.acquire()
+    gate.release()
+    delivered: rx.receive() !! panic("deliver")
     print("delivered:{delivered}")
     runtime.commit(accepted) !! panic("commit")
     retained: runtime.retain(duplicate) !! panic("retain")
@@ -61,8 +109,11 @@ run: fn() {
     print("retention:{retention_kept}:{retained_events.len()}:{retained_state}")
 
     retry_source: runtime.send(endpoint, "retry", key: "retry") !! panic("retry source")
-    retry_first: tree.receive(endpoint) !! panic("retry first")
+    _: entered.acquire()
+    gate.release()
+    retry_first: rx.receive() !! panic("retry first")
     print("retry_first:{retry_first}")
+    fill_two(endpoint, entered)
     retry: runtime.retry(retry_source) !! panic("retry")
     retry_receipt: (retry.copy()).receipt() !! panic("retry receipt")
     retry_text: "{retry_receipt}"
@@ -70,12 +121,17 @@ run: fn() {
     retried: retry_text.contains("attempts=1")
     retry_state: state_name(retry.copy())
     print("retry_state:{retry_state}:{retried}:{retry_events.len()}")
-    retry_second: tree.receive(endpoint) !! panic("retry second")
+    drain_three(entered, gate, rx)
+    _: entered.acquire()
+    gate.release()
+    retry_second: rx.receive() !! panic("retry second")
     print("retry_second:{retry_second}")
     retry_copy: retry.copy()
     runtime.commit(retry) !! panic("retry commit")
     retry_done: state_name(retry_copy)
     print("retry_done:{retry_done}")
+
+    fill_two(endpoint, entered)
 
     canceled_handle: runtime.send(endpoint, "cancel", key: "cancel") !! panic("cancel source")
     canceled: canceled_handle.cancel() !! panic("cancel")
@@ -108,7 +164,10 @@ run: fn() {
     recovered: runtime.send(endpoint, "partition", key: "partition") !! panic("partition recovery")
     recovered_state: state_name(recovered.copy())
     print("partition_recovery:{recovered_state}")
-    partition_delivery: tree.receive(endpoint) !! panic("partition delivery")
+    drain_three(entered, gate, rx)
+    _: entered.acquire()
+    gate.release()
+    partition_delivery: rx.receive() !! panic("partition delivery")
     print("partition_delivery:{partition_delivery}")
     recovered_copy: recovered.copy()
     runtime.commit(recovered) !! panic("partition commit")
@@ -117,7 +176,7 @@ run: fn() {
     print("partition_done:{recovered_state_done}:{recovered_events.len()}")
 
     ^foreign: service.tree("foreign")
-    foreign_endpoint: foreign.mailbox_worker("api", worker, capacity: 1) !! panic("foreign worker")
+    foreign_endpoint: foreign.worker("api", idle_worker, capacity: 1) !! panic("foreign worker")
     foreign.start() !! panic("foreign start")
     if tree.send_durable(foreign_endpoint, "revoked", key: "revoked") == {
         .Ok(delivery) -> {

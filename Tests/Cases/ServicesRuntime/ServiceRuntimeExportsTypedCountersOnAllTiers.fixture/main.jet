@@ -3,12 +3,25 @@ use {
     service: core.service
     files: core.files
     log: core.log
+    tasks: core.tasks
     testing: core.testing
 }
 
-worker_a: fn() {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    done: tasks.Semaphore,
+}
 
-worker_b: fn() {}
+worker_a: fn(state: ^WorkerState, _: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.done.release()
+}
+
+worker_b: fn(_: String) {}
+
+echo_worker: fn(message: String) -> String { message.copy() }
 
 status_label: fn(status: TaskStatus) -> String {
     if status == {
@@ -50,15 +63,17 @@ telemetry_has_service_counters: fn(text: String) -> Bool {
 // D-CONC-JOIN1: the dogfood service task is consumed, not dropped.
 service_probe: fn() -> String {
     ^probe: service.tree("probe")
-    endpoint: probe.mailbox_worker("echo", worker_a, capacity: 1) !! panic("probe worker")
+    endpoint: probe.worker("echo", echo_worker, capacity: 1) !! panic("probe worker")
     probe.start() !! panic("probe start")
-    probe.send(endpoint, "probe") !! panic("probe send")
-    message: probe.receive(endpoint) !! panic("probe receive")
+    message: probe.call(endpoint, "probe") !! panic("probe call")
     probe.stop() !! panic("probe stop")
     return message
 }
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    done: tasks.Semaphore.new(0)
     ^tree: service.tree("app")
     tree.set_delivery(service.delivery_durable()) !! panic("delivery")
     temp: testing.temp_dir("service-runtime")
@@ -66,8 +81,8 @@ run: fn() {
     telemetry_path: Path.from(temp).join("service.jsonl").to_string()
     store: service.state_store(state_store) !! panic("state store")
     tree.set_state_event_log(store, "app-events", 1, "reversible") !! panic("state")
-    a: tree.mailbox_worker("a", worker_a, capacity: 2) !! panic("a")
-    _b: tree.mailbox_worker("b", worker_b, capacity: 2) !! panic("b")
+    a: tree.stateful_worker("a", worker_a, state: WorkerState{entered: entered, gate: gate, done: done}, capacity: 2) !! panic("a")
+    _b: tree.worker("b", worker_b, capacity: 2) !! panic("b")
     tree.set_restart(service.restart_rest_for_one()) !! panic("restart")
     tree.start() !! panic("start")
 
@@ -75,6 +90,7 @@ run: fn() {
     print("probe:{probe.join() !! panic("probe join")}")
 
     delivery: tree.send_durable(a, "ping", key: "k1") !! panic("durable")
+    _: entered.acquire()
     state: (delivery.copy()).status() !! panic("delivery status")
     history: delivery.events() !! panic("delivery events")
     if history.len() == 0 { panic("delivery history") }
@@ -96,7 +112,7 @@ run: fn() {
     workflow_outcome: tree.workflow_outcome(run_id) !! panic("outcome")
     if !outcome_is_finished(workflow_outcome) { panic("typed workflow outcome") }
     print("outcome:{outcome_label(workflow_outcome)}")
-    // copy: the drain, the stale sends and the restart count still use the endpoint.
+    tree.send(a, "queued") !! panic("queued")
     tree.directory_register("front", a.copy()) !! panic("dir")
     resolved: tree.directory_resolve("front") !! panic("resolve")
     print(resolved.show())
@@ -112,7 +128,7 @@ run: fn() {
         .Ok(_) -> { print("stale_send:accepted") }
         .Err(_) -> { print("stale_send:rejected") }
     }
-    if tree.receive(a) == {
+    if tree.handoff_generation() == {
         .Ok(_) -> { print("handoff_receive:accepted") }
         .Err(_) -> { print("handoff_receive:rejected") }
     }
@@ -136,4 +152,9 @@ run: fn() {
     telemetry: files.read(telemetry_path) !! panic("telemetry read")
     print("telemetry:{telemetry_has_service_counters(telemetry)}")
     tree.stop() !! panic("stop")
+    gate.release()
+    _: done.acquire()
+    _: entered.acquire()
+    gate.release()
+    _: done.acquire()
 }

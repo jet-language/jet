@@ -11,17 +11,20 @@ use {
     testing: core.testing
 }
 
-worker: fn() {}
+worker: fn(out: ^Sender<String>, message: String) { out.send(message.copy()) !! {} }
+
+idle_worker: fn(_: String) {}
 
 run: fn() {
+    { sender: tx, receiver: rx }: channel<String>()
     ^tree: service.tree("partitioned")
     tree.set_delivery(service.delivery_durable()) !! panic("delivery")
     temp: testing.temp_dir("service-partition")
     store: Path.from(temp).join("events.log").to_string()
     state: service.state_store(store) !! panic("state store")
     tree.set_state_event_log(state, "partition-events", 1, "reversible") !! panic("state")
-    api: tree.mailbox_worker("api", worker, capacity: 1) !! panic("worker")
-    drained: tree.mailbox_worker("drained", worker, capacity: 1) !! panic("drained worker")
+    api: tree.stateful_worker("api", worker, state: tx, capacity: 1) !! panic("worker")
+    drained: tree.worker("drained", idle_worker, capacity: 1) !! panic("drained worker")
     tree.group("api-group", ["api", "drained"]) !! panic("group")
     tree.start() !! panic("start")
     tree.append_event("before-partition") !! panic("event")
@@ -30,7 +33,7 @@ run: fn() {
     tree.directory_register("drained", drained.copy()) !! panic("drained directory")
 
     ^foreign: service.tree("outside")
-    foreign_api: foreign.mailbox_worker("api", worker, capacity: 1) !! panic("foreign worker")
+    foreign_api: foreign.worker("api", idle_worker, capacity: 1) !! panic("foreign worker")
     foreign.start() !! panic("foreign start")
     if tree.send(foreign_api, "intrude") == {
         .Ok(_) -> { print("foreign:accepted") }
@@ -56,7 +59,8 @@ run: fn() {
     print("reconciled:g{tree.directory_generation()}")
     print(tree.upgrade_receipt() !! panic("reconciled receipt"))
     current: tree.directory_resolve("api") !! panic("current api")
-    current.send("rejoined") !! panic("rejoined send")
-    print("rejoined:{tree.receive(current) !! panic("rejoined receive")}")
+    if !current.show().contains("@g2") { panic("expected g2") }
+    api.send("rejoined") !! panic("rejoined send")
+    print("rejoined:{rx.receive() !! panic("rejoined receive")}")
     tree.stop() !! panic("stop")
 }

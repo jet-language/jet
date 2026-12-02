@@ -1,10 +1,20 @@
 use {
     services: core.service
+    tasks: core.tasks
     testing: core.testing
-    
 }
 
-orders_worker: fn() {}
+WorkerState: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    out: Sender<String>,
+}
+
+orders_worker: fn(state: ^WorkerState, message: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.out.send(message.copy()) !! {}
+}
 
 receipt_id: fn(receipt: ^^Delivery) -> Delivery { receipt }
 
@@ -22,14 +32,22 @@ receipt_kind: fn(receipt: ^^Delivery) -> String {
 }
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    { sender: tx, receiver: rx }: channel<String>()
     temp: testing.temp_dir("service-authority")
     store: Path.from(temp).join("authority.log").to_string()
     retention: Duration.seconds(86400) !! panic("retention")
     runtime: services.runtime(store, retention: retention)
     ^tree: services.tree("orders")
-    endpoint: tree.mailbox_worker("orders", orders_worker, capacity: 2) !! panic("worker")
+    endpoint: tree.stateful_worker("orders", orders_worker, state: WorkerState{entered: entered, gate: gate, out: tx}, capacity: 2) !! panic("worker")
     tree.group("orders-supervisor", ["orders"]) !! panic("group")
     tree.start() !! panic("start")
+
+    tree.send(endpoint, "hold-1") !! panic("hold-1")
+    _: entered.acquire()
+    tree.send(endpoint, "hold-2") !! panic("hold-2")
+    tree.send(endpoint, "hold-3") !! panic("hold-3")
 
     first: runtime.send(endpoint, "order", key: "order-1") !! panic("first")
     id: receipt_id(first.copy())
@@ -40,7 +58,17 @@ run: fn() {
     recovered: services.runtime(store, retention: retention)
     recovered_duplicate: recovered.retry(id.copy()) !! panic("recover")
     print("recovered:{receipt_kind(recovered_duplicate)}")
-    delivered: tree.receive(endpoint) !! panic("deliver")
+    gate.release()
+    _: rx.receive() !! panic("hold-1")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-2")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-3")
+    _: entered.acquire()
+    gate.release()
+    delivered: rx.receive() !! panic("deliver")
     print("delivered:{delivered}")
     runtime.commit(first) !! panic("commit")
     print("committed:ok")
@@ -52,9 +80,25 @@ run: fn() {
 
     retained: runtime.retain(id.copy()) !! panic("retain")
     print("retain:{receipt_kind(retained)}")
+
+    tree.send(endpoint, "hold-4") !! panic("hold-4")
+    _: entered.acquire()
+    tree.send(endpoint, "hold-5") !! panic("hold-5")
+    tree.send(endpoint, "hold-6") !! panic("hold-6")
+
     retry: recovered.retry(id.copy()) !! panic("retry")
     print("retry:{receipt_kind(retry)}")
-    redelivered: tree.receive(endpoint) !! panic("redeliver")
+    gate.release()
+    _: rx.receive() !! panic("hold-4")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-5")
+    _: entered.acquire()
+    gate.release()
+    _: rx.receive() !! panic("hold-6")
+    _: entered.acquire()
+    gate.release()
+    redelivered: rx.receive() !! panic("redeliver")
     print("redelivered:{redelivered}")
     runtime.commit(id.copy()) !! panic("redelivery commit")
     dead: runtime.dead_letter(id) !! panic("dead")

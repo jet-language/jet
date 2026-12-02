@@ -1,24 +1,47 @@
 use {
     env: core.sys
     services: core.service
+    tasks: core.tasks
 }
 
-worker: fn() {}
+Gate: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    done: tasks.Semaphore,
+}
+
+worker: fn(state: ^Gate, _: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.done.release()
+}
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    done: tasks.Semaphore.new(0)
     store: env.get("JET_SERVICE_AUTH_STORE") ?? panic("store")
     phase: env.get("JET_SERVICE_AUTH_PHASE") ?? panic("phase")
     retention: Duration.seconds(86400) !! panic("retention")
     runtime: services.runtime(store, retention: retention)
     ^tree: services.tree("cancel-restart")
-    endpoint: tree.mailbox_worker("worker", worker, capacity: 1) !! panic("worker")
+    endpoint: tree.stateful_worker("worker", worker, state: Gate{entered: entered, gate: gate, done: done}, capacity: 1) !! panic("worker")
     tree.start() !! panic("start")
     if {
         phase == "send" -> {
+            tree.send(endpoint, "hold-1") !! panic("hold-1")
+            _: entered.acquire()
+            tree.send(endpoint, "hold-2") !! panic("hold-2")
             accepted: runtime.send(endpoint, "canceled", key: "canceled") !! panic("send")
             canceled: accepted.cancel() !! panic("cancel")
             state: canceled.status() !! panic("cancel status")
             print("send:{state.show()}")
+            tree.stop() !! panic("stop")
+            gate.release()
+            _: done.acquire()
+            _: entered.acquire()
+            gate.release()
+            _: done.acquire()
         }
         else -> {
             recovered: runtime.send(endpoint, "canceled", key: "canceled") !! panic("recover")
@@ -28,6 +51,7 @@ run: fn() {
             print("recover:{state.show()}:{history.len()}")
             tree.handoff_generation() !! panic("handoff")
             print("receipt:{tree.upgrade_receipt() !! panic("receipt")}")
+            tree.stop() !! panic("stop")
         }
     }
 }

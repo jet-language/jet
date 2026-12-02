@@ -3,7 +3,7 @@ use {
     testing: core.testing
 }
 
-lifecycle_worker: fn() {}
+lifecycle_worker: fn(_: String) {}
 
 run: fn() {
     temp: testing.temp_dir("service-state")
@@ -11,7 +11,7 @@ run: fn() {
     snapshot_store: Path.from(temp).join("snapshot.state").to_string()
     snapshot_authority: services.state_store(snapshot_store) !! panic("snapshot store")
     snapshot.set_state_snapshot(snapshot_authority, "snapshot", 1, "reversible") !! panic("snapshot state")
-    _snapshot_worker: snapshot.mailbox_worker("worker", lifecycle_worker, capacity: 2) !! panic("snapshot worker")
+    _snapshot_worker: snapshot.worker("worker", lifecycle_worker, capacity: 2) !! panic("snapshot worker")
     snapshot.start() !! panic("snapshot start")
     snapshot.commit_snapshot("state-v1") !! panic("snapshot commit")
     restored: snapshot.restore_snapshot() !! panic("snapshot restore")
@@ -22,7 +22,7 @@ run: fn() {
     event_store: Path.from(temp).join("events.state").to_string()
     event_authority: services.state_store(event_store) !! panic("event store")
     events.set_state_event_log(event_authority, "events", 1, "reversible") !! panic("event state")
-    _event_worker: events.mailbox_worker("worker", lifecycle_worker, capacity: 2) !! panic("event worker")
+    _event_worker: events.worker("worker", lifecycle_worker, capacity: 2) !! panic("event worker")
     events.start() !! panic("event start")
     events.append_event("first") !! panic("event one")
     events.append_event("second") !! panic("event two")
@@ -34,7 +34,7 @@ run: fn() {
     workflow_store_path: Path.from(temp).join("workflow.state").to_string()
     workflow_store: services.state_store(workflow_store_path) !! panic("workflow store")
     workflow.set_state_event_log(workflow_store, "workflow-events", 1, "reversible") !! panic("workflow state")
-    _workflow_worker: workflow.mailbox_worker("worker", lifecycle_worker, capacity: 2) !! panic("workflow worker")
+    _workflow_worker: workflow.worker("worker", lifecycle_worker, capacity: 2) !! panic("workflow worker")
     workflow.start() !! panic("workflow start")
     run_id: workflow.workflow_start("checkout", 1) !! panic("workflow id")
     same_run: workflow.workflow_start("checkout", 1) !! panic("workflow duplicate")
@@ -48,16 +48,17 @@ run: fn() {
     workflow.stop() !! panic("workflow stop")
 
     ^cluster: services.tree("cluster")
-    endpoint: cluster.mailbox_worker("api", lifecycle_worker, capacity: 2) !! panic("cluster worker")
+    endpoint: cluster.worker("api", lifecycle_worker, capacity: 2) !! panic("cluster worker")
     cluster.start() !! panic("cluster start")
     // copy: the drain and the stale send still use the endpoint.
     cluster.directory_register("api", endpoint.copy()) !! panic("directory register")
+    before_handoff: cluster.directory_resolve("api") !! panic("before handoff")
     cluster.drain_worker(endpoint) !! panic("cluster drain")
     handed: cluster.handoff_generation() !! panic("handoff")
     receipt: cluster.upgrade_receipt() !! panic("upgrade receipt")
     current: cluster.directory_resolve("api") !! panic("directory resolve")
     print("generation:{handed}:{cluster.directory_generation()}:{current.show()}:{receipt}")
-    if cluster.send(endpoint, "late") == {
+    if cluster.mailbox_depth(before_handoff) == {
         .Ok(_) -> { print("stale:accepted") }
         .Err(_) -> { print("stale:rejected") }
     }

@@ -1,10 +1,21 @@
 use {
     service: core.service
+    tasks: core.tasks
     testing: core.testing
     time: core.time
 }
 
-worker: fn() -[]> {}
+Gate: struct {
+    entered: tasks.Semaphore,
+    gate: tasks.Semaphore,
+    done: tasks.Semaphore,
+}
+
+worker: fn(state: ^Gate, _: String) {
+    state.entered.release()
+    _: state.gate.acquire()
+    state.done.release()
+}
 
 state_name: fn(delivery: ^^Delivery) -> String {
     state: delivery.status() !! panic("status")
@@ -20,6 +31,9 @@ state_name: fn(delivery: ^^Delivery) -> String {
 }
 
 run: fn() {
+    entered: tasks.Semaphore.new(0)
+    gate: tasks.Semaphore.new(0)
+    done: tasks.Semaphore.new(0)
     temp: testing.temp_dir("durable-audit")
     store: Path.from(temp).join("state.log.delivery").to_string()
     state_path: Path.from(temp).join("state.log").to_string()
@@ -29,8 +43,14 @@ run: fn() {
     tree.set_delivery(service.delivery_durable()) !! panic("delivery")
     state: service.state_store(state_path) !! panic("state")
     tree.set_state_event_log(state, "audit-events", 1, "reversible") !! panic("state adapter")
-    endpoint: tree.mailbox_worker("worker", worker, capacity: 2) !! panic("worker")
+    endpoint: tree.stateful_worker("worker", worker, state: Gate{entered: entered, gate: gate, done: done}, capacity: 2) !! panic("worker")
     tree.start() !! panic("start")
+
+    // Fill capacity-2 mailbox so pending runtime receipts stay Accepted for audit inspection.
+    tree.send(endpoint, "hold-1") !! panic("hold-1")
+    _: entered.acquire()
+    tree.send(endpoint, "hold-2") !! panic("hold-2")
+    tree.send(endpoint, "hold-3") !! panic("hold-3")
 
     accepted: runtime.send(endpoint, "accepted", key: "accepted") !! panic("accepted")
     receipt: (accepted.copy()).receipt() !! panic("receipt")
@@ -51,4 +71,14 @@ run: fn() {
     expiring: short_runtime.send(endpoint, "expiring", key: "expiring") !! panic("expiring")
     time.sleep(Duration.milliseconds(5) !! panic("sleep"))
     print("expired:{state_name(expiring)}")
+    // Stop first so the feeder does not pull `"accepted"` while holds drain.
+    tree.stop() !! panic("stop")
+    gate.release()
+    _: done.acquire()
+    _: entered.acquire()
+    gate.release()
+    _: done.acquire()
+    _: entered.acquire()
+    gate.release()
+    _: done.acquire()
 }

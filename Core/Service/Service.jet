@@ -705,8 +705,9 @@ ServiceRuntime: struct {
     store: String,
     retention_ms: Int,
 
-    send: fn(self, endpoint: ServiceEndpoint, message: String, *, key: String) -> Delivery ServiceError! {
-        runtime_send(self, endpoint, message, key)!
+    send: fn<Q: [Encode, Decode], R>(self, endpoint: Endpoint<Q, R>, message: ^^Q, *, key: String) -> Delivery ServiceError! {
+        endpoint_ensure_feeder<Q, R>(endpoint)
+        endpoint_typed_runtime_send<Q, R>(self, endpoint, message, key)!
     }
 
     commit: fn(self, delivery: Delivery) ServiceError! { runtime_commit(self, delivery)! }
@@ -781,48 +782,51 @@ ServiceTree: struct {
         batched_declare(^self, name, handler, handler_name, batch, wait, capacity)!
     }
 
-    #ServiceWorkerShape mailbox_worker: fn(^self, name: String, handler: fn(), *, capacity: Int, handler_name: String{#run (handler.reflect()).name}) -> ServiceEndpoint ServiceError! {
-        declare_worker(^self, name, handler_name, capacity, None)!
-    }
-
     start: fn(^self) ServiceError! { start(^self)! }
 
     stop: fn(^self) ServiceError! { stop(^self)! }
 
-    send: fn(self, endpoint: ServiceEndpoint, message: String) ServiceError! {
-        send(self, endpoint, message)!
+    #ServiceEndpointSend send: fn<Q, R>(self, endpoint: Endpoint<Q, R>, message: ^^Q) ServiceError! {
+        tree_check_endpoint(self, endpoint.id)!
+        endpoint_typed_send<Q, R>(endpoint, message)!
     }
 
-    send_durable: fn(^self, endpoint: ServiceEndpoint, message: String, *, key: String) -> Delivery ServiceError! {
-        send_durable(^self, endpoint, message, key)!
+    call: fn<Q, R>(self, endpoint: Endpoint<Q, R>, message: ^^Q) -> R ServiceError! {
+        tree_check_endpoint(self, endpoint.id)!
+        endpoint_typed_call<Q, R>(endpoint, message)!
     }
 
-    receive: fn(^self, endpoint: ServiceEndpoint) -> String ServiceError! {
-        receive(^self, endpoint)!
+    send_durable: fn<Q: [Encode, Decode], R>(^self, endpoint: Endpoint<Q, R>, message: ^^Q, *, key: String) -> Delivery ServiceError! {
+        if self.delivery != ServiceDelivery.DurableAtLeastOnce {
+            return Err(ServiceError.Policy("send_durable requires DurableAtLeastOnce delivery"))
+        }
+        tree_check_endpoint(self, endpoint.id)!
+        endpoint_ensure_feeder<Q, R>(endpoint)
+        endpoint_typed_send_durable<Q, R>(endpoint, message, key)!
     }
 
     mailbox_depth: fn<W: ServiceWorkerRef>(self, endpoint: W) -> Int ServiceError! {
-        mailbox_depth(self, endpoint.__service_endpoint())!
+        mailbox_depth(self, tree_ref_endpoint(self, endpoint))!
     }
 
     restarts: fn<W: ServiceWorkerRef>(self, endpoint: W) -> Int ServiceError! {
-        restarts(self, endpoint.__service_endpoint())!
+        restarts(self, tree_ref_endpoint(self, endpoint))!
     }
 
     fail_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
-        fail_worker(^self, endpoint.__service_endpoint())!
+        fail_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
     drain_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
-        drain_worker(^self, endpoint.__service_endpoint())!
+        drain_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
     partition_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
-        partition_worker(^self, endpoint.__service_endpoint())!
+        partition_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
     reconcile_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
-        reconcile_worker(^self, endpoint.__service_endpoint())!
+        reconcile_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
     dead_letter_count: fn(self) -> Int { dead_letter_count(self) }
@@ -882,7 +886,7 @@ ServiceTree: struct {
     }
 
     #ServiceDirectoryName directory_register: fn<W: ServiceWorkerRef>(^self, name: String, endpoint: W) ServiceError! {
-        directory_register(^self, name, endpoint.__service_endpoint())!
+        directory_register(^self, name, tree_ref_endpoint(self, endpoint))!
     }
 
     #ServiceDirectoryName directory_resolve: fn(self, name: String) -> ServiceEndpoint ServiceError! {
@@ -901,21 +905,17 @@ ServiceTree: struct {
 }
 
 // Identity only: equality compares tree, worker, generation and authority.
-// The bounded channel lives in the process endpoint registry.
 ServiceEndpoint: struct {
     priv tree: String,
     priv worker: String,
     priv generation: Int,
     priv authority: String,
 
-    send: fn(self, message: String) ServiceError! { endpoint_send(self, message)! }
-
-    receive: fn(self) -> String ServiceError! { endpoint_receive(self)! }
-
     show: fn(self) -> String { endpoint_show(self) }
 
     impl ServiceWorkerRef {
         __service_endpoint: fn(self) -> ServiceEndpoint { self.copy() }
+        __service_stable: fn(self) -> Bool { false }
     }
 }
 
@@ -1018,6 +1018,7 @@ Delivery: struct {
 // worker's endpoint or a typed worker's `Endpoint<Q, R>`. Not exported.
 ServiceWorkerRef: trait {
     __service_endpoint: fn(self) -> ServiceEndpoint,
+    __service_stable: fn(self) -> Bool,
 }
 
 // The names a tree's topology is declared with are checked where the build
@@ -1158,6 +1159,15 @@ priv ServiceEndpointSend: struct {
                 loop binding in receiver.type.generic_bindings {
                     if binding.name == "R" && binding.type.name != "Unit" && binding.type.name != "()" {
                         reject(ServiceShape{what_text: "service send reaches a worker that answers", why_text: "this worker answers each message with {binding.type.name}, and `send` has no place for the answer", fix_text: "use `endpoint.call(message)`, which returns the answer"}, at: receiver)
+                        return None
+                    }
+                }
+            }
+            if call.args.len() >= 1 {
+                loop binding in call.args[0].type.generic_bindings {
+                    if binding.name == "R" && binding.type.name != "Unit" && binding.type.name != "()" {
+                        reject(ServiceShape{what_text: "service send reaches a worker that answers", why_text: "this worker answers each message with {binding.type.name}, and `send` has no place for the answer", fix_text: "use `tree.call(endpoint, message)` or `endpoint.call(message)`, which returns the answer"}, at: call.args[0])
+                        return None
                     }
                 }
             }
@@ -1796,87 +1806,6 @@ priv __authority_validate: fn(endpoint: ServiceEndpoint) ServiceError! {
     index: registry_index(registry.value.endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
     exact: if index < 0 { None } else { Val(registry.value.endpoints[index]) }
     authority_validate_snapshot(endpoint, exact, registry.value.endpoints)!
-}
-
-// Route facts read under the registry: started, draining and the channel.
-priv EndpointRoute: struct {
-    started: Bool,
-    draining: Bool,
-    channel: Shared<ServiceChannel>,
-}
-
-priv authority_channel: fn(endpoint: ServiceEndpoint) -> EndpointRoute ServiceError! {
-    __authority_validate(endpoint)!
-    registry: service_registry().guard_read()
-    index: registry_row(registry.value.endpoints, endpoint)!
-    state: registry.value.endpoints[index]
-    if state.partitioned {
-        return Err(ServiceError.Partitioned("service endpoint authority is partitioned"))
-    }
-    channel: state.channel ?? return Err(ServiceError.Partitioned("service endpoint mailbox is not connected"))
-    Ok(EndpointRoute{started: state.started, draining: state.draining, channel: channel})
-}
-
-// The registry guard is the one linearization point for drain, partition,
-// handoff and endpoint send: a send enters the mailbox before the gate
-// changes, or is rejected after it.
-priv authority_try_send: fn(endpoint: ServiceEndpoint, message: String) ServiceError! {
-    validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
-    if message.bytes().len() > 1048576 || (message != "" && !valid_service_text(message, 1048576)) {
-        return Err(ServiceError.Policy("service message exceeds the 1 MiB limit"))
-    }
-    registry: service_registry().guard_read()
-    index: registry_index(registry.value.endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
-    if index < 0 {
-        loop candidate in registry.value.endpoints {
-            if candidate.tree == endpoint.tree && candidate.worker == endpoint.worker && candidate.generation == endpoint.generation {
-                return Err(ServiceError.Revoked("service endpoint authority does not match the registered worker"))
-            }
-        }
-        loop candidate in registry.value.endpoints {
-            if candidate.tree == endpoint.tree && candidate.worker == endpoint.worker && candidate.authority == endpoint.authority && candidate.generation > endpoint.generation && !candidate.partitioned {
-                return Err(ServiceError.Stale("service endpoint generation {endpoint.generation} is no longer current"))
-            }
-        }
-        return Err(ServiceError.Partitioned("service endpoint authority is not registered"))
-    }
-    state: registry.value.endpoints[index]
-    if state.tree != endpoint.tree || state.worker != endpoint.worker {
-        return Err(ServiceError.Revoked("service endpoint authority does not match its tree"))
-    }
-    if state.partitioned {
-        return Err(ServiceError.Partitioned("service endpoint authority is partitioned"))
-    }
-    if state.generation != endpoint.generation {
-        return Err(ServiceError.Stale("service endpoint generation {endpoint.generation} is not current (current generation {state.generation})"))
-    }
-    if !state.started {
-        return Err(ServiceError.NotStarted("service worker `{endpoint.worker}` is not running"))
-    }
-    if state.draining { return Err(ServiceError.NotStarted("service endpoint is draining")) }
-    channel: state.channel ?? return Err(ServiceError.Partitioned("service endpoint mailbox is not connected"))
-    if channel_try_send(channel, message) == {
-        .Sent -> { Ok() }
-        .Full -> { Err(ServiceError.Full("service endpoint mailbox is full")) }
-        .Closed -> Err(ServiceError.NotStarted("service endpoint mailbox is closed"))
-    }
-}
-
-priv endpoint_send: fn(endpoint: ServiceEndpoint, message: String) ServiceError! {
-    authority_try_send(endpoint, message)!
-}
-
-priv endpoint_receive: fn(endpoint: ServiceEndpoint) -> String ServiceError! {
-    validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
-    route: authority_channel(endpoint)!
-    if !route.started && (!route.draining || channel_depth(route.channel) == 0) {
-        return Err(ServiceError.NotStarted("service worker is not running"))
-    }
-    if channel_try_receive(route.channel) == {
-        .Value(message) -> Ok(message)
-        .Empty -> Err(ServiceError.Ambiguous("service endpoint mailbox is empty"))
-        .Closed -> Err(ServiceError.NotStarted("service endpoint mailbox is closed"))
-    }
 }
 
 // The package endpoint core.jobs binds a queue to (durable jobs
@@ -4024,25 +3953,25 @@ priv valid_record_payload: fn(text: String) -> Bool {
 #Test("mutating service operations borrow the tree and preserve pre-start policy") {
     ^fresh: tree("mutation-contract")
     assert(
-        if group(fresh, "g", [String]{"missing"}) == {
+        if group(^fresh, "g", [String]{"missing"}) == {
             .Err(.Unknown(message)) -> message == "group `g` references unknown worker `missing`"
             .Ok(_) | .Err(_) -> false
         },
     )
     assert(
-        if chaos_fail(fresh) == {
+        if chaos_fail(^fresh) == {
             .Err(.NotStarted(message)) -> message == "service tree is not started"
             .Ok(_) | .Err(_) -> false
         },
     )
     assert(
-        if append_event(fresh, "event") == {
+        if append_event(^fresh, "event") == {
             .Err(.NotStarted(message)) -> message == "service tree is not started"
             .Ok(_) | .Err(_) -> false
         },
     )
     assert(
-        if commit_snapshot(fresh, "snapshot") == {
+        if commit_snapshot(^fresh, "snapshot") == {
             .Err(.NotStarted(message)) -> message == "service tree is not started"
             .Ok(_) | .Err(_) -> false
         },
@@ -4051,8 +3980,8 @@ priv valid_record_payload: fn(text: String) -> Bool {
     assert(event_count(fresh) == 0)
     delivery: delivery_durable()
     restart: restart_one_for_all()
-    set_delivery(fresh, delivery) !! panic("pre-start delivery")
-    set_restart(fresh, restart) !! panic("pre-start restart")
+    set_delivery(^fresh, delivery) !! panic("pre-start delivery")
+    set_restart(^fresh, restart) !! panic("pre-start restart")
     assert(delivery == delivery_durable())
     assert(restart == restart_one_for_all())
     assert(tree_show(fresh).contains("restart=OneForAll"))
@@ -4158,30 +4087,6 @@ priv directory_resolve: fn(tree: ServiceTree, name: String) -> ServiceEndpoint S
         }
     }
     Ok(endpoint)
-}
-
-priv send: fn(tree: ServiceTree, endpoint: ServiceEndpoint, message: String) ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    validate_tree_endpoint(tree, endpoint)!
-    if !valid_record_payload(message) {
-        return Err(ServiceError.Policy("service message exceeds the 1 MiB limit"))
-    }
-    ^draining: false
-    loop name in tree.draining {
-        if name == endpoint.worker { draining = true }
-    }
-    // Worker lookup validates again before selecting a worker.
-    validate_tree_endpoint(tree, endpoint)!
-    index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
-    worker: tree.workers[index]
-    if !worker.running || draining {
-        return Err(ServiceError.NotStarted("worker `{worker.name}` is not running"))
-    }
-    if authority_try_send(endpoint, message) == {
-        .Err(.Full(_)) -> return Err(full_tree_mailbox(worker.name, worker.capacity))
-        .Err(error) -> return Err(error)
-        .Ok(_) -> {}
-    }
 }
 
 priv service_saturating_add: fn(left: Int, right: Int) -> Int {
@@ -4739,15 +4644,17 @@ priv authority_route_select: fn(scan: RouteScan, store: String, entry: DeliveryE
 }
 
 // The live endpoint for a durable receipt. A restarted provider holds a new
-// authority for the same shard; the receipt's authority becomes its alias.
+// authority for the same shard; the receipt's authority becomes its alias,
+// while queueing and feeder wakes target the live provider endpoint.
 priv authority_current_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry) -> ServiceEndpoint ServiceError! {
     selected: authority_route_select(authority_route_scan(entry), authority_store_identity(runtime.store), entry)!
     endpoint: endpoint_new(selected.tree, selected.worker, selected.generation, selected.authority)!
     _: authority_bind_store(runtime, endpoint)!
-    if endpoint.authority == entry.authority { return Ok(endpoint) }
-    alias: authority_adopt_alias(endpoint, entry.authority)!
-    _: authority_bind_store(runtime, alias)!
-    Ok(alias)
+    if endpoint.authority != entry.authority {
+        alias: authority_adopt_alias(endpoint, entry.authority)!
+        _: authority_bind_store(runtime, alias)!
+    }
+    Ok(endpoint)
 }
 
 priv delivery_routes_to_endpoint: fn(runtime: ServiceRuntime, entry: DeliveryEntry, endpoint: ServiceEndpoint) -> Bool {
@@ -4823,56 +4730,6 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
     }
     pending.value.queues[slot].entries = retained
     Ok(selected)
-}
-
-// Put undelivered receipts back at the head of the queue after a mailbox
-// boundary rejected a batch.
-priv authority_requeue_pending: fn(endpoint: ServiceEndpoint, entries: [PendingEntry]) ServiceError! {
-    __authority_validate(endpoint)!
-    if entries.len() == 0 { return Ok() }
-    bound: authority_bound_store(endpoint)!
-    store: bound ?? return Err(ServiceError.Partitioned("service endpoint has no bound authority store for pending delivery"))
-    runtime: ServiceRuntime{store: store, retention_ms: 0}
-    _gate: authority_gate().guard_edit()
-    receipts: authority_load(runtime)!
-    ^normalized: [PendingEntry]{}
-    loop entry in entries {
-        authority_validate_text(entry.id, "service id", 1024, false)!
-        authority_validate_text(entry.message, "service message", 1048576, true)!
-        authority_validate_text(entry.store, "service store", 4096, false)!
-        if authority_store_identity(entry.store) != store {
-            return Err(ServiceError.Revoked("pending delivery belongs to another authority store"))
-        }
-        index: delivery_entry_index(receipts, entry.id) ?? return Err(ServiceError.Unknown("service id `{entry.id}` is unknown"))
-        receipt: receipts[index]
-        if receipt.authority == "" || receipt.tree != endpoint.tree || receipt.worker != endpoint.worker || !delivery_routes_to_endpoint(runtime, receipt, endpoint) || receipt.message != entry.message {
-            return Err(ServiceError.Revoked("pending delivery does not match its authority receipt"))
-        }
-        if receipt.dead {
-            return Err(ServiceError.Unavailable("cannot requeue a dead-lettered service receipt"))
-        }
-        if receipt.state == DeliveryState.Canceled {
-            return Err(ServiceError.Unavailable("cannot requeue a canceled service receipt"))
-        }
-        if delivery_entry_expired(receipt, service_now()) {
-            return Err(ServiceError.Expired("service receipt retention expired during delivery rollback"))
-        }
-        normalized.push(PendingEntry{id: entry.id, message: entry.message, store: store})
-    }
-    ^pending: pending_registry().guard_edit()
-    slot: pending_queue_slot(^pending.value, store, endpoint)
-    queue: pending.value.queues[slot].entries
-    if queue.len() > 100000 - normalized.len() {
-        return Err(ServiceError.Full("service authority pending delivery queue is full"))
-    }
-    ^restored: [PendingEntry]{}
-    loop entry in normalized {
-        if !pending_contains(queue, entry) && !pending_contains(restored, entry) {
-            restored.push(entry)
-        }
-    }
-    loop entry in queue { restored.push(entry.copy()) }
-    pending.value.queues[slot].entries = restored
 }
 
 // Record that a pending receipt reached the worker mailbox, separately from
@@ -5019,6 +4876,10 @@ priv delivery_cancel: fn(delivery: Delivery) -> Delivery ServiceError! {
 // Durable acceptance: an existing key resolves to its receipt; a new key
 // appends a signed acceptance and queues it for the worker.
 priv runtime_send: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, message: String, key: String) -> Delivery ServiceError! {
+    runtime_send_checked(runtime, endpoint, message, key, None, 0)!
+}
+
+priv runtime_send_checked: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, message: String, key: String, room: service_tasks.Semaphore?, capacity: Int) -> Delivery ServiceError! {
     authority_validate_runtime(runtime)!
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
     __authority_validate(endpoint)!
@@ -5044,6 +4905,10 @@ priv runtime_send: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, messag
             authority_enqueue_entry(runtime, entry)!
         }
         return Ok(delivery_for_entry(runtime, entry, true))
+    }
+    if room == .Val(places) {
+        if !places.try_acquire() { return Err(full_tree_mailbox(endpoint.worker, capacity)) }
+        places.release()
     }
     id: authority_delivery_id(runtime.store, endpoint.tree, endpoint.worker, message, key)
     expires: authority_retention_deadline(now, runtime.retention_ms)
@@ -5267,193 +5132,12 @@ priv worker_named: fn(tree: ServiceTree, name: String) -> Int? {
 // The durable delivery log lives beside the state store with its own framing.
 priv delivery_store: fn(store: String) -> String { "{store}.delivery" }
 
-// Replace a worker's channel with one holding `messages` and publish it to
-// the endpoint registry, so routing never targets the closed channel.
-priv worker_restore_mailbox: fn(tree: ^ServiceTree, index: Int, messages: [String], draining: Bool) ServiceError! {
-    channel_close(tree.workers[index].channel)
-    if messages.len() > tree.workers[index].capacity {
-        return Err(ServiceError.Policy("mailbox messages exceed the bounded channel capacity"))
-    }
-    channel: channel_new(tree.workers[index].capacity, messages) ?? return Err(ServiceError.Policy("mailbox channel could not restore its queued messages"))
-    tree.workers[index].channel = channel
-    authority_update(tree.workers[index].endpoint, tree.workers[index].running || draining, Val(tree.workers[index].channel))!
-}
-
-// Ids of durable receipts this tree already queued locally for `endpoint`.
-priv local_delivery_ids: fn(tree: ServiceTree, endpoint: ServiceEndpoint, store: String) -> [String] {
-    index: worker_slot(tree, endpoint) ?? return [String]{}
-    messages: channel_snapshot(tree.workers[index].channel)
-    ^ids: [String]{}
-    loop record in tree.idempotency {
-        recorded: record.endpoint
-        if recorded.tree != endpoint.tree || recorded.worker != endpoint.worker || recorded.authority != endpoint.authority {
-            skip
-        }
-        ^queued: false
-        loop message in messages {
-            if message == record.message { queued = true }
-        }
-        if queued {
-            ids.push(authority_delivery_id(store, recorded.tree, recorded.worker, record.message, record.key))
-        }
-    }
-    ids
-}
-
-priv send_durable: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, message: String, idempotency_key: String) -> Delivery ServiceError! {
-    if tree.delivery != ServiceDelivery.DurableAtLeastOnce {
-        return Err(ServiceError.Policy("send_durable requires DurableAtLeastOnce delivery"))
-    }
-    authority: tree.state_authority ?? return Err(ServiceError.Policy("durable service delivery needs its injected authority"))
-    runtime: ServiceRuntime{store: delivery_store(authority.store), retention_ms: 0}
-    if !valid_service_text(idempotency_key, 256) {
-        return Err(ServiceError.Policy("durable send requires a non-empty idempotency key"))
-    }
-    if !valid_record_payload(message) {
-        return Err(ServiceError.Policy("service message exceeds the 1 MiB limit"))
-    }
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    validate_tree_endpoint(tree, endpoint)!
-    draining: worker_contains(tree.draining, endpoint.worker)
-    if draining { return Err(ServiceError.Unavailable("service endpoint is draining")) }
-    local_id: authority_delivery_id(runtime.store, endpoint.tree, endpoint.worker, message, idempotency_key)
-    loop id in local_delivery_ids(tree, endpoint, runtime.store) {
-        if id == local_id {
-            return Ok(Delivery{id: local_id, store: runtime.store, duplicate: true, authority: endpoint.authority, generation: endpoint.generation})
-        }
-    }
-    delivery: runtime_send(runtime, endpoint, message, idempotency_key)!
-    if delivery_status(delivery)! != DeliveryState.Accepted { return Ok(delivery) }
-    index: worker_named(tree, endpoint.worker) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
-    before: channel_snapshot(tree.workers[index].channel)
-    if send(tree, endpoint, message) == {
-        .Err(error) -> {
-            if error == {
-                .Full(_) -> {
-                    runtime_dead_letter(runtime, delivery).drop("the mailbox rejection is the reported failure")
-                    if tree.dead_letters.len() < 100000 { tree.dead_letters.push(delivery.id) }
-                }
-                .Ambiguous(_) | .Unknown(_) | .NotStarted(_) | .Policy(_) | .Unavailable(_) | .Partitioned(_) | .Revoked(_) | .Stale(_) | .Expired(_) -> {}
-            }
-            return Err(error)
-        }
-        .Ok(_) -> {}
-    }
-    if authority_mark_delivered(runtime.store, delivery.id) == {
-        .Err(error) -> {
-            // The mailbox owns the message but its durable marker failed:
-            // restore the pre-send queue; the log stays the recovery source.
-            missing: ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} disappeared during durable delivery")
-            slot: worker_named(tree, endpoint.worker) ?? return Err(ServiceError.Policy("{error.detail()}; mailbox rollback failed: {missing.detail()}"))
-            if worker_restore_mailbox(^tree, slot, before, draining) == {
-                .Err(rollback_error) -> return Err(ServiceError.Policy("{error.detail()}; mailbox rollback failed: {rollback_error.detail()}"))
-                .Ok(_) -> return Err(error)
-            }
-        }
-        .Ok(_) -> {}
-    }
-    if tree.idempotency.len() < 100000 {
-        ^seen: false
-        loop record in tree.idempotency {
-            if record.key == idempotency_key { seen = true }
-        }
-        if !seen {
-            tree.idempotency.push(IdempotencyRecord{key: idempotency_key, endpoint: endpoint, message: message})
-        }
-    }
-    Ok(delivery)
-}
-
-priv receive: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) -> String ServiceError! {
-    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
-    validate_tree_endpoint(tree, endpoint)!
-    draining: worker_contains(tree.draining, endpoint.worker)
-    slot: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
-    ^available: 0
-    if tree.workers[slot].running || draining {
-        available = tree.workers[slot].capacity - channel_depth(tree.workers[slot].channel)
-    }
-    // A drain closes new endpoint sends but still consumes durable receipts
-    // already in flight; otherwise a retried receipt pins the shard forever.
-    if available > 0 {
-        ^local_ids: [String]{}
-        if tree.delivery == ServiceDelivery.DurableAtLeastOnce {
-            if tree.state_authority == {
-                .Val(authority) -> {
-                    local_ids = local_delivery_ids(tree, endpoint, delivery_store(authority.store))
-                }
-                .None -> {}
-            }
-        }
-        pending: authority_take_pending(endpoint, available, local_ids)!
-        if pending.len() != 0 {
-            target: find_worker(tree, endpoint)!
-            loop i in 0..<pending.len() {
-                record: pending[i]
-                before: channel_snapshot(tree.workers[target].channel)
-                sent: channel_try_send(tree.workers[target].channel, record.message)
-                if sent != ChannelSend.Sent {
-                    error: if sent == ChannelSend.Full { ServiceError.Policy("service authority delivery exceeded mailbox capacity") } else { ServiceError.NotStarted("service authority worker mailbox is closed") }
-                    return Err(pending_delivery_rollback(^tree, endpoint, target, pending.slice(i, pending.len()), before, draining, error))
-                }
-                if authority_mark_delivered(record.store, record.id) == {
-                    .Err(error) -> return Err(pending_delivery_rollback(^tree, endpoint, target, pending.slice(i, pending.len()), before, draining, error))
-                    .Ok(_) -> {}
-                }
-            }
-        }
-    }
-    current: find_worker(tree, endpoint)!
-    name: tree.workers[current].name
-    channel: tree.workers[current].channel
-    if !tree.workers[current].running && channel_depth(channel) == 0 {
-        return Err(ServiceError.NotStarted("worker `{name}` is not running"))
-    }
-    before: channel_snapshot(channel)
-    ^message: ""
-    if channel_try_receive(channel) == {
-        .Value(value) -> message = value
-        .Empty -> return Err(ServiceError.Ambiguous("mailbox for `{name}` is empty"))
-        .Closed -> return Err(ServiceError.NotStarted("mailbox for `{name}` is closed"))
-    }
-    if draining && channel_depth(channel) == 0 {
-        if finish_drain(^tree, endpoint) == {
-            .Err(error) -> {
-                missing: ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} disappeared while restoring a drained mailbox")
-                index: worker_exact(tree, endpoint) ?? return Err(ServiceError.Policy("{error.detail()}; drained mailbox restore failed: {missing.detail()}"))
-                if worker_restore_mailbox(^tree, index, before, draining) == {
-                    .Err(restore_error) -> return Err(ServiceError.Policy("{error.detail()}; drained mailbox restore failed: {restore_error.detail()}"))
-                    .Ok(_) -> return Err(error)
-                }
-            }
-            .Ok(_) -> {}
-        }
-    }
-    Ok(message)
-}
-
 // The worker whose endpoint equals `endpoint` in every identity field.
 priv worker_exact: fn(tree: ServiceTree, endpoint: ServiceEndpoint) -> Int? {
     loop index in 0..<tree.workers.len() {
         if tree.workers[index].endpoint == endpoint { return Val(index) }
     }
     None
-}
-
-// Requeue the undelivered suffix, then restore the mailbox; each runs once
-// even when the other fails.
-priv pending_delivery_rollback: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint, index: Int, remaining: [PendingEntry], before: [String], draining: Bool, error: ServiceError) -> ServiceError {
-    ^authority_error: ServiceError?{None}
-    if authority_requeue_pending(endpoint, remaining) == {
-        .Err(failure) -> { authority_error = Val(failure) }
-        .Ok(_) -> {}
-    }
-    ^mailbox_error: ServiceError?{None}
-    if worker_restore_mailbox(^tree, index, before, draining) == {
-        .Err(failure) -> { mailbox_error = Val(failure) }
-        .Ok(_) -> {}
-    }
-    pending_rollback_error(error, authority_error, mailbox_error)
 }
 
 priv pending_rollback_error: fn(error: ServiceError, authority_error: ServiceError?, mailbox_error: ServiceError?) -> ServiceError {
@@ -5685,6 +5369,7 @@ Endpoint: struct<Q, R> {
 
     impl ServiceWorkerRef {
         __service_endpoint: fn(self) -> ServiceEndpoint { self.id }
+        __service_stable: fn(self) -> Bool { true }
     }
 }
 
@@ -5837,6 +5522,15 @@ priv room_free: fn(room: service_tasks.Semaphore, starved: Shared<Bool>, wake: s
     }
 }
 
+// Checks whether a mailbox place is free without taking one; with none
+// free, the next freed place wakes the feeder.
+priv room_peek: fn(room: service_tasks.Semaphore, starved: Shared<Bool>) -> Bool {
+    ^flag: starved.guard_edit()
+    if room.value() > 0 { return true }
+    flag.value = true
+    false
+}
+
 // Takes a mailbox place for the feeder; with none free, the next freed
 // place wakes it.
 priv room_take: fn(room: service_tasks.Semaphore, starved: Shared<Bool>) -> Bool {
@@ -5844,6 +5538,18 @@ priv room_take: fn(room: service_tasks.Semaphore, starved: Shared<Bool>) -> Bool
     if room.try_acquire() { return true }
     flag.value = true
     false
+}
+
+// Restores an unhanded pending entry to the front of `endpoint`'s pending
+// queue when a concurrent send filled the last mailbox place during decode.
+priv pending_put_back: fn(endpoint: ServiceEndpoint, entry: PendingEntry) {
+    ^pending: pending_registry().guard_edit()
+    slot: pending_queue_slot(^pending.value, entry.store, endpoint)
+    ^restored: [PendingEntry]{entry}
+    loop existing in pending.value.queues[slot].entries {
+        restored.push(existing.copy())
+    }
+    pending.value.queues[slot].entries = restored
 }
 
 // Starts the feeder of a typed worker whose message decodes: on each wake
@@ -5869,26 +5575,15 @@ priv feed_wait: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room:
 priv feed: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: service_tasks.Semaphore, starved: Shared<Bool>, decode: fn(String) -> Q ServiceError!) ServiceError! {
     loop {
         current: feed_current(id) ?? return Ok()
-        if !room_take(room, starved) { return Ok() }
-        if feed_one(current, inbox, decode) == {
-            .Ok(handed) -> {
-                if !handed {
-                    room.release()
-                    return Ok()
-                }
-            }
-            .Err(error) -> {
-                room.release()
-                return Err(error)
-            }
-        }
+        if !room_peek(room, starved) { return Ok() }
+        if !feed_one(current, inbox, room, starved, decode)! { return Ok() }
     }
 }
 
 // Queues the next pending receipt that decodes, marked handed to the
-// worker; false when none is pending. A receipt that no longer decodes is
-// dead-lettered.
-priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, decode: fn(String) -> Q ServiceError!) -> Bool ServiceError! {
+// worker; false when none is pending or the mailbox filled concurrently. A
+// receipt that no longer decodes is dead-lettered.
+priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, room: service_tasks.Semaphore, starved: Shared<Bool>, decode: fn(String) -> Q ServiceError!) -> Bool ServiceError! {
     loop {
         taken: authority_take_pending(id, 1, [String]{})!
         if taken.len() == 0 { return Ok(false) }
@@ -5897,8 +5592,19 @@ priv feed_one: fn<Q, R>(id: ServiceEndpoint, inbox: WorkerBox<Job<Q, R>>, decode
             _: authority_dead_letter(ServiceRuntime{store: entry.store, retention_ms: 0}, entry.id)!
             skip
         }
-        authority_mark_delivered(entry.store, entry.id)!
+        if !room_take(room, starved) {
+            pending_put_back(id, entry)
+            return Ok(false)
+        }
+        if authority_mark_delivered(entry.store, entry.id) == {
+            .Err(error) -> {
+                room.release()
+                return Err(error)
+            }
+            .Ok(_) -> {}
+        }
         if !inbox.send(Job<Q, R>.Message{message: message, reply: None, receipt: Val(entry)}) {
+            room.release()
             return Err(ServiceError.Unavailable("worker `{id.worker}` stopped after its restart budget"))
         }
         return Ok(true)
@@ -5944,55 +5650,81 @@ priv arm_flush: fn<Q>(inbox: Shared<WorkerBox<Job<Q, ()>>?>, wait: service_time.
     timer.detach()
 }
 
-// The checks every typed send passes via the process endpoint registry: a
-// current registered endpoint that is started, not draining, and not
-// partitioned.
-priv endpoint_typed_gate: fn(endpoint: ServiceEndpoint) ServiceError! {
+// Resolves a stable typed endpoint to its worker's current permitted
+// generation in the process endpoint registry (D-SERVICE-CURRENT1=A).
+// Handoff and rollback rotate the worker's active generation without
+// invalidating its `Endpoint<Q, R>`; partitioned, draining (unless
+// `allow_draining`), stopped, foreign, and unknown endpoints fail closed.
+priv endpoint_typed_resolve: fn(endpoint: ServiceEndpoint, allow_draining: Bool) -> ServiceEndpoint ServiceError! {
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
     registry: service_registry().guard_read()
-    index: registry_index(registry.value.endpoints, endpoint.authority, endpoint.worker, endpoint.generation)
-    if index < 0 {
-        loop candidate in registry.value.endpoints {
-            if candidate.tree == endpoint.tree && candidate.worker == endpoint.worker && candidate.generation == endpoint.generation {
-                return Err(ServiceError.Revoked("service endpoint authority does not match the registered worker"))
+    ^active: EndpointState?{None}
+    ^any_match: false
+    ^any_partitioned: false
+    ^any_draining: false
+    ^foreign_authority: false
+    loop candidate in registry.value.endpoints {
+        if candidate.tree == endpoint.tree && candidate.worker == endpoint.worker {
+            if candidate.authority == endpoint.authority {
+                any_match = true
+                if candidate.started && !candidate.partitioned {
+                    better: if active == {
+                        .Val(current) -> candidate.generation >= current.generation
+                        .None -> true
+                    }
+                    if better { active = Val(candidate) }
+                } else if candidate.partitioned {
+                    any_partitioned = true
+                } else if candidate.draining {
+                    any_draining = true
+                }
+            } else {
+                foreign_authority = true
             }
         }
-        loop candidate in registry.value.endpoints {
-            if candidate.tree == endpoint.tree && candidate.worker == endpoint.worker && candidate.authority == endpoint.authority && candidate.generation > endpoint.generation && !candidate.partitioned {
-                return Err(ServiceError.Stale("service endpoint generation {endpoint.generation} is no longer current"))
-            }
+    }
+    if active == .Val(state) {
+        if state.draining && !allow_draining {
+            return Err(ServiceError.NotStarted("worker `{endpoint.worker}` is not running"))
         }
-        return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
+        return Ok(ServiceEndpoint{tree: state.tree, worker: state.worker, generation: state.generation, authority: state.authority})
     }
-    state: registry.value.endpoints[index]
-    if state.tree != endpoint.tree || state.worker != endpoint.worker {
-        return Err(ServiceError.Revoked("service endpoint authority does not match its tree"))
-    }
-    if state.partitioned {
+    if any_partitioned {
         return Err(ServiceError.Partitioned("service endpoint authority is partitioned"))
     }
-    if state.generation != endpoint.generation {
-        return Err(ServiceError.Stale("service endpoint generation {endpoint.generation} is not current (current generation {state.generation})"))
-    }
-    if state.draining {
+    if any_draining {
         return Err(ServiceError.NotStarted("worker `{endpoint.worker}` is not running"))
     }
-    if !state.started {
+    if any_match {
         return Err(ServiceError.NotStarted("service tree is not started"))
+    }
+    if foreign_authority {
+        return Err(ServiceError.Revoked("service endpoint authority does not match the registered worker"))
+    }
+    Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
+}
+
+priv tree_check_endpoint: fn(tree: ServiceTree, id: ServiceEndpoint) ServiceError! {
+    if !tree.started { return Err(ServiceError.NotStarted("service tree is not started")) }
+    if id.authority != tree.authority || id.tree != tree.name {
+        return Err(ServiceError.Revoked("service endpoint authority does not match its tree"))
     }
     Ok()
 }
 
-priv endpoint_typed_durable_store: fn(endpoint: ServiceEndpoint) -> String ServiceError! {
-    endpoint_typed_gate(endpoint)!
-    bound_opt: authority_bound_store(endpoint)!
-    bound: bound_opt ?? return Err(ServiceError.Policy("send_durable requires DurableAtLeastOnce delivery"))
-    Ok(bound)
+// Resolves a stable `Endpoint<Q, R>` to the worker's current generation in
+// `tree`, while preserving generation-pinned `ServiceEndpoint` values as-is.
+priv tree_ref_endpoint: fn<W: ServiceWorkerRef>(tree: ServiceTree, reference: W) -> ServiceEndpoint {
+    endpoint: reference.__service_endpoint()
+    if !reference.__service_stable() { return endpoint }
+    if endpoint.authority != tree.authority || endpoint.tree != tree.name { return endpoint }
+    index: worker_named(tree, endpoint.worker) ?? return endpoint
+    tree.workers[index].endpoint.copy()
 }
 
 // Passes the gate and takes a mailbox place; a full mailbox is Full.
 priv endpoint_typed_queue: fn<Q, R>(endpoint: Endpoint<Q, R>) ServiceError! {
-    endpoint_typed_gate(endpoint.id)!
+    _: endpoint_typed_resolve(endpoint.id, false)!
     if !endpoint.room.try_acquire() { return Err(full_tree_mailbox(endpoint.id.worker, endpoint.capacity)) }
     Ok()
 }
@@ -6025,12 +5757,20 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     if !valid_record_payload(text) {
         return Err(ServiceError.Policy("service message exceeds the 1 MiB limit"))
     }
-    store: endpoint_typed_durable_store(endpoint.id)!
+    current: endpoint_typed_resolve(endpoint.id, false)!
+    bound_opt: authority_bound_store(current)!
+    store: bound_opt ?? return Err(ServiceError.Policy("send_durable requires DurableAtLeastOnce delivery"))
     runtime: ServiceRuntime{store: store, retention_ms: 0}
-    if !endpoint.room.try_acquire() { return Err(full_tree_mailbox(endpoint.id.worker, endpoint.capacity)) }
-    endpoint.room.release()
-    delivery: runtime_send(runtime, endpoint.id, text, key)!
-    feed_wake(endpoint.id)
+    delivery: runtime_send_checked(runtime, current, text, key, Val(endpoint.room), endpoint.capacity)!
+    feed_wake(current)
+    Ok(delivery)
+}
+
+priv endpoint_typed_runtime_send: fn<Q: [Encode, Decode], R>(runtime: ServiceRuntime, endpoint: Endpoint<Q, R>, message: ^^Q, key: String) -> Delivery ServiceError! {
+    text: service_json.stringify(message)
+    current: endpoint_typed_resolve(endpoint.id, true)!
+    delivery: runtime_send_checked(runtime, current, text, key, None, 0)!
+    feed_wake(current)
     Ok(delivery)
 }
 
@@ -6038,7 +5778,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     seen: Shared<[Int]>{[Int]{}}
     ^services: tree("typed")
     record: typed_worker(
-        services,
+        ^services,
         "record",
         fn(n: Int) -> Int Err! {
             ^log: seen.guard_edit()
@@ -6048,7 +5788,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         "record",
         8,
     ) !! panic("typed worker must declare")
-    start(services) !! panic("typed tree must start")
+    start(^services) !! panic("typed tree must start")
     endpoint_typed_send(record, 1) !! panic("send 1")
     endpoint_typed_send(record, 2) !! panic("send 2")
     assert_eq(record.call(3) !! panic("call"), 30)
@@ -6059,7 +5799,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
 #Test("a stateful worker keeps its state and a failed call is Ambiguous, then begins again from state") {
     ^services: tree("stateful")
     total: stateful_worker(
-        services,
+        ^services,
         "total",
         fn(sum: ^Int, n: Int) -> Int Err! {
             if n < 0 { return Err("negative amount {n}") }
@@ -6071,7 +5811,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         8,
     ) !! panic("stateful worker must declare")
     assert(endpoint_typed_send(total, 1) == .Err(ServiceError.NotStarted("service tree is not started")))
-    start(services) !! panic("stateful tree must start")
+    start(^services) !! panic("stateful tree must start")
     endpoint_typed_send(total, 2) !! panic("send 2")
     assert_eq(total.call(5) !! panic("call 5"), 107)
     assert(total.call(-1) == .Err(ServiceError.Ambiguous("worker `total` failed while handling the call")))
@@ -6083,7 +5823,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     gate: service_tasks.Semaphore.new(0)
     ^services: tree("bounded")
     slow: typed_worker(
-        services,
+        ^services,
         "slow",
         fn(n: Int) -> Int Err! {
             entered.release()
@@ -6093,7 +5833,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         "slow",
         1,
     ) !! panic("slow worker must declare")
-    start(services) !! panic("bounded tree must start")
+    start(^services) !! panic("bounded tree must start")
     endpoint_typed_send(slow, 1) !! panic("send 1")
     _: entered.acquire()
     endpoint_typed_send(slow, 2) !! panic("send 2")
@@ -6113,7 +5853,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     done: service_tasks.Semaphore.new(0)
     ^services: tree("batched")
     bulk: batched_worker(
-        services,
+        ^services,
         "bulk",
         fn(items: [Int]) Err! {
             ^flag: failed.guard_edit()
@@ -6130,7 +5870,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         20ms,
         8,
     ) !! panic("batched worker must declare")
-    start(services) !! panic("batched tree must start")
+    start(^services) !! panic("batched tree must start")
     bulk.send(1) !! panic("send 1")
     bulk.send(2) !! panic("send 2")
     bulk.send(3) !! panic("send 3")
@@ -6147,11 +5887,11 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     failed: Shared<Bool>{false}
     done: service_tasks.Semaphore.new(0)
     ^services: tree("typed-durable")
-    set_delivery(services, delivery_durable()) !! panic("durable delivery")
+    set_delivery(^services, delivery_durable()) !! panic("durable delivery")
     store: state_store(path) !! panic("state store")
-    set_state_event_log(services, store, "events", 1, "reversible") !! panic("state adapter")
+    set_state_event_log(^services, store, "events", 1, "reversible") !! panic("state adapter")
     record: typed_worker(
-        services,
+        ^services,
         "record",
         fn(n: Int) -> Int Err! {
             ^flag: failed.guard_edit()
@@ -6168,7 +5908,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         "record",
         8,
     ) !! panic("durable worker must declare")
-    start(services) !! panic("durable tree must start")
+    start(^services) !! panic("durable tree must start")
     first: record.send_durable(1, key: "one") !! panic("send 1")
     _: done.acquire()
     again: record.send_durable(1, key: "one") !! panic("send 1 again")
@@ -6182,20 +5922,20 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     assert((delivery_status(first) !! panic("status")) == DeliveryState.Delivered)
     log: seen.guard_read()
     assert_eq(log.value, [Int]{1, 2})
-    stop(services) !! panic("stop")
+    stop(^services) !! panic("stop")
 }
 
-#Test("a durable typed worker keeps taking durable sends after a handoff moves it to the next generation") {
+#Test("a durable typed worker keeps taking durable sends on the same endpoint across handoff and rollback") {
     dir: service_files.mkdtemp("typed-durable-handoff") !! panic("temp dir")
     path: "{dir}/state.log"
     seen: Shared<[Int]>{[Int]{}}
     done: service_tasks.Semaphore.new(0)
     ^services: tree("typed-durable-handoff")
-    set_delivery(services, delivery_durable()) !! panic("durable delivery")
+    set_delivery(^services, delivery_durable()) !! panic("durable delivery")
     store: state_store(path) !! panic("state store")
-    set_state_event_log(services, store, "events", 1, "reversible") !! panic("state adapter")
+    set_state_event_log(^services, store, "events", 1, "reversible") !! panic("state adapter")
     record: typed_worker(
-        services,
+        ^services,
         "record",
         fn(n: Int) -> Int Err! {
             ^log: seen.guard_edit()
@@ -6206,21 +5946,25 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         "record",
         8,
     ) !! panic("durable worker must declare")
-    start(services) !! panic("durable tree must start")
+    start(^services) !! panic("durable tree must start")
     first: record.send_durable(1, key: "one") !! panic("send 1")
     // A handled receipt that is not yet Delivered would pin the worker at
     // its generation through the handoff.
     assert((delivery_settle(first) !! panic("status 1")) == DeliveryState.Delivered)
-    assert_eq(handoff_generation(services) !! panic("handoff"), 2)
+    assert_eq(handoff_generation(^services) !! panic("handoff"), 2)
     assert_eq(services.workers[0].endpoint.generation, 2)
-    // The worker runs at generation 2 now; its endpoint there keeps the
-    // same mailbox.
-    moved: Endpoint<Int, Int>{id: services.workers[0].endpoint.copy(), inbox: record.inbox, room: record.room, capacity: record.capacity, starved: record.starved, wake: record.wake, feeder_started: record.feeder_started}
-    second: moved.send_durable(2, key: "two") !! panic("send 2")
+    // D-SERVICE-CURRENT1=A: the original Endpoint<Q, R> resolves to generation 2
+    // for durable sends, calls, and tree maintenance without re-declaring.
+    second: record.send_durable(2, key: "two") !! panic("send 2")
     assert((delivery_settle(second) !! panic("status 2")) == DeliveryState.Delivered)
+    assert_eq(record.call(3) !! panic("call 3"), 3)
+    assert_eq(services.mailbox_depth(record) !! panic("depth gen 2"), 0)
+    assert_eq(rollback_generation(^services) !! panic("rollback"), 1)
+    assert_eq(services.workers[0].endpoint.generation, 1)
+    assert_eq(record.call(4) !! panic("call 4"), 4)
     log: seen.guard_read()
-    assert_eq(log.value, [Int]{1, 2})
-    stop(services) !! panic("stop")
+    assert_eq(log.value, [Int]{1, 2, 3, 4})
+    stop(^services) !! panic("stop")
 }
 
 #Test("a retained durable typed receipt retried after a handoff reaches the worker at its next generation") {
@@ -6229,11 +5973,11 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     seen: Shared<[Int]>{[Int]{}}
     failed: Shared<Bool>{false}
     ^services: tree("typed-durable-handoff-retry")
-    set_delivery(services, delivery_durable()) !! panic("durable delivery")
+    set_delivery(^services, delivery_durable()) !! panic("durable delivery")
     store: state_store(path) !! panic("state store")
-    set_state_event_log(services, store, "events", 1, "reversible") !! panic("state adapter")
+    set_state_event_log(^services, store, "events", 1, "reversible") !! panic("state adapter")
     record: typed_worker(
-        services,
+        ^services,
         "record",
         fn(n: Int) -> Int Err! {
             ^flag: failed.guard_edit()
@@ -6248,7 +5992,7 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
         "record",
         8,
     ) !! panic("durable worker must declare")
-    start(services) !! panic("durable tree must start")
+    start(^services) !! panic("durable tree must start")
     first: record.send_durable(1, key: "one") !! panic("send 1")
     second: record.send_durable(2, key: "two") !! panic("send 2")
     third: record.send_durable(3, key: "three") !! panic("send 3")
@@ -6258,13 +6002,13 @@ priv endpoint_typed_send_durable: fn<Q: [Encode, Decode], R>(endpoint: Endpoint<
     // A retained receipt does not pin the worker, so the handoff moves it.
     runtime: ServiceRuntime{store: delivery_store(path), retention_ms: 86400000}
     _: runtime_retain(runtime, second) !! panic("retain 2")
-    assert_eq(handoff_generation(services) !! panic("handoff"), 2)
+    assert_eq(handoff_generation(^services) !! panic("handoff"), 2)
     assert_eq(services.workers[0].endpoint.generation, 2)
     _: runtime_retry(runtime, second) !! panic("retry 2")
     assert((delivery_settle(second) !! panic("status 2")) == DeliveryState.Delivered)
     log: seen.guard_read()
     assert_eq(log.value, [Int]{1, 3, 2})
-    stop(services) !! panic("stop")
+    stop(^services) !! panic("stop")
 }
 
 // Waits up to five seconds for `delivery` to be Delivered; its state then.
@@ -6283,7 +6027,7 @@ priv delivery_settle: fn(delivery: Delivery) -> DeliveryState ServiceError! {
     ran: service_tasks.Semaphore.new(0)
     ^services: tree("typed-depth")
     slow: typed_worker(
-        services,
+        ^services,
         "slow",
         fn(n: Int) -> Int Err! {
             ran.release()
@@ -6293,21 +6037,21 @@ priv delivery_settle: fn(delivery: Delivery) -> DeliveryState ServiceError! {
         "slow",
         4,
     ) !! panic("typed worker must declare")
-    start(services) !! panic("typed tree must start")
+    start(^services) !! panic("typed tree must start")
     endpoint_typed_send(slow, 1) !! panic("send 1")
     // A running message has left the mailbox.
     _: ran.acquire()
     endpoint_typed_send(slow, 2) !! panic("send 2")
     endpoint_typed_send(slow, 3) !! panic("send 3")
     assert_eq(mailbox_depth(services, slow.id) !! panic("depth"), 2)
-    drain_worker(services, slow.id) !! panic("drain")
+    drain_worker(^services, slow.id) !! panic("drain")
     assert(services.workers[0].running)
     if endpoint_typed_send(slow, 4) == {
         .Ok(_) -> { panic("a draining worker takes no new message") }
         .Err(_) -> {}
     }
     // The waiting messages pin the draining worker through the handoff.
-    assert_eq(handoff_generation(services) !! panic("handoff"), 2)
+    assert_eq(handoff_generation(^services) !! panic("handoff"), 2)
     assert_eq(services.workers[0].endpoint.generation, 1)
     gate.release()
     gate.release()
@@ -6317,7 +6061,7 @@ priv delivery_settle: fn(delivery: Delivery) -> DeliveryState ServiceError! {
         service_sleep_ms(10)
     }
     assert_eq(mailbox_depth(services, slow.id) !! panic("depth"), 0)
-    stop(services) !! panic("stop")
+    stop(^services) !! panic("stop")
 }
 
 priv worker_contains: fn(names: [String], name: String) -> Bool {
@@ -6568,22 +6312,6 @@ priv receipt_unpinned: fn(receipt: ServiceUpgradeReceipt?, name: String) -> Serv
     ^current: receipt ?? return None
     names_remove(^current.pinned_shards, name)
     Val(current)
-}
-
-// A draining worker's mailbox just emptied: a pinned old-generation shard is
-// promoted to the active generation; any other drained worker stops.
-priv finish_drain: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError! {
-    lock: rollout_operation_lock(tree)!
-    validate_tree_endpoint(tree, endpoint)!
-    index: worker_slot(tree, endpoint) ?? return Err(ServiceError.Unknown("endpoint {endpoint.tree}/{endpoint.worker} is not in this tree"))
-    if generation_is_pinned(tree, endpoint.worker, tree.workers[index].endpoint.generation) {
-        if !promote_worker_generation(^tree, endpoint.worker)! {
-            return Err(ServiceError.Unavailable("drained shard has uncommitted durable delivery"))
-        }
-        return Ok()
-    }
-    authority_update(endpoint, false, None)!
-    tree.workers[index].running = false
 }
 
 // Move a pinned shard to the active generation once no durable receipt still
@@ -6923,6 +6651,7 @@ priv reconcile_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) Service
         .Ok(_) -> {}
     }
     rollout_store_write(tree)!
+    feed_wake(tree.workers[index].endpoint)
 }
 
 // The pre-handoff state copy a reversible migration can roll back to.
@@ -7080,6 +6809,7 @@ priv handoff_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
     }
     tree.last_upgrade = Val(ServiceUpgradeReceipt{from_generation: from, to_generation: to, migration: rollback.migration, rollback_store: rollback.store, rollback_available: rollback.available, pinned_shards: pinned})
     rollout_store_write(tree)!
+    loop worker in tree.workers { feed_wake(worker.endpoint) }
     Ok(tree.generation)
 }
 
@@ -7172,6 +6902,7 @@ priv rollback_generation: fn(tree: ^ServiceTree) -> Int ServiceError! {
     loop record in 0..<tree.idempotency.len() { tree.idempotency[record].endpoint.generation = from }
     tree.last_upgrade = None
     rollout_store_write(tree)!
+    loop worker in tree.workers { feed_wake(worker.endpoint) }
     Ok(tree.generation)
 }
 
