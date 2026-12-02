@@ -451,12 +451,12 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
             return Err(CryptoError.KeyRejected)
         }
     }
-    eph_sk: random.bytes(32) !! return Err(CryptoError.Unavailable)
-    eph_key_pub: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
-    eph_pk: x25519_public(eph_key_pub) !! return Err(CryptoError.KeyRejected)
+    eph_key: X25519SecretKey.new_random()!
+    eph_pk: x25519_public(eph_key) !! return Err(CryptoError.KeyRejected)
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
     nonce: random.bytes(24) !! return Err(CryptoError.Unavailable)
-    file_key: random.bytes(32) !! return Err(CryptoError.Unavailable)
+    file_key_raw: random.bytes(32) !! return Err(CryptoError.Unavailable)
+    file_key: Secret.from_bytes(file_key_raw)
     ^header: [U8]{}
     loop b in "JETV".bytes() { header.push(b) }
     header.push(U8{1})
@@ -470,8 +470,7 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
     loop b in nonce { header.push(b) }
     ^stanzas: [U8]{}
     loop rec in sorted {
-        eph_key_rec: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
-        shared: x25519(eph_key_rec, rec) !! return Err(CryptoError.KeyRejected)
+        shared: x25519(eph_key, rec) !! return Err(CryptoError.KeyRejected)
         ^key_info: [U8]{}
         loop b in "JETV1 wrap".bytes() { key_info.push(b) }
         loop b in eph_pk.bytes { key_info.push(b) }
@@ -486,7 +485,7 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
         loop b in "JETV1 stanza".bytes() { stanza_aad.push(b) }
         loop b in header { stanza_aad.push(b) }
         loop b in rec.bytes { stanza_aad.push(b) }
-        wrapped: xchacha_seal(kek.bytes, wrap_nonce.bytes, stanza_aad, file_key)
+        wrapped: xchacha_seal(kek.bytes, wrap_nonce.bytes, stanza_aad, file_key.bytes)
         if wrapped.len() != 48 { return Err(CryptoError.Length) }
         loop b in rec.bytes { stanzas.push(b) }
         loop b in wrapped { stanzas.push(b) }
@@ -496,7 +495,7 @@ seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed 
     loop b in header { payload_aad.push(b) }
     loop b in stanzas { payload_aad.push(b) }
     loop b in aad { payload_aad.push(b) }
-    body: xchacha_seal(file_key, nonce, payload_aad, bytes)
+    body: xchacha_seal(file_key.bytes, nonce, payload_aad, bytes)
     ^out: [U8]{}
     loop b in header { out.push(b) }
     loop b in stanzas { out.push(b) }
@@ -553,8 +552,9 @@ priv open_sealed: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] 
     stanza_start: 82 + stanza_index * 80
     wrapped: slice_u8(raw, stanza_start + 32, stanza_start + 80)
     file_key_opt: xchacha_open(kek.bytes, wrap_nonce.bytes, stanza_aad, wrapped)
-    file_key: file_key_opt ?? return Err(CryptoError.OpenFailed)
-    if file_key.len() != 32 { return Err(CryptoError.OpenFailed) }
+    file_key_raw: file_key_opt ?? return Err(CryptoError.OpenFailed)
+    file_key: Secret.from_bytes(file_key_raw)
+    if file_key.bytes.len() != 32 { return Err(CryptoError.OpenFailed) }
     ^payload_aad: [U8]{}
     loop b in "JETV1 payload".bytes() { payload_aad.push(b) }
     loop b in slice_u8(raw, 0, 82) { payload_aad.push(b) }
@@ -562,7 +562,7 @@ priv open_sealed: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] 
     loop b in aad { payload_aad.push(b) }
     nonce: slice_u8(raw, 58, 82)
     body: slice_u8(raw, len_offset + 4, raw.len())
-    opened: xchacha_open(file_key, nonce, payload_aad, body) ?? return Err(CryptoError.OpenFailed)
+    opened: xchacha_open(file_key.bytes, nonce, payload_aad, body) ?? return Err(CryptoError.OpenFailed)
     Ok(opened)
 }
 
@@ -771,12 +771,10 @@ wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoErro
     if recipient.bytes.len() != 32 || key.bytes.len() > 1048576 {
         return Err(CryptoError.KeyRejected)
     }
-    eph_sk: random.bytes(32) !! return Err(CryptoError.Unavailable)
-    eph_key_pub: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
-    eph_pk: x25519_public(eph_key_pub) !! return Err(CryptoError.KeyRejected)
+    eph_key: X25519SecretKey.new_random()!
+    eph_pk: x25519_public(eph_key) !! return Err(CryptoError.KeyRejected)
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
-    eph_key_rec: X25519SecretKey.from_bytes(copy_bytes(eph_sk)) !! return Err(CryptoError.KeyRejected)
-    shared: x25519(eph_key_rec, recipient) !! return Err(CryptoError.KeyRejected)
+    shared: x25519(eph_key, recipient) !! return Err(CryptoError.KeyRejected)
     ^key_info: [U8]{}
     loop b in "JETW1 key".bytes() { key_info.push(b) }
     loop b in eph_pk.bytes { key_info.push(b) }

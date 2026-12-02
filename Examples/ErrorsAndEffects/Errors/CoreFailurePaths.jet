@@ -4,19 +4,20 @@
 // and archive `deflate`, `compress`, and `tar_add` return typed `ArchiveError`.
 package: {
     name: "core_failure_paths"
-    authority: { allow: [Env, FS, IO] }
+    authority: { allow: [Env, FS, IO, Net, Time] }
 }
 
 use {
     archive: core.archive
     core.archive.[ArchiveError]
     core.encoding.[EncodingLimits]
-    core.http.[HTTPError, HTTPOperation]
-    core.net.[NetError, NetErrorDetail]
-    core.net.ws.[WsError]
+    core.net.[NetError, TCPListener]
     csv: core.encoding.csv
     files: core.files
     json: core.encoding.json
+    net: core.net
+    time: core.time
+    ws: core.net.ws
 }
 
 CleanupLog: struct {
@@ -61,8 +62,9 @@ run_io_cleanup_scope: fn(log: Shared<CleanupLog>) -[FS, Env, IO]> String {
             assert(!pub_msg.contains(saved_root))
             assert(!pub_msg.contains("ENOENT"))
             assert(detail_msg.contains("missing-secret.txt"))
+            detail_norm: detail_msg.replace(saved_root, "<tmp>")
             print("io.public={pub_msg}")
-            print("io.redaction=omits_secret_and_temp_dir detail_names_leaf")
+            print("io.detail={detail_norm}")
         }
     }
 
@@ -75,6 +77,32 @@ run_io_cleanup_scope: fn(log: Shared<CleanupLog>) -[FS, Env, IO]> String {
     }
 
     saved_root
+}
+
+accept_until_canceled: fn(listener: TCPListener, started: Sender<Int>) -[Net, Time.Wait]> NetError {
+    started.send(1) !! panic("started send")
+    if listener.accept() == {
+        .Ok(_) -> panic("expected canceled accept")
+        .Err(err) -> err
+    }
+}
+
+trigger_canceled_accept: fn() -[Net, Time.Wait]> NetError {
+    loop _ in 0..<16 {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp_listen")
+        { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
+        worker: task accept_until_canceled(listener, started_tx)
+        _: started_rx.receive() !! panic("started recv")
+        time.sleep(20ms)
+        worker.cancel()
+        if worker.join() == {
+            .Ok(cancel_err) -> return cancel_err
+            .Err(failure) -> {
+                if failure != TaskFailure.Canceled { panic("unexpected accept worker failure: {failure}") }
+            }
+        }
+    }
+    panic("expected NetError.Canceled from canceled accept")
 }
 
 expect_archive_ok: fn(result: [U8] ArchiveError!, label: String) -> [U8] {
@@ -132,29 +160,26 @@ run: fn() {
     assert(!files.exists(saved_root))
     print("cleanup.temp_dir=removed")
 
-    // 5. Cancellation (redacts internal endpoint and OS code)
-    cancel_err: NetError.Canceled(NetErrorDetail{
-        operation: "connect",
-        address: Val("10.20.30.40:5432"),
-        name: None,
-        message: "canceled internal dial",
-        os_code: Val(125),
-    })
-    assert(!cancel_err.public().contains("10.20.30.40"))
-    assert(!cancel_err.public().contains("125"))
-    assert(cancel_err.detail().contains("10.20.30.40:5432"))
+    // 5. Real cancellation from a Core TCP accept wait
+    cancel_err: trigger_canceled_accept()
+    if cancel_err == {
+        .Canceled(_) -> {}
+        .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> panic("expected NetError.Canceled, got {cancel_err.detail()}")
+    }
+    assert(!cancel_err.public().contains("127.0.0.1"))
     print("cancel.public={cancel_err.public()}")
     print("cancel.detail={cancel_err.detail()}")
 
-    // 6. Unsupported target
-    ws_unsupported: WsError.UnsupportedTarget
-    print("unsupported.ws.public={ws_unsupported.public()}")
-    print("unsupported.ws.detail={ws_unsupported.detail()}")
-    http_unsupported: HTTPError.UnsupportedTarget{operation: HTTPOperation.ServerBind}
-    assert(!http_unsupported.public().contains("ServerBind"))
-    assert(http_unsupported.detail().contains("ServerBind"))
-    print("unsupported.http.public={http_unsupported.public()}")
-    print("unsupported.http.detail={http_unsupported.detail()}")
+    // 6. Real unsupported target from Core WebSocket URL validation (no socket opened)
+    if ws.connect("wss://example.com") == {
+        .Ok(_) -> panic("expected ws unsupported target error")
+        .Err(err) -> {
+            assert(err == .UnsupportedTarget)
+            assert(!err.public().contains("example.com"))
+            print("unsupported.public={err.public()}")
+            print("unsupported.detail={err.detail()}")
+        }
+    }
 
     // 7. Archive deflate, compress, and tar_add return typed ArchiveError
     payload: "core failure paths".bytes()
