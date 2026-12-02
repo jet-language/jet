@@ -7,6 +7,7 @@ use {
     unicode: core.text
     jet_foundation.[
         ASTTables,
+        ast_copy_expr,
         AccessConvention,
         CModule,
         CODABLE_TAG,
@@ -7811,18 +7812,18 @@ sema_registration_parameter_default_is_run: fn(parameters: [SemaRegistrationPara
     parameters[reference.parameter_index].default_run
 }
 
-sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef) -> SemaCallDefaultValue? {
+sema_registration_resolve_default_into: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef, dst: ^ASTTables) -> SemaCallDefaultValue? {
     if sema_registration_callable_row(graph, reference.owner_key) == .Val(row) {
         if row == {
-            .Function(module_index, index) -> {
+            .Function(module_row, index) -> {
                 if reference.source_file != "" {
-                    source: sema_source_file_at(graph.modules[module_index].source_segments, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, reference.span)
+                    source: sema_source_file_at(graph.modules[module_row].source_segments, graph.modules[module_row].source_file, graph.modules[module_row].source_origin, reference.span)
                     if source != reference.source_file { return None }
                 }
-                return sema_registration_parameter_default(module_index, graph.modules[module_index].functions[index].parameters, reference)
+                return sema_registration_parameter_default_into(graph.modules[module_row].program.tables, graph.modules[module_row].functions[index].parameters, reference, ^dst)
             }
-            .NominalMethod(module_index, owner, index) -> return sema_registration_parameter_default(module_index, graph.modules[module_index].nominals[owner].methods[index].parameters, reference)
-            .ImplMethod(module_index, owner, index) -> return sema_registration_parameter_default(module_index, graph.modules[module_index].impls[owner].methods[index].parameters, reference)
+            .NominalMethod(module_row, owner, index) -> return sema_registration_parameter_default_into(graph.modules[module_row].program.tables, graph.modules[module_row].nominals[owner].methods[index].parameters, reference, ^dst)
+            .ImplMethod(module_row, owner, index) -> return sema_registration_parameter_default_into(graph.modules[module_row].program.tables, graph.modules[module_row].impls[owner].methods[index].parameters, reference, ^dst)
             .Foreign(_, _) -> {}
         }
     }
@@ -7831,7 +7832,7 @@ sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: F
         loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
             loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].trait_methods.len() {
                 if graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].symbol.id == owner {
-                    return sema_registration_parameter_default(module_row_index, graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference)
+                    return sema_registration_parameter_default_into(graph.modules[module_row_index].program.tables, graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference, ^dst)
                 }
             }
         }
@@ -7839,11 +7840,11 @@ sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: F
     None
 }
 
-sema_registration_parameter_default: fn(module_index: Int, parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef) -> SemaCallDefaultValue? {
+sema_registration_parameter_default_into: fn(src: ASTTables, parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef, dst: ^ASTTables) -> SemaCallDefaultValue? {
     if reference.parameter_index < 0 || reference.parameter_index >= parameters.len() { return None }
     if parameters[reference.parameter_index].default_ref != reference { return None }
     expression: parameters[reference.parameter_index].default ?? return None
-    Val(SemaCallDefaultValue{reference: reference, expression: expression, run: parameters[reference.parameter_index].default_run, module_index: module_index})
+    Val(SemaCallDefaultValue{reference: reference, expression: ast_copy_expr(src, src, expression, ^dst), run: parameters[reference.parameter_index].default_run})
 }
 
 sema_registration_apply_graph_module: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
