@@ -13,7 +13,10 @@ use jet_foundation.[
     InternerRemap,
     delta_has_rows,
     interner_merge_delta,
+    interner_remap_types_is_identity,
+    interner_remap_names_is_identity,
     type_id_remap,
+    TypeID,
     module_index,
     module_is_core,
     module_text,
@@ -29,6 +32,7 @@ use jet_foundation.[
     SymbolKeys,
     TTypeDef,
     Type,
+    compiler_take_rows,
     compiler_threads_admit,
     compiler_threads_beside,
     compiler_threads_capped,
@@ -106,25 +110,157 @@ sema_finalize_check_modules: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegis
     checked_functions: sema_finalize_pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, selected, kind, pending_obligations, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
     ^out_graph: sema_finalize_pass_close(pass, phase, trace_sink, ^carried)
-    sema_merge_module_type_deltas(^out_graph, ^modules)
+    sema_merge_module_type_deltas(^out_graph, ^modules, threads)
     if type_delta.len() > 0 { ^_: type_delta.pop() }
     out_graph.move()
 }
 
+// One module whose worker-local TypeIDs / Names need remapping after
+// deterministic serial interner merge.
+SemaModuleRemapJob: struct {
+    index: Int,
+    module: SemaGraphModuleResult,
+    remap: InternerRemap,
+}
+
+// One module restored to its slot after parallel remapping.
+SemaModuleRemapDone: struct {
+    index: Int,
+    module: SemaGraphModuleResult,
+}
+
+// Runs non-empty module remap partitions across compiler threads, moving each
+// partition in and out with zero copies.
+sema_remap_module_parts: fn(parts: ^[[SemaModuleRemapJob]], done: ^[[SemaModuleRemapDone]]) {
+    if parts.len() == 0 { return }
+    part: parts.pop() ?? return
+    if parts.len() == 0 {
+        done.push(sema_remap_module_part(part.move()))
+        return
+    }
+    task.group sema_remap_module_threads {
+        head: task sema_remap_module_part(part.move())
+        sema_remap_module_parts(^parts, ^done)
+        done.push(compiler_threads_joined(head))
+    }
+}
+
+// One worker partition: remaps every module in `jobs` in place.
+sema_remap_module_part: fn(jobs: ^^[SemaModuleRemapJob]) -> [SemaModuleRemapDone] {
+    ^pending: jobs.move()
+    ^out: [SemaModuleRemapDone]{}
+    loop pending.len() > 0 {
+        ^job: pending.pop() ?? break
+        sema_remap_module_types(^job.module, job.remap)
+        out.push(SemaModuleRemapDone{index: job.index, module: job.module.move()})
+    }
+    out
+}
+
 // Deterministically merges every checked module's worker-local InternerDelta
-// into `graph.interner` in module index order and remaps any local TypeIDs.
-sema_merge_module_type_deltas: fn(graph: ^SemaRegistrationGraph, modules: ^[SemaGraphModuleResult]) {
-    loop i in 0..<modules.len() {
-        if modules[i].type_delta.len() == 0 { skip }
+// into `graph.interner` in module index order and remaps any non-identity
+// local TypeIDs or Names across compiler threads.
+sema_merge_module_type_deltas: fn(graph: ^SemaRegistrationGraph, modules: ^[SemaGraphModuleResult], threads: CompilerThreads) {
+    count: modules.len()
+    ^remaps: [InternerRemap?]{}
+    ^active_indices: [Int]{}
+    ^active_weights: [Int]{}
+    ^total_work: 0
+    // Phase 1: serial interner merge in deterministic module-index order.
+    loop i in 0..<count {
+        if modules[i].type_delta.len() == 0 {
+            remaps.push(None)
+            skip
+        }
         if modules[i].type_delta.len() > 1 {
             panic("internal compiler error: module {i} carried {modules[i].type_delta.len()} interner deltas")
         }
+        ^kept: InternerRemap?{None}
         if modules[i].type_delta.pop() == .Val(delta) {
             ^mut_delta: delta
             if delta_has_rows(mut_delta) {
-                remap: interner_merge_delta(^graph.interner, ^mut_delta)
+                ^remap: interner_merge_delta(^graph.interner, ^mut_delta)
+                if interner_remap_types_is_identity(remap) { remap.types = [TypeID]{} }
+                if interner_remap_names_is_identity(remap) { remap.names = [Name]{} }
+                if remap.types.len() > 0 || remap.names.len() > 0 {
+                    weight: 1 + modules[i].functions.len() + modules[i].declarations.type_defs.len() + modules[i].declarations.impls.len()
+                    active_indices.push(i)
+                    active_weights.push(weight)
+                    total_work += weight
+                    kept = Val(remap.move())
+                }
+            }
+        }
+        remaps.push(kept.move())
+    }
+    active: active_indices.len()
+    if active == 0 {
+        return
+    }
+    workers: compiler_threads_admit(threads, active, total_work, 64, 0, 0)
+    if workers <= 1 {
+        remaps.reverse()
+        loop i in 0..<count {
+            slot: remaps.pop() ?? break
+            if slot.move() == .Val(remap) {
                 sema_remap_module_types(^modules[i], remap)
             }
+        }
+        return
+    }
+    // Phase 2: move modules out with zero copies, partition non-identity
+    // remaps by weight, remap in parallel, and restore exact index order.
+    bounds: compiler_threads_partition(active_weights, workers)
+    ^part_for_module: [loop _ in 0..<count { -1 }]
+    loop p in 0..<workers {
+        loop a in bounds[p]..<bounds[p + 1] {
+            part_for_module[active_indices[a]] = p
+        }
+    }
+    ^parts: [[SemaModuleRemapJob]]{}
+    loop _ in 0..<workers { parts.push([SemaModuleRemapJob]{}) }
+    ^unchanged: [SemaModuleRemapDone]{}
+    ^taken_modules: compiler_take_rows<SemaGraphModuleResult>(^modules)
+    taken_modules.reverse()
+    remaps.reverse()
+    loop i in 0..<count {
+        mod_row: taken_modules.pop() ?? break
+        remap_slot: remaps.pop() ?? break
+        p: part_for_module[i]
+        if remap_slot.move() == .Val(remap) {
+            parts[p].push(SemaModuleRemapJob{index: i, module: mod_row.move(), remap: remap.move()})
+        } else {
+            unchanged.push(SemaModuleRemapDone{index: i, module: mod_row.move()})
+        }
+    }
+    ^non_empty_parts: [[SemaModuleRemapJob]]{}
+    parts.reverse()
+    loop parts.len() > 0 {
+        part: parts.pop() ?? break
+        if part.len() > 0 { non_empty_parts.push(part.move()) }
+    }
+    ^done_parts: [[SemaModuleRemapDone]]{}
+    sema_remap_module_parts(^non_empty_parts, ^done_parts)
+    ^slots: [SemaGraphModuleResult?]{}
+    loop _ in 0..<count { slots.push(None) }
+    loop unchanged.len() > 0 {
+        row: unchanged.pop() ?? break
+        idx: row.index
+        slots[idx] = Val(row.module.move())
+    }
+    loop done_parts.len() > 0 {
+        ^part: done_parts.pop() ?? break
+        loop part.len() > 0 {
+            row: part.pop() ?? break
+            idx: row.index
+            slots[idx] = Val(row.module.move())
+        }
+    }
+    slots.reverse()
+    loop slots.len() > 0 {
+        slot: slots.pop() ?? break
+        if slot.move() == .Val(mod_row) {
+            modules.push(mod_row.move())
         }
     }
 }
@@ -248,7 +384,9 @@ sema_drain_scope_delta: fn(program: SemaProgramTables, target: ^[InternerDelta],
         panic("internal compiler error: scope carried {scopes.type_delta.len()} interner deltas")
     }
     delta: scopes.type_delta.pop() ?? return
-    remap: sema_merge_delta_into(program, ^target, delta.move())
+    ^remap: sema_merge_delta_into(program, ^target, delta.move())
+    if interner_remap_types_is_identity(remap) { remap.types = [TypeID]{} }
+    if interner_remap_names_is_identity(remap) { remap.names = [Name]{} }
     if remap.types.len() > 0 || remap.names.len() > 0 {
         if checked.value.in_place() == .Val(body) { fn_body_remap_types(^body, remap) }
         if remap.types.len() > 0 {

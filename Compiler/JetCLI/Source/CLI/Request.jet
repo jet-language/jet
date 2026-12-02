@@ -1557,59 +1557,99 @@ jet_cli_path_dependency_escape: fn(name: String, relative: String, parent: Strin
     jet_cli_report_output("", "E1223", "path dependency `{name}` escapes its parent package", "the path `{relative}` resolves outside the declaring package directory `{parent}`", "use a relative path below the declaring package directory", color, JET_DRIVER_EXIT_USER_ERROR)
 }
 
+// One BFS entry during path-dependency discovery: either a root newly added to
+// `roots` (`from_held == false`) or one already held in `held_roots`
+// (`from_held == true`).
+JetCLIDepQueueItem: struct {
+    from_held: Bool,
+    slot: Int,
+}
+
+// Evaluates and authorizes every declared dependency of one parent root.
+jet_cli_path_dependency_links: fn(
+    roots: ^[JetDriverAuthorizedSourceRoot],
+    held_roots: [JetDriverAuthorizedSourceRoot],
+    queue: ^[JetCLIDepQueueItem],
+    visited_held: ^[Int],
+    entry: String,
+    root_reach: JetCLIRootPathReach,
+    parent: String,
+    dependencies: [String:DepSpec],
+    is_entry: Bool,
+    color: Bool,
+) -[FS, Env]> JetDriverVerbOutput? {
+    ^names: dependencies.keys().to_list()
+    names.sort()
+    loop name in names {
+        if dependencies[name] == .Registry(source) {
+            // No battery leaves the dependency unbound: the driver emits
+            // E0603 at the declaration.
+            battery: jet_cli_first_party_battery(name, source, entry) ?? skip
+            if jet_cli_authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, battery, color) == .Val(refusal) {
+                return Val(refusal)
+            }
+            skip
+        }
+        if dependencies[name] == .Git(_, _) {
+            // The source-store entry `jet fetch` pinned in the project's
+            // lock; checking it against the lock is `jet build --locked`.
+            directory: jet_cli_locked_git_root(entry, name) ?? return Val(jet_cli_report_output("", "E1202", "git dependency `{name}` is not fetched: `.jet/lock` pins no revision for it", jet_cli_diagnostic_copy("E1202").why, "run `jet fetch`, then build again", color, JET_DRIVER_EXIT_USER_ERROR))
+            if jet_cli_authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, directory, color) == .Val(refusal) {
+                return Val(refusal)
+            }
+            skip
+        }
+        if dependencies[name] == .Path(relative) {
+            path: jet_cli_report_path(Val(parent), relative)
+            canonical: cli_files.realpath(path) !! ""
+            declared_by_root: !relative.starts_with("/") && canonical != "" && jet_cli_path_dependency_reachable(canonical, root_reach)
+            if !is_entry && !declared_by_root && (relative.starts_with("/") || !jet_cli_dependency_within(path, parent)) {
+                return Val(jet_cli_path_dependency_escape(name, relative, parent, color))
+            }
+            // A missing target stays unbound: the driver emits E0603 at
+            // the declaration rather than a host filesystem diagnostic.
+            if canonical == "" { skip }
+            if !is_entry && !declared_by_root && !jet_cli_dependency_within(canonical, parent) {
+                return Val(jet_cli_path_dependency_escape(name, relative, parent, color))
+            }
+            if jet_cli_authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, canonical, color) == .Val(refusal) {
+                return Val(refusal)
+            }
+        }
+    }
+    None
+}
+
 // Authorize each path root once, in dependency-name order, and each version
 // dependency's first-party battery (jet_cli_first_party_battery). The entry
 // root (roots[0]) declares its dependencies in package.jet or in the inline
 // block of `entry_path` or a stock entry. The driver's catalog still owns
 // dependency binding and semantic diagnostics; this host only reads trees the
 // declared graph permits. No provider or network is run.
-jet_cli_path_dependency_roots: fn(roots: ^[JetDriverAuthorizedSourceRoot], entry_path: String, color: Bool) -[FS, Env]> JetDriverVerbOutput? {
+// Roots whose canonical path already appears in `held_roots` are traversed via
+// their already-loaded manifest without re-walking disk, while keeping all
+// escape and reachability checks for this entry root intact.
+jet_cli_path_dependency_roots: fn(roots: ^[JetDriverAuthorizedSourceRoot], entry_path: String, color: Bool, held_roots: [JetDriverAuthorizedSourceRoot]) -[FS, Env]> JetDriverVerbOutput? {
     entry: roots[0].canonical_path
     root_reach: jet_cli_root_path_reach(entry, jet_cli_root_dependencies(roots[0], entry_path))
-    ^index: 0
-    loop index < roots.len() {
-        parent: roots[index].canonical_path
-        dependencies: jet_cli_root_dependencies(roots[index], if index == 0 { entry_path } else { "" })
-        ^names: dependencies.keys().to_list()
-        names.sort()
-        loop name in names {
-            if dependencies[name] == .Registry(source) {
-                // No battery leaves the dependency unbound: the driver emits
-                // E0603 at the declaration.
-                battery: jet_cli_first_party_battery(name, source, entry) ?? skip
-                if jet_cli_authorize_dependency_root(^roots, battery, color) == .Val(refusal) {
-                    return Val(refusal)
-                }
-                skip
-            }
-            if dependencies[name] == .Git(_, _) {
-                // The source-store entry `jet fetch` pinned in the project's
-                // lock; checking it against the lock is `jet build --locked`.
-                directory: jet_cli_locked_git_root(entry, name) ?? return Val(jet_cli_report_output("", "E1202", "git dependency `{name}` is not fetched: `.jet/lock` pins no revision for it", jet_cli_diagnostic_copy("E1202").why, "run `jet fetch`, then build again", color, JET_DRIVER_EXIT_USER_ERROR))
-                if jet_cli_authorize_dependency_root(^roots, directory, color) == .Val(refusal) {
-                    return Val(refusal)
-                }
-                skip
-            }
-            if dependencies[name] == .Path(relative) {
-                path: jet_cli_report_path(Val(parent), relative)
-                canonical: cli_files.realpath(path) !! ""
-                declared_by_root: !relative.starts_with("/") && canonical != "" && jet_cli_path_dependency_reachable(canonical, root_reach)
-                if index != 0 && !declared_by_root && (relative.starts_with("/") || !jet_cli_dependency_within(path, parent)) {
-                    return Val(jet_cli_path_dependency_escape(name, relative, parent, color))
-                }
-                // A missing target stays unbound: the driver emits E0603 at
-                // the declaration rather than a host filesystem diagnostic.
-                if canonical == "" { skip }
-                if index != 0 && !declared_by_root && !jet_cli_dependency_within(canonical, parent) {
-                    return Val(jet_cli_path_dependency_escape(name, relative, parent, color))
-                }
-                if jet_cli_authorize_dependency_root(^roots, canonical, color) == .Val(refusal) {
-                    return Val(refusal)
-                }
-            }
+    ^queue: [JetCLIDepQueueItem]{}
+    loop slot in 0..<roots.len() {
+        queue.push(JetCLIDepQueueItem{from_held: false, slot: slot})
+    }
+    ^visited_held: [Int]{}
+    ^cursor: 0
+    loop cursor < queue.len() {
+        item: queue[cursor]
+        refusal: if item.from_held {
+            dependencies: jet_cli_root_dependencies(held_roots[item.slot], "")
+            jet_cli_path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, root_reach, held_roots[item.slot].canonical_path, dependencies, false, color)
+        } else {
+            parent: roots[item.slot].canonical_path
+            dependencies: jet_cli_root_dependencies(roots[item.slot], if cursor == 0 { entry_path } else { "" })
+            jet_cli_path_dependency_links(^roots, held_roots, ^queue, ^visited_held, entry, root_reach, parent, dependencies, cursor == 0, color)
         }
-        index += 1
+        if refusal == .Val(output) { return Val(output) }
+        cursor += 1
     }
     None
 }
@@ -1658,13 +1698,22 @@ jet_cli_first_party_battery: fn(name: String, source: String, entry: String) -[F
 }
 
 // Authorizes the directory `canonical` as one more source root unless a root
-// already holds it; the refusal when its tree can't be read securely or one
-// of its header imports can't be bound. Its header imports are bound in
-// memory like the entry root's (jet_cli_c_bind_program); it has no entry, so
-// only a package root binds any.
-jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], canonical: String, color: Bool) -[FS, Env]> JetDriverVerbOutput? {
+// already holds it (in `roots` or `held_roots`); the refusal when its tree
+// can't be read securely or one of its header imports can't be bound. Its
+// header imports are bound in memory like the entry root's
+// (jet_cli_c_bind_program); it has no entry, so only a package root binds any.
+jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], held_roots: [JetDriverAuthorizedSourceRoot], queue: ^[JetCLIDepQueueItem], visited_held: ^[Int], canonical: String, color: Bool) -[FS, Env]> JetDriverVerbOutput? {
     loop existing in roots {
         if existing.canonical_path == canonical { return None }
+    }
+    loop (held_slot, existing) in held_roots {
+        if existing.canonical_path == canonical {
+            if !visited_held.contains(held_slot) {
+                visited_held.push(held_slot)
+                queue.push(JetCLIDepQueueItem{from_held: true, slot: held_slot})
+            }
+            return None
+        }
     }
     stat: cli_files.stat(canonical) !! return None
     if !stat.is_dir { return None }
@@ -1682,6 +1731,7 @@ jet_cli_authorize_dependency_root: fn(roots: ^[JetDriverAuthorizedSourceRoot], c
         return Val(jet_cli_report_output("", "E2105", "can't securely read the foreign bindings under `{canonical}`: {problem}", jet_cli_why("E2105"), "remove the symbolic link or unreadable file, or regenerate the bindings with `jet bind`", color, JET_DRIVER_EXIT_USER_ERROR))
     }
     roots.push(JetDriverAuthorizedSourceRoot{canonical_path: canonical, identity: jet_cli_identity_key("directory", stat), allow_hardlinks: false, files: files, foreign_cache_files: caches, directories: directories})
+    queue.push(JetCLIDepQueueItem{from_held: false, slot: roots.len() - 1})
     None
 }
 
@@ -3225,6 +3275,10 @@ jet_cli_entry_is_script: fn(entry_path: String, overlays: [JetDriverSourceDocume
 // to a source it reaches) keep a loose entry loose: they reach no other file
 // than the disk copies do.
 jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriverSourceDocument], color: Bool, alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> JetCLISnapshotted {
+    jet_cli_prepare_snapshot_with_held(anchor, entry, overlays, color, [JetDriverAuthorizedSourceRoot]{}, alone, target, appended, ignore_outside_overlays)
+}
+
+jet_cli_prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [JetDriverSourceDocument], color: Bool, held_roots: [JetDriverAuthorizedSourceRoot], alone: Bool{false}, target: Bool{false}, appended: Bool{false}, ignore_outside_overlays: Bool{false}) -> JetCLISnapshotted {
     anchor_path: cli_files.realpath(anchor) !! jet_cli_overlaid_path(anchor, overlays) ?? return jet_cli_snapshot_refused(jet_cli_unread_file_what(anchor), "check the spelling, or run jet from the folder that contains it", color)
     entry_path: jet_cli_overlay_path(entry)
     script: alone || jet_cli_entry_is_script(entry_path, overlays)
@@ -3334,7 +3388,13 @@ jet_cli_prepare_snapshot: fn(anchor: String, entry: String, overlays: [JetDriver
     if jet_cli_script_dependency_roots(^roots, entry_path, ^script_dependencies, color) == .Val(refusal) {
         return JetCLISnapshotted.Refused{output: refusal}
     }
-    if jet_cli_path_dependency_roots(^roots, entry_path, color) == .Val(refusal) {
+    no_held: [JetDriverAuthorizedSourceRoot]{}
+    path_refusal: if outside.len() == 0 {
+        jet_cli_path_dependency_roots(^roots, entry_path, color, held_roots)
+    } else {
+        jet_cli_path_dependency_roots(^roots, entry_path, color, no_held)
+    }
+    if path_refusal == .Val(refusal) {
         return JetCLISnapshotted.Refused{output: refusal}
     }
     loop at in outside {

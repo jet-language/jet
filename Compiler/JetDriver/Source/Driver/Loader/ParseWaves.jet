@@ -373,12 +373,14 @@ jet_driver_parse_stream_send: fn(
         return
     }
     ^batch: [Int:JetDriverParseJob]{}
+    ^weights: [Int]{}
     count: pending.len() - first
     ^total: 0
     ^largest: 0
     loop position in first..<pending.len() {
         job: jet_driver_parse_job(request, source_units[pending[position]], pending[position] == runtime_entry, pending[position] == prelude_entry, ^interface)
         bytes: jet_driver_parse_job_bytes(job)
+        weights.push(bytes)
         total += bytes
         if bytes > largest { largest = bytes }
         if request.trace_sink == .Val(_) {
@@ -402,8 +404,11 @@ jet_driver_parse_stream_send: fn(
         stream.threads = beside
     }
     // The load holds a receiver of `jobs` itself, so a send is refused only
-    // when the load is canceled.
-    loop index in 0..<count {
+    // when the load is canceled. Dispatch heaviest-first so large files start
+    // lexing while small files fill worker tails; each job keeps its original
+    // `pending` position for deterministic `next_merge` order.
+    order: compiler_threads_heaviest_first(weights)
+    loop index in order {
         job: batch.remove(index) ?? skip
         jobs.send(JetDriverParseStreamJob{position: first + index, is_parse: false, job: Val(job.move())}) !! compiler_threads_failed(TaskFailure.Canceled)
         stream.outstanding += 1
@@ -509,9 +514,12 @@ jet_driver_parse_stream_take: fn(stream: ^JetDriverParseStream, jobs: Sender<Jet
 
 // Receives worker answers until the unit at `position` is parsed, merging
 // arriving lexes in deterministic `pending` order and dispatching them for
-// parallel sweep + parse as soon as their earlier lexes have merged.
+// parallel sweep + parse as soon as their earlier lexes have merged. While
+// other worker jobs are in flight, even `position` is dispatched to workers so
+// the load thread stays free to drain and merge arriving lexes without stalling
+// the pool.
 jet_driver_parse_stream_receive: fn(stream: ^JetDriverParseStream, jobs: Sender<JetDriverParseStreamJob>, finished: Receiver<JetDriverParseStreamed>, request: JetDriverCompileRequest, position: Int, compilation_names: ^NameTable) -> JetDriverParsedUnit Err! {
-    if jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, position) == .Val(ready_lexed) {
+    if jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, if stream.outstanding > 0 && stream.threads > 0 { -1 } else { position }) == .Val(ready_lexed) {
         return jet_driver_finish_lexed(ready_lexed.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads })!
     }
     loop {
@@ -521,7 +529,7 @@ jet_driver_parse_stream_receive: fn(stream: ^JetDriverParseStream, jobs: Sender<
         if !streamed.is_parse {
             lexed: streamed.lexed.move() ?? skip
             stream.lex_arrived[streamed.position] = lexed.move()
-            if jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, position) == .Val(ready_lexed) {
+            if jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names, if stream.outstanding > 0 && stream.threads > 0 { -1 } else { position }) == .Val(ready_lexed) {
                 return jet_driver_finish_lexed(ready_lexed.move(), if stream.outstanding > 0 { compiler_threads_single() } else { request.compiler_threads })!
             }
             skip
