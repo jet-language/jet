@@ -40,30 +40,37 @@ StageHook: struct {
 // `#On(moment)` or `#On(stage, Marker)` with a dotted stage path and a marker
 // name. Whether the stage is a moment or in TOOL_STAGES is the caller's
 // question.
-stage_hook: fn(names: NameTable, marker: Marker) -> StageHook? {
+stage_hook: fn(names: NameTable, tables: ASTTables, marker: Marker) -> StageHook? {
     if marker.name != NAME_MARKER_ON || marker.negated || marker.args.len() < 1 || marker.args.len() > 2 {
         return None
     }
     loop label in marker.arg_labels {
         if label != None { return None }
     }
-    stage: tool_stage_path(names, marker.args[0]) ?? return None
+    stage: tool_stage_path(names, tables, marker.args[0]) ?? return None
     if !stage.contains(".") { return None }
     if marker.args.len() == 1 { return Val(StageHook{stage: stage, marker: ""}) }
-    key: tool_stage_path(names, marker.args[1]) ?? return None
+    key: tool_stage_path(names, tables, marker.args[1]) ?? return None
     Val(StageHook{stage: stage, marker: key})
 }
 
 // The dotted name an argument writes (`lsp.completion`, `Query`), or None for
 // any other expression.
-tool_stage_path: fn(names: NameTable, arg: MarkerCallArg) -> String? {
-    if arg == .Expr(value) { return tool_stage_expr_path(names, value, "") }
+tool_stage_path: fn(names: NameTable, tables: ASTTables, arg: MarkerCallArg) -> String? {
+    if arg == .Expr(value) { return tool_stage_expr_path(names, tables, value, "") }
     None
 }
 
 // The dotted name `value` writes, followed by `tail`.
-tool_stage_expr_path: fn(names: NameTable, value: ExprNode, tail: String) -> String? {
-    if value == .Ident(name, _, _) { return Val("{ast_name_text(names, name)}{tail}") }
-    if value == .Field(base, member, _, _) { return tool_stage_expr_path(names, base, ".{ast_name_text(names, member)}{tail}") }
+tool_stage_expr_path: fn(names: NameTable, tables: ASTTables, value: ExprNode, tail: String) -> String? {
+    kind: ast_expr_kind(tables, value)
+    if {
+        kind == .Ident -> return Val("{ast_name_text(names, ast_expr_ident(tables, value).name)}{tail}")
+        kind == .Field -> {
+            v: ast_expr_field(tables, value)
+            return tool_stage_expr_path(names, tables, v.base, ".{ast_name_text(names, v.member)}{tail}")
+        }
+        else -> {}
+    }
     None
 }

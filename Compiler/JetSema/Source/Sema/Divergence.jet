@@ -108,6 +108,7 @@ use jet_foundation.[
     InternerDelta,
     interner,
     ast_name_text,
+    ast_view_owned,
 ]
 
 // One body's ways out: a path reaches the next statement (`normal`), returns
@@ -450,21 +451,21 @@ sema_divergence_stmt: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         .BreakLabelValue -> sema_divergence_break(sema_divergence_expr(^type_delta, graph, ^scope, ast_stmt_break_label_value(graph.modules[owner].program.tables, statement).value))
         .Continue | .ContinueLabel -> SemaDivergenceFlow{normal: false, returned: false, diverged: false, broke: false, continued: true}
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> sema_divergence_infinite_loop(sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_loop(graph.modules[owner].program.tables, statement).body.copy()))
+        .Loop -> sema_divergence_infinite_loop(sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_loop(graph.modules[owner].program.tables, statement).body)))
         .While -> {
             while_view: ast_stmt_while(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, while_view.cond), sema_divergence_conditional_loop(graph.modules[owner].program.tables, while_view.cond, sema_divergence_body(^type_delta, graph, ^scope, while_view.body.copy())))
+            sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, while_view.cond), sema_divergence_conditional_loop(graph.modules[owner].program.tables, while_view.cond, sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(while_view.body))))
         }
         .For -> {
             for_view: ast_stmt_for(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_for_kind(^type_delta, graph, ^scope, for_view.kind), sema_divergence_finite_loop(sema_divergence_body(^type_delta, graph, ^scope, for_view.body.copy())))
+            sema_divergence_then(sema_divergence_for_kind(^type_delta, graph, ^scope, for_view.kind), sema_divergence_finite_loop(sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(for_view.body))))
         }
         .CountedLoop -> {
             counted_view: ast_stmt_counted_loop(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            ^iteration: sema_divergence_body(^type_delta, graph, ^scope, counted_view.body.copy())
+            ^iteration: sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(counted_view.body))
             if counted_view.step == .Val(each) {
                 iteration = sema_divergence_then(iteration, sema_divergence_stmt(^type_delta, graph, ^scope, each))
             }
@@ -473,58 +474,58 @@ sema_divergence_stmt: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         .Switch -> {
             switch_view: ast_stmt_switch(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_switch(^type_delta, graph, ^scope, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), switch_view.span)
+            sema_divergence_switch(^type_delta, graph, ^scope, switch_view.subject, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span)
         }
         .ComptimeSwitch -> {
             switch_view: ast_stmt_comptime_switch(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_switch(^type_delta, graph, ^scope, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), switch_view.span)
+            sema_divergence_switch(^type_delta, graph, ^scope, switch_view.subject, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span)
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_optional(^type_delta, graph, ^scope, unsafe_view.audit_expr), sema_divergence_body(^type_delta, graph, ^scope, unsafe_view.body.copy()))
+            sema_divergence_then(sema_divergence_optional(^type_delta, graph, ^scope, unsafe_view.audit_expr), sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(unsafe_view.body)))
         }
         .Impure -> {
             impure_view: ast_stmt_impure(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_optional(^type_delta, graph, ^scope, impure_view.reason_expr), sema_divergence_body(^type_delta, graph, ^scope, impure_view.body.copy()))
+            sema_divergence_then(sema_divergence_optional(^type_delta, graph, ^scope, impure_view.reason_expr), sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(impure_view.body)))
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_reactive(graph.modules[owner].program.tables, statement).body.copy())
+        .Reactive -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_reactive(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_shield(graph.modules[owner].program.tables, statement).body.copy())
+        .Shield -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_shield(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_switched(graph.modules[owner].program.tables, statement).body.copy())
+        .Switched -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_switched(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_region(graph.modules[owner].program.tables, statement).body.copy())
+        .Region -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_region(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_policy(graph.modules[owner].program.tables, statement).body.copy())
+        .Policy -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_policy(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_layout(graph.modules[owner].program.tables, statement).body.copy())
+        .Layout -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_layout(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_authority_scope(graph.modules[owner].program.tables, statement).body.copy())
+        .AuthorityScope -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_authority_scope(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_comptime_block(graph.modules[owner].program.tables, statement).body.copy())
+        .ComptimeBlock -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_comptime_block(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_live(graph.modules[owner].program.tables, statement).body.copy())
+        .Live -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_live(graph.modules[owner].program.tables, statement).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> sema_divergence_body(^type_delta, graph, ^scope, ast_stmt_transact(graph.modules[owner].program.tables, statement).body.copy())
+        .Transact -> sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(ast_stmt_transact(graph.modules[owner].program.tables, statement).body))
         .TaskGroup -> {
             task_group_view: ast_stmt_task_group(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_then(sema_divergence_optional(^type_delta, graph, ^scope, task_group_view.args.limit), sema_divergence_optional(^type_delta, graph, ^scope, task_group_view.args.stack)), sema_divergence_body(^type_delta, graph, ^scope, task_group_view.body.copy()))
+            sema_divergence_then(sema_divergence_then(sema_divergence_optional(^type_delta, graph, ^scope, task_group_view.args.limit), sema_divergence_optional(^type_delta, graph, ^scope, task_group_view.args.stack)), sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(task_group_view.body)))
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(graph.modules[owner].program.tables, statement)
             if comptime_if_view.selected_then == {
                 .Val(selected) -> {
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    if selected { return sema_divergence_body(^type_delta, graph, ^scope, comptime_if_view.then_body.copy()) }
+                    if selected { return sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(comptime_if_view.then_body)) }
                     sema_divergence_optional_body(^type_delta, graph, ^scope, ast_list_owned(comptime_if_view.else_body))
                 }
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                .None -> sema_divergence_union(sema_divergence_body(^type_delta, graph, ^scope, comptime_if_view.then_body.copy()), sema_divergence_optional_body(^type_delta, graph, ^scope, ast_list_owned(comptime_if_view.else_body)))
+                .None -> sema_divergence_union(sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(comptime_if_view.then_body)), sema_divergence_optional_body(^type_delta, graph, ^scope, ast_list_owned(comptime_if_view.else_body)))
             }
         }
         .ContextBlock -> {
@@ -534,18 +535,18 @@ sema_divergence_stmt: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
                 flow = sema_divergence_then(flow, sema_divergence_expr(^type_delta, graph, ^scope, field.value))
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(flow, sema_divergence_body(^type_delta, graph, ^scope, context_view.body.copy()))
+            sema_divergence_then(flow, sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(context_view.body)))
         }
         .AssumeDet -> {
             assume_view: ast_stmt_assume_det(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, assume_view.reason_expr), sema_divergence_body(^type_delta, graph, ^scope, assume_view.body.copy()))
+            sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, assume_view.reason_expr), sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(assume_view.body)))
         }
         .Yield -> sema_divergence_expr(^type_delta, graph, ^scope, ast_stmt_yield(graph.modules[owner].program.tables, statement).value)
         .ScopeMember -> {
             member_view: ast_stmt_scope_member(graph.modules[owner].program.tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_exprs(^type_delta, graph, ^scope, member_view.args.copy()), sema_divergence_body(^type_delta, graph, ^scope, member_view.body.copy()))
+            sema_divergence_then(sema_divergence_exprs(^type_delta, graph, ^scope, ast_view_owned(member_view.args)), sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(member_view.body)))
         }
         .DeferClose -> sema_divergence_expr(^type_delta, graph, ^scope, ast_stmt_defer_close(graph.modules[owner].program.tables, statement).close)
         // A deferred body runs as its block ends, not here.
@@ -590,7 +591,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .Absent | .ComptimeName | .TypeValue | .Lambda | .UnitLit -> sema_divergence_normal()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ListLit -> sema_divergence_exprs(^type_delta, graph, ^scope, ast_expr_list_lit(graph.modules[owner].program.tables, value).elements.copy())
+        .ListLit -> sema_divergence_exprs(^type_delta, graph, ^scope, ast_view_owned(ast_expr_list_lit(graph.modules[owner].program.tables, value).elements))
         .MemberSpread -> sema_divergence_expr(^type_delta, graph, ^scope, ast_expr_member_spread(graph.modules[owner].program.tables, value).base)
         .Spread -> sema_divergence_expr(^type_delta, graph, ^scope, ast_expr_spread(graph.modules[owner].program.tables, value).value)
         .MapLit -> {
@@ -616,7 +617,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         .MethodCall -> {
             method_view: ast_expr_method_call(graph.modules[owner].program.tables, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            flow: sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, method_view.receiver), sema_divergence_args(^type_delta, graph, ^scope, method_view.args.copy()))
+            flow: sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, method_view.receiver), sema_divergence_args(^type_delta, graph, ^scope, ast_view_owned(method_view.args)))
             if flow.normal && sema_divergence_member_call_diverges(graph, ^scope, method_view.receiver, sema_graph_name_text(graph, method_view.method)) {
                 return sema_divergence_stop(flow.move())
             }
@@ -627,7 +628,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
             method_view: ast_expr_opt_method_call(graph.modules[owner].program.tables, value)
             head: sema_divergence_expr(^type_delta, graph, ^scope, method_view.receiver)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            if !head.normal { head } else { sema_divergence_union(head, sema_divergence_args(^type_delta, graph, ^scope, method_view.args.copy())) }
+            if !head.normal { head } else { sema_divergence_union(head, sema_divergence_args(^type_delta, graph, ^scope, ast_view_owned(method_view.args))) }
         }
         .Call -> {
             call: ast_expr_call(graph.modules[owner].program.tables, value).call
@@ -664,7 +665,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         // A comparison can stop the chain before a later operand.
         .CompareChain -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            operands: ast_expr_compare_chain(graph.modules[owner].program.tables, value).operands.copy()
+            operands: ast_view_owned(ast_expr_compare_chain(graph.modules[owner].program.tables, value).operands)
             ^flow: sema_divergence_normal()
             loop index in 0..<operands.len() {
                 reached: flow.normal
@@ -708,9 +709,9 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         .If -> {
             if_view: ast_expr_if(graph.modules[owner].program.tables, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            then_flow: sema_divergence_then(sema_divergence_body(^type_delta, graph, ^scope, if_view.then_body.copy()), sema_divergence_expr(^type_delta, graph, ^scope, if_view.then_value))
+            then_flow: sema_divergence_then(sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(if_view.then_body)), sema_divergence_expr(^type_delta, graph, ^scope, if_view.then_value))
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            else_flow: sema_divergence_then(sema_divergence_body(^type_delta, graph, ^scope, if_view.else_body.copy()), sema_divergence_expr(^type_delta, graph, ^scope, if_view.else_value))
+            else_flow: sema_divergence_then(sema_divergence_body(^type_delta, graph, ^scope, ast_view_owned(if_view.else_body)), sema_divergence_expr(^type_delta, graph, ^scope, if_view.else_value))
             sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, if_view.cond), sema_divergence_union(then_flow, else_flow))
         }
         .TupleLit -> {
@@ -723,7 +724,7 @@ sema_divergence_expr: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGr
         .CallValue -> {
             call_view: ast_expr_call_value(graph.modules[owner].program.tables, value)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, call_view.callee), sema_divergence_args(^type_delta, graph, ^scope, call_view.args.copy()))
+            sema_divergence_then(sema_divergence_expr(^type_delta, graph, ^scope, call_view.callee), sema_divergence_args(^type_delta, graph, ^scope, ast_view_owned(call_view.args)))
         }
         .PtrFromAddr -> sema_divergence_expr(^type_delta, graph, ^scope, ast_expr_ptr_from_addr(graph.modules[owner].program.tables, value).addr)
         .Pipe -> {

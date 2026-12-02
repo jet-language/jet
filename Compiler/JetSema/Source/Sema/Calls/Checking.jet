@@ -21,7 +21,6 @@ use {
         Diagnostic,
         DiagnosticCryptoMisuseReason,
         DiagnosticStructured,
-        Expr,
         ExprNode,
         Func,
         InternalTag,
@@ -39,7 +38,6 @@ use {
         ast_lambda_single_expr_span,
         ast_visit_expr,
         ast_visit_statement,
-        expr_source_span,
         checked_symbol_local,
         type_identity_equal,
         type_is_once_fn,
@@ -79,7 +77,8 @@ use {
         TYPE_ID_INT,
         TYPE_ID_STRING,
         TYPE_ID_UNIT,
-        TypeID, TYPE_ID_NEVER,
+        TypeID,
+        TYPE_ID_NEVER,
         Interner,
         InternerDelta,
         TYPE_ID_FLOAT32,
@@ -352,7 +351,7 @@ priv sema_call_return_view_collect_source: fn(ast_names: NameTable, tables: ASTT
     }
     source_places: sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, projected_expr, check.scopes, check.state)
     if source_places.len() == 0 {
-        temporary: expr_source_span(expression)
+        temporary: ast_over_expr_source_span(tables, check.tables_own, expression)
         if !sema_call_static_text_literal(tables, check.tables_own, expression) {
             sema_call_report_temporary_view_source(temporary, ^check.diagnostics)
         }
@@ -473,7 +472,7 @@ sema_call_c_callback_unsafe: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             base: field_view.base
             if ast_over_expr_kind(tables, check.tables_own, base) == .Ident {
                 ident_view_2: ast_over_expr_ident(tables, check.tables_own, base)
-                name: ident_view_2.name.move()
+                name: ident_view_2.name
                 index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return false
                 kind: check.scopes.bindings[index].symbol.kind
                 return kind != SymbolKind.Module && kind != SymbolKind.Import
@@ -747,12 +746,12 @@ sema_call_lambda_captures_local: fn(type_delta: ^[InternerDelta], tables: ASTTab
                     }
                     .Expr -> {
                         expr_view: ast_over_stmt_expr(tables, own, statement)
-                        value: expr_view.expr.move()
+                        value: expr_view.expr
                         ast_visit_expr(tables, own, value, fn(expression: ExprNode) { sema_call_note_ident(program.registration_graph.interner.names, tables, own, ^names, expression) })
                     }
                     .Return -> {
                         return_view: ast_over_stmt_return(tables, own, statement)
-                        value: return_view.value.move()
+                        value: return_view.value
                         if value == .Val(returned) {
                             ast_visit_expr(tables, own, returned, fn(expression: ExprNode) { sema_call_note_ident(program.registration_graph.interner.names, tables, own, ^names, expression) })
                         }
@@ -1632,7 +1631,7 @@ sema_call_argument_drop_mismatch: fn(tables: ASTTables, own: ASTTables, value: E
 sema_call_argument_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, callee: String, index: Int, required: TypeID, required_alias: String?, value: ExprNode, lambda_escapes: Bool?, diagnostic_start: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     value_span: ast_over_expr_span(tables, check.tables_own, value)
     ^found: sema_value_mismatch_index(check.diagnostics, diagnostic_start, value_span)
-    if found == None && ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(body_span) {
+    if found == None && ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(tables, ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(body_span) {
         found = sema_value_mismatch_index(check.diagnostics, diagnostic_start, body_span)
     }
     mismatch_index: found ?? return
@@ -1657,7 +1656,7 @@ sema_call_argument_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: AS
     // A lambda's span ends where its expression body's span ends (a call's
     // span is its name).
     ^shown_span: value_span
-    if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(shown_body_span) {
+    if ast_over_expr_kind(tables, check.tables_own, value) == .Lambda && ast_lambda_single_expr_span(tables, ast_over_expr_lambda(tables, check.tables_own, value).lambda.body) == .Val(shown_body_span) {
         shown_span = Span{start: value_span.start, end: shown_body_span.end}
     }
     check.diagnostics[mismatch_index] = sema_call_argument_mismatch(^type_delta, tables, check.tables_own, callee, index, required, required_alias, offered_ty, value, shown_span, program)
@@ -1743,7 +1742,7 @@ sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, argum
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return None }
     source_span: ast_over_expr_span(tables, check.tables_own, argument.expr)
     landed: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, owner_key, source_span, call_span) ?? {
-        ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "default", argument.expr, typed.ty, source_span, call_span)
+        ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "default", argument.expr, typed.ty, source_span, call_span)
         // The checked default stands in until the value lands; nothing lowers it.
         return Val(typed)
     }

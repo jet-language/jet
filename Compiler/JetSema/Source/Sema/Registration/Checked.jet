@@ -21,7 +21,6 @@ use {
         Diagnostic,
         EffectRowEntry,
         EnumDef,
-        Expr,
         ExprField,
         ExprPair,
         Field,
@@ -179,7 +178,8 @@ use {
         types_intern_syntax,
         types_syntax,
         types_view,
-    ]
+        ast_view_owned,
+]
     jet_parser.[parser_guest_import_symbol, parser_service_import]
 }
 
@@ -254,13 +254,13 @@ sema_checked_marker_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTa
         .Expr(expression) -> if ast_over_expr_kind(tables, own, expression) == {
             .Ident -> {
                 ident_view: ast_over_expr_ident(tables, own, expression)
-                name: ident_view.name.move()
+                name: ident_view.name
                 Val(ast_over_name_text(ast_names, own, name))
             }
             .Str -> {
                 str_view: ast_over_expr_str(tables, own, expression)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                parts: str_view.parts.copy()
+                parts: ast_view_owned(str_view.parts)
                 if parts.len() == 1 {
                     if parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
                 }
@@ -289,7 +289,7 @@ sema_checked_rename_case_word: fn(ast_names: NameTable, tables: ASTTables, own: 
     if marker.args[0] == .Expr(expression) {
         if ast_over_expr_kind(tables, own, expression) == .EnumLit {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, expression)
-            name: enum_lit_view.variant.move()
+            name: enum_lit_view.variant
             return if ast_over_name_text(ast_names, own, name) == {
                 "Camel" -> Val("camel")
                 "Snake" -> Val("snake")
@@ -313,7 +313,7 @@ sema_checked_marker_text_label: fn(ast_names: NameTable, tables: ASTTables, own:
                             .Str -> {
                                 str_view: ast_over_expr_str(tables, own, expression)
                                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                                parts: str_view.parts.copy()
+                                parts: ast_view_owned(str_view.parts)
                                 if parts.len() == 1 {
                                     if parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
                                 }
@@ -321,7 +321,7 @@ sema_checked_marker_text_label: fn(ast_names: NameTable, tables: ASTTables, own:
                             }
                             .Ident -> {
                                 ident_view: ast_over_expr_ident(tables, own, expression)
-                                name: ident_view.name.move()
+                                name: ident_view.name
                                 return Val(ast_over_name_text(ast_names, own, name))
                             }
                             .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
@@ -445,13 +445,13 @@ sema_checked_serde_attributes: fn(ast_names: NameTable, tables: ASTTables, own: 
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(ast_names, tables, own, marker), span: marker.span})
     }
     codable: codable_marker(type_markers) ?? return attributes
-    if codable_denies_unknown(type_markers) {
+    if codable_denies_unknown(tables, type_markers) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.DenyUnknownFields, value: None, span: codable.span})
     }
-    if codable_tag_field(ast_names, type_markers) == .Val(key) {
+    if codable_tag_field(ast_names, tables, type_markers) == .Val(key) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Tag, value: Val(key), span: codable.span})
     }
-    if codable_untagged(type_markers) {
+    if codable_untagged(tables, type_markers) {
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Untagged, value: None, span: codable.span})
     }
     attributes
@@ -953,7 +953,7 @@ priv sema_checked_foreign_nominal_type_seen: fn(type_delta: ^[InternerDelta], gr
                 }
             }
             .Enum(definition) -> {
-                if c_abi && jet_target_layout_enum_c_tag(definition) == None { false } else {
+                if c_abi && definition.c_tag == None { false } else {
                     payload_handles: if c_abi { [SemaCheckedForeignHandle]{} } else { handles }
                     payload_generated: if c_abi { false } else { generated }
                     loop variant in definition.variants {
@@ -2305,11 +2305,11 @@ sema_checked_trait_row: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
     }
 }
 
-sema_checked_field: fn(ast_names: NameTable, field: Field, ty: TypeID, shape_names: TShapeFieldNames) -> TField {
+sema_checked_field: fn(ast_names: NameTable, tables: ASTTables, field: Field, ty: TypeID, shape_names: TShapeFieldNames) -> TField {
     TField{
         name: ast_name_text(ast_names, field.name),
         shape_names: shape_names,
-        skip: sema_serde_items_skips(ast_names, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
+        skip: sema_serde_items_skips(ast_names, tables, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
         ty: ty,
         span: field.name_span,
         public: field.is_pub,
@@ -2548,7 +2548,7 @@ sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             diagnostics.push(sema_never_as_value(definition.fields[source_index].ty_span))
         }
         sema_checked_validate_struct_field(graph.interner, ^type_delta, graph.interner.names, tables, own, definition, definition.fields[source_index], ^diagnostics)
-        sema_checked_field(graph.interner.names, definition.fields[source_index], ty, sema_checked_field_shape_names(graph.interner.names, tables, own, definition, definition.fields[source_index]))
+        sema_checked_field(graph.interner.names, tables, definition.fields[source_index], ty, sema_checked_field_shape_names(graph.interner.names, tables, own, definition, definition.fields[source_index]))
     }]
     fields
 }
@@ -2581,7 +2581,7 @@ sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(field.ty_span))
         }
-        fields.push(sema_checked_field(graph.interner.names, field, ty, sema_checked_shape_names(sema_graph_name_text(graph, field.name))))
+        fields.push(sema_checked_field(graph.interner.names, module_row.program.tables, field, ty, sema_checked_shape_names(sema_graph_name_text(graph, field.name))))
     }
     loop variant in definition.variants {
         if variant.payload == {
@@ -2794,7 +2794,7 @@ sema_checked_validate_field_policy: fn(ast_names: NameTable, tables: ASTTables, 
     }
     ^names: [String]{}
     ^spans: [Span]{}
-    ^formulas: [Expr]{}
+    ^formulas: [ExprNode]{}
     loop field_index in 0..<definition.fields.len() {
         if definition.fields[field_index].computed == .Val(formula) {
             names.push(ast_over_name_text(ast_names, own, definition.fields[field_index].name))
@@ -3411,7 +3411,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
     // supplies the auto-Printable fact and the automatic Debug derive, which a
     // field that is not printable or debuggable blocks
     // (sema_comparability_rendering_blocked).
-    auto_derives: sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, definition, module_row.declared_trait_impls)
+    auto_derives: sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, module_row.program.tables, definition, module_row.declared_trait_impls)
     auto_debug: auto_derives.debug && !sema_comparability_rendering_blocked(^type_delta, graph, module_row.module_identity, definition, "Debug")
     ^auto_printable: false
     ^auto_derive_default: false
@@ -3452,7 +3452,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             must_use = value.is_must_use
             serde = sema_checked_serde_attributes(graph.interner.names, tables, own, value.serde_markers, value.type_markers)
             ownership = sema_checked_ownership(single_use)
-            c_layout_tag = jet_target_layout_enum_c_tag(value)
+            c_layout_tag = jet_target_layout_enum_c_tag(tables, value)
             if c_layout_tag != None {
                 if value.fields.len() > 0 {
                     diagnostics.push(sema_error("E1120", value.fields[0].name_span, "`#Layout(c)` enums cannot declare shared fields", "a `#Layout(c)` enum uses a C-compatible tagged union layout without a shared-field header", "remove the shared fields from `{sema_graph_name_text(graph, value.name)}`, or remove `#Layout(c)`"))
@@ -5002,7 +5002,7 @@ sema_checked_declaration_facts: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         source_item: sema_registration_nominal_source_item(nominal.source)
         if layout_engine == None && source_item == .Val(item) {
             if item == .Enum(value) {
-                if jet_target_layout_enum_c_tag(value) != None {
+                if jet_target_layout_enum_c_tag(tables, value) != None {
                     layout_engine = Val(sema_checked_layout_engine(^type_delta, graph, module_row))
                 }
             }

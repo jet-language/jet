@@ -16,7 +16,6 @@ use jet_foundation.[
     BodyEffectScopeRegion,
     CallArg,
     Diagnostic,
-    Expr,
     ForKind,
     Func,
     Item,
@@ -101,6 +100,7 @@ use jet_foundation.[
     Interner,
     InternerDelta,
     interner,
+    ast_view_owned,
 ]
 
 sema_authority_bare: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode, handle: String) -> Bool {
@@ -306,7 +306,7 @@ sema_authority_expr_escape: fn(type_table: Interner, type_delta: ^[InternerDelta
             found: sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, base, handle)
             if found != None { return found }
             if range == .Val(value) { return sema_authority_expr_escape(type_table, ^type_delta, ast_names, tables, value, handle) }
-            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [Expr]{start, end}, handle)
+            sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{start, end}, handle)
         }
         .Range -> {
             range_view: ast_expr_range(tables, expr)
@@ -328,7 +328,7 @@ sema_authority_expr_escape: fn(type_table: Interner, type_delta: ^[InternerDelta
             map_lit_view: ast_expr_map_lit(tables, expr)
             entries: map_lit_view.entries
             loop entry in entries {
-                found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [Expr]{entry.key, entry.value}, handle)
+                found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{entry.key, entry.value}, handle)
                 if found != None { return found }
             }
             None
@@ -346,7 +346,7 @@ sema_authority_expr_escape: fn(type_table: Interner, type_delta: ^[InternerDelta
                 .Elements(elements) -> sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, elements, handle)
                 .Entries(entries) -> {
                     loop entry in entries {
-                        found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [Expr]{entry.key, entry.value}, handle)
+                        found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{entry.key, entry.value}, handle)
                         if found != None { return found }
                     }
                     None
@@ -411,7 +411,7 @@ sema_authority_expr_escape: fn(type_table: Interner, type_delta: ^[InternerDelta
             then_value: if_view.then_value
             else_body: if_view.else_body
             else_value: if_view.else_value
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [Expr]{condition, then_value, else_value}, handle)
+            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{condition, then_value, else_value}, handle)
             if found != None { return found }
             in_then: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, then_body, handle)
             if in_then != None { return in_then }
@@ -445,10 +445,10 @@ sema_authority_block_escape: fn(type_table: Interner, type_delta: ^[InternerDelt
 sema_authority_switched_erased: fn(name: String) -> Bool { name == "Off" }
 
 sema_authority_for_header_escape: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, kind: ForKind, handle: String) -> Span? {
-    ^step: Expr?{None}
+    ^step: ExprNode?{None}
     if kind == {
         .Range(start, end, range_step, _) -> {
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [Expr]{start, end}, handle)
+            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{start, end}, handle)
             if found != None { return found }
             step = range_step
         }
@@ -559,7 +559,7 @@ sema_authority_stmt_escape: fn(type_table: Interner, type_delta: ^[InternerDelta
             condition: counted_loop_view.cond
             step: counted_loop_view.step
             body: counted_loop_view.body
-            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [Expr]{init.init, condition}, handle)
+            found: sema_authority_exprs_escape(type_table, ^type_delta, ast_names, tables, [ExprNode]{init.init, condition}, handle)
             if found != None { return found }
             in_body: sema_authority_block_escape(type_table, ^type_delta, ast_names, tables, body, handle)
             if in_body != None { return in_body }
@@ -1294,10 +1294,10 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: authority_scope_view.caps.copy()
+                caps: ast_view_owned(authority_scope_view.caps)
                 caps_span: authority_scope_view.caps_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: authority_scope_view.body.copy()
+                body: ast_view_owned(authority_scope_view.body)
                 span: authority_scope_view.span
                 if sema_authority_region_caps_valid(ast_names, caps) {
                     regions.push(SemaEffectFxRegion{caps: sema_authority_region_caps(ast_names, caps), caps_span: caps_span, span: span})
@@ -1306,9 +1306,9 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
-                marker: switched_view.marker.move()
+                marker: switched_view.marker
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: switched_view.body.copy()
+                body: ast_view_owned(switched_view.body)
                 span: switched_view.span
                 if ast_name_text(ast_names, marker.name) == MARKER_ON && sema_switch_condition(ast_names, tables, tables, marker) == "Deep" {
                     regions.push(SemaEffectFxRegion{caps: [String]{}, caps_span: marker.span, span: span, deep: true})
@@ -1320,124 +1320,124 @@ sema_authority_collect_fx_regions: fn(ast_names: NameTable, tables: ASTTables, s
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: while_view.body.copy()
+                body: ast_view_owned(while_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
+                body: ast_view_owned(for_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: loop_view.body.copy()
+                body: ast_view_owned(loop_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
+                body: ast_view_owned(counted_loop_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: impure_view.body.copy()
+                body: ast_view_owned(impure_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: reactive_view.body.copy()
+                body: ast_view_owned(reactive_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: shield_view.body.copy()
+                body: ast_view_owned(shield_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: defer_view.body.copy()
+                body: ast_view_owned(defer_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: region_view.body.copy()
+                body: ast_view_owned(region_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: policy_view.body.copy()
+                body: ast_view_owned(policy_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: task_group_view.body.copy()
+                body: ast_view_owned(task_group_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: layout_view.body.copy()
+                body: ast_view_owned(layout_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: context_block_view.body.copy()
+                body: ast_view_owned(context_block_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: live_view.body.copy()
+                body: ast_view_owned(live_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: assume_det_view.body.copy()
+                body: ast_view_owned(assume_det_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: transact_view.body.copy()
+                body: ast_view_owned(transact_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: scope_member_view.body.copy()
+                body: ast_view_owned(scope_member_view.body)
                 sema_authority_collect_fx_regions(ast_names, tables, body, ^regions)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
                 loop arm in arms { sema_authority_collect_fx_regions(ast_names, tables, arm.body, ^regions) }
                 if else_body == .Val(body) { sema_authority_collect_fx_regions(ast_names, tables, body, ^regions) }
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: comptime_if_view.then_body.copy()
-                else_body: comptime_if_view.else_body.move()
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
                 sema_authority_collect_fx_regions(ast_names, tables, then_body, ^regions)
                 if else_body == .Val(body) { sema_authority_collect_fx_regions(ast_names, tables, body, ^regions) }
             }
@@ -1453,11 +1453,11 @@ sema_authority_check_statements: fn(type_table: Interner, type_delta: ^[Interner
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                caps: authority_scope_view.caps.copy()
+                caps: ast_view_owned(authority_scope_view.caps)
                 caps_span: authority_scope_view.caps_span
-                binding: authority_scope_view.binding.move()
+                binding: authority_scope_view.binding
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: authority_scope_view.body.copy()
+                body: ast_view_owned(authority_scope_view.body)
                 loop cap in caps {
                     effect_name: sema_effect_parse_name(ast_name_text(ast_names, cap.name)) ?? skip
                     if sema_effect_root(effect_name) == "Panic" {
@@ -1484,122 +1484,122 @@ sema_authority_check_statements: fn(type_table: Interner, type_delta: ^[Interner
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: while_view.body.copy()
+                body: ast_view_owned(while_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
+                body: ast_view_owned(for_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: loop_view.body.copy()
+                body: ast_view_owned(loop_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
+                body: ast_view_owned(counted_loop_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: impure_view.body.copy()
+                body: ast_view_owned(impure_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: reactive_view.body.copy()
+                body: ast_view_owned(reactive_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: shield_view.body.copy()
+                body: ast_view_owned(shield_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: defer_view.body.copy()
+                body: ast_view_owned(defer_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: switched_view.body.copy()
+                body: ast_view_owned(switched_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: region_view.body.copy()
+                body: ast_view_owned(region_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: policy_view.body.copy()
+                body: ast_view_owned(policy_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: task_group_view.body.copy()
+                body: ast_view_owned(task_group_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: layout_view.body.copy()
+                body: ast_view_owned(layout_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: context_block_view.body.copy()
+                body: ast_view_owned(context_block_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: live_view.body.copy()
+                body: ast_view_owned(live_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: assume_det_view.body.copy()
+                body: ast_view_owned(assume_det_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: transact_view.body.copy()
+                body: ast_view_owned(transact_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: scope_member_view.body.copy()
+                body: ast_view_owned(scope_member_view.body)
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
                 loop arm in arms { sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, arm.body, outer, ^diagnostics) }
                 if else_body == .Val(body) {
                     sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)
@@ -1608,8 +1608,8 @@ sema_authority_check_statements: fn(type_table: Interner, type_delta: ^[Interner
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: comptime_if_view.then_body.copy()
-                else_body: comptime_if_view.else_body.move()
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
                 sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, then_body, outer, ^diagnostics)
                 if else_body == .Val(body) {
                     sema_authority_check_statements(type_table, ^type_delta, ast_names, tables, body, outer, ^diagnostics)

@@ -1,4 +1,4 @@
-use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_span, ast_expr_typed_lit, ast_expr_ptr_from_addr, ast_expr_call_value, ast_expr_lambda, ast_expr_if, ast_expr_pattern_test, ast_expr_ident, ast_expr_int, ast_pattern_kind, ast_pattern_variant, ast_stmt_kind, ast_stmt_expr, ast_stmt_switch, ast_stmt_val, ast_stmt_for, pattern_binding_names, type_name]
+use jet_foundation.[ByteTextPart, ast_expr_call, ast_expr_kind, ast_expr_or_fallback, ast_expr_span, ast_expr_typed_lit, ast_expr_ptr_from_addr, ast_expr_call_value, ast_expr_lambda, ast_expr_if, ast_expr_pattern_test, ast_expr_ident, ast_expr_int, ast_pattern_kind, ast_pattern_variant, ast_stmt_kind, ast_stmt_expr, ast_stmt_switch, ast_stmt_val, ast_stmt_for, pattern_binding_names, type_name]
 
 #Test("generic_module_slots_remain_unresolved_until_sema_without_casing_heuristics") {
     result: parser_test_result("Weird: module<lower>(UPPER: Int) {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String>(32)")
@@ -144,7 +144,8 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
     statement: parser_test_result("run: fn(value: Int String!) {{\n    if value == {{ .Ok(ok) -> print(ok), .Err(error) -> print(error) }}\n}}\n")
     statement.program.items[0] == .Func(function) ?? panic("function")
     if ast_stmt_kind(statement.program.tables, function.body[0]) != .Switch { panic("statement table") }
-    arms: ast_stmt_switch(statement.program.tables, function.body[0]).arms
+    stmt_switch: ast_stmt_switch(statement.program.tables, function.body[0])
+    arms: stmt_switch.arms
     assert_eq(arms.len(), 2)
 }
 
@@ -191,12 +192,13 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
     tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
     if ast_stmt_kind(tables, function.body[0]) != .Switch { panic("success switch") }
-    ok_arms: ast_stmt_switch(tables, function.body[0]).arms
+    ok_switch: ast_stmt_switch(tables, function.body[0])
+    ok_arms: ok_switch.arms
     assert(!ok_arms.is_empty())
     if ast_expr_kind(tables, ok_arms[0].cond) != .PatternTest { panic("success pattern") }
     ok_pattern: ast_expr_pattern_test(tables, ok_arms[0].cond).pattern
     ^ok_name: false
-    loop name in pattern_binding_names(ok_pattern) {
+    loop name in pattern_binding_names(tables, ok_pattern) {
         if name.name == "ok" { ok_name = true }
     }
     assert(ok_name)
@@ -208,12 +210,13 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
         },
     )
     if ast_stmt_kind(tables, function.body[1]) != .Switch { panic("failure switch") }
-    err_arms: ast_stmt_switch(tables, function.body[1]).arms
+    err_switch: ast_stmt_switch(tables, function.body[1])
+    err_arms: err_switch.arms
     assert(!err_arms.is_empty())
     if ast_expr_kind(tables, err_arms[0].cond) != .PatternTest { panic("failure pattern") }
     err_pattern: ast_expr_pattern_test(tables, err_arms[0].cond).pattern
     ^err_name: false
-    loop name in pattern_binding_names(err_pattern) {
+    loop name in pattern_binding_names(tables, err_pattern) {
         if name.name == "error" { err_name = true }
     }
     assert(err_name)
@@ -243,7 +246,7 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
         },
     )
     ^other_name: false
-    loop name in pattern_binding_names(pattern) {
+    loop name in pattern_binding_names(tables, pattern) {
         if name.name == "other" { other_name = true }
     }
     assert(other_name)
@@ -264,7 +267,8 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
     assert(result.diagnostics.is_empty(), "a module arm on a later line should start an arm: {result.diagnostics:Debug}")
     result.program.items[0] == .Func(function) ?? panic("function")
     if ast_stmt_kind(result.program.tables, function.body[0]) != .Switch { panic("arm table") }
-    arms: ast_stmt_switch(result.program.tables, function.body[0]).arms
+    arm_switch: ast_stmt_switch(result.program.tables, function.body[0])
+    arms: arm_switch.arms
     assert(arms.len() == 2, "{arms.len()} arms")
 }
 
@@ -279,7 +283,8 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
     tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
     if ast_stmt_kind(tables, function.body[0]) != .Switch { panic("arm table") }
-    arms: ast_stmt_switch(tables, function.body[0]).arms
+    union_switch: ast_stmt_switch(tables, function.body[0])
+    arms: union_switch.arms
     ^names: [String]{}
     loop arm in arms {
         if ast_expr_kind(tables, arm.cond) == .PatternTest {
@@ -301,7 +306,8 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
     tables: result.program.tables
     result.program.items[1] == .Func(function) ?? panic("function")
     if ast_stmt_kind(tables, function.body[0]) != .Switch { panic("arm table") }
-    arms: ast_stmt_switch(tables, function.body[0]).arms
+    under_switch: ast_stmt_switch(tables, function.body[0])
+    arms: under_switch.arms
     ^names: [String]{}
     loop arm in arms {
         if ast_expr_kind(tables, arm.cond) == .PatternTest {
@@ -334,20 +340,21 @@ use jet_foundation.[ByteTextPart, ast_expr_kind, ast_expr_or_fallback, ast_expr_
 #Test("callable_policy_marker_keeps_one_typed_wrapper_chain") {
     result: parser_test_result("#Policy(retry(3), trace(\"users.load\"))\nload_user: fn(id: Int) -> Int {{ return id }}\n")
     assert(result.diagnostics.is_empty(), "callable policy marker should parse: {result.diagnostics:Debug}")
+    tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
     ^found: false
     loop marker in function.markers {
         if marker.name == "Policy" {
             assert(
                 if marker.args[0] == {
-                    .Expr(.Call(call, _)) -> call.name == "retry"
-                    .Expr(_) | .EffectRow(_, _) -> false
+                    .Expr(arg_expr) -> ast_expr_kind(tables, arg_expr) == .Call && ast_expr_call(tables, arg_expr).call.name == "retry"
+                    .EffectRow(_, _) -> false
                 },
             )
             assert(
                 if marker.args[1] == {
-                    .Expr(.Call(call, _)) -> call.name == "trace"
-                    .Expr(_) | .EffectRow(_, _) -> false
+                    .Expr(arg_expr) -> ast_expr_kind(tables, arg_expr) == .Call && ast_expr_call(tables, arg_expr).call.name == "trace"
+                    .EffectRow(_, _) -> false
                 },
             )
             found = true

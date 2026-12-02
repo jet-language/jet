@@ -21,7 +21,6 @@ use jet_foundation.[
     CallArg,
     ContractClause,
     Diagnostic,
-    Expr,
     Func,
     Item,
     LValue,
@@ -1602,7 +1601,7 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
         if message == None { complete = false }
         if clause.required {
             if condition == None { skip }
-            answer: sema_contract_required_answer(^type_delta, "#Pre", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, checked_scopes, ^check.context)
+            answer: sema_contract_required_answer(^type_delta, tables, check.tables_own, "#Pre", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, checked_scopes, ^check.context)
             if failed_pre.verdict == SemaContractVerdict.Holds && answer.verdict == SemaContractVerdict.Fails {
                 failed_pre = answer
             }
@@ -1641,9 +1640,9 @@ sema_contract_check_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, fu
 // this call while building, by the one staged-value evaluator, over the
 // pinned arguments, once: the first check stages it, and the staged pass
 // reads its answer. One that holds needs no run-time check.
-sema_contract_required_answer: fn(type_delta: ^[InternerDelta], marker: String, condition: ExprNode, source_span: Span, call_span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: ^SemaCheckContext) -> SemaContractAnswer {
+sema_contract_required_answer: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, marker: String, condition: ExprNode, source_span: Span, call_span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: ^SemaCheckContext) -> SemaContractAnswer {
     staged: sema_comptime_body_value_find_in(context, environment, environment.module_identity, sema_scope_function_owner_key(scopes), source_span, call_span) ?? {
-        ^_: sema_comptime_body_capture(^type_delta, ^context, environment, program, scopes, marker, condition, TYPE_ID_BOOL, source_span, call_span)
+        ^_: sema_comptime_body_capture(^type_delta, tables, own, ^context, environment, program, scopes, marker, condition, TYPE_ID_BOOL, source_span, call_span)
         return sema_contract_answer(SemaContractVerdict.Staged)
     }
     if staged.value == .Bool(answer) {
@@ -1703,11 +1702,11 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
     if !has_call {
         args: [loop param in func.params { CallArg{convention: AccessConvention.Read, expr: ast_add_expr_ident(^check.tables_own, param.name, call_span, AST_NODE_GENERATED), span: call_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false} }]
         again: ast_add_expr_call(^check.tables_own, Call{name: written.call.name, name_span: written.call.name_span, type_args: written.call.type_args, args: args}, AST_NODE_GENERATED)
-        ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "#Post", again, result_type, clause.span, call_span)
+        ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "#Post", again, result_type, clause.span, call_span)
         sema_scope_leave(^check.scopes, ^check.state)
         return sema_contract_answer(SemaContractVerdict.Staged)
     }
-    answer: sema_contract_required_answer(^type_delta, "#Post", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, check.scopes, ^check.context)
+    answer: sema_contract_required_answer(^type_delta, tables, check.tables_own, "#Post", clause.cond, ast_over_expr_span(tables, check.tables_own, clause.cond), call_span, environment, program, check.scopes, ^check.context)
     sema_scope_leave(^check.scopes, ^check.state)
     answer
 }

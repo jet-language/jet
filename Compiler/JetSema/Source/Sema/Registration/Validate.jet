@@ -7,62 +7,61 @@
 // calls. The generated decode of a struct with a block returns
 // `T.validate(decoded)` (sema_serde_items_struct_decode_body).
 use jet_foundation.[
-    Name,
-    ast_name_text,
-    name_empty,
     ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
     CallArg,
     Diagnostic,
-    Expr,
     ExprNode,
     Func,
     ImplConstValue,
     ImplDef,
+    Interner,
+    InternerDelta,
     Item,
+    Name,
     NameTable,
     NamedType,
     Param,
     PlaceAccess,
     Span,
-    Stmt,
+    StmtNode,
     StrPart,
     StructDef,
     Type,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    ast_func,
-    ast_visit_expr,
-    core_record_field,
-    core_record_field_is_core_only,
-    core_source_is_validate,
-    module_is_core,
-    name_column_table,
-    name_find,
-    name_intern,
-    StmtNode,
-    ast_expr_call,
-    ast_expr_ident,
-    ast_expr_kind,
-    ast_stmt_expr,
-    ast_stmt_kind,
+    TypeID,
+    TypeView,
     ast_add_expr_bool,
     ast_add_expr_err,
     ast_add_expr_list_lit,
     ast_add_expr_ok,
     ast_add_expr_place,
+    ast_add_expr_str,
     ast_add_stmt_expr,
+    ast_expr_call,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_func,
+    ast_name_text,
     ast_over_expr_ident,
     ast_over_expr_kind,
-    TypeID,
-    Interner,
-    InternerDelta,
+    ast_stmt_expr,
+    ast_stmt_kind,
+    ast_visit_expr,
+    core_record_field,
+    core_record_field_is_core_only,
+    core_source_is_validate,
     interner,
+    module_is_core,
+    name_column_table,
+    name_empty,
+    name_find,
+    name_intern,
+    type_is_none,
     type_none,
     type_view,
-    TypeView,
     types_make,
-    type_is_none,
     types_syntax,
     types_view,
 ]
@@ -75,9 +74,9 @@ SEMA_VALIDATE_ERRORS: "__errors"
 SEMA_VALIDATE_VALUE: "value"
 
 SemaValidateRule: struct {
-    cond: Expr,
+    cond: ExprNode,
     field: String,
-    message: Expr,
+    message: ExprNode,
 }
 
 // One generated impl per struct with a non-empty block, after the written
@@ -138,7 +137,7 @@ sema_validate_rule: fn(ast_names: NameTable, tables: ASTTables, statement: StmtN
             }
             if ast_expr_kind(tables, call.args[1].expr) == .Ident {
                 ident_view: ast_expr_ident(tables, call.args[1].expr)
-                name: ident_view.name.move()
+                name: ident_view.name
                 name_span: ident_view.span
                 if name_find(fields, ast_name_text(ast_names, name)) == None {
                     return sema_validate_refuse(sema_validate_e0354(ast_name_text(ast_names, name), name_span), ^diagnostics)
@@ -171,7 +170,7 @@ sema_validate_e0354: fn(name: String, span: Span) -> Diagnostic {
 sema_validate_build: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, rules: ^^[SemaValidateRule], span: Span) -> ImplDef {
     fields: sema_validate_field_names(ast_names, definition)
     referenced: sema_validate_referenced_fields(type_table, ^type_delta, ast_names, tables, rules, fields)
-    ^checks: [Stmt]{}
+    ^checks: [StmtNode]{}
     // copy: `sema_serde_items_field_read` stores its own `name`, which is used again below.
     loop name in referenced {
         field_read: sema_serde_items_field_read(^ast_names, ^tables, SEMA_VALIDATE_VALUE, name.copy(), span)
@@ -183,23 +182,23 @@ sema_validate_build: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_
         // `__errors.push(failure)`: the push writes the collected list.
         place_value: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_ERRORS, span)
         errors: ast_add_expr_place(^tables, place_value, PlaceAccess.Write, span, AST_NODE_GENERATED)
-        expr_expr: sema_serde_items_method_call(^ast_names, ^tables, errors, "push", [Expr]{failure}, span)
+        expr_expr: sema_serde_items_method_call(^ast_names, ^tables, errors, "push", [ExprNode]{failure}, span)
         push: ast_add_stmt_expr(^tables, expr_expr)
         not: sema_serde_items_not(^tables, rule.cond, span)
-        checks.push(sema_serde_items_if(^tables, not, [Stmt]{push}, span))
+        checks.push(sema_serde_items_if(^tables, not, [StmtNode]{push}, span))
     }
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     _df_188_1: sema_data_decode_error(type_table, ^type_delta)
-    ^body: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_VALIDATE_ERRORS, _df_188_1, list_lit_node, true, span)}
+    ^body: [StmtNode]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, SEMA_VALIDATE_ERRORS, _df_188_1, list_lit_node, true, span)}
     bool_node: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
     body.push(sema_serde_items_if(^tables, bool_node, checks, span))
     // copy: `sema_serde_items_ident` stores its own `SEMA_VALIDATE_ERRORS`, which is used again below.
     ident: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_ERRORS.copy(), span)
-    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident, "is_empty", [Expr]{}, span)
+    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident, "is_empty", [ExprNode]{}, span)
     has_errors: sema_serde_items_not(^tables, method_call, span)
     err_value: sema_serde_items_ident(^ast_names, ^tables, SEMA_VALIDATE_ERRORS, span)
     errors_err: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    stmts: [Stmt]{sema_serde_items_return(^tables, errors_err, span)}
+    stmts: [StmtNode]{sema_serde_items_return(^tables, errors_err, span)}
     body.push(sema_serde_items_if(^tables, has_errors, stmts, span))
     // A synthesized final `return`: L0530 skips a return of a generated value
     // (sema_stmt_value_block_tail_lints), so nothing is reported at the
@@ -240,7 +239,7 @@ sema_validate_referenced_fields: fn(type_table: Interner, type_delta: ^[Interner
 sema_validate_note_name: fn(ast_names: NameTable, tables: ASTTables, fields: NameTable, found: ^[String], expression: ExprNode) -[Mem.Alloc]> {
     if ast_expr_kind(tables, expression) == .Ident {
         ident_view: ast_expr_ident(tables, expression)
-        name: ident_view.name.move()
+        name: ident_view.name
         if name_find(fields, ast_name_text(ast_names, name)) == None || found.contains(ast_name_text(ast_names, name)) {
             return
         }
@@ -279,7 +278,7 @@ sema_validate_over_rule: fn(type_delta: ^[InternerDelta], tables: ASTTables, sub
     }
     if ast_over_expr_kind(tables, check.tables_own, args[1].expr) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, args[1].expr)
-        name: ident_view.name.move()
+        name: ident_view.name
         name_span: ident_view.span
         if !sema_validate_over_has_field(^type_delta, subject, sema_name_text(program, check.context, name), program, environment, ^check) {
             return sema_validate_over_refuse(sema_validate_e0354(sema_name_text(program, check.context, name), name_span), ^check.diagnostics)
@@ -287,7 +286,7 @@ sema_validate_over_rule: fn(type_delta: ^[InternerDelta], tables: ASTTables, sub
         ^rule: args
         rule[1] = CallArg{
             convention: AccessConvention.Read,
-            expr: Expr.Str{parts: [StrPart]{StrPart.Lit{text: name}}, span: name_span, id: AST_NODE_GENERATED},
+            expr: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: name}}, name_span, AST_NODE_GENERATED),
             span: args[1].span,
             flags: AST_EMPTY_CALL_ARG_FLAGS,
             label: None,

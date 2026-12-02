@@ -1,33 +1,16 @@
 // The parsed rows of the Prelude texts the compiler carries (the marker
 // declarations and the AST tables they index, the value tags, the derive
-// providers, the AST tables their
-// templates index and the words their templates spell, the original error
-// declarations, the contract rule module, the unit catalog and the AST tables
-// its dimension expressions index) and of the loop a rule batch runs, written
-// as Jet
-// literals into JetSema/Source/Sema/PreludeRows.jet, so neither a compile nor
-// the compiler's own build parses those texts. The marker rules'
-// applied-rule rows are not here: they are rows of the one registration table
-// (JetFoundation REGISTRATION_TABLE). Each row is what its JetSema reader
-// returns for its Compiler/Prelude text
-// (sema_marker_module_prelude_program, sema_marker_module_prelude_rows,
-// sema_marker_module_prelude_tags,
-// sema_derive_builtin_providers, sema_derive_builtin_provider_tables,
-// sema_registration_derive_words,
-// sema_registration_original_error_program, sema_registration_rule_program,
-// sema_units_catalog_read, sema_units_catalog_tables) or for the text
-// sema_call_rule_batch_text spells
-// (sema_call_rule_batch_read), spelled field by field after the AST
-// declarations JetFoundation/Source holds.
-// A value holding AST nodes or tables is data like any other row: its node
-// constructors and its tables' rows are literals, so a compile reads the
-// constants and runs nothing. This generator is the one writer of
-// that file; its --check below keeps the file what the generator writes.
-// JetParser's Tests/PreludeBuildRows.jet and JetSema's Tests/RuleBatchText.jet
-// hold each constant to its reader,
-// and this tool's --check, one of the ratchets every commit keeps
-// (Tools/Agent/Land.jet RATCHETS), fails on a stale row, so an edited Prelude
-// text or AST type fails until this runs again.
+// providers, the AST tables their templates index and the words their
+// templates spell, the original error declarations, the contract rule module,
+// the unit catalog and the AST tables its dimension expressions index) and of
+// the loop a rule batch runs, written into JetSema/Source/Sema/PreludeRows.jet,
+// so neither a compile nor the compiler's own build parses those texts.
+//
+// Each ASTTables value is emitted as a `#run` builder function that creates a
+// `^t: ast_tables()` and populates it via `ast_add_expr_*`, `ast_add_stmt_*`,
+// and `ast_add_pattern_*` calls in row order — zero heap tree literals, and
+// compatible with both `String` and `Name` fields.
+//
 // Usage (from the checkout root): jet Compiler/Toolchain/PreludeRows/Main.jet [--check|--write]
 // --check fails when the generated file differs in any byte; --write
 // rewrites it.
@@ -35,11 +18,23 @@ use {
     files: core.files
     process: core.process
     core.encoding.[Dyn]
-    jet_foundation.[DIAGNOSTIC_ERROR, EnumDef, Item, NameTable, StructDef, Type, ast_name_text, compiler_take_rows, foundation_size_alias]
+    jet_foundation.[
+        DIAGNOSTIC_ERROR,
+        EnumDef,
+        Item,
+        NameTable,
+        StructDef,
+        Type,
+        ast_name_text,
+        compiler_take_rows,
+        foundation_size_alias,
+        sema_casing_snake_words,
+    ]
     jet_parser.[jfmt_escape_str_lit, parse_source]
     jet_sema.[
         SemaPreludeTextError,
         sema_call_rule_batch_read,
+        sema_call_rule_batch_read_tables,
         sema_derive_builtin_provider_tables,
         sema_derive_builtin_providers,
         sema_marker_module_prelude_program,
@@ -63,12 +58,17 @@ WRITE_COMMAND: "jet Compiler/Toolchain/PreludeRows/Main.jet --write"
 // nesting this deep is a constant of its own that its parent names.
 NODE_HEIGHT: 12
 
-// The node handles (Nodes.jet) and the node type each one stands for: a
-// handle's value is spelled as its node's constructor.
-NODE_HANDLES: [String:String]{"ExprNode": "Expr", "StmtNode": "Stmt", "PatternNode": "Pattern"}
+// The 4-byte handle types (Nodes.jet), emitted as handle struct literals
+// (`ExprNode{id: U32{…}}`) whose rows are populated by `ast_add_*` into their
+// owning `ASTTables`.
+NODE_HANDLES: [String:Bool]{"ExprNode": true, "StmtNode": true, "PatternNode": true}
 
 // The type of the AST tables a Prelude text's nodes index.
 TABLES_TYPE: "ASTTables"
+
+AST_NO_RANGE_INT: 4294967295
+
+AST_NO_SPAN_INT: 4294967295
 
 // Whether `name` spells a fixed-width integer (`U8`, `I64`).
 fixed_int: fn(name: String) -> Bool {
@@ -84,22 +84,17 @@ rows_fail: fn(message: String) -> PreludeRowsError {
     PreludeRowsError{message: "prelude rows: {message}"}
 }
 
-// The error of a Prelude text a reader can't read, at its file and line.
 rows_text_fail: fn(text: SemaPreludeTextError) -> PreludeRowsError {
     if text.line == .Val(line) { return rows_fail("{text.file}:{line}: {text.message}") }
     rows_fail("{text.file}: {text.message}")
 }
 
-// A struct field or named variant field: whether its literal may leave it out
-// (it has a default) is `defaulted`.
 RowField: struct {
     name: String,
     ty: Type,
     defaulted: Bool,
 }
 
-// An enum variant: no payload (`unit`), one positional payload (`single`), or
-// named fields.
 RowVariant: struct {
     name: String,
     unit: Bool,
@@ -107,8 +102,6 @@ RowVariant: struct {
     fields: [RowField],
 }
 
-// A declared struct or enum. A name declared more than once is `twice`, and
-// a value of it is refused; `used` marks one the generated file names.
 RowShape: struct {
     is_enum: Bool,
     fields: [RowField],
@@ -119,25 +112,23 @@ RowShape: struct {
 
 RowsOut: struct {
     shapes: [RowShape],
-    // Each declared name's position in `shapes`.
     index: [String:Int],
-    // The constants a deep constructor became.
     nodes: [String],
-    // How deep the constructors of the literal last written nest.
     height: Int,
-    // The node handles the generated file names, which it imports besides
-    // the shapes.
-    handles: [String],
+    // Extra jet_foundation names to import (handle types, `ast_tables`, `ast_add_*`).
+    extras: [String],
 }
 
-// One generated constant: its name, its declared type and its value.
 RowsConstant: struct {
     name: String,
     ty: Type,
     value: Dyn,
 }
 
-// The struct and enum declarations of every file under SHAPES_ROOT.
+add_extra_import: fn(out: ^RowsOut, name: String) {
+    if !out.extras.contains(name) { out.extras.push(name.copy()) }
+}
+
 read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
     entries: files.walk_files(SHAPES_ROOT).list() !! return Err(rows_fail("cannot list {SHAPES_ROOT}: {err}"))
     ^paths: [String]{}
@@ -156,6 +147,14 @@ read_shapes: fn(out: ^RowsOut) -[FS]> PreludeRowsError! {
         }
         loop item in parsed.program.items.move() { add_item(parsed.names, ^out, item.move()) }
     }
+    schema_text: files.read("Tools/Agent/ASTSchema.jet") !! return Err(rows_fail("cannot read Tools/Agent/ASTSchema.jet: {err}"))
+    schema_parsed: parse_source(schema_text.bytes())
+    loop diagnostic in schema_parsed.diagnostics {
+        if diagnostic.severity == DIAGNOSTIC_ERROR {
+            return Err(rows_fail("Tools/Agent/ASTSchema.jet does not parse: {diagnostic.what}"))
+        }
+    }
+    loop item in schema_parsed.program.items.move() { add_item(schema_parsed.names, ^out, item.move()) }
     Ok()
 }
 
@@ -195,8 +194,6 @@ add_enum: fn(names: NameTable, out: ^RowsOut, def: ^^EnumDef) {
     add_shape(^out, ast_name_text(names, def.name), RowShape{is_enum: true, fields: [RowField]{}, variants: variants.move(), twice: false, used: false})
 }
 
-// The first declaration of a name keeps its place; another one marks it
-// declared twice.
 add_shape: fn(out: ^RowsOut, name: ^^String, shape: ^^RowShape) {
     if out.index.get(name) == .Val(at) {
         out.shapes[at].twice = true
@@ -210,7 +207,21 @@ mismatch: fn(at: String, wanted: String) -> PreludeRowsError {
     rows_fail("{at}: the encoded value is not {wanted}")
 }
 
-// The Jet spelling of a field or element type.
+// Replace legacy AST enum types in schema declarations with their handle types.
+handle_type: fn(ty: Type) -> Type {
+    if ty == {
+        .List(element) -> Type.List{element: handle_type(element)}
+        .Option(inner) -> Type.Option{inner: handle_type(inner)}
+        .Named(name) -> if name == {
+            "Expr" -> Type.Named{name: "ExprNode"}
+            "Stmt" -> Type.Named{name: "StmtNode"}
+            "Pattern" -> Type.Named{name: "PatternNode"}
+            else -> ty
+        }
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> ty
+    }
+}
+
 type_text: fn(out: ^RowsOut, ty: Type, at: String) -> String PreludeRowsError! {
     if ty == .Int { return Ok("Int") }
     if ty == .Float { return Ok("Float") }
@@ -221,8 +232,7 @@ type_text: fn(out: ^RowsOut, ty: Type, at: String) -> String PreludeRowsError! {
     if ty == .Option(inner) { return Ok("{type_text(^out, inner, at) !! return Err(err)}?") }
     if ty == .Named(name) {
         if NODE_HANDLES.get(name) != None {
-            // copy: `name` is a payload of read parameter `ty`; the import list keeps its own.
-            if !out.handles.contains(name) { out.handles.push(name.copy()) }
+            add_extra_import(^out, name)
             return Ok("{name}")
         }
         if !fixed_int(name) {
@@ -234,9 +244,6 @@ type_text: fn(out: ^RowsOut, ty: Type, at: String) -> String PreludeRowsError! {
     Err(rows_fail("{at}: its declared type has no literal spelling here"))
 }
 
-// The literal of `value`, a `ty`, in the constant `prefix`; `out.height`
-// becomes how deep the constructors written in it nest. The outermost one
-// (`top`) lists its elements or fields one per line.
 literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: String) -> String PreludeRowsError! {
     out.height = 0
     if ty == .Option(inner) {
@@ -278,7 +285,12 @@ literal: fn(out: ^RowsOut, ty: Type, value: Dyn, top: Bool, at: String, prefix: 
     if ty == .IntN(signed, bits) {
         return if value == .Int(n) { Ok("{if signed { "I" } else { "U" }}{bits}{{{n}}}") } else { Err(mismatch(at, "an integer")) }
     }
-    if ty == .Named(name) { return named_literal(^out, NODE_HANDLES.get(name) ?? name, value, top, at, prefix)! }
+    if ty == .Named(name) {
+        if name == TABLES_TYPE {
+            return emit_ast_tables_builder(^out, value, top, at, prefix)!
+        }
+        return named_literal(^out, name, value, top, at, prefix)!
+    }
     Err(rows_fail("{at}: its declared type has no literal spelling here"))
 }
 
@@ -318,7 +330,6 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
                 text: literal(^out, single, payload, false, where, prefix) !! return Err(err)
                 return Ok(node(^out, "{name}.{variant.name}({text})", top, prefix))
             }
-            // A variant with one named field may encode as that field's value.
             ^fields: ""
             if {
                 !is_object(payload) && variant.fields.len() == 1 -> {
@@ -336,10 +347,6 @@ named_literal: fn(out: ^RowsOut, name: String, value: Dyn, top: Bool, at: String
     Err(mismatch(at, "a {name}"))
 }
 
-// The `field: value` list of a struct or a variant's named fields, with
-// `out.height` the deepest of theirs. A field the encoding left out is None
-// when optional, left out of the literal when it has a default, and refused
-// otherwise.
 fields_literal: fn(out: ^RowsOut, name: String, fields: [RowField], value: Dyn, top: Bool, at: String, prefix: String) -> String PreludeRowsError! {
     if value == .Object(entries) {
         loop entry in entries {
@@ -371,6 +378,330 @@ fields_literal: fn(out: ^RowsOut, name: String, fields: [RowField], value: Dyn, 
     Err(mismatch(at, "a {name}"))
 }
 
+// --- SoA ASTTables builder emission (`ast_add_*` calls into `^ASTTables`) ---
+
+dyn_field: fn(obj: Dyn, key: String, at: String) -> Dyn PreludeRowsError! {
+    if obj == .Object(entries) {
+        loop entry in entries {
+            if entry.key == key { return Ok(entry.value) }
+        }
+        return Err(rows_fail("{at}: missing field `{key}`"))
+    }
+    Err(mismatch(at, "an object"))
+}
+
+dyn_array: fn(value: Dyn, at: String) -> [Dyn] PreludeRowsError! {
+    if value == .Array(items) { return Ok(items) }
+    Err(mismatch(at, "an array"))
+}
+
+dyn_int: fn(value: Dyn, at: String) -> Int PreludeRowsError! {
+    if value == .Int(n) { return Ok(n) }
+    Err(mismatch(at, "an integer"))
+}
+
+dyn_text: fn(value: Dyn, at: String) -> String PreludeRowsError! {
+    if value == .Text(s) { return Ok(s) }
+    Err(mismatch(at, "a string"))
+}
+
+soa_field_word_count: fn(ty: Type) -> Int {
+    if ty == {
+        .List(_) -> 2
+        .Option(inner) -> if inner == {
+            .List(_) -> 2
+            .Named(n) -> if n == "Span" { 2 } else { 1 }
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> 1
+        }
+        .Named(n) -> if n == "Span" { 2 } else { 1 }
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> 1
+    }
+}
+
+soa_expr_primary: fn(variant: String, field_name: String) -> String {
+    if field_name == "id" { return "fact_id" }
+    if variant == "MethodCall" || variant == "OptMethodCall" {
+        if field_name == "method_span" { return "span" }
+        return ""
+    }
+    if variant == "Call" || variant == "Lambda" { return "" }
+    if field_name == "span" { return "span" }
+    ""
+}
+
+soa_list_pool_key: fn(elem: Type, at: String) -> String PreludeRowsError! {
+    if elem == .Bool { return Ok("list_bool") }
+    if elem == .Named(name) {
+        if name == {
+            "ExprNode" -> return Ok("list_expr")
+            "StmtNode" -> return Ok("list_stmt")
+            "PatternNode" -> return Ok("list_pattern")
+            "Type" -> return Ok("list_type")
+            "CallArg" -> return Ok("list_call_arg")
+            "StrPart" -> return Ok("list_str_part")
+            "StrMatchPart" -> return Ok("list_str_match_part")
+            "BinMatchPart" -> return Ok("list_bin_match_part")
+            "ExprMember" -> return Ok("list_expr_member")
+            "ExprPair" -> return Ok("list_expr_pair")
+            "BinOp" -> return Ok("list_bin_op")
+            "ExprField" -> return Ok("list_expr_field")
+            "EnumLitArg" -> return Ok("list_enum_lit_arg")
+            "TupleField" -> return Ok("list_tuple_field")
+            "PipeStep" -> return Ok("list_pipe_step")
+            "SwitchArm" -> return Ok("list_switch_arm")
+            "PolicyDeclaration" -> return Ok("list_policy_decl")
+            "NamedSpan" -> return Ok("list_named_span")
+            "ContextField" -> return Ok("list_context_field")
+            "PatSlot" -> return Ok("list_pat_slot")
+            "StructPatField" -> return Ok("list_struct_pat_field")
+            "MapPatEntry" -> return Ok("list_map_pat_entry")
+            else -> {}
+        }
+    }
+    Err(rows_fail("{at}: unsupported SoA list element type"))
+}
+
+soa_side_pool_key: fn(name: String, at: String) -> String PreludeRowsError! {
+    if name == {
+        "Type" -> Ok("list_type")
+        "IndexKind" -> Ok("index_kinds")
+        "Call" -> Ok("calls")
+        "TypedLitBody" -> Ok("typed_lit_bodies")
+        "TryConvert" -> Ok("try_converts")
+        "OrFallback" -> Ok("or_fallbacks")
+        "Lambda" -> Ok("lambdas")
+        "CtValue" -> Ok("ct_values")
+        "NamedSpan" -> Ok("list_named_span")
+        "Binding" -> Ok("bindings")
+        "ForKind" -> Ok("for_kinds")
+        "AutoVectorizationFacts" -> Ok("auto_vec_facts")
+        "Marker" -> Ok("markers")
+        "TaskGroupArgs" -> Ok("task_group_args")
+        "PatternTypeHead" -> Ok("pattern_type_heads")
+        "ListPatRest" -> Ok("list_pat_rests")
+        else -> Err(rows_fail("{at}: unsupported SoA side pool type `{name}`"))
+    }
+}
+
+soa_enum_tag_lit: fn(out: ^RowsOut, enum_name: String, idx: Int, at: String) -> String PreludeRowsError! {
+    pos: out.index.get(enum_name) ?? return Err(rows_fail("{at}: missing enum `{enum_name}`"))
+    out.shapes[pos].used = true
+    if idx < 0 || idx >= out.shapes[pos].variants.len() {
+        return Err(rows_fail("{at}: enum `{enum_name}` tag {idx} out of bounds"))
+    }
+    Ok("{enum_name}.{out.shapes[pos].variants[idx].name}")
+}
+
+// Reconstruct the Jet literal for one SoA field from `tables_dyn` and its word(s) `w0`/`w1`.
+soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: Int, at: String, prefix: String) -> String PreludeRowsError! {
+    if ty == .Bool { return Ok(if w0 != 0 { "true" } else { "false" }) }
+    if ty == .Int {
+        ints: dyn_array(dyn_field(tables_dyn, "ints", at)!, at)!
+        return literal(^out, Type.Int, ints[w0], false, at, prefix)!
+    }
+    if ty == .Float {
+        floats: dyn_array(dyn_field(tables_dyn, "floats", at)!, at)!
+        return literal(^out, Type.Float, floats[w0], false, at, prefix)!
+    }
+    if ty == .String {
+        strings: dyn_array(dyn_field(tables_dyn, "strings", at)!, at)!
+        return literal(^out, Type.String, strings[w0], false, at, prefix)!
+    }
+    if ty == .List(elem) {
+        pool: dyn_array(dyn_field(tables_dyn, soa_list_pool_key(elem, at)!, at)!, at)!
+        ^parts: [String]{}
+        loop offset in 0..<w1 {
+            parts.push(literal(^out, elem, pool[w0 + offset], false, "{at}[{offset}]", prefix)!)
+        }
+        return Ok("{type_text(^out, ty, at)!}{{{parts.join(", ")}}}")
+    }
+    if ty == .Option(inner) {
+        if inner == .List(_) {
+            if w0 == AST_NO_RANGE_INT { return Ok("None") }
+            return Ok("Val({soa_decode_field_lit(^out, inner, tables_dyn, w0, w1, at, prefix)!})")
+        }
+        if inner == .Named(n) && n == "Span" {
+            if w0 == AST_NO_SPAN_INT { return Ok("None") }
+            return Ok("Val(Span{{start: {w0}, end: {w1}}})")
+        }
+        if w0 == 0 { return Ok("None") }
+        if inner == .Bool { return Ok(if w0 == 2 { "Val(true)" } else { "Val(false)" }) }
+        if inner == .Named(n) {
+            if n == "ExprNode" || n == "StmtNode" || n == "PatternNode" {
+                add_extra_import(^out, n)
+                return Ok("Val({n}{{id: U32{{{w0}}}}})")
+            }
+            if n == "Name" {
+                add_extra_import(^out, "Name")
+                return Ok("Val(Name{{id: U32{{{w0 - 1}}}}})")
+            }
+            if n == "IntegerWidth" {
+                pos: out.index.get("IntegerWidth") ?? return Err(rows_fail("{at}: missing IntegerWidth"))
+                out.shapes[pos].used = true
+                raw: w0 - 1
+                signed: if (raw & 1) != 0 { "true" } else { "false" }
+                return Ok("Val(IntegerWidth{{signed: {signed}, bits: {raw >> 1}}})")
+            }
+            if n == "BinOp" { return Ok("Val({soa_enum_tag_lit(^out, "BinOp", w0 - 1, at)!})") }
+        }
+        return Ok("Val({soa_decode_field_lit(^out, inner, tables_dyn, w0 - 1, 0, at, prefix)!})")
+    }
+    if ty == .Named(name) {
+        if name == "ExprNode" || name == "StmtNode" || name == "PatternNode" || name == "Name" {
+            add_extra_import(^out, name)
+            return Ok("{name}{{id: U32{{{w0}}}}}")
+        }
+        if name == "Span" {
+            pos: out.index.get("Span") ?? return Err(rows_fail("{at}: missing Span"))
+            out.shapes[pos].used = true
+            return Ok("Span{{start: {w0}, end: {w1}}}")
+        }
+        if name == "UnOp" || name == "BinOp" || name == "PlaceAccess" {
+            return soa_enum_tag_lit(^out, name, w0, at)!
+        }
+        pool: dyn_array(dyn_field(tables_dyn, soa_side_pool_key(name, at)!, at)!, at)!
+        return literal(^out, ty, pool[w0], false, at, prefix)!
+    }
+    Err(rows_fail("{at}: unsupported SoA field type"))
+}
+
+// Emit a `#run <fn>()` builder function that populates `^t: ast_tables()` via
+// `ast_add_*` calls in exact row order (zero heap tree literals).
+emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: String, prefix: String) -> String PreludeRowsError! {
+    add_extra_import(^out, TABLES_TYPE)
+    add_extra_import(^out, "ast_tables")
+    expr_tags: dyn_array(dyn_field(tables_dyn, "expr_tag", at)!, at)!
+    stmt_tags: dyn_array(dyn_field(tables_dyn, "stmt_tag", at)!, at)!
+    pat_tags: dyn_array(dyn_field(tables_dyn, "pattern_tag", at)!, at)!
+    call_closes: dyn_array(dyn_field(tables_dyn, "call_closes", at)!, at)!
+    if expr_tags.len() == 0 && stmt_tags.len() == 0 && pat_tags.len() == 0 && call_closes.len() == 0 {
+        return Ok("ast_tables()")
+    }
+    extra_arr: dyn_array(dyn_field(tables_dyn, "extra", at)!, at)!
+    fn_name: "{prefix.lower()}_tables_{out.nodes.len()}"
+    ^lines: [String]{"{fn_name}: fn() -> ASTTables {{", "    ^t: ast_tables()"}
+
+    // Expressions
+    expr_starts: dyn_array(dyn_field(tables_dyn, "expr_span_start", at)!, at)!
+    expr_ends: dyn_array(dyn_field(tables_dyn, "expr_span_end", at)!, at)!
+    expr_ids: dyn_array(dyn_field(tables_dyn, "expr_fact_id", at)!, at)!
+    expr_a: dyn_array(dyn_field(tables_dyn, "expr_a", at)!, at)!
+    expr_b: dyn_array(dyn_field(tables_dyn, "expr_b", at)!, at)!
+    expr_pos: out.index.get("Expr") ?? return Err(rows_fail("{at}: missing Expr schema"))
+    loop row in 0..<expr_tags.len() {
+        tag_name: dyn_text(expr_tags[row], "{at}.expr_tag[{row}]")!
+        variant: find_variant(out.shapes[expr_pos].variants, tag_name, "{at}.Expr.{tag_name}")!
+        builder: "ast_add_expr_{sema_casing_snake_words(tag_name)}"
+        add_extra_import(^out, builder)
+        ^total_words: 0
+        loop f in variant.fields {
+            if soa_expr_primary(tag_name, f.name) != "" { skip }
+            total_words += soa_field_word_count(handle_type(f.ty))
+        }
+        a_word: dyn_int(expr_a[row], at)!
+        b_word: dyn_int(expr_b[row], at)!
+        ^args: [String]{"^t"}
+        ^cursor: 0
+        loop f in variant.fields {
+            ft: handle_type(f.ty)
+            prim: soa_expr_primary(tag_name, f.name)
+            if prim == "fact_id" {
+                args.push("{dyn_int(expr_ids[row], at)!}")
+                skip
+            }
+            if prim == "span" {
+                span_pos: out.index.get("Span") ?? return Err(rows_fail("{at}: missing Span"))
+                out.shapes[span_pos].used = true
+                args.push("Span{{start: {dyn_int(expr_starts[row], at)!}, end: {dyn_int(expr_ends[row], at)!}}}")
+                skip
+            }
+            wc: soa_field_word_count(ft)
+            w0: if total_words <= 2 { if cursor == 0 { a_word } else { b_word } } else { dyn_int(extra_arr[a_word + cursor], at)! }
+            w1: if wc == 2 {
+                if total_words <= 2 { b_word } else { dyn_int(extra_arr[a_word + cursor + 1], at)! }
+            } else { 0 }
+            args.push(soa_decode_field_lit(^out, ft, tables_dyn, w0, w1, "{at}.expr[{row}].{f.name}", prefix)!)
+            cursor += wc
+        }
+        lines.push("    _: {builder}({args.join(", ")})")
+    }
+
+    // Statements
+    stmt_a: dyn_array(dyn_field(tables_dyn, "stmt_a", at)!, at)!
+    stmt_b: dyn_array(dyn_field(tables_dyn, "stmt_b", at)!, at)!
+    stmt_pos: out.index.get("Stmt") ?? return Err(rows_fail("{at}: missing Stmt schema"))
+    loop row in 0..<stmt_tags.len() {
+        tag_name: dyn_text(stmt_tags[row], "{at}.stmt_tag[{row}]")!
+        variant: find_variant(out.shapes[stmt_pos].variants, tag_name, "{at}.Stmt.{tag_name}")!
+        builder: "ast_add_stmt_{sema_casing_snake_words(tag_name)}"
+        add_extra_import(^out, builder)
+        ^total_words: 0
+        loop f in variant.fields { total_words += soa_field_word_count(handle_type(f.ty)) }
+        a_word: dyn_int(stmt_a[row], at)!
+        b_word: dyn_int(stmt_b[row], at)!
+        ^args: [String]{"^t"}
+        ^cursor: 0
+        loop f in variant.fields {
+            ft: handle_type(f.ty)
+            wc: soa_field_word_count(ft)
+            w0: if total_words <= 2 { if cursor == 0 { a_word } else { b_word } } else { dyn_int(extra_arr[a_word + cursor], at)! }
+            w1: if wc == 2 {
+                if total_words <= 2 { b_word } else { dyn_int(extra_arr[a_word + cursor + 1], at)! }
+            } else { 0 }
+            args.push(soa_decode_field_lit(^out, ft, tables_dyn, w0, w1, "{at}.stmt[{row}].{f.name}", prefix)!)
+            cursor += wc
+        }
+        lines.push("    _: {builder}({args.join(", ")})")
+    }
+
+    // Patterns
+    pat_a: dyn_array(dyn_field(tables_dyn, "pattern_a", at)!, at)!
+    pat_b: dyn_array(dyn_field(tables_dyn, "pattern_b", at)!, at)!
+    pat_pos: out.index.get("Pattern") ?? return Err(rows_fail("{at}: missing Pattern schema"))
+    loop row in 0..<pat_tags.len() {
+        tag_name: dyn_text(pat_tags[row], "{at}.pattern_tag[{row}]")!
+        variant: find_variant(out.shapes[pat_pos].variants, tag_name, "{at}.Pattern.{tag_name}")!
+        builder: "ast_add_pattern_{sema_casing_snake_words(tag_name)}"
+        add_extra_import(^out, builder)
+        ^total_words: 0
+        loop f in variant.fields { total_words += soa_field_word_count(handle_type(f.ty)) }
+        a_word: dyn_int(pat_a[row], at)!
+        b_word: dyn_int(pat_b[row], at)!
+        ^args: [String]{"^t"}
+        ^cursor: 0
+        loop f in variant.fields {
+            ft: handle_type(f.ty)
+            wc: soa_field_word_count(ft)
+            w0: if total_words <= 2 { if cursor == 0 { a_word } else { b_word } } else { dyn_int(extra_arr[a_word + cursor], at)! }
+            w1: if wc == 2 {
+                if total_words <= 2 { b_word } else { dyn_int(extra_arr[a_word + cursor + 1], at)! }
+            } else { 0 }
+            args.push(soa_decode_field_lit(^out, ft, tables_dyn, w0, w1, "{at}.pattern[{row}].{f.name}", prefix)!)
+            cursor += wc
+        }
+        lines.push("    _: {builder}({args.join(", ")})")
+    }
+
+    if call_closes.len() > 0 {
+        cc_lit: literal(^out, list_type("CallClose"), dyn_field(tables_dyn, "call_closes", at)!, false, "{at}.call_closes", prefix)!
+        lines.push("    t.call_closes = {cc_lit}")
+    }
+    lines.push("    t")
+    lines.push("}}")
+    out.nodes.push(lines.join("\n"))
+    if top { return Ok("#run {fn_name}()") }
+    const_name: "{prefix}_TABLES_{out.nodes.len()}"
+    out.nodes.push("{const_name}: #run {fn_name}()")
+    Ok(const_name)
+}
+
+find_variant: fn(variants: [RowVariant], name: String, at: String) -> RowVariant PreludeRowsError! {
+    loop v in variants {
+        if v.name == name { return Ok(v) }
+    }
+    Err(rows_fail("{at}: unknown variant `{name}`"))
+}
+
 is_object: fn(value: Dyn) -> Bool {
     if value == .Object(_) { return true }
     false
@@ -381,9 +712,6 @@ is_optional: fn(ty: Type) -> Bool {
     false
 }
 
-// A constructor literal whose fields nest `out.height` deep, or the name of
-// the node constant of the constant `prefix` that holds it once it nests
-// NODE_HEIGHT deep.
 node: fn(out: ^RowsOut, text: ^^String, top: Bool, prefix: String) -> String {
     out.height += 1
     if top || out.height < NODE_HEIGHT { return text }
@@ -407,7 +735,9 @@ rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
     catalog: sema_units_catalog_read() !! return Err(rows_text_fail(err))
     catalog_tables: sema_units_catalog_tables() !! return Err(rows_text_fail(err))
     batch_loop: sema_call_rule_batch_read(paired: false) !! return Err(rows_text_fail(err))
+    batch_loop_tables: sema_call_rule_batch_read_tables(paired: false) !! return Err(rows_text_fail(err))
     paired_loop: sema_call_rule_batch_read(paired: true) !! return Err(rows_text_fail(err))
+    paired_loop_tables: sema_call_rule_batch_read_tables(paired: true) !! return Err(rows_text_fail(err))
     Ok(
         [RowsConstant]{
             RowsConstant{name: "SEMA_PRELUDE_MARKER_DECLS", ty: list_type("MarkerDecl"), value: sema_marker_module_prelude_rows(marker_program.items.move()).encode()},
@@ -421,15 +751,17 @@ rows_constants: fn() -> [RowsConstant] PreludeRowsError! {
             RowsConstant{name: "SEMA_UNITS_CATALOG", ty: list_type("UnitFamilyDef"), value: catalog.encode()},
             RowsConstant{name: "SEMA_UNITS_CATALOG_TABLES", ty: named_type(TABLES_TYPE), value: catalog_tables.encode()},
             RowsConstant{name: "SEMA_CALL_RULE_BATCH_LOOP", ty: named_type("ExprNode"), value: batch_loop.encode()},
+            RowsConstant{name: "SEMA_CALL_RULE_BATCH_LOOP_TABLES", ty: named_type(TABLES_TYPE), value: batch_loop_tables.encode()},
             RowsConstant{name: "SEMA_CALL_RULE_BATCH_PAIRED_LOOP", ty: named_type("ExprNode"), value: paired_loop.encode()},
+            RowsConstant{name: "SEMA_CALL_RULE_BATCH_PAIRED_LOOP_TABLES", ty: named_type(TABLES_TYPE), value: paired_loop_tables.encode()},
         },
     )
 }
 
-HEADER: "// The parsed rows of the Prelude texts the compiler carries and of the loop\n// a rule batch runs, generated by Compiler/Toolchain/PreludeRows; do not\n// edit. Regenerate them from the checkout root with\n// `{WRITE_COMMAND}`.\n// It stays committed: the seed builds the compiler from the checkout, and\n// `jet check` reads it before any build step runs.\n// Each constant is what its reader returns for its text (JetParser\n// Tests/PreludeBuildRows.jet and JetSema Tests/RuleBatchText.jet hold them\n// to it). A constructor nested deep is a `_NODE_` constant of its own, which\n// its parent names."
+HEADER: "// The parsed rows of the Prelude texts the compiler carries and of the loop\n// a rule batch runs, generated by Compiler/Toolchain/PreludeRows; do not\n// edit. Regenerate them from the checkout root with\n// `{WRITE_COMMAND}`.\n// It stays committed: the seed builds the compiler from the checkout, and\n// `jet check` reads it before any build step runs.\n// Each ASTTables value is populated by `ast_add_*` builder calls into a\n// `^ASTTables`, with zero heap tree literals."
 
 render_rows: fn() -[FS]> String PreludeRowsError! {
-    ^out: RowsOut{shapes: [RowShape]{}, index: [String:Int]{}, nodes: [String]{}, height: 0, handles: [String]{}}
+    ^out: RowsOut{shapes: [RowShape]{}, index: [String:Int]{}, nodes: [String]{}, height: 0, extras: [String]{}}
     read_shapes(^out) !! return Err(err)
     ^blocks: [String]{}
     constants: rows_constants() !! return Err(err)
@@ -440,7 +772,9 @@ render_rows: fn() -[FS]> String PreludeRowsError! {
         blocks.push(lines.join("\n\n"))
     }
     ^names: [loop (name, position) in out.index if out.shapes[position].used { "{name}" }]
-    loop handle in out.handles { names.push(handle) }
+    loop extra in out.extras {
+        if !names.contains(extra) { names.push(extra) }
+    }
     names.sort()
     Ok("{HEADER}\nuse jet_foundation.[{names.join(", ")}]\n\n{blocks.join("\n\n")}\n")
 }

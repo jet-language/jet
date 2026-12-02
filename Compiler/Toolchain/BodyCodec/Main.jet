@@ -52,17 +52,12 @@ HAND_PUT: "body_codec_put_"
 
 HAND_GET: "body_codec_get_"
 
-// The node types a get builds with its builder, each with its builders'
-// kind (`ast_add_expr_binary` files an `Expr.Binary`). A get that builds a
-// node, or reads a value that holds one, takes the tables the builders file
-// into (`tables`).
-NODE_KINDS: [String:String]{"Expr": "expr", "Stmt": "stmt", "Pattern": "pattern"}
+// Handles (`ExprNode`, `StmtNode`, `PatternNode`) and `ASTTables` are written
+// by hand in BodyCodecRows.jet as U32 handle ids and flat SoA columns, so no
+// generated get builds tree enum nodes.
+NODE_KINDS: [String:String]{}
 
-// The type of the AST tables builders file nodes into. A struct that holds
-// one (a Program) makes it empty (TABLES_FN) before its first field, its
-// fields' nodes are built into it, and the tables' own rows are read into
-// it where the field is: the decoded value's nodes are its tables' own. The
-// tables' get fills the tables it is given rather than giving a value.
+// The type of the AST tables serialized once per Program by BodyCodecRows.jet.
 TABLES_TYPE: "ASTTables"
 
 // The function that makes empty AST tables (Nodes.jet).
@@ -107,8 +102,55 @@ codec_targets: fn() -> [CodecTarget] {
     rows: CodecFrom{path: BODY_CODEC_ROWS, package: ""}
     body: CodecTarget{output: BODY_CODEC, header: BODY_HEADER, roots: [String]{"FnBody", "BodyExpr", "TComptimeField", "TComptimeMapEntry", "TComptimeEnumArg", "TComptimeReport"}, shape_dirs: [CodecFrom]{foundation}, hand_files: [CodecFrom]{rows}, named: [CodecName]{}}
     // A parsed program: what a Core unit's declaration heads parse to, which
-    // the Core interface holds (JetDriver CoreInterface.jet).
-    syntax: CodecTarget{output: SYNTAX_CODEC, header: SYNTAX_HEADER, roots: [String]{"Program"}, shape_dirs: [CodecFrom]{foundation}, hand_files: [CodecFrom]{rows, CodecFrom{path: BODY_CODEC, package: ""}}, named: [CodecName]{}}
+    // the Core interface holds (JetDriver CoreInterface.jet). ASTTables is
+    // written by hand in BodyCodecRows.jet, so its side-pool element types are
+    // roots here.
+    syntax: CodecTarget{
+        output: SYNTAX_CODEC,
+        header: SYNTAX_HEADER,
+        roots: [String]{
+            "Program",
+            "ASTExprKind",
+            "ASTStmtKind",
+            "ASTPatternKind",
+            "CallClose",
+            "Call",
+            "CallArg",
+            "StrPart",
+            "StrMatchPart",
+            "BinMatchPart",
+            "ExprMember",
+            "ExprPair",
+            "BinOp",
+            "ExprField",
+            "EnumLitArg",
+            "TupleField",
+            "PipeStep",
+            "SwitchArm",
+            "PolicyDeclaration",
+            "NamedSpan",
+            "ContextField",
+            "PatSlot",
+            "StructPatField",
+            "MapPatEntry",
+            "IndexKind",
+            "TypedLitBody",
+            "TryConvert",
+            "OrFallback",
+            "Lambda",
+            "CtValue",
+            "Binding",
+            "ForKind",
+            "AutoVectorizationFacts",
+            "Marker",
+            "TaskGroupArgs",
+            "PatternTypeHead",
+            "ListPatRest",
+        },
+        shape_dirs: [CodecFrom]{foundation},
+        hand_files: [CodecFrom]{rows, CodecFrom{path: BODY_CODEC, package: ""}},
+        named: [CodecName]{},
+    }
     // What one function's check leaves for its module pass: its result, and
     // the diagnostics and facts the check gathered.
     packet: CodecTarget{output: "Compiler/JetSema/Source/Sema/BodyPacketCodec.jet", header: PACKET_HEADER, roots: [String]{"SemaParallelBody"}, shape_dirs: [CodecFrom]{foundation, CodecFrom{path: SEMA_SOURCE, package: ""}}, hand_files: [CodecFrom]{CodecFrom{path: BODY_CODEC_ROWS, package: "jet_codec"}, CodecFrom{path: BODY_CODEC, package: "jet_codec"}, CodecFrom{path: SYNTAX_CODEC, package: "jet_codec"}}, named: [CodecName]{CodecName{name: "Type", package: "jet_foundation"}}}
@@ -686,27 +728,9 @@ write_struct: fn(out: ^CodecOut, name: String, shape: CodecShape) {
     loop field in shape.fields { lines.push("    {put_call(field.ty, "value.{field.name}")}") }
     lines.push("}}")
     lines.push("")
-    if name == TABLES_TYPE {
-        lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn, tables: ^{name}) {{")
-        loop field in shape.fields { lines.push("    tables.{field.name} = {get_call(out, field.ty)}") }
-        lines.push("}}")
-        out.blocks.push(lines.join("\n"))
-        return
-    }
-    holds: holds_tables(shape)
     lines.push("body_codec_get_{function}: fn(bytes: [U8], input: ^BodyCodecIn{tables_param(shape.takes_tables)}) -> {name} {{")
-    if holds {
-        lines.push("    ^tables: {TABLES_FN}()")
-        // Declared beside the tables' type (Nodes.jet).
-        out.imported[TABLES_FN] = imported_from(out, TABLES_TYPE)
-    }
     ^built: [String]{}
     loop (index, field) in shape.fields {
-        if holds && field.ty == .Named(field_type) && field_type == TABLES_TYPE {
-            lines.push("    body_codec_get_{TABLES_TYPE.lower()}(bytes, ^input, ^tables)")
-            built.push("{field.name}: tables")
-            skip
-        }
         lines.push("    f{index}: {get_call(out, field.ty)}")
         built.push("{field.name}: f{index}")
     }

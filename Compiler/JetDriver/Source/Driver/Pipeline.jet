@@ -249,7 +249,6 @@ use {
         decl_table_find_symbol,
         decl_table_key,
         Diagnostic,
-        Expr,
         diagnostic_caused_by,
         diagnostic_is_report,
         ModuleID,
@@ -266,7 +265,6 @@ use {
         CtValue,
         ImportDecl,
         Program,
-        Stmt,
         FencedStatement,
         PolicyDeclaration,
         UserPolicyDecl,
@@ -378,7 +376,10 @@ use {
         NAME_WELL_KNOWN_COUNT,
         ast_remap_expr,
         ast_program_remap_names,
-    ]
+        ast_tables_remap_names,
+        ExprNode,
+        StmtNode,
+]
     jet_parser.[parse_source, parser_guest_import_symbol]
     jet_eval.[JetEvalComptimeInputAdapter]
     jet_pkg_model.[
@@ -4208,11 +4209,8 @@ jet_driver_comptime_flush_items: fn(
                 skip
             }
             ^dsl_raw_span: evaluation.span
-            if sema_registration_module_index(graph, source.module_identity) == .Val(source_module) {
-                source_tables: graph.modules[source_module].program.tables
-                if ast_expr_kind(source_tables, evaluation.source_expression) == .TypedLit {
-                    if typed_lit_body_as_dsl(ast_expr_typed_lit(source_tables, evaluation.source_expression).body) == .Val(dsl_part) { dsl_raw_span = dsl_part.raw_span }
-                }
+            if ast_expr_kind(evaluation.source_tables, evaluation.source_expression) == .TypedLit {
+                if typed_lit_body_as_dsl(ast_expr_typed_lit(evaluation.source_tables, evaluation.source_expression).body) == .Val(dsl_part) { dsl_raw_span = dsl_part.raw_span }
             }
             ^dsl_recorded: jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression)
             dsl_recorded.place = Val(SemaComptimeBodyPlace{owner: source.key, source: dsl_raw_span, site: evaluation.span})
@@ -7039,13 +7037,13 @@ jet_driver_compile_borrowed: fn(request: JetDriverCompileRequest) -> JetDriverCo
 // byte. None with no question, when no module's source is the asked file,
 // or when the text doesn't parse (the debugger reads it first, so it
 // reports why).
-jet_driver_remap_parsed_expr: fn(target: ^NameTable, parsed_names: NameTable, expr: ^^Expr) -> Expr {
-    if parsed_names.texts.len() <= NAME_WELL_KNOWN_COUNT { return expr.move() }
+jet_driver_remap_parsed_tables: fn(target: ^NameTable, parsed_names: NameTable, tables: ^ASTTables) {
+    if parsed_names.texts.len() <= NAME_WELL_KNOWN_COUNT { return }
     ^remap: [Name]{}
     loop idx in NAME_WELL_KNOWN_COUNT..<parsed_names.texts.len() {
         remap.push(name_intern(^target, parsed_names.texts[idx]))
     }
-    ast_remap_expr(expr.move(), NAME_WELL_KNOWN_COUNT, remap)
+    ast_tables_remap_names(^tables, NAME_WELL_KNOWN_COUNT, remap)
 }
 
 jet_driver_remap_parsed_program: fn(target: ^NameTable, parsed_names: NameTable, program: ^^Program) -> Program {
@@ -7062,9 +7060,10 @@ jet_driver_eval_probes: fn(compilation_names: ^NameTable, ask: JetDriverEvalAsk?
     loop input in inputs {
         at: jet_driver_eval_segment_offset(input.source_segments, asked.path, asked.offset) ?? skip
         parsed: sema_eval_probe_parse(asked.text, at)
-        raw_expression: parsed.expression.move() ?? return None
-        expression: jet_driver_remap_parsed_expr(^compilation_names, parsed.names.move(), raw_expression)
-        return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, expressions: [Expr]{expression}}}))
+        raw_expression: parsed.expression ?? return None
+        ^probe_tables: parsed.tables.move()
+        jet_driver_remap_parsed_tables(^compilation_names, parsed.names.move(), ^probe_tables)
+        return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{raw_expression}}}))
     }
     None
 }
@@ -7314,7 +7313,7 @@ jet_driver_grammar_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue] {
     ^waits: [SemaRootLoopValue]{}
     loop loaded in load.modules {
         loop item in loaded.program.items {
-            if item == .Const(definition) && sema_grammar_declaring_binding(load.compilation_names, loaded.program.imports, definition) {
+            if item == .Const(definition) && sema_grammar_declaring_binding(load.compilation_names, loaded.program.tables, loaded.program.imports, definition) {
                 waits.push(SemaRootLoopValue{module_identity: module_text(load.module_table, loaded.module_identity), name: ast_name_text(load.compilation_names, definition.name), value: None})
             }
         }
@@ -7382,7 +7381,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         ^heads: [String]{}
         loop item in loaded.program.items {
             if item == .Const(definition) && jet_driver_grammar_waited(waits, identity, ast_name_text(load.compilation_names, definition.name)) {
-                heads.push(sema_grammar_written_head(definition.value) ?? "")
+                heads.push(sema_grammar_written_head(loaded.program.tables, definition.value) ?? "")
                 items.push(item.copy())
             }
         }
@@ -7405,7 +7404,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         program: Program{
             imports: rows.move(),
             items: items.move(),
-            script_body: [Stmt]{},
+            script_body: [StmtNode]{},
             block_spans: [Span]{},
             fenced_statements: [FencedStatement]{},
             web_target_ceiling: None,
@@ -9209,10 +9208,11 @@ jet_driver_held_eval_answer: fn(held: ^JetDriverHeldEval, path: String, offset: 
 jet_driver_held_eval_answer_in: fn(held: ^JetDriverHeldEval, path: String, offset: Int, text: String) -> SemaEvalProbeAnswer? {
     stop: jet_driver_eval_segment_offset(held.probe.program.registration_graph.modules[held.probe.module_index].source_segments, path, offset) ?? return None
     parsed: sema_eval_probe_parse(text, stop)
-    raw_expression: parsed.expression.move() ?? return None
-    expression: jet_driver_remap_parsed_expr(^held.probe.program.registration_graph.interner.names, parsed.names.move(), raw_expression)
+    raw_expression: parsed.expression ?? return None
+    ^probe_tables: parsed.tables.move()
+    jet_driver_remap_parsed_tables(^held.probe.program.registration_graph.interner.names, parsed.names.move(), ^probe_tables)
     ^td: [InternerDelta]{}
-    sema_script_probe_answer(^td, ^held.probe, held.plan, stop, expression)
+    sema_script_probe_answer(^td, ^held.probe, held.plan, stop, probe_tables.move(), raw_expression)
 }
 
 // A held answer (jet_driver_held_eval_answer), and the symbol table and

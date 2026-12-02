@@ -7,31 +7,29 @@
 // plan, runs per row memoized per key in the transaction (`DBState.looked`),
 // and is named by `jet inspect choices`.
 use jet_foundation.[
-    ast_over_name_is,
-    ast_over_name_text,
-    NAME_MOVE,
-    ast_name_text,
-    NameTable,
+    ASTTables,
+    BinOp,
+    ExprNode,
+    Func,
+    InternerDelta,
     NAME_COPY,
     NAME_ERR,
     NAME_GET,
     NAME_KW_NONE,
+    NAME_MOVE,
     NAME_OK,
     NAME_VAL,
     Name,
-    BinOp,
-    Func,
-    Stmt,
-    SwitchArm,
-    Type,
-    UnOp,
-    core_identity_in_module,
-    module_text,
-    ASTTables,
-    ExprNode,
+    NameTable,
     PatternNode,
     StmtNode,
+    SwitchArm,
+    Type,
+    TypeID,
+    UnOp,
     ast_add_stmt_expr,
+    ast_list_owned,
+    ast_name_text,
     ast_over_expr_binary,
     ast_over_expr_bool,
     ast_over_expr_call,
@@ -55,6 +53,9 @@ use jet_foundation.[
     ast_over_expr_try,
     ast_over_expr_typed_lit,
     ast_over_expr_unary,
+    ast_over_lvalue,
+    ast_over_name_is,
+    ast_over_name_text,
     ast_over_pattern_kind,
     ast_over_pattern_ok,
     ast_over_pattern_or,
@@ -66,15 +67,14 @@ use jet_foundation.[
     ast_over_stmt_return,
     ast_over_stmt_switch,
     ast_over_stmt_val,
-    ast_over_lvalue,
-    ast_list_owned,
-    TypeID,
-    InternerDelta,
+    core_identity_in_module,
     interner,
+    module_text,
     type_is_none,
-    types_view,
     type_none,
     types_intern_syntax,
+    types_view,
+    ast_view_owned,
 ]
 
 POLICY_SYM_UNKNOWN: 0
@@ -461,9 +461,8 @@ sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
         return sema_policy_sym_wrap(POLICY_SYM_VAL, sema_policy_eval_expr(^type_delta, tables, inner, ^env, ^state, depth, program, environment, ^check))
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .EnumLit {
-        enum_lit_view: ast_over_expr_enum_lit(tables, check.tables_own, expr)
-        variant: enum_lit_view.variant
-        args: enum_lit_view.args
+        variant: ast_over_expr_enum_lit(tables, check.tables_own, expr).variant
+        args: ast_view_owned(ast_over_expr_enum_lit(tables, check.tables_own, expr).args)
         if variant == NAME_KW_NONE && args.len() == 0 { return sema_policy_sym_plain(POLICY_SYM_NONE) }
         if variant == NAME_VAL && args.len() == 1 {
             if args[0] == .Positional(inner) {
@@ -556,15 +555,14 @@ sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .If {
-        if_view: ast_over_expr_if(tables, check.tables_own, expr)
-        cond: if_view.cond
-        then_body: if_view.then_body
-        then_val: if_view.then_value
-        else_body: if_view.else_body
-        else_val: if_view.else_value
+        cond: ast_over_expr_if(tables, check.tables_own, expr).cond
+        then_body: ast_view_owned(ast_over_expr_if(tables, check.tables_own, expr).then_body)
+        then_val: ast_over_expr_if(tables, check.tables_own, expr).then_value
+        else_body: ast_view_owned(ast_over_expr_if(tables, check.tables_own, expr).else_body)
+        else_val: ast_over_expr_if(tables, check.tables_own, expr).else_value
         if ast_over_expr_kind(tables, check.tables_own, cond) == .PatternTest {
             pattern_test_view: ast_over_expr_pattern_test(tables, check.tables_own, cond)
-            subject: pattern_test_view.subject.move()
+            subject: pattern_test_view.subject
             return sema_policy_eval_if_match(^type_delta, tables, expr, subject, ^env, ^state, depth, program, environment, ^check)
         }
         cond_val: sema_policy_eval_expr(^type_delta, tables, cond, ^env, ^state, depth, program, environment, ^check)
@@ -582,10 +580,9 @@ sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
         return sema_policy_sym_plain(POLICY_SYM_UNKNOWN)
     }
     if ast_over_expr_kind(tables, check.tables_own, expr) == .MethodCall {
-        method_call_view: ast_over_expr_method_call(tables, check.tables_own, expr)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
-        args: method_call_view.args
+        receiver: ast_over_expr_method_call(tables, check.tables_own, expr).receiver
+        method: ast_over_expr_method_call(tables, check.tables_own, expr).method
+        args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, expr).args)
         recv: sema_policy_eval_expr(^type_delta, tables, receiver, ^env, ^state, depth, program, environment, ^check)
         if recv.kind == POLICY_SYM_CALLER && method == Name{id: U32{345}} && args.len() == 0 {
             return sema_policy_sym_plain(POLICY_SYM_CALLER)
@@ -699,7 +696,7 @@ sema_policy_clone_env: fn(env: [SemaPolicyBinding]) -> [SemaPolicyBinding] {
     out
 }
 
-sema_policy_if_branch_stmts: fn(tables: ^ASTTables, body: ^^[StmtNode], tail: ^^ExprNode) -> [StmtNode] {
+sema_policy_if_branch_stmts: fn(tables: ^ASTTables, body: ^^[StmtNode], tail: ExprNode) -> [StmtNode] {
     ^out: body.move()
     out.push(ast_add_stmt_expr(^tables, tail))
     out
@@ -711,18 +708,18 @@ sema_policy_if_branch_stmts: fn(tables: ^ASTTables, body: ^^[StmtNode], tail: ^^
 sema_policy_eval_if_match: fn(type_delta: ^[InternerDelta], tables: ASTTables, root: ExprNode, subject: ExprNode, env: ^[SemaPolicyBinding], state: ^SemaPolicyEvalState, depth: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaPolicySym {
     subj: sema_policy_eval_expr(^type_delta, tables, subject, ^env, ^state, depth, program, environment, ^check)
     ^arms: [SwitchArm]{}
-    ^else_body: [Stmt]?{None}
+    ^else_body: [StmtNode]?{None}
     ^cursor: root
     loop {
         if ast_over_expr_kind(tables, check.tables_own, cursor) == .If {
             if_view: ast_over_expr_if(tables, check.tables_own, cursor)
-            cond: if_view.cond.move()
+            cond: if_view.cond
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            then_body: if_view.then_body.copy()
-            then_val: if_view.then_value.move()
+            then_body: ast_view_owned(if_view.then_body)
+            then_val: if_view.then_value
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            eb: if_view.else_body.copy()
-            ev: if_view.else_value.move()
+            eb: ast_view_owned(if_view.else_body)
+            ev: if_view.else_value
             span: if_view.span
             if ast_over_expr_kind(tables, check.tables_own, cond) == .PatternTest {
                 arms.push(SwitchArm{cond: cond, body: sema_policy_if_branch_stmts(^check.tables_own, then_body.move(), then_val), span: span, through: None})
@@ -890,7 +887,7 @@ sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmt
             assign_view: ast_over_stmt_assign(tables, check.tables_own, stmt)
             target: ast_over_lvalue(tables, check.tables_own, assign_view.place)
             op: assign_view.op
-            value: assign_view.value.move()
+            value: assign_view.value
             if target == .Local(name, _) && op == None {
                 val: sema_policy_eval_expr(^type_delta, tables, value, ^env, ^state, depth, program, environment, ^check)
                 sema_policy_env_set(^env, sema_name_text(program, check.context, name), val)
@@ -912,10 +909,10 @@ sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmt
         }
         if ast_over_stmt_kind(tables, check.tables_own, stmt) == .Switch {
             switch_view: ast_over_stmt_switch(tables, check.tables_own, stmt)
-            subject: switch_view.subject.move()
+            subject: switch_view.subject
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            arms: switch_view.arms.copy()
-            else_body: switch_view.else_body.move()
+            arms: ast_view_owned(switch_view.arms)
+            else_body: switch_view.else_body
             subj: sema_policy_eval_expr(^type_delta, tables, subject, ^env, ^state, depth, program, environment, ^check)
             if subj.kind == POLICY_SYM_WHO {
                 res: sema_policy_eval_who_switch(^type_delta, tables, arms, ast_list_owned(else_body), ^env, ^state, depth, program, environment, ^check)
@@ -998,7 +995,7 @@ sema_policy_encode_join: fn(requires_account: Bool, lookups: [SemaPolicyLookup],
 sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_arg: ExprNode, row_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDBPolicyPlan {
     ^policy_name: "<lambda>"
     ^params: [String]{}
-    ^body: [Stmt]{}
+    ^body: [StmtNode]{}
     if ast_over_expr_kind(tables, check.tables_own, policy_arg) == .Ident {
         ident_view: ast_over_expr_ident(tables, check.tables_own, policy_arg)
         name: ident_view.name
@@ -1019,7 +1016,7 @@ sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_
         lambda: lambda_view.lambda
         loop param in lambda.params { params.push("{sema_name_text(program, check.context, param.name)}") }
         if lambda.body == .Block(stmts) { body = stmts } else if lambda.body == .Expr(expr) {
-            body = [Stmt]{ast_add_stmt_expr(^check.tables_own, expr.copy())}  // copy: the written lambda keeps its body
+            body = [StmtNode]{ast_add_stmt_expr(^check.tables_own, expr.copy())}  // copy: the written lambda keeps its body
         }
     } else {
         return SemaDBPolicyPlan{policy_name: "<value>", join_spec: "per_row\tpolicy is a dynamic function value"}

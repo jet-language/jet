@@ -28,7 +28,6 @@ use jet_foundation.[
     module_index,
     module_none,
     module_text,
-    Expr,
     Func,
     Item,
     RuntimeLayer,
@@ -873,9 +872,9 @@ sema_comptime_callable_memoized: fn(graph: SemaRegistrationGraph, row: SemaRegis
 // running program, never while building. Read from its declaration in place.
 sema_callable_runtime_only: fn(graph: SemaRegistrationGraph, row: SemaRegistrationCallableRow) -> Bool {
     policy: if row == {
-        .Function(module_index, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].functions[index].declaration.markers)
-        .NominalMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
-        .ImplMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].impls[owner].methods[index].declaration.markers)
+        .Function(module_index, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].declaration.markers)
+        .NominalMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].declaration.markers)
+        .ImplMethod(module_index, owner, index) -> sema_function_runtime_policy(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].declaration.markers)
         .Foreign(_, _) -> None
     }
     sema_runtime_policy_only(policy)
@@ -991,6 +990,7 @@ sema_comptime_dsl_source: fn(evaluation: SemaDSLEvaluation) -> SemaComptimeItemS
         source_file: evaluation.source_file,
         kind: SemaComptimeItemKind.DSL,
         expression: evaluation.source_expression,
+        tables: Val(evaluation.source_tables),
         expected_type: evaluation.ty,
         span: evaluation.span,
         dependencies: evaluation.dependencies,
@@ -1783,7 +1783,8 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     first_finding: diagnostics.len()
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     sema_body_check_swap_scopes(^check, ^comptime_scopes.slots[at].table)
-    checked: if source.kind == SemaComptimeItemKind.TypeLevel { sema_comptime_check_discriminant(^type_delta, tables, source, program, environment, ^check) } else { sema_check_expression(^type_delta, tables, source.expression, source.expected_type, program, environment, ^check) }
+    active_tables: if source.tables == .Val(own_tables) { own_tables } else { tables }
+    checked: if source.kind == SemaComptimeItemKind.TypeLevel { sema_comptime_check_discriminant(^type_delta, active_tables, source, program, environment, ^check) } else { sema_check_expression(^type_delta, active_tables, source.expression, source.expected_type, program, environment, ^check) }
     sema_body_check_swap_scopes(^check, ^comptime_scopes.slots[at].table)
     sema_body_check_swap_diagnostics(^check, ^diagnostics)
     // A rule batch's loop is parsed text (sema_call_rule_batch_expression),

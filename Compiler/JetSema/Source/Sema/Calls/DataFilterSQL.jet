@@ -26,7 +26,6 @@ use jet_foundation.[
     CoreCallRecord,
     Diagnostic,
     EffectRowEntry,
-    Expr,
     FunctionDefaultRef,
     Lambda,
     ParamZone,
@@ -76,6 +75,7 @@ use jet_foundation.[
     types_intern_syntax,
     types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 // The column a table keeps the stored row in; each field column's name is
@@ -86,7 +86,7 @@ SEMA_DATA_FILTER_ROW_COLUMN: "jet_row"
 // one the compiler writes so, and the values its `?`s bind, in order.
 SemaDataFilterSQL: struct {
     condition: String,
-    values: [Expr],
+    values: [ExprNode],
 }
 
 // A field the condition can compare: its name, how its column compares
@@ -99,7 +99,7 @@ SemaDataFilterField: struct {
 }
 
 sema_data_filter_none: fn() -> SemaDataFilterSQL {
-    SemaDataFilterSQL{condition: "", values: [Expr]{}}
+    SemaDataFilterSQL{condition: "", values: [ExprNode]{}}
 }
 
 // `callback`, the predicate of a filter over `row`, written as SQL.
@@ -122,7 +122,7 @@ sema_data_filter_lambda: fn(type_delta: ^[InternerDelta], tables: ASTTables, lam
 sema_data_filter_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, predicate: ExprNode, parameter: String, row: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaDataFilterSQL {
     fields: sema_data_filter_fields(^type_delta, tables, row, program, environment, check)
     if fields.len() == 0 { return sema_data_filter_none() }
-    ^values: [Expr]{}
+    ^values: [ExprNode]{}
     condition: sema_data_filter_condition(program.registration_graph.interner.names, tables, check.tables_own, predicate, parameter, fields, ^values) ?? return sema_data_filter_none()
     SemaDataFilterSQL{condition: condition, values: values}
 }
@@ -289,7 +289,7 @@ sema_data_filter_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
 
 // The values of `values` as the text each `?` binds: `"{value}"`.
 sema_data_filter_texts: fn(tables: ^ASTTables, values: ^^[ExprNode], span: Span) -> ExprNode {
-    ^texts: [Expr]{}
+    ^texts: [ExprNode]{}
     loop value in values.move() {
         texts.push(ast_add_expr_str(^tables, [StrPart]{StrPart.Interp{expr: value, format: None}}, span, AST_NODE_GENERATED))
     }
@@ -310,7 +310,7 @@ sema_data_filter_push: fn(type_delta: ^[InternerDelta], tables: ASTTables, callb
     sema_body_check_swap_diagnostics(^check, ^probe)
     if bound == None || sema_has_error_since(probe, 0) {
         sql = sema_data_filter_none()
-        texts = ast_add_expr_list_lit(^check.tables_own, [Expr]{}, span, AST_NODE_GENERATED)
+        texts = ast_add_expr_list_lit(^check.tables_own, [ExprNode]{}, span, AST_NODE_GENERATED)
         bound = Val(sema_tree_node(program.registration_graph.interner, type_delta, text_list, TExprKind.ListLit{values: [TExpr]{}}, span))
     }
     interned_name_298_0: sema_intern_name(program, ^check.context, sql.condition)
@@ -333,7 +333,7 @@ sema_data_count_by_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, c
         lambda_view: ast_over_expr_lambda(tables, check.tables_own, callback)
         lambda: lambda_view.lambda
         if lambda.params.len() != 1 { return None }
-        ^body: Expr?{None}
+        ^body: ExprNode?{None}
         if lambda.body == .Expr(value) { body = Val(value) } else if lambda.body == .Block(statements) && statements.len() == 1 && ast_over_stmt_kind(tables, check.tables_own, statements[0]) == .Expr {
             body = Val(ast_over_stmt_expr(tables, check.tables_own, statements[0]).expr)
         }
@@ -838,7 +838,7 @@ sema_data_analytics_sql_literal: fn(type_table: Interner, type_delta: ^[Interner
                         .Str -> {
                             str_view: ast_over_expr_str(tables, own, value)
                             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                            parts: str_view.parts.copy()
+                            parts: ast_view_owned(str_view.parts)
                             ^result: ""
                             loop part in parts {
                                 if part == {

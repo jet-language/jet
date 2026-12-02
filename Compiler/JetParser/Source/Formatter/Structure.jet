@@ -2,7 +2,86 @@
 // the source, compared without positions. jfmt_format_source_in refuses a
 // result whose program differs, so no formatter defect can rewrite what a
 // file means; the report names the first node that differs.
-use jet_foundation.[Diagnostic, DIAGNOSTIC_LINT, Program, ast_comptime_generated_name, diagnostic_headline]
+use jet_foundation.[
+    ASTTables,
+    CompilerThreads,
+    DIAGNOSTIC_LINT,
+    Diagnostic,
+    ExprNode,
+    PatternNode,
+    Program,
+    StmtNode,
+    ast_comptime_generated_name,
+    ast_expr_debug,
+    ast_pattern_debug,
+    ast_stmt_debug,
+    diagnostic_headline,
+]
+
+JfmtHandleID: struct {
+    ok: Bool,
+    id: Int,
+    after: Int,
+}
+
+jfmt_structure_parse_handle_id: fn(bytes: [U8], at: Int) -> JfmtHandleID {
+    ^index: at
+    ^value: 0
+    ^digits: 0
+    loop index < bytes.len() && bytes[index] >= (U8{48}) && bytes[index] <= (U8{57}) {
+        value = value * 10 + (Int{bytes[index]} - 48)
+        digits += 1
+        index += 1
+    }
+    if digits == 0 { return JfmtHandleID{ok: false, id: 0, after: at} }
+    if index + 1 < bytes.len() && bytes[index] == (U8{32}) && bytes[index + 1] == (U8{125}) {
+        return JfmtHandleID{ok: true, id: value, after: index + 2}
+    }
+    JfmtHandleID{ok: false, id: 0, after: at}
+}
+
+jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
+    bytes: shown.bytes()
+    expr_head: "ExprNode {{ id: ".bytes()
+    stmt_head: "StmtNode {{ id: ".bytes()
+    pat_head: "PatternNode {{ id: ".bytes()
+    ^at: 0
+    loop at < bytes.len() {
+        if bytes[at] == (U8{34}) {
+            close: jfmt_structure_quote_close(bytes, at)
+            loop index in at..<close { out.push(bytes[index]) }
+            at = close
+            skip
+        }
+        named: at == 0 || !jfmt_structure_name_byte(bytes[at - 1])
+        if named && jfmt_structure_holds(bytes, at, expr_head) {
+            parsed: jfmt_structure_parse_handle_id(bytes, at + expr_head.len())
+            if parsed.ok && parsed.id > 0 {
+                jfmt_structure_expand(tables, ast_expr_debug(tables, ExprNode{id: U32{parsed.id}}), ^out)
+                at = parsed.after
+                skip
+            }
+        }
+        if named && jfmt_structure_holds(bytes, at, stmt_head) {
+            parsed: jfmt_structure_parse_handle_id(bytes, at + stmt_head.len())
+            if parsed.ok && parsed.id > 0 {
+                jfmt_structure_expand(tables, ast_stmt_debug(tables, StmtNode{id: U32{parsed.id}}), ^out)
+                at = parsed.after
+                skip
+            }
+        }
+        if named && jfmt_structure_holds(bytes, at, pat_head) {
+            parsed: jfmt_structure_parse_handle_id(bytes, at + pat_head.len())
+            if parsed.ok && parsed.id > 0 {
+                jfmt_structure_expand(tables, ast_pattern_debug(tables, PatternNode{id: U32{parsed.id}}), ^out)
+                at = parsed.after
+                skip
+            }
+        }
+        out.push(bytes[at])
+        at += 1
+    }
+}
 
 // The structure of `program`: its whole debug form, with what records a
 // position or a layout of the text blanked: every `Span`, every node `id`,
@@ -25,8 +104,10 @@ use jet_foundation.[Diagnostic, DIAGNOSTIC_LINT, Program, ast_comptime_generated
 // function that writes no return.
 // Quoted text is compared as written.
 jfmt_structure: fn(program: Program) -> String {
-    shown: "{program:Debug}"
-    bytes: shown.bytes()
+    root: "Program {{ imports: {program.imports:Debug}, items: {program.items:Debug}, script_body: {program.script_body:Debug}, fenced_statements: {program.fenced_statements:Debug}, web_target_ceiling: {program.web_target_ceiling:Debug}, no_prelude: {program.no_prelude:Debug}, default_target: {program.default_target:Debug}, html_path: {program.html_path:Debug}, policy_declarations: {program.policy_declarations:Debug}, user_policy_declarations: {program.user_policy_declarations:Debug}, applied_rules: {program.applied_rules:Debug}, rule_facts: {program.rule_facts:Debug}, used_import_names: {program.used_import_names:Debug}, debug_sites: {program.debug_sites:Debug}, app_route_roots: {program.app_route_roots:Debug}, app_missing_assets: {program.app_missing_assets:Debug}, file_cap: {program.file_cap:Debug}, entry_locals: {program.entry_locals:Debug}, has_scope_member: {program.has_scope_member:Debug} }}"
+    ^expanded: [U8]{}
+    jfmt_structure_expand(program.tables, root, ^expanded)
+    bytes: expanded
     span_head: "Span {{ start: ".bytes()
     number_heads: [[U8]]{"id: ".bytes(), "name_start: ".bytes(), "contract_at: ".bytes()}
     list_heads: [[U8]]{"block_spans: [".bytes(), "else_arms: [".bytes(), "call_closes: [".bytes()}
@@ -162,6 +243,10 @@ jfmt_structure_node_close: fn(bytes: [U8], at: Int) -> Int {
     ^level: 0
     ^index: at
     loop index < bytes.len() {
+        if bytes[index] == (U8{34}) {
+            index = jfmt_structure_quote_close(bytes, index)
+            skip
+        }
         if bytes[index] == (U8{123}) { level += 1 }
         if bytes[index] == (U8{125}) {
             if level == 0 { return index }
@@ -265,4 +350,39 @@ jfmt_structure_window: fn(bytes: [U8], at: Int) -> String {
     if at >= bytes.len() { return "(end)" }
     end: if at + JFMT_STRUCTURE_WINDOW < bytes.len() { at + JFMT_STRUCTURE_WINDOW } else { bytes.len() }
     String.from_bytes_lossy(bytes[at..<end])
+}
+
+#Test("SoA jfmt_structure ignores layout positions and reports innermost differing node") {
+    written_src: "pick: fn(n: Int) -> String {{\n  if {{ n == 1 -> \"one\" else -> \"many\" }}\n}}\n"
+    laid_out_src: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 -> \"one\"\n        else -> \"many\"\n    }}\n}}\n"
+    written: parse_source(written_src.bytes()).program
+    laid_out: parse_source(laid_out_src.bytes()).program
+    assert_eq(jfmt_structure(written), jfmt_structure(laid_out))
+    assert_eq(jfmt_structure_change(written, laid_out, [Diagnostic]{}) ?? "same", "same")
+    changed: parse_source(written_src.replace("n == 1", "n == 2").bytes()).program
+    change: jfmt_structure_change(written, changed, [Diagnostic]{}) ?? ""
+    assert(change.starts_with("the first difference is in `Int`: `"))
+    assert(change.contains("1"))
+    assert(change.contains("` became `2"))
+}
+
+#Test("SoA formatter preserves meaning across switches, loops, patterns, and parens") {
+    src: "pick: fn(c: Int?, xs: [Int]) -> Int {{\n  ^sum: ((0))\n  loop x in xs {{ sum += x }}\n  if c == {{\n    Val(n) -> sum + n\n    None -> sum\n  }}\n}}\n"
+    formatted: jet_format_source(src, false)
+    assert(formatted.ok)
+    assert_eq(formatted.structure_change ?? "none", "none")
+}
+
+#Test("parallel chunked parse merges SoA ASTTables identically to single-thread parse") {
+    ^parts: [String]{}
+    loop i in 0..<350 {
+        parts.push("f_{i}: fn(a: Int, b: Int) -> Int {{\n    x: a + b * {i}\n    if {{ x > 10 -> x - 1 else -> x + 2 }}\n}}\n")
+    }
+    big: parts.join("\n")
+    serial: parse_source(big.bytes())
+    assert_eq(serial.diagnostics.len(), 0)
+    parallel: parse_source_threads(big.bytes(), CompilerThreads{cap: Val(4), cores: 4, memory_available: None}) !! panic("{err}")
+    assert_eq(parallel.diagnostics.len(), 0)
+    assert_eq(parallel.program.items.len(), serial.program.items.len())
+    assert_eq(jfmt_structure(serial.program), jfmt_structure(parallel.program))
 }

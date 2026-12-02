@@ -102,7 +102,8 @@ use {
         interner,
         types_syntax,
         name_intern,
-    ]
+        ast_view_owned,
+]
     jet_parser.[parse_source, parser_line_starts]
 }
 
@@ -736,7 +737,7 @@ sema_user_rule_row_check: fn(ast_names: NameTable, items: [Item], diagnostics: ^
 // `#loop` name in `expand`) may not hide a `use` name of its file or
 // a Prelude name, so the names its code reads mean the same at every marker.
 // A `#NoPrelude` file has no Prelude names to hide.
-sema_user_rule_local_check: fn(ast_names: NameTable, imports: [ImportDecl], items: [Item], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
+sema_user_rule_local_check: fn(ast_names: NameTable, tables: ASTTables, imports: [ImportDecl], items: [Item], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
     ^taken: [String]{}
     loop declaration in imports {
         loop binding in import_walk_bindings(ast_names, declaration) { taken.push(binding.local) }
@@ -744,27 +745,28 @@ sema_user_rule_local_check: fn(ast_names: NameTable, imports: [ImportDecl], item
     loop declared_row in sema_marker_module_declarations(ast_names, items, "", false) {
         declaration: declared_row.declaration
         body: declaration.body ?? skip
-        sema_user_rule_local_names(ast_names, body, taken, no_prelude, ^diagnostics)
+        sema_user_rule_local_names(ast_names, tables, body, taken, no_prelude, ^diagnostics)
     }
 }
 
-sema_user_rule_local_names: fn(ast_names: NameTable, body: [DeriveBodyItem], taken: [String], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
+sema_user_rule_local_names: fn(ast_names: NameTable, tables: ASTTables, body: [DeriveBodyItem], taken: [String], no_prelude: Bool, diagnostics: ^[Diagnostic]) {
     loop body_item in body {
         if body_item == {
             .Stmt(stmt) -> {
-                if stmt == .Val(binding) {
+                if ast_stmt_kind(tables, stmt) == .Val {
+                    binding: ast_stmt_val(tables, stmt).binding
                     sema_user_rule_local_name(ast_name_text(ast_names, binding.name), binding.name_span, taken, no_prelude, ^diagnostics)
                 }
             }
             .Item(_) -> {}
             .Loop(var, var_span, _, loop_body, _) -> {
                 sema_user_rule_local_name(ast_name_text(ast_names, var), var_span, taken, no_prelude, ^diagnostics)
-                sema_user_rule_local_names(ast_names, loop_body, taken, no_prelude, ^diagnostics)
+                sema_user_rule_local_names(ast_names, tables, loop_body, taken, no_prelude, ^diagnostics)
             }
             .If(_, _, then_body, else_body, _) -> {
-                sema_user_rule_local_names(ast_names, then_body, taken, no_prelude, ^diagnostics)
+                sema_user_rule_local_names(ast_names, tables, then_body, taken, no_prelude, ^diagnostics)
                 if else_body == .Val(otherwise) {
-                    sema_user_rule_local_names(ast_names, otherwise, taken, no_prelude, ^diagnostics)
+                    sema_user_rule_local_names(ast_names, tables, otherwise, taken, no_prelude, ^diagnostics)
                 }
             }
         }
@@ -1300,7 +1302,7 @@ sema_user_text_stmt_span: fn(tables: ASTTables, statement: StmtNode) -> Span {
             target: ast_lvalue(tables, assign_view.place)
             sema_user_text_lvalue_span(target)
         }
-        .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> sema_compiler_index_stmt_span(statement)
+        .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> sema_compiler_index_stmt_span(tables, tables, statement)
     }
 }
 
@@ -1342,10 +1344,10 @@ sema_user_text_blocks_in: fn(ast_names: NameTable, tables: ASTTables, statements
         if ast_stmt_kind(tables, statement) == {
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, statement)
-                name: scope_member_view.name.move()
+                name: scope_member_view.name
                 name_span: scope_member_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: scope_member_view.body.copy()
+                body: ast_view_owned(scope_member_view.body)
                 dsl: scope_member_view.dsl
                 hash_span: scope_member_view.dot_span
                 span: scope_member_view.span
@@ -1357,145 +1359,145 @@ sema_user_text_blocks_in: fn(ast_names: NameTable, tables: ASTTables, statements
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
                 loop arm in arms { sema_user_text_blocks_in(ast_names, tables, arm.body, source, block_spans, ^blocks) }
                 if else_body == .Val(body) { sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks) }
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: comptime_switch_view.arms.copy()
-                else_body: comptime_switch_view.else_body.move()
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: comptime_switch_view.else_body
                 loop arm in arms { sema_user_text_blocks_in(ast_names, tables, arm.body, source, block_spans, ^blocks) }
                 if else_body == .Val(body) { sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks) }
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: comptime_if_view.then_body.copy()
-                else_body: comptime_if_view.else_body.move()
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
                 sema_user_text_blocks_in(ast_names, tables, then_body, source, block_spans, ^blocks)
                 if else_body == .Val(body) { sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks) }
             }
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: while_view.body.copy()
+                body: ast_view_owned(while_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
+                body: ast_view_owned(for_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: loop_view.body.copy()
+                body: ast_view_owned(loop_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
+                body: ast_view_owned(counted_loop_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: impure_view.body.copy()
+                body: ast_view_owned(impure_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: reactive_view.body.copy()
+                body: ast_view_owned(reactive_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: shield_view.body.copy()
+                body: ast_view_owned(shield_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: defer_view.body.copy()
+                body: ast_view_owned(defer_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: switched_view.body.copy()
+                body: ast_view_owned(switched_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: region_view.body.copy()
+                body: ast_view_owned(region_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: policy_view.body.copy()
+                body: ast_view_owned(policy_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: task_group_view.body.copy()
+                body: ast_view_owned(task_group_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: layout_view.body.copy()
+                body: ast_view_owned(layout_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: authority_scope_view.body.copy()
+                body: ast_view_owned(authority_scope_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: comptime_block_view.body.copy()
+                body: ast_view_owned(comptime_block_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: context_block_view.body.copy()
+                body: ast_view_owned(context_block_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: live_view.body.copy()
+                body: ast_view_owned(live_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: assume_det_view.body.copy()
+                body: ast_view_owned(assume_det_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: transact_view.body.copy()
+                body: ast_view_owned(transact_view.body)
                 sema_user_text_blocks_in(ast_names, tables, body, source, block_spans, ^blocks)
             }
             .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
@@ -1547,7 +1549,7 @@ sema_user_rule_expand_module: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
     ^chunk: ast_tables()
     ^imports: SemaDeriveImports{}
     sema_user_rule_row_check(graph.interner.names, graph.modules[module_index].program.items, ^diagnostics)
-    sema_user_rule_local_check(graph.interner.names, graph.modules[module_index].program.imports, graph.modules[module_index].program.items, graph.modules[module_index].program.no_prelude, ^diagnostics)
+    sema_user_rule_local_check(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.imports, graph.modules[module_index].program.items, graph.modules[module_index].program.no_prelude, ^diagnostics)
     sema_user_rule_collect_module(^type_delta, ^graph, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
     sema_user_template_register(^type_delta, ^graph, module_index, chunk, imports, generated, diagnostics)
 }

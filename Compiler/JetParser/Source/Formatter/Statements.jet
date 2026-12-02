@@ -10,7 +10,6 @@ use {
         BindPattern,
         Binding,
         COMMENT_PREFIX,
-        Expr,
         FencedNames,
         FencedStatement,
         ForKind,
@@ -91,7 +90,8 @@ use {
         NameTable,
         ast_name_text,
         name_intern,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
         TOKEN_CHAR,
@@ -121,7 +121,7 @@ use {
 
 // The typed values a dedicated block-construct node carries for its marker row.
 JetFmtMarkerArgument: enum {
-    Expr(label: String?, value: Expr),
+    Expr(label: String?, value: ExprNode),
     Ident(value: String),
     Idents(label: String?, values: [String]),
     Text(value: String),
@@ -137,8 +137,8 @@ JetFmtBlockMarker: struct {
 }
 
 JetFmtReadinessHead: enum {
-    Receive(binding: String, source: Expr),
-    After(duration: Expr),
+    Receive(binding: String, source: ExprNode),
+    After(duration: ExprNode),
 }
 
 jfmt_stmt_span: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Span {
@@ -1464,7 +1464,7 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                     if ast_over_expr_kind(tables, own, arg) == .TupleLit {
                         tuple_lit_view: ast_over_expr_tuple_lit(tables, own, arg)
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                        fields: tuple_lit_view.fields.copy()
+                        fields: ast_view_owned(tuple_lit_view.fields)
                         if fields.len() == 1 {
                             jfmt_write(^f, jfmt_name(f, fields[0].name))
                             jfmt_write(^f, ": ")
@@ -1504,7 +1504,7 @@ jfmt_defer_braced: fn(f: JetFmt, span: Span) -> Bool {
 
 jfmt_fmt_for_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: Name, var_span: Span, var2: NamedSpan?, kind: ForKind, body: [StmtNode], span: Span, label: NamedSpan?) {
     header_end: jfmt_fmt_for_head(tables, own, ^f, var, var_span, var2, kind, body, span, label)
-    if ast_loop_destructures(f.names, var, body) {
+    if ast_loop_destructures(f.names, tables, var, body) {
         jfmt_fmt_control_body_after_header(tables, own, ^f, body[1..<body.len()], header_end)
     } else { jfmt_fmt_control_body_after_header(tables, own, ^f, body, header_end) }
 }
@@ -1523,7 +1523,7 @@ jfmt_fmt_template_loop_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s
         span: for_view.span
         label: for_view.label
         header_end: jfmt_fmt_for_head(tables, own, ^f, var, var_span, var2, kind, body, span, label)
-        statements: if ast_loop_destructures(f.names, var, body) { body[1..<body.len()] } else { body }
+        statements: if ast_loop_destructures(f.names, tables, var, body) { body[1..<body.len()] } else { body }
         if jfmt_source_span_multiline(f, Span{start: header_end, end: span.end}) {
             jfmt_write(^f, " {{")
             jfmt_fmt_body_expanded(tables, own, ^f, statements)
@@ -1536,7 +1536,7 @@ jfmt_fmt_template_loop_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s
 // A destructuring loop head (`loop {a, b} in rows`) prints its pattern
 // from the generated binding that opens the body; false for any other loop.
 jfmt_fmt_loop_head_pattern: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, var: Name, body: [StmtNode]) -> Bool {
-    if !ast_loop_destructures(f.names, var, body) { return false }
+    if !ast_loop_destructures(f.names, tables, var, body) { return false }
     if ast_over_stmt_kind(tables, own, body[0]) == .Val {
         val_view: ast_over_stmt_val(tables, own, body[0])
         binding: val_view.binding

@@ -2,12 +2,13 @@
 // both forms as immediately-called lambdas around ordinary loop statements.
 use {
     jet_foundation.[
+        ASTTables,
         AST_LOOP_ROW_PREFIX,
         AST_NODE_GENERATED,
         BindPattern,
         Binding,
         CallArg,
-        Expr,
+        ExprNode,
         ForKind,
         INTERNAL_LOOP_ITEM,
         Lambda,
@@ -15,40 +16,8 @@ use {
         LambdaParam,
         NamedSpan,
         Span,
-        Stmt,
-        SwitchArm,
-        ast_binding,
-        ast_empty_lambda_meta,
-        ASTTables,
-        ExprNode,
         StmtNode,
-        ast_expr_kind,
-        ast_expr_range,
-        ast_expr_span,
-        ast_stmt_assume_det,
-        ast_stmt_authority_scope,
-        ast_stmt_break,
-        ast_stmt_break_value,
-        ast_stmt_comptime_block,
-        ast_stmt_comptime_if,
-        ast_stmt_comptime_switch,
-        ast_stmt_context_block,
-        ast_stmt_defer,
-        ast_stmt_expr,
-        ast_stmt_impure,
-        ast_stmt_kind,
-        ast_stmt_layout,
-        ast_stmt_live,
-        ast_stmt_policy,
-        ast_stmt_reactive,
-        ast_stmt_region,
-        ast_stmt_scope_member,
-        ast_stmt_shield,
-        ast_stmt_switch,
-        ast_stmt_switched,
-        ast_stmt_task_group,
-        ast_stmt_transact,
-        ast_stmt_unsafe,
+        SwitchArm,
         ast_add_expr_bool,
         ast_add_expr_call_value,
         ast_add_expr_ident,
@@ -85,10 +54,40 @@ use {
         ast_add_stmt_unsafe,
         ast_add_stmt_val,
         ast_add_stmt_yield,
+        ast_binding,
+        ast_empty_lambda_meta,
+        ast_expr_kind,
+        ast_expr_range,
+        ast_expr_span,
         ast_list_owned,
+        ast_stmt_assume_det,
+        ast_stmt_authority_scope,
+        ast_stmt_break,
+        ast_stmt_break_value,
+        ast_stmt_comptime_block,
+        ast_stmt_comptime_if,
+        ast_stmt_comptime_switch,
+        ast_stmt_context_block,
+        ast_stmt_defer,
+        ast_stmt_expr,
+        ast_stmt_impure,
+        ast_stmt_kind,
+        ast_stmt_layout,
+        ast_stmt_live,
+        ast_stmt_policy,
+        ast_stmt_reactive,
+        ast_stmt_region,
+        ast_stmt_scope_member,
+        ast_stmt_shield,
+        ast_stmt_switch,
+        ast_stmt_switched,
+        ast_stmt_task_group,
+        ast_stmt_transact,
+        ast_stmt_unsafe,
         name_empty,
         Name,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_CARET,
         TOKEN_COLON,
@@ -121,8 +120,8 @@ ParserExpressionFormLoopClause: struct {
 
 ParserExpressionFormCountedLoop: struct {
     init: Binding,
-    cond: Expr,
-    step: Stmt?,
+    cond: ExprNode,
+    step: StmtNode?,
     span: Span,
 }
 
@@ -192,7 +191,7 @@ parser_loop_clause_stmt: fn(tables: ^ASTTables, clause: ^^ParserExpressionFormLo
             // copy: the row's pattern binding reads the hidden row the loop statement also names.
             ^binding: ast_binding(name_empty(), clause.var_span, false, ast_add_expr_ident(^tables, clause.var, clause.var_span, AST_NODE_GENERATED), None)
             binding.pattern = Val(pattern)
-            ^statements: [Stmt]{ast_add_stmt_val(^tables, binding)}
+            ^statements: [StmtNode]{ast_add_stmt_val(^tables, binding)}
             loop statement in body.move() { statements.push(statement) }
             ast_add_stmt_for(^tables, clause.var, clause.var_span, None, clause.kind.move(), statements, span, false, label, None)
         }
@@ -244,12 +243,12 @@ parser_expression_form_loop_range_kind: fn(state: ^JetParserState, first: Parsed
             end: range_view.end
             exclusive: range_view.exclusive
             step: parser_expression_form_loop_step(^state, depth + 1)
-            ^step_expr: Expr?{None}
+            ^step_expr: ExprNode?{None}
             if step == .Val(statement) {
                 if ast_stmt_kind(state.ast[0], statement) == {
                     .Expr -> {
                         expr_view_2: ast_stmt_expr(state.ast[0], statement)
-                        expr: expr_view_2.expr.move()
+                        expr: expr_view_2.expr
                         step_expr = Val(expr)
                     }
                     .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
@@ -268,12 +267,12 @@ parser_expression_form_loop_range_kind: fn(state: ^JetParserState, first: Parsed
         }
         finish: parser_parse_expression_no_struct_lit(^state, depth + 1)
         step: parser_expression_form_loop_step(^state, depth + 1)
-        ^step_expr: Expr?{None}
+        ^step_expr: ExprNode?{None}
         if step == .Val(statement) {
             if ast_stmt_kind(state.ast[0], statement) == {
                 .Expr -> {
                     expr_view: ast_stmt_expr(state.ast[0], statement)
-                    expr: expr_view.expr.move()
+                    expr: expr_view.expr
                     step_expr = Val(expr)
                 }
                 .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
@@ -282,12 +281,12 @@ parser_expression_form_loop_range_kind: fn(state: ^JetParserState, first: Parsed
         return ForKind.Range{start: first.expr, end: finish.expr, step: step_expr, exclusive: exclusive}
     }
     step: parser_expression_form_loop_step(^state, depth + 1)
-    ^step_expr: Expr?{None}
+    ^step_expr: ExprNode?{None}
     if step == .Val(statement) {
         if ast_stmt_kind(state.ast[0], statement) == {
             .Expr -> {
                 expr_view: ast_stmt_expr(state.ast[0], statement)
-                expr: expr_view.expr.move()
+                expr: expr_view.expr
                 step_expr = Val(expr)
             }
             .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
@@ -332,7 +331,7 @@ parser_expression_form_loop_rewritten_else: fn(tables: ^ASTTables, else_body: ^^
 }
 
 parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[StmtNode], target: Name, nested_loop_depth: Int) {
-    ^in_stmts: [Stmt]{}
+    ^in_stmts: [StmtNode]{}
     loop statements.len() > 0 {
         in_stmts.push(statements.pop() ?? break)
     }
@@ -347,28 +346,28 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             }
             .BreakValue -> {
                 break_value_view: ast_stmt_break_value(tables, statement)
-                value: break_value_view.value.move()
+                value: break_value_view.value
                 span: break_value_view.span
                 // copy: `ast_add_stmt_break_label_value` stores its own `target`; the caller keeps it.
                 if nested_loop_depth == 0 { ast_add_stmt_break_label_value(^tables, target, span, value, span) } else { ast_add_stmt_break_value(^tables, value, span) }
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
-                subject: switch_view.subject.move()
+                subject: switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: ast_list_owned(switch_view.else_body)
                 span: switch_view.span
                 switch_arms: parser_expression_form_loop_rewritten_arms(^tables, arms, target, nested_loop_depth)
-                switch_else_body: parser_expression_form_loop_rewritten_else(^tables, ast_list_owned(else_body), target, nested_loop_depth)
+                switch_else_body: parser_expression_form_loop_rewritten_else(^tables, else_body, target, nested_loop_depth)
                 ast_add_stmt_switch(^tables, subject, switch_arms, switch_else_body, span)
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
-                subject: comptime_switch_view.subject.move()
+                subject: comptime_switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: comptime_switch_view.arms.copy()
-                else_body: comptime_switch_view.else_body.move()
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: comptime_switch_view.else_body
                 span: comptime_switch_view.span
                 comptime_switch_arms: parser_expression_form_loop_rewritten_arms(^tables, arms, target, nested_loop_depth)
                 comptime_switch_else_body: parser_expression_form_loop_rewritten_else(^tables, ast_list_owned(else_body), target, nested_loop_depth)
@@ -376,20 +375,20 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             }
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
-                a: unsafe_view.audit.move()
-                b: unsafe_view.audit_expr.move()
+                a: unsafe_view.audit
+                b: unsafe_view.audit_expr
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 d: unsafe_view.span
                 unsafe_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_unsafe(^tables, a, b, unsafe_body, d)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
-                a: impure_view.reason.move()
-                b: impure_view.reason_expr.move()
+                a: impure_view.reason
+                b: impure_view.reason_expr
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: impure_view.body.copy()
+                body: ast_view_owned(impure_view.body)
                 d: impure_view.span
                 impure_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_impure(^tables, a, b, impure_body, d)
@@ -397,7 +396,7 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: reactive_view.body.copy()
+                body: ast_view_owned(reactive_view.body)
                 b: reactive_view.span
                 reactive_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_reactive(^tables, reactive_body, b)
@@ -405,7 +404,7 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: shield_view.body.copy()
+                body: ast_view_owned(shield_view.body)
                 b: shield_view.span
                 shield_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_shield(^tables, shield_body, b)
@@ -413,26 +412,26 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: defer_view.body.copy()
+                body: ast_view_owned(defer_view.body)
                 b: defer_view.span
                 defer_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_defer(^tables, defer_body, b)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
-                a: switched_view.marker.move()
+                a: ast_stmt_switched(tables, statement).marker
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: switched_view.body.copy()
+                body: ast_view_owned(switched_view.body)
                 c: switched_view.span
                 switched_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_switched(^tables, a, switched_body, c)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
-                a: region_view.name.move()
+                a: region_view.name
                 b: region_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: region_view.body.copy()
+                body: ast_view_owned(region_view.body)
                 d: region_view.span
                 region_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_region(^tables, a, b, region_body, d)
@@ -440,30 +439,30 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                a: policy_view.declarations.copy()
+                a: ast_view_owned(policy_view.declarations)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: policy_view.body.copy()
+                body: ast_view_owned(policy_view.body)
                 c: policy_view.span
                 policy_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_policy(^tables, a, policy_body, c)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
-                a: task_group_view.name.move()
+                a: task_group_view.name
                 b: task_group_view.name_span
-                c: task_group_view.args.move()
+                c: task_group_view.args
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: task_group_view.body.copy()
+                body: ast_view_owned(task_group_view.body)
                 e: task_group_view.span
                 task_group_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_task_group(^tables, a, b, c, task_group_body, e)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
-                a: layout_view.name.move()
+                a: layout_view.name
                 b: layout_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: layout_view.body.copy()
+                body: ast_view_owned(layout_view.body)
                 d: layout_view.span
                 layout_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_layout(^tables, a, b, layout_body, d)
@@ -471,11 +470,11 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                a: authority_scope_view.caps.copy()
+                a: ast_view_owned(authority_scope_view.caps)
                 b: authority_scope_view.caps_span
-                c: authority_scope_view.binding.move()
+                c: authority_scope_view.binding
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: authority_scope_view.body.copy()
+                body: ast_view_owned(authority_scope_view.body)
                 e: authority_scope_view.span
                 authority_scope_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_authority_scope(^tables, a, b, c, authority_scope_body, e)
@@ -483,7 +482,7 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: comptime_block_view.body.copy()
+                body: ast_view_owned(comptime_block_view.body)
                 b: comptime_block_view.is_template_loop
                 c: comptime_block_view.span
                 comptime_block_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
@@ -492,9 +491,9 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                a: context_block_view.fields.copy()
+                a: ast_view_owned(context_block_view.fields)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: context_block_view.body.copy()
+                body: ast_view_owned(context_block_view.body)
                 c: context_block_view.span
                 context_block_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_context_block(^tables, a, context_block_body, c)
@@ -502,27 +501,27 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: live_view.body.copy()
+                body: ast_view_owned(live_view.body)
                 b: live_view.span
                 live_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_live(^tables, live_body, b)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
-                a: assume_det_view.reason.move()
-                b: assume_det_view.reason_expr.move()
+                a: assume_det_view.reason
+                b: assume_det_view.reason_expr
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: assume_det_view.body.copy()
+                body: ast_view_owned(assume_det_view.body)
                 d: assume_det_view.span
                 assume_det_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
                 ast_add_stmt_assume_det(^tables, a, b, assume_det_body, d)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
-                a: transact_view.name.move()
+                a: transact_view.name
                 b: transact_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: transact_view.body.copy()
+                body: ast_view_owned(transact_view.body)
                 d: transact_view.implicit
                 e: transact_view.span
                 transact_body: parser_expression_form_loop_rewritten(^tables, body, target, nested_loop_depth)
@@ -530,13 +529,13 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, statement)
-                a: scope_member_view.name.move()
+                a: scope_member_view.name
                 b: scope_member_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                c: scope_member_view.args.copy()
+                c: ast_view_owned(scope_member_view.args)
                 d: scope_member_view.args_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: scope_member_view.body.copy()
+                body: ast_view_owned(scope_member_view.body)
                 f: scope_member_view.dsl
                 g: scope_member_view.dot_span
                 h: scope_member_view.span
@@ -545,11 +544,11 @@ parser_expression_form_loop_rewrite_exits: fn(tables: ^ASTTables, statements: ^[
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, statement)
-                a: comptime_if_view.cond.move()
+                a: comptime_if_view.cond
                 b: comptime_if_view.cond_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: comptime_if_view.then_body.copy()
-                else_body: comptime_if_view.else_body.move()
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
                 e: comptime_if_view.span
                 f: comptime_if_view.selected_then
                 comptime_if_then_body: parser_expression_form_loop_rewritten(^tables, then_body, target, nested_loop_depth)
@@ -592,7 +591,7 @@ parser_expression_form_parse_counted_loop: fn(state: ^JetParserState, start: Spa
     init: ast_binding(name.decoded, name.span, true, initial.expr, Val(sigil.span))
     parser_expression_form_loop_header_separator(^state, "after the counted-loop initializer")
     condition: parser_parse_expression_no_struct_lit(^state, depth + 1)
-    ^step: Stmt?{None}
+    ^step: StmtNode?{None}
     if parser_current_kind(^state) == TOKEN_COMMA || parser_current_kind(^state) == TOKEN_SEMI {
         parser_bump(^state)
         if !parser_expression_form_loop_body_start(^state) {
@@ -630,7 +629,7 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
         block: parser_parse_block(^state)
         end: block.span
         loop_stmt: ast_add_stmt_loop(^state.ast[0], block.statements.move(), parser_cover(start.span, end), false, None)
-        return parser_expression_form_make_loop_lambda(state: ^state, body: [Stmt]{loop_stmt}, start: start.span, end: end, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
+        return parser_expression_form_make_loop_lambda(state: ^state, body: [StmtNode]{loop_stmt}, start: start.span, end: end, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
     }
     // A yielding loop accepts only the header shapes with an exhaustion edge
     // before attempting the collecting expression.
@@ -679,7 +678,7 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
     if parser_current_kind(^state) != TOKEN_UNIFIED_ARROW && parser_current_kind(^state) != TOKEN_LBRACE {
         token: parser_current(^state)
         parser_expression_form_error(^state, "E0003", token.span, "this loop expression needs a body", "a finite loop value needs a braced body", "add a body written as `{{ ... }}`")
-        return parser_expression_form_make_loop_lambda(state: ^state, body: [Stmt]{}, start: start.span, end: token.span, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
+        return parser_expression_form_make_loop_lambda(state: ^state, body: [StmtNode]{}, start: start.span, end: token.span, result_loop: true, collecting_loop: false, requires_exhaustion_route: false, exhaustion_span: None)
     }
     if slot == 0 && parser_current_kind(^state) == TOKEN_LBRACE {
         block: parser_parse_block(^state)
@@ -689,27 +688,27 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
             bool_id: parser_node_id(^state)
             bool_node: ast_add_expr_bool(^state.ast[0], true, start.span, bool_id)
             switch_arms: [SwitchArm]{SwitchArm{cond: guard_expr, body: body, span: ast_expr_span(state.ast[0], guard_expr)}}
-            body = [Stmt]{ast_add_stmt_switch(^state.ast[0], bool_node, switch_arms, None, start.span)}
+            body = [StmtNode]{ast_add_stmt_switch(^state.ast[0], bool_node, switch_arms, None, start.span)}
         }
         result_label: parser_intern(^state, "__jet_value_loop_{start.span.start}")
         parser_expression_form_loop_rewrite_exits(^state.ast[0], ^body, result_label, 0)
         loop_stmt: if counted == {
             .Val(counted_loop) -> {
                 counted_stmt: ast_add_stmt_counted_loop(^state.ast[0], counted_loop.init, counted_loop.cond, counted_loop.step, body, parser_cover(start.span, exhaustion_span), false, None)
-                ast_add_stmt_loop(^state.ast[0], [Stmt]{counted_stmt}, parser_cover(start.span, exhaustion_span), false, Val(NamedSpan{name: result_label, span: start.span}))
+                ast_add_stmt_loop(^state.ast[0], [StmtNode]{counted_stmt}, parser_cover(start.span, exhaustion_span), false, Val(NamedSpan{name: result_label, span: start.span}))
             }
             .None -> {
                 ^nested: body
                 loop clauses.len() > 0 {
                     clause: clauses.pop() ?? break
-                    nested = [Stmt]{parser_loop_clause_stmt(^state.ast[0], clause, nested.move(), start.span, label: None)}
+                    nested = [StmtNode]{parser_loop_clause_stmt(^state.ast[0], clause, nested.move(), start.span, label: None)}
                 }
                 ast_add_stmt_loop(^state.ast[0], nested, parser_cover(start.span, exhaustion_span), false, Val(NamedSpan{name: result_label, span: start.span}))
             }
         }
         return parser_expression_form_make_loop_lambda(state: ^state, body: [loop_stmt], start: start.span, end: exhaustion_span, result_loop: true, collecting_loop: false, requires_exhaustion_route: true, exhaustion_span: Val(exhaustion_span))
     }
-    ^body: [Stmt]{}
+    ^body: [StmtNode]{}
     ^end: start.span
     if {
         parser_current_kind(^state) == TOKEN_LBRACE && slot == 3 -> {
@@ -761,7 +760,7 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
     value: if ast_stmt_kind(state.ast[0], last) == {
         .Expr -> {
             expr_view: ast_stmt_expr(state.ast[0], last)
-            expr: expr_view.expr.move()
+            expr: expr_view.expr
             expr
         }
         .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {
@@ -775,11 +774,11 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
         bool_id_2: parser_node_id(^state)
         bool_node_2: ast_add_expr_bool(^state.ast[0], true, start.span, bool_id_2)
         switch_arms_2: [SwitchArm]{SwitchArm{cond: guard_expr, body: body, span: ast_expr_span(state.ast[0], guard_expr)}}
-        body = [Stmt]{ast_add_stmt_switch(^state.ast[0], bool_node_2, switch_arms_2, None, start.span)}
+        body = [StmtNode]{ast_add_stmt_switch(^state.ast[0], bool_node_2, switch_arms_2, None, start.span)}
     }
     collect_label: parser_intern(^state, "__jet_collect_loop_{start.span.start}")
     parser_expression_form_loop_rewrite_exits(^state.ast[0], ^body, collect_label, 0)
-    ^loop_stmt: Stmt?{None}
+    ^loop_stmt: StmtNode?{None}
     if counted == {
         .Val(counted_loop) -> {
             loop_stmt = Val(ast_add_stmt_counted_loop(^state.ast[0], counted_loop.init, counted_loop.cond, counted_loop.step, body, parser_cover(start.span, end), false, Val(NamedSpan{name: collect_label, span: start.span})))
@@ -790,14 +789,14 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
                 clause: clauses.pop() ?? break
                 ^label: NamedSpan?{None}
                 if clauses.len() == 0 { label = Val(NamedSpan{name: collect_label, span: start.span}) }
-                nested = [Stmt]{parser_loop_clause_stmt(^state.ast[0], clause, nested.move(), start.span, label: label.move())}
+                nested = [StmtNode]{parser_loop_clause_stmt(^state.ast[0], clause, nested.move(), start.span, label: label.move())}
             }
             if nested.len() > 0 { loop_stmt = Val(nested[0]) }
         }
     }
     // Only an empty loop with no clause reaches here: its body is empty.
     final_stmt: loop_stmt ?? ast_add_stmt_loop(^state.ast[0], [StmtNode]{}, start.span, false, Val(NamedSpan{name: collect_label, span: start.span}))
-    parser_expression_form_make_loop_lambda(state: ^state, body: [Stmt]{final_stmt}, start: start.span, end: end, result_loop: false, collecting_loop: true, requires_exhaustion_route: false, exhaustion_span: None)
+    parser_expression_form_make_loop_lambda(state: ^state, body: [StmtNode]{final_stmt}, start: start.span, end: end, result_loop: false, collecting_loop: true, requires_exhaustion_route: false, exhaustion_span: None)
 }
 
 // A map head's collecting body: its lines, ending in the `key: value` entry
@@ -806,7 +805,7 @@ parser_expression_form_parse_loop: fn(state: ^JetParserState, depth: Int) -> Par
 parser_expression_form_collect_entry_body: fn(state: ^JetParserState, depth: Int) -> ParsedBlock {
     open: parser_expect(^state, TOKEN_LBRACE, "`{{` to begin the loop body")
     state.block_depth += 1
-    ^statements: [Stmt]{}
+    ^statements: [StmtNode]{}
     ^found: false
     parser_skip_semicolons(^state)
     loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF {

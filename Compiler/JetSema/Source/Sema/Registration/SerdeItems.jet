@@ -14,17 +14,14 @@
 // type (sema_codec_waves): a codec bound or call a check records
 // (sema_codec_demand_type), or a wire field of a demanded generated codec.
 use jet_foundation.[
-    ast_name_text,
-    NAME_DEFAULT,
-    Name,
-    name_empty,
-    symbol_table_key,
+    ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
+    AccessConvention,
+    BinOp,
     CORE_ROLE_TYPED_DECODE_READ,
     CORE_ROLE_TYPED_DECODE_SOURCE,
     CORE_ROLE_TYPED_DECODE_TREE,
-    AccessConvention,
-    BinOp,
     Call,
     CallArg,
     CtValue,
@@ -32,69 +29,50 @@ use jet_foundation.[
     DistinctDef,
     EnumDef,
     EnumLitArg,
-    Expr,
     ExprField,
+    ExprNode,
     ExprPair,
     Field,
     ForKind,
     Func,
     ImplConstValue,
     ImplDef,
+    Interner,
+    InternerDelta,
     Item,
     MARKER_RENAME,
     Marker,
     MigrationDecl,
+    NAME_DEFAULT,
+    Name,
+    NameTable,
     NamedSpan,
     NamedType,
     OrFallback,
     Param,
     ParamZone,
     PatSlot,
+    PatternNode,
     Span,
-    Stmt,
+    StmtNode,
     StrPart,
     StructDef,
     SwitchArm,
     SymbolID,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
     TryConvert,
     TupleField,
     Type,
+    TypeID,
     TypeParam,
+    TypeView,
     UnOp,
     Variant,
     VariantField,
     VariantPayload,
-    ast_binding,
-    ast_comptime_key_to_value,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    ast_func,
-    codable_denies_unknown,
-    codable_flattens,
-    codable_skips,
-    codable_tag_field,
-    codable_untagged,
-    compiler_take_rows,
-    core_role_member,
-    core_role_owner,
-    ASTTables,
-    ast_expr_kind,
-    ast_expr_span,
-    ast_expr_str,
-    owned_trait_codec,
-    type_name,
-    module_is_core,
-    name_count,
-    name_find,
-    name_index,
-    name_intern,
-    name_pair_find_slot,
-    name_pair_slot,
-    name_table_sized,
-    NameTable,
-    type_written_head,
-    ExprNode,
-    PatternNode,
-    StmtNode,
     ast_add_expr_absent,
     ast_add_expr_binary,
     ast_add_expr_bool,
@@ -102,6 +80,8 @@ use jet_foundation.[
     ast_add_expr_char,
     ast_add_expr_copy,
     ast_add_expr_enum_lit,
+    ast_view_owned,
+    ast_expr_enum_lit,
     ast_add_expr_err,
     ast_add_expr_field,
     ast_add_expr_float,
@@ -130,23 +110,43 @@ use jet_foundation.[
     ast_add_stmt_switch,
     ast_add_stmt_val,
     ast_add_stmt_while,
-    TYPE_ID_BOOL,
-    TYPE_ID_INT,
-    TYPE_ID_STRING,
-    TypeID,
-    Interner,
-    InternerDelta,
+    ast_binding,
+    ast_comptime_key_to_value,
+    ast_expr_kind,
+    ast_expr_span,
+    ast_expr_str,
+    ast_func,
+    ast_name_text,
+    codable_denies_unknown,
+    codable_flattens,
+    codable_skips,
+    codable_tag_field,
+    codable_untagged,
+    compiler_take_rows,
+    core_role_member,
+    core_role_owner,
+    delta_name_intern,
     interner,
-    type_none,
-    TYPE_ID_NEVER,
-    TypeView,
-    types_make,
+    interner_fork_delta,
+    module_is_core,
+    name_count,
+    name_empty,
+    name_find,
+    name_index,
+    name_intern,
+    name_pair_find_slot,
+    name_pair_slot,
+    name_table_sized,
+    owned_trait_codec,
+    symbol_table_key,
     type_is_none,
+    type_name,
+    type_none,
+    type_written_head,
     types_intern_syntax,
+    types_make,
     types_syntax,
     types_view,
-    interner_fork_delta,
-    delta_name_intern,
 ]
 
 // Selects each declaration's codecs from its explicit derives and this module's
@@ -157,8 +157,8 @@ use jet_foundation.[
 // items hold (sema_derive_foreign_codecs, sema_serde_graph_codecs).
 sema_serde_expand_builtin_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], foreign: SemaCodecNames) {
     facts: sema_derive_item_index(ast_names, items)
-    auto_encode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, items, facts, "Encode", foreign)
-    auto_decode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, items, facts, "Decode", foreign)
+    auto_encode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Encode", foreign)
+    auto_decode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Decode", foreign)
     ^generated: [Item]{}
     loop index in 0..<items.len() {
         if items[index] == {
@@ -175,9 +175,9 @@ sema_serde_expand_builtin_items: fn(type_table: Interner, type_delta: ^[Interner
                 // (E2411/E2415) is not generated, so the body check does not
                 // repeat that problem at a generated span. (A non-constant
                 // default, E2414, is folded and reported after registration.)
-                encode_ok: encode && !sema_serde_items_generated(encode_impls) && sema_serde_items_struct_valid(type_table, ^type_delta, ast_names, items, facts, definition, "Encode", auto_encode)
-                decode_ok: decode && !sema_serde_items_generated(decode_impls) && sema_serde_items_struct_valid(type_table, ^type_delta, ast_names, items, facts, definition, "Decode", auto_decode)
-                if sema_schema_published(definition) && !sema_serde_items_denies_unknown(definition) && encode_ok && decode_ok && !sema_serde_items_has_wire_fields(ast_names, definition) {
+                encode_ok: encode && !sema_serde_items_generated(encode_impls) && sema_serde_items_struct_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Encode", auto_encode)
+                decode_ok: decode && !sema_serde_items_generated(decode_impls) && sema_serde_items_struct_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Decode", auto_decode)
+                if sema_schema_published(definition) && !sema_serde_items_denies_unknown(tables, definition) && encode_ok && decode_ok && !sema_serde_items_has_wire_fields(ast_names, definition) {
                     if items[index].in_place() == .Struct(target_def) {
                         loop wf in sema_serde_items_wire_fields(type_table, ^type_delta, ^ast_names, ^tables, target_def.is_pub, target_def.is_package_pub, span) {
                             target_def.fields.push(wf)
@@ -186,10 +186,10 @@ sema_serde_expand_builtin_items: fn(type_table: Interner, type_delta: ^[Interner
                 }
                 if items[index] == .Struct(expanded) {
                     if encode_ok {
-                        generated.push(sema_serde_items_struct_encode(type_table, ^type_delta, ^ast_names, expanded, span))
+                        generated.push(sema_serde_items_struct_encode(type_table, ^type_delta, ^ast_names, tables, expanded, span))
                     }
                     if decode_ok {
-                        generated.push(sema_serde_items_struct_decode(type_table, ^type_delta, ^ast_names, expanded, items, span))
+                        generated.push(sema_serde_items_struct_decode(type_table, ^type_delta, ^ast_names, tables, expanded, items, span))
                         loop helper in sema_serde_items_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, expanded, items, span) {
                             generated.push(helper)
                         }
@@ -202,10 +202,10 @@ sema_serde_expand_builtin_items: fn(type_table: Interner, type_delta: ^[Interner
                 encode: !sema_serde_items_written(encode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Encode") || name_find(auto_encode, ast_name_text(ast_names, definition.name)) != None)
                 decode: !sema_serde_items_written(decode_impls) && (sema_derive_has_name(ast_names, definition.derives, "Decode") || name_find(auto_decode, ast_name_text(ast_names, definition.name)) != None)
                 span: sema_serde_items_derive_span(ast_names, definition.derives, definition.name_span)
-                if encode && !sema_serde_items_generated(encode_impls) && sema_serde_items_enum_valid(type_table, ^type_delta, ast_names, items, facts, definition, "Encode", auto_encode) {
+                if encode && !sema_serde_items_generated(encode_impls) && sema_serde_items_enum_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Encode", auto_encode) {
                     generated.push(sema_serde_items_enum_encode(type_table, ^type_delta, ^ast_names, definition, encode, decode, span))
                 }
-                if decode && !sema_serde_items_generated(decode_impls) && sema_serde_items_enum_valid(type_table, ^type_delta, ast_names, items, facts, definition, "Decode", auto_decode) {
+                if decode && !sema_serde_items_generated(decode_impls) && sema_serde_items_enum_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Decode", auto_decode) {
                     generated.push(sema_serde_items_enum_decode(type_table, ^type_delta, ^ast_names, tables, definition, encode, decode, span))
                 }
             }
@@ -220,7 +220,7 @@ sema_serde_expand_builtin_items: fn(type_table: Interner, type_delta: ^[Interner
                     flags: sema_serde_items_impl_flags(facts, ast_name_text(ast_names, definition.name), trait_name)
                     wanted: !sema_serde_items_written(flags) && (sema_derive_has_name(ast_names, definition.derives, trait_name) || name_find(auto, ast_name_text(ast_names, definition.name)) != None)
                     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-                    if !wanted || sema_serde_items_generated(flags) || !sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, base_id, trait_name, auto) {
+                    if !wanted || sema_serde_items_generated(flags) || !sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, base_id, trait_name, auto) {
                         skip
                     }
                     generated.push(sema_serde_items_distinct_codec(type_table, ^type_delta, ^ast_names, definition, trait_name, span))
@@ -244,27 +244,27 @@ sema_serde_items_base_is_earlier_distinct: fn(ast_names: NameTable, items: [Item
 }
 
 // Whether one declaration's derive of a codec is valid.
-sema_serde_items_struct_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], facts: SemaDeriveItemIndex, definition: StructDef, trait_name: String, auto: NameTable) -> Bool {
+sema_serde_items_struct_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, definition: StructDef, trait_name: String, auto: NameTable) -> Bool {
     decode: trait_name == "Decode"
     loop field in definition.fields {
-        if field.computed != None || sema_serde_items_skips(ast_names, field) || sema_serde_items_flattens(field) {
+        if field.computed != None || sema_serde_items_skips(ast_names, tables, field) || sema_serde_items_flattens(tables, field) {
             skip
         }
         ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-        if !sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, ty_id, trait_name, auto) { return false }
+        if !sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, ty_id, trait_name, auto) { return false }
         ty_id2: types_intern_syntax(type_table, ^type_delta, field.ty)
-        if decode && sema_serde_items_union_shapes_invalid(type_table, ^type_delta, ast_names, items, ty_id2, field.name_span) {
+        if decode && sema_serde_items_union_shapes_invalid(type_table, ^type_delta, ast_names, tables, items, ty_id2, field.name_span) {
             return false
         }
     }
     true
 }
 
-sema_serde_items_enum_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], facts: SemaDeriveItemIndex, definition: EnumDef, trait_name: String, auto: NameTable) -> Bool {
+sema_serde_items_enum_valid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, definition: EnumDef, trait_name: String, auto: NameTable) -> Bool {
     decode: trait_name == "Decode"
     loop ty in sema_serde_items_enum_wire(type_table, ^type_delta, definition) {
-        if !sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, ty, trait_name, auto) { return false }
-        if decode && sema_serde_items_union_shapes_invalid(type_table, ^type_delta, ast_names, items, ty, definition.name_span) {
+        if !sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, ty, trait_name, auto) { return false }
+        if decode && sema_serde_items_union_shapes_invalid(type_table, ^type_delta, ast_names, tables, items, ty, definition.name_span) {
             return false
         }
     }
@@ -273,9 +273,9 @@ sema_serde_items_enum_valid: fn(type_table: Interner, type_delta: ^[InternerDelt
 
 // The registration pass's anonymous-union decode-shape check, asked without
 // reporting: any problem it would report makes the generated decode invalid.
-sema_serde_items_union_shapes_invalid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], ty: TypeID, span: Span) -> Bool {
+sema_serde_items_union_shapes_invalid: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], ty: TypeID, span: Span) -> Bool {
     ^problems: [Diagnostic]{}
-    sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, items, ty, span, ^problems)
+    sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, ty, span, ^problems)
     problems.len() > 0
 }
 
@@ -283,11 +283,11 @@ sema_serde_items_union_shapes_invalid: fn(type_table: Interner, type_delta: ^[In
 // sema_derive_item_index of `items`, `auto` the names its structural
 // auto-derive selects): an imported (non-local) nominal is trusted — its own
 // declaration answers for its codec, and a use site checks the bound (E0905).
-sema_serde_items_codable: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], facts: SemaDeriveItemIndex, ty: TypeID, trait_name: String, auto: NameTable) -> Bool {
+sema_serde_items_codable: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, ty: TypeID, trait_name: String, auto: NameTable) -> Bool {
     if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) -> true
-        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, inner, trait_name, auto)
-        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, value, trait_name, auto)
+        .List(inner) | .Option(inner) | .Shared(inner) | .FixedList(inner, _) -> sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, inner, trait_name, auto)
+        .Map(key, _, value) -> key == TYPE_ID_STRING && sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, value, trait_name, auto)
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(type_table, type_delta, ty))
             if name == "Decimal" || name == "Date" || name == "LocalDate" || name == "LocalTime" || name == "DateTime" || name == "Duration" {
@@ -301,11 +301,11 @@ sema_serde_items_codable: fn(type_table: Interner, type_delta: ^[InternerDelta],
                 return false
             }
             // A local generic type obliges only its wire-reaching arguments.
-            wire: sema_serde_items_wire_params(type_table, ^type_delta, ast_names, items, facts, name)
+            wire: sema_serde_items_wire_params(type_table, ^type_delta, ast_names, tables, items, facts, name)
             loop (index, arg) in args {
                 ^required: true
                 if wire == .Val(flags) && index < flags.len() { required = flags[index] }
-                if required && !sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, arg, trait_name, auto) {
+                if required && !sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, arg, trait_name, auto) {
                     return false
                 }
             }
@@ -313,7 +313,7 @@ sema_serde_items_codable: fn(type_table: Interner, type_delta: ^[InternerDelta],
         }
         .Union(members) -> {
             loop member in members {
-                if !sema_serde_items_codable(type_table, ^type_delta, ast_names, items, facts, member, trait_name, auto) { return false }
+                if !sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, member, trait_name, auto) { return false }
             }
             true
         }
@@ -344,13 +344,13 @@ sema_serde_items_nominal_codable: fn(ast_names: NameTable, items: [Item], facts:
 // mentions; None for any other name. The first struct or enum `name` answers:
 // normally the indexed position itself; only a duplicate distinct declared
 // first is stepped past.
-sema_serde_items_wire_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, items: [Item], facts: SemaDeriveItemIndex, name: String) -> [Bool]? {
+sema_serde_items_wire_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, name: String) -> [Bool]? {
     ^position: sema_derive_nominal_row(facts, name) ?? return None
     loop position < items.len() {
         if items[position] == {
             .Struct(definition) -> {
                 if ast_name_text(ast_names, definition.name) == name {
-                    return sema_serde_items_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, definition))
+                    return sema_serde_items_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, tables, definition))
                 }
             }
             .Enum(definition) -> {
@@ -430,7 +430,7 @@ sema_serde_items_wire_fields: fn(type_table: Interner, type_delta: ^[InternerDel
             serde_markers: [Marker]{},
             redact: false,
             computed: None,
-            default: Val(ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)),
+            default: Val(ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)),
             default_ct: None,
         },
         Field{
@@ -443,7 +443,7 @@ sema_serde_items_wire_fields: fn(type_table: Interner, type_delta: ^[InternerDel
             serde_markers: [Marker]{},
             redact: false,
             computed: None,
-            default: Val(ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)),
+            default: Val(ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)),
             default_ct: None,
         },
     }
@@ -451,17 +451,17 @@ sema_serde_items_wire_fields: fn(type_table: Interner, type_delta: ^[InternerDel
 
 // A field `#Codable(.Skip)` leaves off the wire, and so does a `#Secret`
 // field: only the storage codec carries it (sema_serde_items_drops).
-sema_serde_items_skips: fn(ast_names: NameTable, field: Field) -> Bool {
-    sema_serde_items_is_wire_field(ast_name_text(ast_names, field.name)) || codable_skips(field.serde_markers) || sema_serde_items_secret(field)
+sema_serde_items_skips: fn(ast_names: NameTable, tables: ASTTables, field: Field) -> Bool {
+    sema_serde_items_is_wire_field(ast_name_text(ast_names, field.name)) || codable_skips(tables, field.serde_markers) || sema_serde_items_secret(field)
 }
 
 // A field the codec leaves out: the storage codec (`stored`) keeps `#Secret`
 // fields and leaves out only `#Codable(.Skip)` ones; the wire codec leaves
 // out both.
-sema_serde_items_drops: fn(ast_names: NameTable, field: Field, stored: Bool) -> Bool {
+sema_serde_items_drops: fn(ast_names: NameTable, tables: ASTTables, field: Field, stored: Bool) -> Bool {
     if sema_serde_items_is_wire_field(ast_name_text(ast_names, field.name)) { return true }
-    if stored { return codable_skips(field.serde_markers) }
-    sema_serde_items_skips(ast_names, field)
+    if stored { return codable_skips(tables, field.serde_markers) }
+    sema_serde_items_skips(ast_names, tables, field)
 }
 
 // A field whose type is `#Secret T`.
@@ -495,12 +495,12 @@ sema_serde_items_has_secret: fn(definition: StructDef) -> Bool {
 }
 
 // A field `#Codable(.Flatten)` splices into its object.
-sema_serde_items_flattens: fn(field: Field) -> Bool { codable_flattens(field.serde_markers) }
+sema_serde_items_flattens: fn(tables: ASTTables, field: Field) -> Bool { codable_flattens(tables, field.serde_markers) }
 
 // A struct whose decoder refuses keys it doesn't declare:
 // `#Codable(unknown: .Deny)`.
-sema_serde_items_denies_unknown: fn(definition: StructDef) -> Bool {
-    codable_denies_unknown(definition.type_markers)
+sema_serde_items_denies_unknown: fn(tables: ASTTables, definition: StructDef) -> Bool {
+    codable_denies_unknown(tables, definition.type_markers)
 }
 
 // Every type parameter a wire type mentions gains the codec bound (10); phantom
@@ -535,16 +535,16 @@ sema_serde_items_codec_params: fn(type_table: Interner, type_delta: [InternerDel
 // A struct's codec types are its coded fields', `#Secret` ones included:
 // the storage codec carries them. Encode also emits non-dropped computed
 // fields.
-sema_serde_items_struct_wire: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, definition: StructDef, include_computed: Bool{false}) -> [TypeID] {
-    wire: [loop field in definition.fields if (include_computed || field.computed == None) && !sema_serde_items_drops(ast_names, field, true) { field.ty.copy() }]
+sema_serde_items_struct_wire: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, include_computed: Bool{false}) -> [TypeID] {
+    wire: [loop field in definition.fields if (include_computed || field.computed == None) && !sema_serde_items_drops(ast_names, tables, field, true) { field.ty.copy() }]
     [loop each_type in wire { types_intern_syntax(type_table, ^type_delta, each_type) }]
 }
 
 // A struct with a `#Secret` field also gets the storage codec's
 // `encode_stored`, its span two past the decode method's (the function memory
 // plan keys a method by module, owner and span).
-sema_serde_items_struct_encode: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: StructDef, span: Span) -> Item {
-    params: sema_serde_items_codec_params(type_table, type_delta, ast_names, definition.type_params, sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, definition, true), true, false)
+sema_serde_items_struct_encode: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, span: Span) -> Item {
+    params: sema_serde_items_codec_params(type_table, type_delta, ast_names, definition.type_params, sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, tables, definition, true), true, false)
     _df_542_1: sema_dyn_type(type_table, ^type_delta)
     self_param: sema_serde_items_param(type_table, type_delta, ^ast_names, "self", types_make(type_table, ^type_delta, TypeView.Named{name: ""}), span)
     method: sema_serde_items_method(type_table, type_delta, ^ast_names, "encode", params, [Param]{self_param}, _df_542_1, span)
@@ -565,18 +565,18 @@ sema_serde_items_struct_encode: fn(type_table: Interner, type_delta: ^[InternerD
 // the TypedDecodeRead read captures for them; a `#Secret` field's struct holds
 // its `decode_stored` body where a streaming one holds its `__read`
 // (SemaSerdeCodecBody).
-sema_serde_items_struct_streams: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> Bool {
+sema_serde_items_struct_streams: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item]) -> Bool {
     if sema_serde_items_has_wire_fields(ast_names, definition) { return false }
     loop field in definition.fields {
-        if field.computed == None && (sema_serde_items_flattens(field) || sema_serde_items_secret(field)) {
+        if field.computed == None && (sema_serde_items_flattens(tables, field) || sema_serde_items_secret(field)) {
             return false
         }
     }
     sema_serde_items_migration_blocks(definition, items).len() == 0
 }
 
-sema_serde_items_struct_decode: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: StructDef, items: [Item], span: Span) -> Item {
-    params: sema_serde_items_codec_params(type_table, type_delta, ast_names, definition.type_params, sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, definition, false), false, true)
+sema_serde_items_struct_decode: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, items: [Item], span: Span) -> Item {
+    params: sema_serde_items_codec_params(type_table, type_delta, ast_names, definition.type_params, sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, tables, definition, false), false, true)
     target: sema_serde_items_target_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), definition.type_params)
     _df_571_3: sema_dyn_type(type_table, ^type_delta)
     _df_571_4: sema_data_decode_error(type_table, ^type_delta)
@@ -584,7 +584,7 @@ sema_serde_items_struct_decode: fn(type_table: Interner, type_delta: ^[InternerD
     tree_param: sema_serde_items_param(type_table, type_delta, ^ast_names, "tree", _df_571_3, span)
     method: sema_serde_items_method(type_table, type_delta, ^ast_names, "decode", params, [Param]{tree_param}, _df_571_5, sema_serde_items_decode_span(span))
     ^methods: [Func]{method}
-    if sema_serde_items_struct_streams(ast_names, definition, items) {
+    if sema_serde_items_struct_streams(ast_names, tables, definition, items) {
         methods.push(sema_serde_items_read_method(type_table, ^type_delta, ^ast_names, params, target, span))
     }
     if sema_serde_items_has_secret(definition) {
@@ -661,7 +661,7 @@ sema_serde_items_enum_decode: fn(type_table: Interner, type_delta: ^[InternerDel
 // a payload have distinct wire keys reads from a source (`__read`,
 // sema_serde_items_enum_read_body); its `decode(tree)` keeps the tree body.
 sema_serde_items_enum_streams: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> Bool {
-    if sema_serde_items_enum_tag(ast_names, definition) != None || sema_serde_items_untagged(definition) {
+    if sema_serde_items_enum_tag(ast_names, tables, definition) != None || sema_serde_items_untagged(tables, definition) {
         return false
     }
     style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
@@ -703,33 +703,33 @@ sema_serde_items_distinct_codec: fn(type_table: Interner, type_delta: ^[Interner
 sema_serde_items_distinct_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: DistinctDef, encode: Bool, span: Span) -> [StmtNode] {
     if encode {
         ident: sema_serde_items_ident(^ast_names, ^tables, "self", span)
-        raw: sema_serde_items_method_call(^ast_names, ^tables, ident, "raw", [Expr]{}, span)
-        method_call: sema_serde_items_method_call(^ast_names, ^tables, raw, "encode", [Expr]{}, span)
-        return [Stmt]{sema_serde_items_return(^tables, method_call, span)}
+        raw: sema_serde_items_method_call(^ast_names, ^tables, ident, "raw", [ExprNode]{}, span)
+        method_call: sema_serde_items_method_call(^ast_names, ^tables, raw, "encode", [ExprNode]{}, span)
+        return [StmtNode]{sema_serde_items_return(^tables, method_call, span)}
     }
     name: definition.name
     // copy: the generated identifier holds its own name; the type's name stays in its declaration.
     ident_2: sema_serde_items_ident(^ast_names, ^tables, ast_name_text(ast_names, name.copy()), span)
-    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_base_value", span)}
+    exprs: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_base_value", span)}
     conversion: sema_serde_items_method_call(^ast_names, ^tables, ident_2, sema_call_distinct_base_method(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, definition.base)), exprs, span)
     refused: sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected {ast_name_text(ast_names, name)}, found out-of-range {type_name(definition.base)}", span)
-    err_value_2: ast_add_expr_list_lit(^tables, [Expr]{refused}, span, AST_NODE_GENERATED)
+    err_value_2: ast_add_expr_list_lit(^tables, [ExprNode]{refused}, span, AST_NODE_GENERATED)
     refusal: ast_add_expr_err(^tables, err_value_2, span, AST_NODE_GENERATED)
     converted: if definition.range == None { conversion } else { ast_add_expr_or_fallback(^tables, conversion, OrFallback.Return{value: Val(refusal), span: span}, false, span, AST_NODE_GENERATED) }
     ok_node: ast_add_expr_ok(^tables, converted, span, AST_NODE_GENERATED)
-    convert: [Stmt]{sema_serde_items_return(^tables, ok_node, span)}
+    convert: [StmtNode]{sema_serde_items_return(^tables, ok_node, span)}
     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
     reader_read: sema_serde_items_reader_read(type_table, ^type_delta, ^ast_names, ^tables, base_id, span)
     ident_3: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_base", span)
     err_value: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_base_errors", span)
     err_node_2: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    stmts: [Stmt]{sema_serde_items_return(^tables, err_node_2, span)}
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    stmts: [StmtNode]{sema_serde_items_return(^tables, err_node_2, span)}
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     err_node: ast_add_expr_err(^tables, list_lit_node, span, AST_NODE_GENERATED)
     _df_697_19: sema_data_decode_error(type_table, ^type_delta)
     _df_697_base: types_intern_syntax(type_table, ^type_delta, definition.base)
     _df_697_20: sema_data_result(type_table, ^type_delta, _df_697_base, _df_697_19)
-    [Stmt]{
+    [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_base", _df_697_20, reader_read, false, span),
         sema_serde_items_result_switch(^ast_names, ^tables, ident_3, "jet_serde_base_value", convert, "jet_serde_base_errors", stmts, span),
         sema_serde_items_return(^tables, err_node, span),
@@ -760,7 +760,7 @@ sema_serde_items_tree_read_body: fn(type_table: Interner, type_delta: ^[Interner
     tree_reader: "jet_serde_tree_reader"
     read_name: "jet_serde_tree_read"
     ident: sema_serde_items_ident(^ast_names, ^tables, core_role_owner(CORE_ROLE_TYPED_DECODE_TREE), span)
-    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "tree", span)}
+    exprs: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "tree", span)}
     open: sema_serde_items_method_call(^ast_names, ^tables, ident, core_role_member(CORE_ROLE_TYPED_DECODE_TREE), exprs, span)
     ^type_args: sema_serde_items_type_args(type_table, ^type_delta, ast_names, type_params)
     type_args.push(types_make(type_table, ^type_delta, TypeView.Named{name: core_role_owner(CORE_ROLE_TYPED_DECODE_TREE)}))
@@ -775,7 +775,7 @@ sema_serde_items_tree_read_body: fn(type_table: Interner, type_delta: ^[Interner
     read_type: sema_data_result(type_table, ^type_delta, read_target, _df_735_21)
     // copy: `sema_serde_items_ident` stores its own `read_name`, which is used again below.
     ident_2: sema_serde_items_ident(^ast_names, ^tables, read_name.copy(), span)
-    [Stmt]{
+    [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, tree_reader, type_none(), open, true, span),
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, read_name, read_type, read, false, span),
         sema_serde_items_return(^tables, ident_2, span),
@@ -790,8 +790,8 @@ sema_serde_items_tree_read_body: fn(type_table: Interner, type_delta: ^[Interner
 // encode or decode (each one's codec is demanded with it). None when that
 // item is not a struct, enum or distinct type.
 SemaSerdeCodecBody: struct {
-    body: [Stmt],
-    read: [Stmt],
+    body: [StmtNode],
+    read: [StmtNode],
     wire: [TypeID],
 }
 
@@ -799,19 +799,19 @@ sema_serde_items_codec_body: fn(type_table: Interner, type_delta: ^[InternerDelt
     encode: trait_name == "Encode"
     if items[position] == {
         .Struct(definition) -> {
-            wire: sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, definition, encode)
+            wire: sema_serde_items_struct_wire(type_table, ^type_delta, ast_names, tables, definition, encode)
             secret: sema_serde_items_has_secret(definition)
             if encode {
-                stored: if secret { sema_serde_items_struct_encode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, span) } else { [Stmt]{} }
+                stored: if secret { sema_serde_items_struct_encode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, span) } else { [StmtNode]{} }
                 return Val(SemaSerdeCodecBody{body: sema_serde_items_struct_encode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, false, span), read: stored, wire: wire})
             }
-            if sema_serde_items_struct_streams(ast_names, definition, items) {
+            if sema_serde_items_struct_streams(ast_names, tables, definition, items) {
                 return Val(SemaSerdeCodecBody{body: sema_serde_items_tree_read_body(type_table, ^type_delta, ^ast_names, ^tables, ast_name_text(ast_names, definition.name), definition.type_params, span), read: sema_serde_items_struct_read_body(type_table, ^type_delta, ^ast_names, ^tables, definition, span), wire: wire})
             }
             migrates: sema_serde_items_migration_blocks(definition, items).len() > 0
             body: if migrates { sema_serde_items_migration_decode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, false, span) } else { sema_serde_items_struct_decode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, items, false, span) }
             stored: if {
-                !secret -> [Stmt]{}
+                !secret -> [StmtNode]{}
                 migrates -> sema_serde_items_migration_decode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, span)
                 else -> sema_serde_items_struct_decode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, items, true, span)
             }
@@ -819,16 +819,16 @@ sema_serde_items_codec_body: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .Enum(definition) -> {
             if encode {
-                return Val(SemaSerdeCodecBody{body: sema_serde_items_enum_encode_body(^ast_names, ^tables, definition, span), read: [Stmt]{}, wire: sema_serde_items_enum_wire(type_table, ^type_delta, definition)})
+                return Val(SemaSerdeCodecBody{body: sema_serde_items_enum_encode_body(^ast_names, ^tables, definition, span), read: [StmtNode]{}, wire: sema_serde_items_enum_wire(type_table, ^type_delta, definition)})
             }
-            read: if sema_serde_items_enum_streams(ast_names, tables, definition) { sema_serde_items_enum_read_body(type_table, ^type_delta, ^ast_names, ^tables, definition, span) } else { [Stmt]{} }
+            read: if sema_serde_items_enum_streams(ast_names, tables, definition) { sema_serde_items_enum_read_body(type_table, ^type_delta, ^ast_names, ^tables, definition, span) } else { [StmtNode]{} }
             return Val(SemaSerdeCodecBody{body: sema_serde_items_enum_decode_body(type_table, ^type_delta, ^ast_names, ^tables, definition, span), read: read, wire: sema_serde_items_enum_wire(type_table, ^type_delta, definition)})
         }
         .Distinct(definition) -> {
             wire: [Type]{definition.base}
             if encode {
                 wire_id: [loop each_type in wire { types_intern_syntax(type_table, ^type_delta, each_type) }]
-                return Val(SemaSerdeCodecBody{body: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, span), read: [Stmt]{}, wire: wire_id})
+                return Val(SemaSerdeCodecBody{body: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, span), read: [StmtNode]{}, wire: wire_id})
             }
             wire_id2: [loop each_type in wire { types_intern_syntax(type_table, ^type_delta, each_type) }]
             return Val(SemaSerdeCodecBody{body: sema_serde_items_tree_read_body(type_table, ^type_delta, ^ast_names, ^tables, ast_name_text(ast_names, definition.name), [TypeParam]{}, span), read: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, false, span), wire: wire_id2})
@@ -919,16 +919,16 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
     pairs: "jet_serde_pairs"
     pairs_type: sema_data_object_pairs_type(type_table, ^type_delta)
     pair_type: sema_data_object_pair_type(type_table, ^type_delta)
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
-    ^body: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, pairs, pairs_type, list_lit_node, true, span)}
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
+    ^body: [StmtNode]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, pairs, pairs_type, list_lit_node, true, span)}
     loop field in definition.fields {
-        if sema_serde_items_drops(ast_names, field, stored) { skip }
+        if sema_serde_items_drops(ast_names, tables, field, stored) { skip }
         key: sema_serde_items_field_key(ast_names, tables, definition, field)
-        if sema_serde_items_flattens(field) {
+        if sema_serde_items_flattens(tables, field) {
             nested: "jet_serde_nested_{ast_name_text(ast_names, field.name)}"
             field_value: sema_serde_items_field_value(^ast_names, ^tables, field, span)
             // copy: `sema_serde_items_method_call` stores its own `codec`, which is used again below.
-            method_call: sema_serde_items_method_call(^ast_names, ^tables, field_value, codec.copy(), [Expr]{}, span)
+            method_call: sema_serde_items_method_call(^ast_names, ^tables, field_value, codec.copy(), [ExprNode]{}, span)
             body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, nested, type_none(), method_call, false, span))
             field_read_3: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_pair", "key", span)
             copied: sema_serde_items_copy(^tables, field_read_3, span)
@@ -937,25 +937,25 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
             // copy: `sema_serde_items_push_row` stores its own `pairs`, which is used again below.
             row: sema_serde_items_push_row(type_table, type_delta, ^ast_names, ^tables, pairs.copy(), copied, copy_2, pair_type, span)
             ident: sema_serde_items_ident(^ast_names, ^tables, "entries", span)
-            pair_loop: sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident, [Stmt]{row}, span)
+            pair_loop: sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident, [StmtNode]{row}, span)
             ident_5: sema_serde_items_ident(^ast_names, ^tables, nested, span)
             copy_3: sema_serde_items_copy(^tables, ident_5, span)
-            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_3, "Object", [String]{"entries"}, [Stmt]{pair_loop}, Val([Stmt]{}), span))
+            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_3, "Object", [String]{"entries"}, [StmtNode]{pair_loop}, Val([StmtNode]{}), span))
         } else if field.ty == .Option(_) {
             binding_name: "jet_serde_option_value_{ast_name_text(ast_names, field.name).replace(".", "_")}"
             // copy: `sema_serde_items_ident` stores its own `binding_name`, which is used again below.
             ident_6: sema_serde_items_ident(^ast_names, ^tables, binding_name.copy(), span)
             // copy: `sema_serde_items_method_call` stores its own `codec`, which is used again below.
-            method_call_2: sema_serde_items_method_call(^ast_names, ^tables, ident_6, codec.copy(), [Expr]{}, span)
+            method_call_2: sema_serde_items_method_call(^ast_names, ^tables, ident_6, codec.copy(), [ExprNode]{}, span)
             // copy: `sema_serde_items_push_pair` stores its own `pairs`, which is used again below.
             present: sema_serde_items_push_pair(type_table, type_delta, ^ast_names, ^tables, pairs.copy(), key, method_call_2, pair_type, span)
             field_value_2: sema_serde_items_field_value(^ast_names, ^tables, field, span)
             copy_4: sema_serde_items_copy(^tables, field_value_2, span)
-            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_4, "Val", [String]{binding_name}, [Stmt]{present}, Val([Stmt]{}), span))
+            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_4, "Val", [String]{binding_name}, [StmtNode]{present}, Val([StmtNode]{}), span))
         } else {
             field_value_3: sema_serde_items_field_value(^ast_names, ^tables, field, span)
             // copy: `sema_serde_items_method_call` stores its own `codec`, which is used again below.
-            method_call_3: sema_serde_items_method_call(^ast_names, ^tables, field_value_3, codec.copy(), [Expr]{}, span)
+            method_call_3: sema_serde_items_method_call(^ast_names, ^tables, field_value_3, codec.copy(), [ExprNode]{}, span)
             // copy: `sema_serde_items_push_pair` stores its own `pairs`, which is used again below.
             body.push(sema_serde_items_push_pair(type_table, type_delta, ^ast_names, ^tables, pairs.copy(), key, method_call_3, pair_type, span))
         }
@@ -965,19 +965,19 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
         one: ast_add_expr_int(^tables, 1, span, None, name_empty(), AST_NODE_GENERATED)
         // copy: `sema_serde_items_field_read` stores its own `SEMA_SERDE_WIRE_ORDER_FIELD`, which is used again below.
         field_read: sema_serde_items_field_read(^ast_names, ^tables, "self", SEMA_SERDE_WIRE_ORDER_FIELD.copy(), span)
-        wire_len: sema_serde_items_method_call(^ast_names, ^tables, field_read, "len", [Expr]{}, span)
+        wire_len: sema_serde_items_method_call(^ast_names, ^tables, field_read, "len", [ExprNode]{}, span)
         // copy: `sema_serde_items_ident` stores its own `pairs`, which is used again below.
-        exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, pairs.copy(), span)}
+        exprs_2: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, pairs.copy(), span)}
         dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Object", exprs_2, span)
         empty_return: sema_serde_items_return(^tables, dyn_variant, span)
         binary_node: ast_add_expr_binary(^tables, BinOp.Eq, wire_len, zero, span, AST_NODE_GENERATED)
-        body.push(sema_serde_items_if(^tables, binary_node, [Stmt]{empty_return}, span))
+        body.push(sema_serde_items_if(^tables, binary_node, [StmtNode]{empty_return}, span))
         ordered: "jet_serde_ordered"
         emitted: "jet_serde_emitted"
         wi: "jet_serde_wi"
-        list_lit_node_2: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        list_lit_node_2: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, ordered, sema_data_object_pairs_type(type_table, ^type_delta), list_lit_node_2, true, span))
-        list_lit_node_3: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        list_lit_node_3: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, emitted, types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), list_lit_node_3, true, span))
         int_node: ast_add_expr_int(^tables, 0, span, None, name_empty(), AST_NODE_GENERATED)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, wi, TYPE_ID_INT, int_node, true, span))
@@ -1000,15 +1000,15 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
         // copy: `sema_serde_items_ident` stores its own `emitted`, which is used again below.
         ident_2: sema_serde_items_ident(^ast_names, ^tables, emitted.copy(), span)
         field_read_7: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_kp", "key", span)
-        exprs: [Expr]{sema_serde_items_copy(^tables, field_read_7, span)}
+        exprs: [ExprNode]{sema_serde_items_copy(^tables, field_read_7, span)}
         expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "push", exprs, span)
         emitted_push: ast_add_stmt_expr(^tables, expr_expr)
         binary_left: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_kp", "key", span)
         binary: ast_add_expr_binary(^tables, BinOp.Eq, binary_left, wire_key_ref, span, AST_NODE_GENERATED)
-        match_known: sema_serde_items_if(^tables, binary, [Stmt]{kp_push_known, emitted_push}, span)
+        match_known: sema_serde_items_if(^tables, binary, [StmtNode]{kp_push_known, emitted_push}, span)
         // copy: `sema_serde_items_ident` stores its own `pairs`, which is used again below.
         ident_3: sema_serde_items_ident(^ast_names, ^tables, pairs.copy(), span)
-        known_branch: [Stmt]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_kp", ident_3, [Stmt]{match_known}, span)}
+        known_branch: [StmtNode]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_kp", ident_3, [StmtNode]{match_known}, span)}
         // copy: `sema_serde_items_field_read` stores its own `SEMA_SERDE_WIRE_ORDER_FIELD`, which is used again below.
         index_base_3: sema_serde_items_field_read(^ast_names, ^tables, "self", SEMA_SERDE_WIRE_ORDER_FIELD.copy(), span)
         // copy: `sema_serde_items_ident` stores its own `wi`, which is used again below.
@@ -1024,7 +1024,7 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
         copy_7: sema_serde_items_copy(^tables, unknown_entry_key, span)
         copy_8: sema_serde_items_copy(^tables, unknown_entry_val, span)
         // copy: `sema_serde_items_push_row` stores its own `ordered`, which is used again below.
-        unknown_branch: [Stmt]{sema_serde_items_push_row(type_table, type_delta, ^ast_names, ^tables, ordered.copy(), copy_7, copy_8, pair_type, span)}
+        unknown_branch: [StmtNode]{sema_serde_items_push_row(type_table, type_delta, ^ast_names, ^tables, ordered.copy(), copy_7, copy_8, pair_type, span)}
         // copy: `sema_serde_items_ident` stores its own `wi`, which is used again below.
         binary_left_2: sema_serde_items_ident(^ast_names, ^tables, wi.copy(), span)
         binary_2: ast_add_expr_binary(^tables, BinOp.Add, binary_left_2, one, span, AST_NODE_GENERATED)
@@ -1032,9 +1032,9 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
         step_wi: sema_serde_items_assign_local(^ast_names, ^tables, wi.copy(), binary_2, span)
         field_read_2: sema_serde_items_field_read(^ast_names, ^tables, "self", SEMA_SERDE_WIRE_ORDER_FIELD, span)
         binary_left_3: sema_serde_items_ident(^ast_names, ^tables, wi, span)
-        binary_right: sema_serde_items_method_call(^ast_names, ^tables, field_read_2, "len", [Expr]{}, span)
+        binary_right: sema_serde_items_method_call(^ast_names, ^tables, field_read_2, "len", [ExprNode]{}, span)
         while_cond: ast_add_expr_binary(^tables, BinOp.Lt, binary_left_3, binary_right, span, AST_NODE_GENERATED)
-        while_body: [Stmt]{sema_serde_items_if_else(^tables, wire_known, known_branch, unknown_branch, span), step_wi}
+        while_body: [StmtNode]{sema_serde_items_if_else(^tables, wire_known, known_branch, unknown_branch, span), step_wi}
         body.push(ast_add_stmt_while(^tables, while_cond, while_body, span, false, None))
         field_read_8: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_rem", "key", span)
         copy_9: sema_serde_items_copy(^tables, field_read_8, span)
@@ -1043,18 +1043,18 @@ sema_serde_items_struct_encode_body: fn(type_table: Interner, type_delta: ^[Inte
         // copy: `sema_serde_items_push_row` stores its own `ordered`, which is used again below.
         rem_push: sema_serde_items_push_row(type_table, type_delta, ^ast_names, ^tables, ordered.copy(), copy_9, copy_10, pair_type, span)
         ident_7: sema_serde_items_ident(^ast_names, ^tables, emitted, span)
-        exprs_5: [Expr]{sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_rem", "key", span)}
+        exprs_5: [ExprNode]{sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_rem", "key", span)}
         method_call_4: sema_serde_items_method_call(^ast_names, ^tables, ident_7, "contains", exprs_5, span)
         not: sema_serde_items_not(^tables, method_call_4, span)
-        rem_check: sema_serde_items_if(^tables, not, [Stmt]{rem_push}, span)
+        rem_check: sema_serde_items_if(^tables, not, [StmtNode]{rem_push}, span)
         ident_4: sema_serde_items_ident(^ast_names, ^tables, pairs, span)
-        body.push(sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_rem", ident_4, [Stmt]{rem_check}, span))
-        exprs_3: [Expr]{sema_serde_items_ident(^ast_names, ^tables, ordered, span)}
+        body.push(sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_rem", ident_4, [StmtNode]{rem_check}, span))
+        exprs_3: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, ordered, span)}
         dyn_variant_2: sema_serde_items_dyn_variant(^ast_names, ^tables, "Object", exprs_3, span)
         body.push(sema_serde_items_return(^tables, dyn_variant_2, span))
         return body
     }
-    exprs_4: [Expr]{sema_serde_items_ident(^ast_names, ^tables, pairs, span)}
+    exprs_4: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, pairs, span)}
     dyn_variant_3: sema_serde_items_dyn_variant(^ast_names, ^tables, "Object", exprs_4, span)
     body.push(sema_serde_items_return(^tables, dyn_variant_3, span))
     body
@@ -1069,7 +1069,7 @@ sema_serde_items_push_row: fn(type_table: Interner, type_delta: [InternerDelta],
     // copy: the result owns its `pair_type`; the caller keeps `pair_type`.
     row: ast_add_expr_tuple_lit(^tables, [TupleField]{TupleField{name: Name{id: U32{234}}, value: key}, TupleField{name: Name{id: U32{366}}, value: value}}, span, Val(types_syntax(type_table, type_delta, pair_type)), AST_NODE_GENERATED)
     ident: sema_serde_items_ident(^ast_names, ^tables, pairs, span)
-    expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident, "push", [Expr]{row}, span)
+    expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident, "push", [ExprNode]{row}, span)
     ast_add_stmt_expr(^tables, expr_expr)
 }
 
@@ -1078,14 +1078,14 @@ sema_serde_items_push_row: fn(type_table: Interner, type_delta: [InternerDelta],
 sema_serde_items_decode_error_body: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, error_name: ^^String, missing: String?, key: String?, span: Span) -> [StmtNode] {
     ident: sema_serde_items_ident(^ast_names, ^tables, error_name, span)
     ident_4: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
-    exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_field_error", span)}
+    exprs_2: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_field_error", span)}
     expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident_4, "push", exprs_2, span)
-    stmts: [Stmt]{ast_add_stmt_expr(^tables, expr_expr)}
+    stmts: [StmtNode]{ast_add_stmt_expr(^tables, expr_expr)}
     forward: sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_field_error", ident, stmts, span)
     if missing == .Val(missing_name) && key == .Val(key_name) {
         ident_2: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
         // copy: the generated error holds its own key; `key` stays the caller's.
-        exprs: [Expr]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, key_name.copy(), "Jet.MissingRequiredField: missing required field `{key_name}`", span)}
+        exprs: [ExprNode]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, key_name.copy(), "Jet.MissingRequiredField: missing required field `{key_name}`", span)}
         expr_expr_2: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "push", exprs, span)
         report: ast_add_stmt_expr(^tables, expr_expr_2)
         // copy: the generated identifiers hold their own name; `missing` stays the caller's.
@@ -1093,12 +1093,12 @@ sema_serde_items_decode_error_body: fn(type_table: Interner, type_delta: [Intern
         // copy: the generated identifiers hold their own name; `missing` stays the caller's.
         ident_5: sema_serde_items_ident(^ast_names, ^tables, missing_name.copy(), span)
         not: sema_serde_items_not(^tables, ident_5, span)
-        return [Stmt]{
-            sema_serde_items_if(^tables, ident_3, [Stmt]{report}, span),
-            sema_serde_items_if(^tables, not, [Stmt]{forward}, span),
+        return [StmtNode]{
+            sema_serde_items_if(^tables, ident_3, [StmtNode]{report}, span),
+            sema_serde_items_if(^tables, not, [StmtNode]{forward}, span),
         }
     }
-    [Stmt]{forward}
+    [StmtNode]{forward}
 }
 
 // The struct's own non-skipped keys plus each flattened struct's keys; None
@@ -1107,8 +1107,8 @@ sema_serde_items_decode_error_body: fn(type_table: Interner, type_delta: [Intern
 sema_serde_items_allowed_keys: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], stored: Bool) -> [String]? {
     ^keys: [String]{}
     loop field in definition.fields {
-        if field.computed != None || sema_serde_items_drops(ast_names, field, stored) { skip }
-        if sema_serde_items_flattens(field) {
+        if field.computed != None || sema_serde_items_drops(ast_names, tables, field, stored) { skip }
+        if sema_serde_items_flattens(tables, field) {
             if field.ty == .Named(flattened) {
                 ^found: false
                 loop index in 0..<items.len() {
@@ -1129,7 +1129,7 @@ sema_serde_items_allowed_keys: fn(ast_names: NameTable, tables: ASTTables, defin
 // The declaration default, else the `#Default` marker's argument (its folded
 // value when one is known).
 sema_serde_items_default_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, field: Field) -> ExprNode? {
-    if field.default == .Val(value) { return Val(sema_serde_items_named_default(type_table, type_delta, ^ast_names, types_intern_syntax(type_table, ^type_delta, field.ty), value)) }
+    if field.default == .Val(value) { return Val(sema_serde_items_named_default(type_table, type_delta, ^ast_names, ^tables, types_intern_syntax(type_table, ^type_delta, field.ty), value)) }
     loop candidate in field.serde_markers {
         if candidate.name == NAME_DEFAULT {
             if candidate.args.len() > 0 {
@@ -1138,7 +1138,7 @@ sema_serde_items_default_expr: fn(type_table: Interner, type_delta: ^[InternerDe
                         ast_expr_span_2: ast_expr_span(tables, argument)
                         return sema_serde_items_ct_expr(^ast_names, ^tables, value, ast_expr_span_2)
                     }
-                    return Val(sema_serde_items_named_default(type_table, type_delta, ^ast_names, types_intern_syntax(type_table, ^type_delta, field.ty), argument))
+                    return Val(sema_serde_items_named_default(type_table, type_delta, ^ast_names, ^tables, types_intern_syntax(type_table, ^type_delta, field.ty), argument))
                 }
             }
             folded: candidate.ct ?? return None
@@ -1150,16 +1150,21 @@ sema_serde_items_default_expr: fn(type_table: Interner, type_delta: ^[InternerDe
 
 // A leading-dot case default (`maturity: Maturity{.Tested}`) names its enum
 // from the field type, so the generated default names it wherever it lands.
-sema_serde_items_named_default: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, ty: TypeID, value: ExprNode) -> ExprNode {
-    ^copied: value.copy()
-    if copied.in_place() == .EnumLit(type_name, _, _, _, leading_dot, _, _) {
-        if leading_dot && type_name == name_empty() && types_view(type_table, type_delta, ty) == .Named(name) {
-            interned_name_1097_0: name_intern(^ast_names, name)
-            type_name = interned_name_1097_0
-            leading_dot = false
+sema_serde_items_named_default: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, ty: TypeID, value: ExprNode) -> ExprNode {
+    if ast_expr_kind(tables, value) == .EnumLit {
+        if types_view(type_table, type_delta, ty) == .Named(name) {
+            if ast_expr_enum_lit(tables, value).leading_dot && ast_expr_enum_lit(tables, value).type_name == name_empty() {
+                v_variant: ast_expr_enum_lit(tables, value).variant
+                v_variant_span: ast_expr_enum_lit(tables, value).variant_span
+                v_args: ast_view_owned(ast_expr_enum_lit(tables, value).args)
+                v_span: ast_expr_enum_lit(tables, value).span
+                v_id: ast_expr_enum_lit(tables, value).id
+                interned_name_1097_0: name_intern(^ast_names, name)
+                return ast_add_expr_enum_lit(^tables, interned_name_1097_0, v_variant, v_variant_span, v_args, false, v_span, v_id)
+            }
         }
     }
-    copied
+    ExprNode{id: value.id}
 }
 
 // A folded compile-time value as the literal that rebuilds it on every tier.
@@ -1181,14 +1186,14 @@ sema_serde_items_ct_expr: fn(ast_names: ^NameTable, tables: ^ASTTables, value: C
         // pipeline owns parsing and lowering.
         .BigInt(decimal) -> Val(ast_add_expr_int(^tables, 0, span, None, name_intern(^ast_names, decimal), AST_NODE_GENERATED))
         .Bytes(bytes) -> {
-            ^elements: [Expr]{}
+            ^elements: [ExprNode]{}
             loop byte in bytes {
                 elements.push(ast_add_expr_int(^tables, Int{byte}, span, None, name_empty(), AST_NODE_GENERATED))
             }
             Val(ast_add_expr_list_lit(^tables, elements, span, AST_NODE_GENERATED))
         }
         .List(values) -> {
-            ^elements: [Expr]{}
+            ^elements: [ExprNode]{}
             loop element in values {
                 elements.push(sema_serde_items_ct_expr(^ast_names, ^tables, element, span) ?? return None)
             }
@@ -1249,7 +1254,7 @@ sema_serde_items_zero_expr: fn(type_table: Interner, type_delta: [InternerDelta]
         .Bool -> ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
         .String -> sema_serde_items_string(^ast_names, ^tables, "", span)
         .Option(_) -> ast_add_expr_absent(^tables, span, AST_NODE_GENERATED)
-        .List(_) | .Map(_, _, _) -> ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        .List(_) | .Map(_, _, _) -> ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         // copy: the generated literal holds its own name and arguments; the compile-time value keeps its own.
         .Apply(name, args) -> sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, name.copy(), args.copy(), [ExprField]{}, span)
         .Never -> sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, "Never", [TypeID]{}, [ExprField]{}, span)
@@ -1267,23 +1272,23 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
     ident_9: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
     copied: sema_serde_items_copy(^tables, ident_9, span)
     bool_node: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-    stmts: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, "jet_serde_is_object", bool_node, span)}
+    stmts: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, "jet_serde_is_object", bool_node, span)}
     ident_18: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_is_object", span)
     not_2: sema_serde_items_not(^tables, ident_18, span)
-    list_lit_elements: [Expr]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected an object", span)}
+    list_lit_elements: [ExprNode]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected an object", span)}
     err_value_2: ast_add_expr_list_lit(^tables, list_lit_elements, span, AST_NODE_GENERATED)
     err_2: ast_add_expr_err(^tables, err_value_2, span, AST_NODE_GENERATED)
-    stmts_7: [Stmt]{sema_serde_items_return(^tables, err_2, span)}
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    stmts_7: [StmtNode]{sema_serde_items_return(^tables, err_2, span)}
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     bool_node_5: ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
     _df_1234_22: sema_data_decode_error(type_table, ^type_delta)
-    ^body: [Stmt]{
+    ^body: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_errors", _df_1234_22, list_lit_node, true, span),
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_is_object", TYPE_ID_BOOL, bool_node_5, true, span),
-        sema_serde_items_pattern_switch(^ast_names, ^tables, copied, "Object", [String]{"jet_serde_root_entries"}, stmts, Val([Stmt]{}), span),
+        sema_serde_items_pattern_switch(^ast_names, ^tables, copied, "Object", [String]{"jet_serde_root_entries"}, stmts, Val([StmtNode]{}), span),
         sema_serde_items_if(^tables, not_2, stmts_7, span),
     }
-    if sema_serde_items_denies_unknown(definition) {
+    if sema_serde_items_denies_unknown(tables, definition) {
         if sema_serde_items_allowed_keys(ast_names, tables, definition, items, stored) == .Val(keys) {
             allowed: [loop key in keys { sema_serde_items_string(^ast_names, ^tables, key, span) }]
             ident: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
@@ -1292,26 +1297,26 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             interned_name_1228_0: name_intern(^ast_names, "Jet.UnknownDecodedField: unknown field `")
             str_parts: [StrPart]{StrPart.Lit{text: interned_name_1228_0}, StrPart.Interp{expr: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_pair", "key", span), format: None}, StrPart.Lit{text: Name{id: U32{403}}}}
             str: ast_add_expr_str(^tables, str_parts, span, AST_NODE_GENERATED)
-            exprs: [Expr]{sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, copy_8, str, span)}
+            exprs: [ExprNode]{sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, copy_8, str, span)}
             expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident, "push", exprs, span)
             unknown: ast_add_stmt_expr(^tables, expr_expr)
-            exprs_3: [Expr]{sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_pair", "key", span)}
+            exprs_3: [ExprNode]{sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_pair", "key", span)}
             list_lit_node_2: ast_add_expr_list_lit(^tables, allowed, span, AST_NODE_GENERATED)
             method_call_2: sema_serde_items_method_call(^ast_names, ^tables, list_lit_node_2, "contains", exprs_3, span)
             not: sema_serde_items_not(^tables, method_call_2, span)
-            allowed_check: sema_serde_items_if(^tables, not, [Stmt]{unknown}, span)
+            allowed_check: sema_serde_items_if(^tables, not, [StmtNode]{unknown}, span)
             ident_10: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
             copy_2: sema_serde_items_copy(^tables, ident_10, span)
             ident_11: sema_serde_items_ident(^ast_names, ^tables, "entries", span)
-            stmts_2: [Stmt]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident_11, [Stmt]{allowed_check}, span)}
-            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_2, "Object", [String]{"entries"}, stmts_2, Val([Stmt]{}), span))
+            stmts_2: [StmtNode]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident_11, [StmtNode]{allowed_check}, span)}
+            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_2, "Object", [String]{"entries"}, stmts_2, Val([StmtNode]{}), span))
         }
     }
     // Key presence is settled before any field decodes, so an absent required
     // key reports E2410 instead of the null it decodes from.
     ^required_names: [String]{}
     required_keys: [loop field in definition.fields {
-        if field.computed != None || sema_serde_items_drops(ast_names, field, stored) || sema_serde_items_flattens(field) {
+        if field.computed != None || sema_serde_items_drops(ast_names, tables, field, stored) || sema_serde_items_flattens(tables, field) {
             skip
         }
         if field.ty == .Option(_) || sema_serde_items_default_expr(type_table, ^type_delta, ^ast_names, ^tables, field) != None { skip }
@@ -1328,25 +1333,25 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             key_string: sema_serde_items_string(^ast_names, ^tables, required_keys[index], span)
             found: ast_add_expr_binary(^tables, BinOp.Eq, key_read, key_string, span, AST_NODE_GENERATED)
             cleared: ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
-            clear: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, name, cleared, span)}
+            clear: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, name, cleared, span)}
             sema_serde_items_if(^tables, found, clear, span)
         }]
         ident_12: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
         copy_3: sema_serde_items_copy(^tables, ident_12, span)
         ident_13: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_presence_entries", span)
-        stmts_3: [Stmt]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_presence_pair", ident_13, presence, span)}
-        body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_3, "Object", [String]{"jet_serde_presence_entries"}, stmts_3, Val([Stmt]{}), span))
+        stmts_3: [StmtNode]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_presence_pair", ident_13, presence, span)}
+        body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_3, "Object", [String]{"jet_serde_presence_entries"}, stmts_3, Val([StmtNode]{}), span))
     }
     has_wire: sema_serde_items_has_wire_fields(ast_names, definition)
     if has_wire {
         pair_type: sema_data_object_pair_type(type_table, ^type_delta)
-        list_lit_node_3: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        list_lit_node_3: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_wire_order", sema_data_object_pairs_type(type_table, ^type_delta), list_lit_node_3, true, span))
-        list_lit_node_4: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        list_lit_node_4: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_wire_known", types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_BOOL}), list_lit_node_4, true, span))
-        ^known_list: if sema_serde_items_allowed_keys(ast_names, tables, definition, items, true) == .Val(keys) { ([loop key in keys { sema_serde_items_string(^ast_names, ^tables, key, span) }]) } else { [Expr]{} }
+        ^known_list: if sema_serde_items_allowed_keys(ast_names, tables, definition, items, true) == .Val(keys) { ([loop key in keys { sema_serde_items_string(^ast_names, ^tables, key, span) }]) } else { [ExprNode]{} }
         loop field in definition.fields {
-            if field.computed != None && !sema_serde_items_drops(ast_names, field, true) {
+            if field.computed != None && !sema_serde_items_drops(ast_names, tables, field, true) {
                 field_key: sema_serde_items_field_key(ast_names, tables, definition, field)
                 known_list.push(sema_serde_items_string(^ast_names, ^tables, field_key, span))
             }
@@ -1356,16 +1361,16 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             else -> {
                 wire_key: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_wire_pair", "key", span)
                 list_lit_node_5: ast_add_expr_list_lit(^tables, known_list, span, AST_NODE_GENERATED)
-                sema_serde_items_method_call(^ast_names, ^tables, list_lit_node_5, "contains", [Expr]{wire_key}, span)
+                sema_serde_items_method_call(^ast_names, ^tables, list_lit_node_5, "contains", [ExprNode]{wire_key}, span)
             }
         }
         field_read: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_wire_pair", "key", span)
         copy_4: sema_serde_items_copy(^tables, field_read, span)
-        dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)
+        dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)
         push_known_entry: sema_serde_items_push_row(type_table, type_delta, ^ast_names, ^tables, "jet_serde_wire_order", copy_4, dyn_variant, pair_type, span)
         ident_2: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_wire_known", span)
         bool_node_3: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-        expr_expr_2: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "push", [Expr]{bool_node_3}, span)
+        expr_expr_2: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "push", [ExprNode]{bool_node_3}, span)
         push_known_flag: ast_add_stmt_expr(^tables, expr_expr_2)
         field_read_2: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_wire_pair", "key", span)
         copy_5: sema_serde_items_copy(^tables, field_read_2, span)
@@ -1374,14 +1379,14 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
         push_unknown_entry: sema_serde_items_push_row(type_table, type_delta, ^ast_names, ^tables, "jet_serde_wire_order", copy_5, copy_6, pair_type, span)
         ident_3: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_wire_known", span)
         bool_node_4: ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
-        expr_expr_3: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "push", [Expr]{bool_node_4}, span)
+        expr_expr_3: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "push", [ExprNode]{bool_node_4}, span)
         push_unknown_flag: ast_add_stmt_expr(^tables, expr_expr_3)
-        wire_step: sema_serde_items_if_else(^tables, known_test, [Stmt]{push_known_entry, push_known_flag}, [Stmt]{push_unknown_entry, push_unknown_flag}, span)
+        wire_step: sema_serde_items_if_else(^tables, known_test, [StmtNode]{push_known_entry, push_known_flag}, [StmtNode]{push_unknown_entry, push_unknown_flag}, span)
         ident_14: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
         copy_7: sema_serde_items_copy(^tables, ident_14, span)
         ident_15: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_wire_entries", span)
-        stmts_4: [Stmt]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_wire_pair", ident_15, [Stmt]{wire_step}, span)}
-        body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_7, "Object", [String]{"jet_serde_wire_entries"}, stmts_4, Val([Stmt]{}), span))
+        stmts_4: [StmtNode]{sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_wire_pair", ident_15, [StmtNode]{wire_step}, span)}
+        body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copy_7, "Object", [String]{"jet_serde_wire_entries"}, stmts_4, Val([StmtNode]{}), span))
     }
     ^field_values: [ExprField]{}
     ^decoded_slots: [String]{}
@@ -1397,10 +1402,10 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             skip
         }
         ^value: ast_add_expr_absent(^tables, span, AST_NODE_GENERATED)
-        if sema_serde_items_drops(ast_names, field, stored) {
+        if sema_serde_items_drops(ast_names, tables, field, stored) {
             ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
             value = sema_serde_items_default_expr(type_table, ^type_delta, ^ast_names, ^tables, field) ?? sema_serde_items_zero_expr(type_table, type_delta, ^ast_names, ^tables, ty_id, span)
-        } else if sema_serde_items_flattens(field) {
+        } else if sema_serde_items_flattens(tables, field) {
             index: field_values.len()
             result: "jet_serde_decode_{ast_name_text(ast_names, field.name)}"
             slot: "jet_serde_field_value_{index}"
@@ -1420,7 +1425,7 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             present_value: sema_serde_items_take(^ast_names, ^tables, ok_value.copy(), span)
             present_2: ast_add_expr_present(^tables, present_value, span, AST_NODE_GENERATED)
             // copy: `sema_serde_items_assign_local` stores its own `slot`, which is used again below.
-            stmts_5: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present_2, span)}
+            stmts_5: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present_2, span)}
             // copy: `sema_serde_items_decode_error_body` stores its own `error_name`, which is used again below.
             decode_error_body: sema_serde_items_decode_error_body(type_table, type_delta, ^ast_names, ^tables, error_name.copy(), None, None, span)
             // copy: `sema_serde_items_result_switch` stores its own `ok_value`, which is used again below; `sema_serde_items_result_switch` stores its own `error_name`, which is used again below.
@@ -1445,7 +1450,7 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             error_name: "jet_serde_field_errors_{index}"
             ident_5: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
             // copy: `sema_serde_items_string` stores its own `key`, which is used again below.
-            exprs_2: [Expr]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
+            exprs_2: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
             read: sema_serde_items_method_call(^ast_names, ^tables, ident_5, "field", exprs_2, span)
             absent_node_2: ast_add_expr_absent(^tables, span, AST_NODE_GENERATED)
             ty_id5: types_intern_syntax(type_table, ^type_delta, field.ty)
@@ -1456,7 +1461,7 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
             // copy: `sema_serde_items_ident` stores its own `result`, which is used again below.
             ident_6: sema_serde_items_ident(^ast_names, ^tables, result.copy(), span)
             // copy: `sema_serde_items_assign_local` stores its own `slot`, which is used again below.
-            stmts_6: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), taken, span)}
+            stmts_6: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), taken, span)}
             // copy: `sema_serde_items_decode_error_body` stores its own `error_name`, which is used again below.
             decode_error_body_2: sema_serde_items_decode_error_body(type_table, type_delta, ^ast_names, ^tables, error_name.copy(), missing, Val(key), span)
             kept: sema_serde_items_result_switch(^ast_names, ^tables, ident_6, ok_value, stmts_6, error_name, decode_error_body_2, span)
@@ -1475,10 +1480,10 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
                     present_node: ast_add_expr_present(^tables, default_value, span, AST_NODE_GENERATED)
                     // copy: `sema_serde_items_assign_local` stores its own `slot`, which is used again below.
                     defaulted: sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present_node, span)
-                    body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, read, "Ok", [String]{present}, [Stmt]{decoded, kept}, Val([Stmt]{defaulted}), span))
+                    body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, read, "Ok", [String]{present}, [StmtNode]{decoded, kept}, Val([StmtNode]{defaulted}), span))
                 }
                 else -> {
-                    or_fallback_fallback: OrFallback.Value{value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)}
+                    or_fallback_fallback: OrFallback.Value{value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)}
                     subtree: ast_add_expr_or_fallback(^tables, read, or_fallback_fallback, false, span, AST_NODE_GENERATED)
                     // copy: `sema_serde_items_codec_call` stores its own `codec`, which is used again below.
                     ty_id4: types_intern_syntax(type_table, ^type_delta, field.ty)
@@ -1498,7 +1503,7 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
         field_values.push(ExprField{name: field.name, name_span: span, value: value})
     }
     decoded: sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, ast_name_text(ast_names, definition.name), sema_serde_items_type_args(type_table, ^type_delta, ast_names, definition.type_params), field_values, span)
-    ^success: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "decoded", type_none(), decoded, false, span)}
+    ^success: [StmtNode]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "decoded", type_none(), decoded, false, span)}
     if definition.validate_block.len() == 0 {
         ok_value_2: sema_serde_items_ident(^ast_names, ^tables, "decoded", span)
         ok: ast_add_expr_ok(^tables, ok_value_2, span, AST_NODE_GENERATED)
@@ -1521,11 +1526,11 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
     ^position: decoded_slots.len() - 1
     loop position >= 0 {
         ident_8: sema_serde_items_ident(^ast_names, ^tables, decoded_slots[position], span)
-        success = [Stmt]{sema_serde_items_pattern_switch(^ast_names, ^tables, ident_8, "Val", [String]{decoded_values[position]}, success, Val([Stmt]{}), span)}
+        success = [StmtNode]{sema_serde_items_pattern_switch(^ast_names, ^tables, ident_8, "Val", [String]{decoded_values[position]}, success, Val([StmtNode]{}), span)}
         position -= 1
     }
     ident_17: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
-    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_17, "is_empty", [Expr]{}, span)
+    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_17, "is_empty", [ExprNode]{}, span)
     body.push(sema_serde_items_if(^tables, method_call, success, span))
     err_value: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
     err_node: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
@@ -1542,25 +1547,25 @@ sema_serde_items_struct_decode_body: fn(type_table: Interner, type_delta: ^[Inte
 // decodes its fallback (null, reporting E2410 when that fails, or its
 // default) as the tree decode does.
 sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, span: Span) -> [StmtNode] {
-    list_lit_elements: [Expr]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected an object", span)}
+    list_lit_elements: [ExprNode]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected an object", span)}
     err_value: ast_add_expr_list_lit(^tables, list_lit_elements, span, AST_NODE_GENERATED)
     err_2: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    expr_expr: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [Expr]{}, span)
+    expr_expr: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [ExprNode]{}, span)
     expr_node: ast_add_stmt_expr(^tables, expr_expr)
-    no_object: [Stmt]{
+    no_object: [StmtNode]{
         expr_node,
         sema_serde_items_return(^tables, err_2, span),
     }
-    reader_call_2: sema_serde_items_reader_call(^ast_names, ^tables, "begin_object", [Expr]{}, span)
+    reader_call_2: sema_serde_items_reader_call(^ast_names, ^tables, "begin_object", [ExprNode]{}, span)
     not_2: sema_serde_items_not(^tables, reader_call_2, span)
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     _df_1507_24: sema_data_decode_error(type_table, ^type_delta)
-    ^body: [Stmt]{
+    ^body: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_errors", _df_1507_24, list_lit_node, true, span),
         sema_serde_items_if(^tables, not_2, no_object, span),
     }
     ^members: [SwitchArm]{}
-    ^after: [Stmt]{}
+    ^after: [StmtNode]{}
     ^field_values: [ExprField]{}
     ^decoded_slots: [String]{}
     ^decoded_values: [String]{}
@@ -1568,7 +1573,7 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
     loop field in definition.fields {
         if field.computed != None { skip }
         ^value: ast_add_expr_absent(^tables, span, AST_NODE_GENERATED)
-        if sema_serde_items_skips(ast_names, field) {
+        if sema_serde_items_skips(ast_names, tables, field) {
             ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
             value = sema_serde_items_default_expr(type_table, ^type_delta, ^ast_names, ^tables, field) ?? sema_serde_items_zero_expr(type_table, type_delta, ^ast_names, ^tables, ty_id, span)
         } else {
@@ -1599,12 +1604,12 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
             }
             bool_node_2: ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
             body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, seen, TYPE_ID_BOOL, bool_node_2, true, span))
-            list_lit_node_2: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+            list_lit_node_2: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
             _df_1551_25: sema_data_decode_error(type_table, ^type_delta)
             body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, failures, _df_1551_25, list_lit_node_2, true, span))
             bool_node_3: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
             // copy: `sema_serde_items_assign_local` stores its own `seen`, which is used again below.
-            ^read: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, seen.copy(), bool_node_3, span)}
+            ^read: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, seen.copy(), bool_node_3, span)}
             if optional {
                 // An optional field reads a `T? E!`, whose `??` would take an
                 // absent value for a failure too (and has no `err`): it
@@ -1619,11 +1624,11 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
                 // copy: `sema_serde_items_take` stores its own `ok_value`, which is used again below.
                 take_2: sema_serde_items_take(^ast_names, ^tables, ok_value.copy(), span)
                 // copy: `sema_serde_items_assign_local` stores its own `slot`, which is used again below.
-                stmts: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), take_2, span)}
+                stmts: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), take_2, span)}
                 // copy: `sema_serde_items_take` stores its own `error_name`, which is used again below.
                 take_3: sema_serde_items_take(^ast_names, ^tables, error_name.copy(), span)
                 // copy: `sema_serde_items_assign_local` stores its own `failures`, which is used again below.
-                stmts_2: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, failures.copy(), take_3, span)}
+                stmts_2: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, failures.copy(), take_3, span)}
                 // copy: `sema_serde_items_result_switch` stores its own `ok_value`, which is used again below; `sema_serde_items_result_switch` stores its own `error_name`, which is used again below.
                 read.push(sema_serde_items_result_switch(^ast_names, ^tables, ident, ok_value.copy(), stmts, error_name.copy(), stmts_2, span))
             } else {
@@ -1634,7 +1639,7 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
                 copy_2: sema_serde_items_copy(^tables, ident_7, span)
                 continue_node: ast_add_stmt_continue(^tables, span)
                 // copy: `sema_serde_items_assign_local` stores its own `failures`, which is used again below.
-                failed: OrFallback.Block{body: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, failures.copy(), copy_2, span), continue_node}, value: None, span: span}
+                failed: OrFallback.Block{body: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, failures.copy(), copy_2, span), continue_node}, value: None, span: span}
                 ty_id3: types_intern_syntax(type_table, ^type_delta, field.ty)
                 reader_read_2: sema_serde_items_reader_read(type_table, ^type_delta, ^ast_names, ^tables, ty_id3, span)
                 // copy: `sema_serde_items_under` stores its own `key`, which is used again below.
@@ -1646,20 +1651,20 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
                     read.push(statement)
                 }
             }
-            expr_expr_2: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [Expr]{}, span)
-            repeat: [Stmt]{ast_add_stmt_expr(^tables, expr_expr_2)}
+            expr_expr_2: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [ExprNode]{}, span)
+            repeat: [StmtNode]{ast_add_stmt_expr(^tables, expr_expr_2)}
             // copy: `sema_serde_items_string` stores its own `key`, which is used again below.
-            exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
+            exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
             // copy: `sema_serde_items_ident` stores its own `seen`, which is used again below.
             ident_8: sema_serde_items_ident(^ast_names, ^tables, seen.copy(), span)
-            members.push(SwitchArm{cond: sema_serde_items_reader_call(^ast_names, ^tables, "key_is", exprs, span), body: [Stmt]{sema_serde_items_if_else(^tables, ident_8, repeat, read, span)}, span: span})
+            members.push(SwitchArm{cond: sema_serde_items_reader_call(^ast_names, ^tables, "key_is", exprs, span), body: [StmtNode]{sema_serde_items_if_else(^tables, ident_8, repeat, read, span)}, span: span})
             forward: sema_serde_items_decode_error_body(type_table, type_delta, ^ast_names, ^tables, failures, None, None, span)
             if optional {
                 ident_2: sema_serde_items_ident(^ast_names, ^tables, seen, span)
                 after.push(sema_serde_items_if(^tables, ident_2, forward, span))
                 value = sema_serde_items_ident(^ast_names, ^tables, slot, span)
             } else {
-                ^absent: [Stmt]{}
+                ^absent: [StmtNode]{}
                 if field_default == .Val(default_value) {
                     // An absent key takes the default as it is.
                     stored: if plain { default_value } else { ast_add_expr_present(^tables, default_value, span, AST_NODE_GENERATED) }
@@ -1674,7 +1679,7 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
                     missing_name: "jet_serde_missing_required_{ast_name_text(ast_names, field.name)}"
                     bool_node_5: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
                     absent.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, missing_name, TYPE_ID_BOOL, bool_node_5, false, span))
-                    dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)
+                    dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)
                     ty_id4: types_intern_syntax(type_table, ^type_delta, field.ty)
                     decode_call: sema_serde_items_decode_call(type_table, type_delta, ^ast_names, ^tables, dyn_variant, ty_id4, span)
                     // copy: `sema_serde_items_under` stores its own `key`, which is used again below.
@@ -1702,36 +1707,36 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
         }
         field_values.push(ExprField{name: field.name, name_span: span, value: value})
     }
-    ^unknown: [Stmt]{}
-    if sema_serde_items_denies_unknown(definition) {
+    ^unknown: [StmtNode]{}
+    if sema_serde_items_denies_unknown(tables, definition) {
         key_name: "jet_serde_unknown_key"
         // copy: `sema_serde_items_ident` stores its own `key_name`, which is used again below.
         interned_name_1627_0: name_intern(^ast_names, "Jet.UnknownDecodedField: unknown field `")
         str_parts: [StrPart]{StrPart.Lit{text: interned_name_1627_0}, StrPart.Interp{expr: sema_serde_items_ident(^ast_names, ^tables, key_name.copy(), span), format: None}, StrPart.Lit{text: Name{id: U32{403}}}}
         reason: ast_add_expr_str(^tables, str_parts, span, AST_NODE_GENERATED)
-        reader_call: sema_serde_items_reader_call(^ast_names, ^tables, "key_text", [Expr]{}, span)
+        reader_call: sema_serde_items_reader_call(^ast_names, ^tables, "key_text", [ExprNode]{}, span)
         unknown.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, key_name, type_none(), reader_call, false, span))
         ident_5: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
         ident_11: sema_serde_items_ident(^ast_names, ^tables, key_name, span)
         copy_3: sema_serde_items_copy(^tables, ident_11, span)
-        exprs_2: [Expr]{sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, copy_3, reason, span)}
+        exprs_2: [ExprNode]{sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, copy_3, reason, span)}
         expr_expr_3: sema_serde_items_method_call(^ast_names, ^tables, ident_5, "push", exprs_2, span)
         unknown.push(ast_add_stmt_expr(^tables, expr_expr_3))
     }
-    expr_expr_4: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [Expr]{}, span)
+    expr_expr_4: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [ExprNode]{}, span)
     unknown.push(ast_add_stmt_expr(^tables, expr_expr_4))
     member: if {
         members.len() == 0 -> unknown
         else -> {
             subject: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-            [Stmt]{ast_add_stmt_switch(^tables, subject, members, Val(unknown), span)}
+            [StmtNode]{ast_add_stmt_switch(^tables, subject, members, Val(unknown), span)}
         }
     }
-    while_cond: sema_serde_items_reader_call(^ast_names, ^tables, "next_key", [Expr]{}, span)
+    while_cond: sema_serde_items_reader_call(^ast_names, ^tables, "next_key", [ExprNode]{}, span)
     body.push(ast_add_stmt_while(^tables, while_cond, member, span, false, None))
     loop statement in after { body.push(statement) }
     decoded: sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, ast_name_text(ast_names, definition.name), sema_serde_items_type_args(type_table, ^type_delta, ast_names, definition.type_params), field_values, span)
-    ^success: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "decoded", type_none(), decoded, false, span)}
+    ^success: [StmtNode]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "decoded", type_none(), decoded, false, span)}
     if definition.validate_block.len() == 0 {
         ok_value_2: sema_serde_items_ident(^ast_names, ^tables, "decoded", span)
         ok: ast_add_expr_ok(^tables, ok_value_2, span, AST_NODE_GENERATED)
@@ -1751,12 +1756,12 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
     // With no errors every required field holds its value; one that does
     // not (its read failed without an error) returns the errors as they are.
     // `??` hands each slot's value over; a match would copy it out.
-    ^complete: [Stmt]{}
+    ^complete: [StmtNode]{}
     loop flag in decoded_flags {
         ident_9: sema_serde_items_ident(^ast_names, ^tables, flag, span)
         not_3: sema_serde_items_not(^tables, ident_9, span)
         errors_err_2: sema_serde_items_errors_err(^ast_names, ^tables, span)
-        stmts_3: [Stmt]{sema_serde_items_return(^tables, errors_err_2, span)}
+        stmts_3: [StmtNode]{sema_serde_items_return(^tables, errors_err_2, span)}
         complete.push(sema_serde_items_if(^tables, not_3, stmts_3, span))
     }
     loop (position, decoded_slot) in decoded_slots {
@@ -1767,7 +1772,7 @@ sema_serde_items_struct_read_body: fn(type_table: Interner, type_delta: ^[Intern
     }
     loop statement in success { complete.push(statement) }
     ident_10: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_errors", span)
-    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_10, "is_empty", [Expr]{}, span)
+    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_10, "is_empty", [ExprNode]{}, span)
     body.push(sema_serde_items_if(^tables, method_call, complete, span))
     errors_err: sema_serde_items_errors_err(^ast_names, ^tables, span)
     body.push(sema_serde_items_return(^tables, errors_err, span))
@@ -1783,13 +1788,13 @@ sema_serde_items_keep: fn(ast_names: ^NameTable, tables: ^ASTTables, slot: Strin
         taken_value: sema_serde_items_take(^ast_names, ^tables, ok_value.copy(), span)
         bool_node: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
         // copy: `sema_serde_items_assign_local` stores its own `slot`, which this function reads again.
-        return [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), taken_value, span), sema_serde_items_assign_local(^ast_names, ^tables, set, bool_node, span)}
+        return [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), taken_value, span), sema_serde_items_assign_local(^ast_names, ^tables, set, bool_node, span)}
     }
     // copy: `sema_serde_items_take` stores its own `ok_value`, which this function reads again.
     present_value: sema_serde_items_take(^ast_names, ^tables, ok_value.copy(), span)
     present: ast_add_expr_present(^tables, present_value, span, AST_NODE_GENERATED)
     // copy: `sema_serde_items_assign_local` stores its own `slot`, which this function reads again.
-    [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present, span)}
+    [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present, span)}
 }
 
 // `Err(jet_serde_errors)`: a struct decode's failure, with its errors.
@@ -1812,7 +1817,7 @@ sema_serde_items_reader_call: fn(ast_names: ^NameTable, tables: ^ASTTables, meth
 }
 
 // `if cond { body } else { else_body }` (lexical blocks).
-sema_serde_items_if_else: fn(tables: ^ASTTables, cond: ^^ExprNode, body: ^^[StmtNode], else_body: ^^[StmtNode], span: Span) -> StmtNode {
+sema_serde_items_if_else: fn(tables: ^ASTTables, cond: ExprNode, body: ^^[StmtNode], else_body: ^^[StmtNode], span: Span) -> StmtNode {
     switch_subject: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
     ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: cond, body: body, span: span}}, Val(else_body), span)
 }
@@ -1940,43 +1945,43 @@ sema_serde_items_migration_decode_body: fn(type_table: Interner, type_delta: ^[I
     _df_1874_33: sema_data_decode_error(type_table, ^type_delta)
     named_1908: types_make(type_table, ^type_delta, TypeView.Named{name: ast_name_text(ast_names, definition.name)})
     target: sema_data_result(type_table, ^type_delta, named_1908, _df_1874_33)
-    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_migrated", span)}
+    exprs: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_migrated", span)}
     // copy: `sema_serde_items_free_call` stores its own `current`, which is used again below.
     free_call: sema_serde_items_free_call(^ast_names, ^tables, current.copy(), exprs, span)
     ident: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_migrated_value", span)
-    migrated: [Stmt]{
+    migrated: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_migrated_value", target, free_call, false, span),
         sema_serde_items_return(^tables, ident, span),
     }
     ident_2: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_walk_errors", span)
     int_node: ast_add_expr_int(^tables, 0, span, None, name_empty(), AST_NODE_GENERATED)
-    binary_left: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "len", [Expr]{}, span)
+    binary_left: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "len", [ExprNode]{}, span)
     binary: ast_add_expr_binary(^tables, BinOp.Gt, binary_left, int_node, span, AST_NODE_GENERATED)
     err_value: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_walk_errors", span)
     err_node_2: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    stmts: [Stmt]{sema_serde_items_return(^tables, err_node_2, span)}
-    walk_failed: [Stmt]{
+    stmts: [StmtNode]{sema_serde_items_return(^tables, err_node_2, span)}
+    walk_failed: [StmtNode]{
         sema_serde_items_if(^tables, binary, stmts, span),
     }
-    exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "tree", span)}
+    exprs_2: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "tree", span)}
     free_call_2: sema_serde_items_free_call(^ast_names, ^tables, sema_serde_items_migration_walk(ast_names, definition, stored), exprs_2, span)
     ident_3: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_walked", span)
     err_value_2: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_current_errors", span)
     err_2: ast_add_expr_err(^tables, err_value_2, span, AST_NODE_GENERATED)
-    failed: [Stmt]{
+    failed: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_walked", type_none(), free_call_2, false, span),
         sema_serde_items_result_switch(^ast_names, ^tables, ident_3, "jet_serde_migrated", migrated, "jet_serde_walk_errors", walk_failed, span),
         sema_serde_items_return(^tables, err_2, span),
     }
-    exprs_3: [Expr]{sema_serde_items_ident(^ast_names, ^tables, "tree", span)}
+    exprs_3: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "tree", span)}
     free_call_3: sema_serde_items_free_call(^ast_names, ^tables, current, exprs_3, span)
     ident_4: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_current", span)
     ok_value: sema_serde_items_take(^ast_names, ^tables, "jet_serde_value", span)
     ok: ast_add_expr_ok(^tables, ok_value, span, AST_NODE_GENERATED)
-    stmts_2: [Stmt]{sema_serde_items_return(^tables, ok, span)}
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    stmts_2: [StmtNode]{sema_serde_items_return(^tables, ok, span)}
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     err_node: ast_add_expr_err(^tables, list_lit_node, span, AST_NODE_GENERATED)
-    [Stmt]{
+    [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_current", type_none(), free_call_3, false, span),
         sema_serde_items_result_switch(^ast_names, ^tables, ident_4, "jet_serde_value", stmts_2, "jet_serde_current_errors", failed, span),
         sema_serde_items_return(^tables, err_node, span),
@@ -1992,7 +1997,7 @@ sema_serde_items_migration_walk_body: fn(type_table: Interner, type_delta: ^[Int
     entries: "jet_serde_entries"
     style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
     steps: [loop (block_index, block) in blocks {
-        ^ops: [Stmt]{}
+        ^ops: [StmtNode]{}
         loop operation in block.ops {
             if operation == {
                 .Rename(from, _, to, _) -> {
@@ -2006,9 +2011,9 @@ sema_serde_items_migration_walk_body: fn(type_table: Interner, type_delta: ^[Int
                 }
                 .Add(field, _, _, _, _, _, _) -> {
                     added_key: sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, field))
-                    free_call: sema_serde_items_free_call(^ast_names, ^tables, sema_serde_items_migration_op_name(ast_names, "add", definition, block_index, ast_name_text(ast_names, field)), [Expr]{}, span)
+                    free_call: sema_serde_items_free_call(^ast_names, ^tables, sema_serde_items_migration_op_name(ast_names, "add", definition, block_index, ast_name_text(ast_names, field)), [ExprNode]{}, span)
                     // copy: `sema_serde_items_method_call` stores its own `encode`, which is used again below.
-                    value: sema_serde_items_method_call(^ast_names, ^tables, free_call, encode.copy(), [Expr]{}, span)
+                    value: sema_serde_items_method_call(^ast_names, ^tables, free_call, encode.copy(), [ExprNode]{}, span)
                     // copy: `sema_serde_items_push_pair` stores its own `entries`, which is used again below.
                     ops.push(sema_serde_items_push_pair(type_table, type_delta, ^ast_names, ^tables, entries.copy(), added_key, value, sema_data_object_pair_type(type_table, ^type_delta), span))
                 }
@@ -2027,27 +2032,27 @@ sema_serde_items_migration_walk_body: fn(type_table: Interner, type_delta: ^[Int
     copy_3: sema_serde_items_copy(^tables, ident_4, span)
     bool_node: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
     // copy: `sema_serde_items_assign_local` stores its own `entries`, which is used again below.
-    stmts: [Stmt]{
+    stmts: [StmtNode]{
         sema_serde_items_assign_local(^ast_names, ^tables, entries.copy(), copy_3, span),
         sema_serde_items_assign_local(^ast_names, ^tables, "jet_serde_is_object", bool_node, span),
     }
     ident_5: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_is_object", span)
     not: sema_serde_items_not(^tables, ident_5, span)
-    stmts_2: [Stmt]{sema_serde_items_migration_unmatched(^tables, span)}
+    stmts_2: [StmtNode]{sema_serde_items_migration_unmatched(^tables, span)}
     // copy: `sema_serde_items_ident` stores its own `entries`, which is used again below.
     ident_6: sema_serde_items_ident(^ast_names, ^tables, entries.copy(), span)
     ident_7: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_keys", span)
     field_read: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_pair", "key", span)
-    exprs_3: [Expr]{sema_serde_items_copy(^tables, field_read, span)}
+    exprs_3: [ExprNode]{sema_serde_items_copy(^tables, field_read, span)}
     expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident_7, "push", exprs_3, span)
-    stmts_3: [Stmt]{ast_add_stmt_expr(^tables, expr_expr)}
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    stmts_3: [StmtNode]{ast_add_stmt_expr(^tables, expr_expr)}
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     bool_node_2: ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
-    list_lit_node_2: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
-    ^body: [Stmt]{
+    list_lit_node_2: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
+    ^body: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, entries, sema_data_object_pairs_type(type_table, ^type_delta), list_lit_node, true, span),
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_is_object", TYPE_ID_BOOL, bool_node_2, true, span),
-        sema_serde_items_pattern_switch(^ast_names, ^tables, copy_2, "Object", [String]{"jet_serde_object"}, stmts, Val([Stmt]{}), span),
+        sema_serde_items_pattern_switch(^ast_names, ^tables, copy_2, "Object", [String]{"jet_serde_object"}, stmts, Val([StmtNode]{}), span),
         sema_serde_items_if(^tables, not, stmts_2, span),
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_keys", types_make(type_table, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), list_lit_node_2, true, span),
         sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident_6, stmts_3, span),
@@ -2058,22 +2063,22 @@ sema_serde_items_migration_walk_body: fn(type_table: Interner, type_delta: ^[Int
         keys: shapes[index]
         ident: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_keys", span)
         int_node: ast_add_expr_int(^tables, keys.len(), span, None, name_empty(), AST_NODE_GENERATED)
-        binary_left: sema_serde_items_method_call(^ast_names, ^tables, ident, "len", [Expr]{}, span)
+        binary_left: sema_serde_items_method_call(^ast_names, ^tables, ident, "len", [ExprNode]{}, span)
         ^shape_test: ast_add_expr_binary(^tables, BinOp.Eq, binary_left, int_node, span, AST_NODE_GENERATED)
         loop key in keys {
             ident_2: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_keys", span)
             // copy: the generated string holds its own key; the shape keeps its keys for the next shape test.
-            exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
+            exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
             binary_right: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "contains", exprs, span)
             shape_test = ast_add_expr_binary(^tables, BinOp.And, shape_test, binary_right, span, AST_NODE_GENERATED)
         }
-        ^walked: [Stmt]{}
+        ^walked: [StmtNode]{}
         loop step in index..<steps.len() {
             // copy: every older shape replays this block's statements.
             loop statement in steps[step] { walked.push(statement.copy()) }
         }
         // copy: `sema_serde_items_ident` stores its own `entries`, which is used again below.
-        exprs_2: [Expr]{sema_serde_items_ident(^ast_names, ^tables, entries.copy(), span)}
+        exprs_2: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, entries.copy(), span)}
         ok_value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Object", exprs_2, span)
         ok: ast_add_expr_ok(^tables, ok_value, span, AST_NODE_GENERATED)
         walked.push(sema_serde_items_return(^tables, ok, span))
@@ -2086,7 +2091,7 @@ sema_serde_items_migration_walk_body: fn(type_table: Interner, type_delta: ^[Int
 
 // `return Err([])`: no historical shape matches.
 sema_serde_items_migration_unmatched: fn(tables: ^ASTTables, span: Span) -> StmtNode {
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     err_node: ast_add_expr_err(^tables, list_lit_node, span, AST_NODE_GENERATED)
     sema_serde_items_return(^tables, err_node, span)
 }
@@ -2112,11 +2117,11 @@ sema_serde_items_migration_rekey: fn(type_table: Interner, type_delta: ^[Interne
             // copy: `sema_serde_items_push_pair` stores its own `next_entries`, which is used again below.
             row: sema_serde_items_push_pair(type_table, type_delta, ^ast_names, ^tables, next_entries.copy(), renamed, copy_3, sema_data_object_pair_type(type_table, ^type_delta), span)
             switch_subject: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-            ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: is_key, body: [Stmt]{row}, span: span}}, Val([Stmt]{keep_value}), span)
+            ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: is_key, body: [StmtNode]{row}, span: span}}, Val([StmtNode]{keep_value}), span)
         }
         .None -> {
             not_key: sema_serde_items_not(^tables, is_key, span)
-            sema_serde_items_if(^tables, not_key, [Stmt]{keep_value}, span)
+            sema_serde_items_if(^tables, not_key, [StmtNode]{keep_value}, span)
         }
     }
     sema_serde_items_migration_rebuild(type_table, ^type_delta, ^ast_names, ^tables, entries, next_entries, visit, span)
@@ -2137,9 +2142,9 @@ sema_serde_items_migration_change: fn(type_table: Interner, type_delta: ^[Intern
     encode: if stored { "encode_stored" } else { "encode" }
     decode: if stored { "decode_stored" } else { "decode" }
     ident_2: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_old_value", span)
-    exprs: [Expr]{sema_serde_items_copy(^tables, ident_2, span)}
+    exprs: [ExprNode]{sema_serde_items_copy(^tables, ident_2, span)}
     free_call: sema_serde_items_free_call(^ast_names, ^tables, converter, exprs, span)
-    converted: sema_serde_items_method_call(^ast_names, ^tables, free_call, encode, [Expr]{}, span)
+    converted: sema_serde_items_method_call(^ast_names, ^tables, free_call, encode, [ExprNode]{}, span)
     field_read_3: sema_serde_items_field_read(^ast_names, ^tables, "jet_serde_pair", "value", span)
     copy_3: sema_serde_items_copy(^tables, field_read_3, span)
     codec_call: sema_serde_items_codec_call(type_table, type_delta, ^ast_names, ^tables, copy_3, decode, from_ty, span)
@@ -2147,11 +2152,11 @@ sema_serde_items_migration_change: fn(type_table: Interner, type_delta: ^[Intern
     under: sema_serde_items_under(^ast_names, ^tables, key.copy(), codec_call, span)
     ident: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_old", span)
     // copy: `sema_serde_items_push_pair` stores its own `changed`, which is used again below; `sema_serde_items_push_pair` stores its own `key`, which this function reads again.
-    stmts: [Stmt]{sema_serde_items_push_pair(type_table, type_delta, ^ast_names, ^tables, changed.copy(), key.copy(), converted, sema_data_object_pair_type(type_table, ^type_delta), span)}
+    stmts: [StmtNode]{sema_serde_items_push_pair(type_table, type_delta, ^ast_names, ^tables, changed.copy(), key.copy(), converted, sema_data_object_pair_type(type_table, ^type_delta), span)}
     err_value: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_change_errors", span)
     err_node: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    stmts_2: [Stmt]{sema_serde_items_return(^tables, err_node, span)}
-    convert: [Stmt]{
+    stmts_2: [StmtNode]{sema_serde_items_return(^tables, err_node, span)}
+    convert: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_old", type_none(), under, false, span),
         sema_serde_items_result_switch(^ast_names, ^tables, ident, "jet_serde_old_value", stmts, "jet_serde_change_errors", stmts_2, span),
     }
@@ -2160,7 +2165,7 @@ sema_serde_items_migration_change: fn(type_table: Interner, type_delta: ^[Intern
     binary_right: sema_serde_items_string(^ast_names, ^tables, key.copy(), span)
     is_key: ast_add_expr_binary(^tables, BinOp.Eq, binary_left, binary_right, span, AST_NODE_GENERATED)
     switch_subject: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-    visit: ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: is_key, body: convert, span: span}}, Val([Stmt]{keep_value}), span)
+    visit: ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: is_key, body: convert, span: span}}, Val([StmtNode]{keep_value}), span)
     sema_serde_items_migration_rebuild(type_table, ^type_delta, ^ast_names, ^tables, entries, changed, visit, span)
 }
 
@@ -2170,11 +2175,11 @@ sema_serde_items_migration_rebuild: fn(type_table: Interner, type_delta: ^[Inter
     ident: sema_serde_items_ident(^ast_names, ^tables, entries.copy(), span)
     // copy: `sema_serde_items_ident` stores its own `next_entries`, which this function reads again.
     ident_2: sema_serde_items_ident(^ast_names, ^tables, next_entries.copy(), span)
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
     // copy: `sema_serde_items_assign_local` stores its own `entries`, which this function reads again.
-    stmts: [Stmt]{
+    stmts: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, next_entries, sema_data_object_pairs_type(type_table, ^type_delta), list_lit_node, true, span),
-        sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident, [Stmt]{visit}, span),
+        sema_serde_items_for_each(^ast_names, ^tables, "jet_serde_pair", ident, [StmtNode]{visit}, span),
         sema_serde_items_assign_local(^ast_names, ^tables, entries.copy(), ident_2, span),
     }
     bool_node: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
@@ -2199,7 +2204,7 @@ sema_serde_items_static_string: fn(ast_names: NameTable, tables: ASTTables, mark
     if marker.args[0] == .Expr(argument) {
         if ast_expr_kind(tables, argument) == .Str {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            parts: ast_expr_str(tables, argument).parts.copy()
+            parts: ast_view_owned(ast_expr_str(tables, argument).parts)
             if parts.len() > 0 && parts[0] == .Lit(text) { return Val(ast_name_text(ast_names, text)) }
         }
     }
@@ -2207,13 +2212,13 @@ sema_serde_items_static_string: fn(ast_names: NameTable, tables: ASTTables, mark
 }
 
 // An enum's internal tag key: `#Codable(tag: .Field("kind"))`.
-sema_serde_items_enum_tag: fn(ast_names: NameTable, definition: EnumDef) -> String? {
-    codable_tag_field(ast_names, definition.type_markers)
+sema_serde_items_enum_tag: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> String? {
+    codable_tag_field(ast_names, tables, definition.type_markers)
 }
 
 // An enum coded without a case name: `#Codable(tag: .None)`.
-sema_serde_items_untagged: fn(definition: EnumDef) -> Bool {
-    codable_untagged(definition.type_markers)
+sema_serde_items_untagged: fn(tables: ASTTables, definition: EnumDef) -> Bool {
+    codable_untagged(tables, definition.type_markers)
 }
 
 // The variant's `#Rename` (its `json:` label first), else the container's
@@ -2239,8 +2244,8 @@ sema_serde_items_payload_bindings: fn(payload: VariantPayload, prefix: String) -
 }
 
 sema_serde_items_enum_encode_body: fn(ast_names: ^NameTable, tables: ^ASTTables, definition: EnumDef, span: Span) -> [StmtNode] {
-    tag_key: sema_serde_items_enum_tag(ast_names, definition)
-    untagged: sema_serde_items_untagged(definition)
+    tag_key: sema_serde_items_enum_tag(ast_names, tables, definition)
+    untagged: sema_serde_items_untagged(tables, definition)
     style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
     arms: [loop variant in definition.variants {
         bindings: sema_serde_items_payload_bindings(variant.payload, "v")
@@ -2248,10 +2253,10 @@ sema_serde_items_enum_encode_body: fn(ast_names: ^NameTable, tables: ^ASTTables,
         pattern_test_subject: sema_serde_items_ident(^ast_names, ^tables, "self", span)
         pattern_test_pattern: sema_serde_items_variant_pattern(^ast_names, ^tables, ast_name_text(ast_names, variant.name), bindings, span)
         arm_test: ast_add_expr_pattern_test(^tables, pattern_test_subject, pattern_test_pattern, span, AST_NODE_GENERATED)
-        SwitchArm{cond: arm_test, body: [Stmt]{sema_serde_items_return(^tables, value, span)}, span: span}
+        SwitchArm{cond: arm_test, body: [StmtNode]{sema_serde_items_return(^tables, value, span)}, span: span}
     }]
     switch_subject: sema_serde_items_ident(^ast_names, ^tables, "self", span)
-    [Stmt]{ast_add_stmt_switch(^tables, switch_subject, arms, None, span)}
+    [StmtNode]{ast_add_stmt_switch(^tables, switch_subject, arms, None, span)}
 }
 
 sema_serde_items_named_payload_entries: fn(ast_names: ^NameTable, tables: ^ASTTables, variant: Variant, span: Span) -> [ExprPair] {
@@ -2259,7 +2264,7 @@ sema_serde_items_named_payload_entries: fn(ast_names: ^NameTable, tables: ^ASTTa
     if variant.payload == .Named(fields) {
         loop (index, field) in fields {
             ident: sema_serde_items_ident(^ast_names, ^tables, "v{index}", span)
-            entries.push(ExprPair{key: sema_serde_items_string(^ast_names, ^tables, ast_name_text(ast_names, field.name), span), value: sema_serde_items_method_call(^ast_names, ^tables, ident, "encode", [Expr]{}, span)})
+            entries.push(ExprPair{key: sema_serde_items_string(^ast_names, ^tables, ast_name_text(ast_names, field.name), span), value: sema_serde_items_method_call(^ast_names, ^tables, ident, "encode", [ExprNode]{}, span)})
         }
     }
     entries
@@ -2268,10 +2273,10 @@ sema_serde_items_named_payload_entries: fn(ast_names: ^NameTable, tables: ^ASTTa
 sema_serde_items_enum_wire_value: fn(ast_names: ^NameTable, tables: ^ASTTables, variant: Variant, tag_key: String?, untagged: Bool, style: String?, span: Span) -> ExprNode {
     wire: sema_serde_items_variant_key(ast_names, tables, variant, style)
     payload: if variant.payload == {
-        .Unit -> sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)
+        .Unit -> sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)
         .Single(_, _) -> {
             v0: sema_serde_items_ident(^ast_names, ^tables, "v0", span)
-            sema_serde_items_method_call(^ast_names, ^tables, v0, "encode", [Expr]{}, span)
+            sema_serde_items_method_call(^ast_names, ^tables, v0, "encode", [ExprNode]{}, span)
         }
         .Named(_) -> {
             entries: sema_serde_items_named_payload_entries(^ast_names, ^tables, variant, span)
@@ -2283,7 +2288,7 @@ sema_serde_items_enum_wire_value: fn(ast_names: ^NameTable, tables: ^ASTTables, 
         // Internally tagged: the tag key names the variant beside its fields,
         // or beside `value` for a single payload.
         // copy: `sema_serde_items_string` stores its own `wire`, which is used again below.
-        exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, wire.copy(), span)}
+        exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, wire.copy(), span)}
         // copy: the generated string holds its own tag key; the definition keeps its own.
         ^entries: [ExprPair]{ExprPair{key: sema_serde_items_string(^ast_names, ^tables, tag_name.copy(), span), value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Text", exprs, span)}}
         if variant.payload == {
@@ -2300,7 +2305,7 @@ sema_serde_items_enum_wire_value: fn(ast_names: ^NameTable, tables: ^ASTTables, 
         return sema_serde_items_dyn_object(^ast_names, ^tables, entries, span)
     }
     if variant.payload == .Unit {
-        exprs_2: [Expr]{sema_serde_items_string(^ast_names, ^tables, wire, span)}
+        exprs_2: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, wire, span)}
         return sema_serde_items_dyn_variant(^ast_names, ^tables, "Text", exprs_2, span)
     }
     pairs: [ExprPair]{ExprPair{key: sema_serde_items_string(^ast_names, ^tables, wire, span), value: payload}}
@@ -2315,7 +2320,7 @@ sema_serde_items_enum_payload_type: fn(type_table: Interner, type_delta: ^[Inter
 sema_serde_items_stem: fn(ast_names: NameTable, variant: Variant) -> String { ast_name_text(ast_names, variant.name).replace(".", "_") }
 
 sema_serde_items_no_matching_enum: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, span: Span) -> StmtNode {
-    list_lit_elements: [Expr]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "no matching enum variant", span)}
+    list_lit_elements: [ExprNode]{sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "no matching enum variant", span)}
     err_value: ast_add_expr_list_lit(^tables, list_lit_elements, span, AST_NODE_GENERATED)
     err_node: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
     sema_serde_items_return(^tables, err_node, span)
@@ -2324,14 +2329,14 @@ sema_serde_items_no_matching_enum: fn(type_table: Interner, type_delta: [Interne
 // `if decoded == { .Ok(binding) -> return Ok(value) .Err(errors) -> return
 // Err(errors) }`: a variant the wire names returns its payload's errors, at
 // their paths, rather than "no matching enum variant".
-sema_serde_items_payload_result: fn(ast_names: ^NameTable, tables: ^ASTTables, decoded: ^^ExprNode, binding: ^^String, value: ^^ExprNode, span: Span) -> StmtNode {
+sema_serde_items_payload_result: fn(ast_names: ^NameTable, tables: ^ASTTables, decoded: ExprNode, binding: ^^String, value: ExprNode, span: Span) -> StmtNode {
     errors: "jet_serde_enum_payload_errors"
     ok_node: ast_add_expr_ok(^tables, value, span, AST_NODE_GENERATED)
-    ok_body: [Stmt]{sema_serde_items_return(^tables, ok_node, span)}
+    ok_body: [StmtNode]{sema_serde_items_return(^tables, ok_node, span)}
     // copy: `sema_serde_items_ident` stores its own `errors`, which is used again below.
     err_value: sema_serde_items_ident(^ast_names, ^tables, errors.copy(), span)
     err_node: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    err_body: [Stmt]{sema_serde_items_return(^tables, err_node, span)}
+    err_body: [StmtNode]{sema_serde_items_return(^tables, err_node, span)}
     sema_serde_items_result_switch(^ast_names, ^tables, decoded, binding, ok_body, errors, err_body, span)
 }
 
@@ -2340,18 +2345,18 @@ sema_serde_items_push_all: fn(ast_names: ^NameTable, tables: ^ASTTables, target:
     item: "jet_serde_pushed_error"
     ident: sema_serde_items_ident(^ast_names, ^tables, target, span)
     // copy: `sema_serde_items_ident` stores its own `item`, which is used again below.
-    exprs: [Expr]{sema_serde_items_ident(^ast_names, ^tables, item.copy(), span)}
+    exprs: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, item.copy(), span)}
     expr_expr: sema_serde_items_method_call(^ast_names, ^tables, ident, "push", exprs, span)
     push: ast_add_stmt_expr(^tables, expr_expr)
     ident_2: sema_serde_items_ident(^ast_names, ^tables, source, span)
-    sema_serde_items_for_each(^ast_names, ^tables, item, ident_2, [Stmt]{push}, span)
+    sema_serde_items_for_each(^ast_names, ^tables, item, ident_2, [StmtNode]{push}, span)
 }
 
 sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: EnumDef, span: Span) -> [StmtNode] {
-    tag_key: sema_serde_items_enum_tag(ast_names, definition)
-    untagged: sema_serde_items_untagged(definition)
+    tag_key: sema_serde_items_enum_tag(ast_names, tables, definition)
+    untagged: sema_serde_items_untagged(tables, definition)
     style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-    ^body: [Stmt]{}
+    ^body: [StmtNode]{}
     if untagged {
         loop variant in definition.variants {
             ident: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
@@ -2360,8 +2365,8 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
             // copy: `sema_serde_items_enum_from_binding` stores its own `binding_name`, which is used again below.
             value: sema_serde_items_enum_from_binding(^ast_names, ^tables, variant, binding_name.copy(), ast_name_text(ast_names, definition.name), span)
             ok_node: ast_add_expr_ok(^tables, value, span, AST_NODE_GENERATED)
-            stmts: [Stmt]{sema_serde_items_return(^tables, ok_node, span)}
-            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, decoded, "Ok", [String]{binding_name}, stmts, Val([Stmt]{}), span))
+            stmts: [StmtNode]{sema_serde_items_return(^tables, ok_node, span)}
+            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, decoded, "Ok", [String]{binding_name}, stmts, Val([StmtNode]{}), span))
         }
         body.push(sema_serde_items_no_matching_enum(type_table, type_delta, ^ast_names, ^tables, span))
         return body
@@ -2371,9 +2376,9 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
         // route, which first rebuilds the whole tree.
         ident_2: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
         // copy: `sema_serde_items_string` stores its own `tag_name`, which is used again below.
-        exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, tag_name.copy(), span)}
+        exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, tag_name.copy(), span)}
         or_fallback_value: sema_serde_items_method_call(^ast_names, ^tables, ident_2, "get", exprs, span)
-        or_fallback_fallback: OrFallback.Value{value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)}
+        or_fallback_fallback: OrFallback.Value{value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)}
         tag_tree: ast_add_expr_or_fallback(^tables, or_fallback_value, or_fallback_fallback, true, span, AST_NODE_GENERATED)
         decode_call: sema_serde_items_decode_call(type_table, type_delta, ^ast_names, ^tables, tag_tree, TYPE_ID_STRING, span)
         tag_decode: sema_serde_items_under(^ast_names, ^tables, tag_name, decode_call, span)
@@ -2384,18 +2389,18 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
             source: if {
                 variant.payload == .Single(_, _) -> {
                     tree_ident: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
-                    value_key: [Expr]{sema_serde_items_string(^ast_names, ^tables, "value", span)}
+                    value_key: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, "value", span)}
                     try_value: sema_serde_items_method_call(^ast_names, ^tables, tree_ident, "field", value_key, span)
                     ast_add_expr_try(^tables, try_value, span, TryConvert.NoConversion, None, false, AST_NODE_GENERATED)
                 }
                 else -> sema_serde_items_ident(^ast_names, ^tables, "tree", span)
             }
-            ^arm: [Stmt]{}
+            ^arm: [StmtNode]{}
             if variant.payload == {
                 .Unit -> {
                     ok_value: sema_serde_items_enum_unit(^ast_names, ^tables, ast_name_text(ast_names, definition.name), variant, span)
                     ok: ast_add_expr_ok(^tables, ok_value, span, AST_NODE_GENERATED)
-                    arm = [Stmt]{sema_serde_items_return(^tables, ok, span)}
+                    arm = [StmtNode]{sema_serde_items_return(^tables, ok, span)}
                 }
                 .Single(ty, _) -> {
                     binding_name: "jet_serde_enum_decoded_{sema_serde_items_stem(ast_names, variant)}"
@@ -2404,7 +2409,7 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
                     decoded: sema_serde_items_under(^ast_names, ^tables, "value", decode_call_2, span)
                     // copy: `sema_serde_items_enum_from_binding` stores its own `binding_name`, which is used again below.
                     enum_from_binding: sema_serde_items_enum_from_binding(^ast_names, ^tables, variant, binding_name.copy(), ast_name_text(ast_names, definition.name), span)
-                    arm = [Stmt]{sema_serde_items_payload_result(^ast_names, ^tables, decoded, binding_name, enum_from_binding, span)}
+                    arm = [StmtNode]{sema_serde_items_payload_result(^ast_names, ^tables, decoded, binding_name, enum_from_binding, span)}
                 }
                 .Named(_) -> {
                     arm = sema_serde_items_enum_decode_value(type_table, ^type_delta, ^ast_names, ^tables, variant, source, "", ast_name_text(ast_names, definition.name), span)
@@ -2436,16 +2441,16 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
             binary_2: ast_add_expr_binary(^tables, BinOp.Eq, binary_left_2, binary_right_2, span, AST_NODE_GENERATED)
             ok_value_2: sema_serde_items_enum_unit(^ast_names, ^tables, ast_name_text(ast_names, definition.name), variant, span)
             ok_2: ast_add_expr_ok(^tables, ok_value_2, span, AST_NODE_GENERATED)
-            stmts_2: [Stmt]{sema_serde_items_return(^tables, ok_2, span)}
+            stmts_2: [StmtNode]{sema_serde_items_return(^tables, ok_2, span)}
             matched: sema_serde_items_if(^tables, binary_2, stmts_2, span)
-            named: sema_serde_items_pattern_switch(^ast_names, ^tables, decoded, "Ok", [String]{binding_name}, [Stmt]{matched}, Val([Stmt]{}), span)
+            named: sema_serde_items_pattern_switch(^ast_names, ^tables, decoded, "Ok", [String]{binding_name}, [StmtNode]{matched}, Val([StmtNode]{}), span)
             // An Object never decodes as text, so it skips the route.
             interned_name_2340_0: name_intern(^ast_names, "Object")
             variant_node: ast_add_pattern_variant(^tables, interned_name_2340_0, [PatSlot]{PatSlot.Wildcard}, true, span)
             pattern_test_subject: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
             object_test: ast_add_expr_pattern_test(^tables, pattern_test_subject, variant_node, span, AST_NODE_GENERATED)
             switch_subject: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
-            body.push(ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: object_test, body: [Stmt]{}, span: span}}, Val([Stmt]{named}), span))
+            body.push(ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: object_test, body: [StmtNode]{}, span: span}}, Val([StmtNode]{named}), span))
             skip
         }
         // Each variant's attempt is its own scope: its candidate and field
@@ -2457,9 +2462,9 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
         candidate: "candidate_{sema_serde_items_stem(ast_names, variant)}"
         ident_3: sema_serde_items_ident(^ast_names, ^tables, "tree", span)
         // copy: `sema_serde_items_string` stores its own `wire`, which is used again below.
-        exprs_2: [Expr]{sema_serde_items_string(^ast_names, ^tables, wire.copy(), span)}
+        exprs_2: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, wire.copy(), span)}
         present: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "get", exprs_2, span)
-        ^attempt: [Stmt]{}
+        ^attempt: [StmtNode]{}
         // copy: `sema_serde_items_ident` stores its own `candidate`, which is used again below.
         source: sema_serde_items_ident(^ast_names, ^tables, candidate.copy(), span)
         if variant.payload == .Single(_, _) {
@@ -2474,7 +2479,7 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
                 attempt.push(stmt)
             }
         }
-        body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, present, "Val", [String]{candidate}, attempt, Val([Stmt]{}), span))
+        body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, present, "Val", [String]{candidate}, attempt, Val([StmtNode]{}), span))
     }
     body.push(sema_serde_items_no_matching_enum(type_table, type_delta, ^ast_names, ^tables, span))
     body
@@ -2483,19 +2488,19 @@ sema_serde_items_enum_decode_body: fn(type_table: Interner, type_delta: ^[Intern
 // A named-payload variant decodes every field under `prefix` and its name,
 // accumulates the failures, and builds the variant when none failed, else
 // returns them all.
-sema_serde_items_enum_decode_value: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, variant: Variant, source: ^^ExprNode, prefix: String, type_name_value: ^^String, span: Span) -> [StmtNode] {
+sema_serde_items_enum_decode_value: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, variant: Variant, source: ExprNode, prefix: String, type_name_value: ^^String, span: Span) -> [StmtNode] {
     if variant.payload == .Named(fields) {
         stem: sema_serde_items_stem(ast_names, variant)
         errors_name: "jet_serde_enum_{stem}_errors"
-        list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         _df_2421_34: sema_data_decode_error(type_table, ^type_delta)
-        ^body: [Stmt]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, errors_name, _df_2421_34, list_lit_node, true, span)}
+        ^body: [StmtNode]{sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, errors_name, _df_2421_34, list_lit_node, true, span)}
         results: [loop field in fields {
             result: "jet_serde_enum_{stem}_decode_{ast_name_text(ast_names, field.name)}"
-            exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, ast_name_text(ast_names, field.name), span)}
+            exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, ast_name_text(ast_names, field.name), span)}
             // copy: `sema_serde_items_method_call` stores its own `source`, which is used again below.
             or_fallback_value: sema_serde_items_method_call(^ast_names, ^tables, source.copy(), "get", exprs, span)
-            or_fallback_fallback: OrFallback.Value{value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)}
+            or_fallback_fallback: OrFallback.Value{value: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)}
             subtree: ast_add_expr_or_fallback(^tables, or_fallback_value, or_fallback_fallback, true, span, AST_NODE_GENERATED)
             ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
             decode_call: sema_serde_items_decode_call(type_table, type_delta, ^ast_names, ^tables, subtree, ty_id, span)
@@ -2506,34 +2511,34 @@ sema_serde_items_enum_decode_value: fn(type_table: Interner, type_delta: ^[Inter
         loop (index, result) in results {
             error_name: "jet_serde_enum_{stem}_errors_{index}"
             // copy: `sema_serde_items_push_all` stores its own `errors_name`, which is used again below; `sema_serde_items_push_all` stores its own `error_name`, which is used again below.
-            push_errors: [Stmt]{sema_serde_items_push_all(^ast_names, ^tables, errors_name.copy(), error_name.copy(), span)}
+            push_errors: [StmtNode]{sema_serde_items_push_all(^ast_names, ^tables, errors_name.copy(), error_name.copy(), span)}
             ident: sema_serde_items_ident(^ast_names, ^tables, result, span)
             copied: sema_serde_items_copy(^tables, ident, span)
-            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copied, "Err", [String]{error_name}, push_errors, Val([Stmt]{}), span))
+            body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, copied, "Err", [String]{error_name}, push_errors, Val([StmtNode]{}), span))
         }
         args: [loop field in fields { EnumLitArg.Named{label: field.name, expr: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_enum_{stem}_value_{ast_name_text(ast_names, field.name)}", span)} }]
         interned_name_2409_0: name_intern(^ast_names, type_name_value)
         enum_lit_node: ast_add_expr_enum_lit(^tables, interned_name_2409_0, variant.name, None, args, false, span, AST_NODE_GENERATED)
         ok_node: ast_add_expr_ok(^tables, enum_lit_node, span, AST_NODE_GENERATED)
-        ^success: [Stmt]{sema_serde_items_return(^tables, ok_node, span)}
+        ^success: [StmtNode]{sema_serde_items_return(^tables, ok_node, span)}
         ^position: results.len() - 1
         loop position >= 0 {
             value_name: "jet_serde_enum_{stem}_value_{ast_name_text(ast_names, fields[position].name)}"
             ident_2: sema_serde_items_ident(^ast_names, ^tables, results[position], span)
             copy_2: sema_serde_items_copy(^tables, ident_2, span)
-            success = [Stmt]{sema_serde_items_pattern_switch(^ast_names, ^tables, copy_2, "Ok", [String]{value_name}, success, Val([Stmt]{}), span)}
+            success = [StmtNode]{sema_serde_items_pattern_switch(^ast_names, ^tables, copy_2, "Ok", [String]{value_name}, success, Val([StmtNode]{}), span)}
             position -= 1
         }
         // copy: `sema_serde_items_ident` stores its own `errors_name`, which is used again below.
         ident_3: sema_serde_items_ident(^ast_names, ^tables, errors_name.copy(), span)
-        method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "is_empty", [Expr]{}, span)
+        method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "is_empty", [ExprNode]{}, span)
         body.push(sema_serde_items_if(^tables, method_call, success, span))
         err_value: sema_serde_items_ident(^ast_names, ^tables, errors_name, span)
         err_node: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
         body.push(sema_serde_items_return(^tables, err_node, span))
         return body
     }
-    [Stmt]{}
+    [StmtNode]{}
 }
 
 sema_serde_items_enum_unit: fn(ast_names: ^NameTable, tables: ^ASTTables, type_name_value: ^^String, variant: Variant, span: Span) -> ExprNode {
@@ -2564,22 +2569,22 @@ sema_serde_items_enum_read_body: fn(type_table: Interner, type_delta: ^[Interner
     found: "jet_serde_enum_read"
     errors: "jet_serde_enum_read_errors"
     whole: "jet_serde_enum_whole"
-    reader_call: sema_serde_items_reader_call(^ast_names, ^tables, "capture", [Expr]{}, span)
+    reader_call: sema_serde_items_reader_call(^ast_names, ^tables, "capture", [ExprNode]{}, span)
     captured: sema_serde_items_decode_call(type_table, type_delta, ^ast_names, ^tables, reader_call, target, span)
     int_node: ast_add_expr_int(^tables, 1, span, None, name_empty(), AST_NODE_GENERATED)
-    binary_left: sema_serde_items_reader_call(^ast_names, ^tables, "object_members", [Expr]{}, span)
+    binary_left: sema_serde_items_reader_call(^ast_names, ^tables, "object_members", [ExprNode]{}, span)
     counted: ast_add_expr_binary(^tables, BinOp.Ne, binary_left, int_node, span, AST_NODE_GENERATED)
     // copy: `sema_serde_items_ident` stores its own `whole`, which is used again below.
     ident_2: sema_serde_items_ident(^ast_names, ^tables, whole.copy(), span)
     _df_2501_35: sema_data_decode_error(type_table, ^type_delta)
     _df_2501_36: sema_data_result(type_table, ^type_delta, target, _df_2501_35)
-    stmts: [Stmt]{
+    stmts: [StmtNode]{
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, whole, _df_2501_36, captured, false, span),
         sema_serde_items_return(^tables, ident_2, span),
     }
     absent_node: ast_add_expr_absent(^tables, span, AST_NODE_GENERATED)
-    list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
-    ^body: [Stmt]{
+    list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
+    ^body: [StmtNode]{
         sema_serde_items_if(^tables, counted, stmts, span),
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, found, types_make(type_table, ^type_delta, TypeView.Option{inner: target}), absent_node, true, span),
         sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, errors, sema_data_decode_error(type_table, ^type_delta), list_lit_node, true, span),
@@ -2588,24 +2593,24 @@ sema_serde_items_enum_read_body: fn(type_table: Interner, type_delta: ^[Interner
         if variant.payload == .Unit { skip }
         key: sema_serde_items_variant_key(ast_names, tables, variant, style)
         // copy: `sema_serde_items_string` stores its own `key`, which is used again below.
-        exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
+        exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, key.copy(), span)}
         SwitchArm{cond: sema_serde_items_reader_call(^ast_names, ^tables, "key_is", exprs, span), body: sema_serde_items_enum_read_variant(type_table, ^type_delta, ^ast_names, ^tables, variant, key, found, errors, ast_name_text(ast_names, definition.name), span), span: span}
     }]
-    reader_call_2: sema_serde_items_reader_call(^ast_names, ^tables, "begin_object", [Expr]{}, span)
-    stmts_2: [Stmt]{sema_serde_items_read_members(^ast_names, ^tables, arms, span)}
+    reader_call_2: sema_serde_items_reader_call(^ast_names, ^tables, "begin_object", [ExprNode]{}, span)
+    stmts_2: [StmtNode]{sema_serde_items_read_members(^ast_names, ^tables, arms, span)}
     body.push(sema_serde_items_if(^tables, reader_call_2, stmts_2, span))
     ident: sema_serde_items_ident(^ast_names, ^tables, found, span)
     ok_value: sema_serde_items_take(^ast_names, ^tables, "jet_serde_enum_value", span)
     ok: ast_add_expr_ok(^tables, ok_value, span, AST_NODE_GENERATED)
-    stmts_3: [Stmt]{sema_serde_items_return(^tables, ok, span)}
-    body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, ident, "Val", [String]{"jet_serde_enum_value"}, stmts_3, Val([Stmt]{}), span))
+    stmts_3: [StmtNode]{sema_serde_items_return(^tables, ok, span)}
+    body.push(sema_serde_items_pattern_switch(^ast_names, ^tables, ident, "Val", [String]{"jet_serde_enum_value"}, stmts_3, Val([StmtNode]{}), span))
     // copy: `sema_serde_items_ident` stores its own `errors`, which is used again below.
     ident_3: sema_serde_items_ident(^ast_names, ^tables, errors.copy(), span)
-    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "is_empty", [Expr]{}, span)
+    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_3, "is_empty", [ExprNode]{}, span)
     failed: sema_serde_items_not(^tables, method_call, span)
     err_value: sema_serde_items_ident(^ast_names, ^tables, errors, span)
     err_node: ast_add_expr_err(^tables, err_value, span, AST_NODE_GENERATED)
-    stmts_4: [Stmt]{sema_serde_items_return(^tables, err_node, span)}
+    stmts_4: [StmtNode]{sema_serde_items_return(^tables, err_node, span)}
     body.push(sema_serde_items_if(^tables, failed, stmts_4, span))
     body.push(sema_serde_items_no_matching_enum(type_table, type_delta, ^ast_names, ^tables, span))
     body
@@ -2616,20 +2621,20 @@ sema_serde_items_enum_read_body: fn(type_table: Interner, type_delta: ^[Interner
 // other skipped.
 sema_serde_items_read_members: fn(ast_names: ^NameTable, tables: ^ASTTables, arms: ^^[SwitchArm], span: Span) -> StmtNode {
     member: if {
-        arms.len() == 0 -> [Stmt]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
+        arms.len() == 0 -> [StmtNode]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
         else -> {
             subject: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-            skip_member: [Stmt]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
-            [Stmt]{ast_add_stmt_switch(^tables, subject, arms, Val(skip_member), span)}
+            skip_member: [StmtNode]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
+            [StmtNode]{ast_add_stmt_switch(^tables, subject, arms, Val(skip_member), span)}
         }
     }
-    while_cond: sema_serde_items_reader_call(^ast_names, ^tables, "next_key", [Expr]{}, span)
+    while_cond: sema_serde_items_reader_call(^ast_names, ^tables, "next_key", [ExprNode]{}, span)
     ast_add_stmt_while(^tables, while_cond, member, span, false, None)
 }
 
 // `jet_serde_reader.skip()`.
 sema_serde_items_reader_skip: fn(ast_names: ^NameTable, tables: ^ASTTables, span: Span) -> StmtNode {
-    expr_expr: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [Expr]{}, span)
+    expr_expr: sema_serde_items_reader_call(^ast_names, ^tables, "skip", [ExprNode]{}, span)
     ast_add_stmt_expr(^tables, expr_expr)
 }
 
@@ -2655,12 +2660,12 @@ sema_serde_items_enum_read_variant: fn(type_table: Interner, type_delta: ^[Inter
         read: sema_serde_items_under(^ast_names, ^tables, key.copy(), reader_read, span)
         present_node: ast_add_expr_present(^tables, built, span, AST_NODE_GENERATED)
         // copy: `sema_serde_items_assign_local` stores its own `found`, which this function reads again.
-        stmts: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, found.copy(), present_node, span)}
+        stmts: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, found.copy(), present_node, span)}
         // copy: `sema_serde_items_push_all` stores its own `errors`, which this function reads again; `sema_serde_items_push_all` stores its own `failures`, which is used again below.
-        stmts_2: [Stmt]{sema_serde_items_push_all(^ast_names, ^tables, errors.copy(), failures.copy(), span)}
-        return [Stmt]{sema_serde_items_result_switch(^ast_names, ^tables, read, value, stmts, failures, stmts_2, span)}
+        stmts_2: [StmtNode]{sema_serde_items_push_all(^ast_names, ^tables, errors.copy(), failures.copy(), span)}
+        return [StmtNode]{sema_serde_items_result_switch(^ast_names, ^tables, read, value, stmts, failures, stmts_2, span)}
     }
-    [Stmt]{}
+    [StmtNode]{}
 }
 
 // A named payload's `__read`, as the tree decode's `tree.get(name) ?? Null`
@@ -2670,9 +2675,9 @@ sema_serde_items_enum_read_variant: fn(type_table: Interner, type_delta: ^[Inter
 // pushed onto `errors` in declaration order, as the tree decode reports
 // them, and the variant is built into `found` when there are none.
 sema_serde_items_enum_read_named: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, variant: ^^String, key: String, stem: String, fields: [VariantField], found: ^^String, errors: String, type_name_value: ^^String, span: Span) -> [StmtNode] {
-    ^body: [Stmt]{}
+    ^body: [StmtNode]{}
     ^members: [SwitchArm]{}
-    ^after: [Stmt]{}
+    ^after: [StmtNode]{}
     ^args: [EnumLitArg]{}
     ^slots: [String]{}
     ^values: [String]{}
@@ -2689,7 +2694,7 @@ sema_serde_items_enum_read_named: fn(type_table: Interner, type_delta: ^[Interne
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, slot, sema_serde_items_slot_type(type_table, ^type_delta, ty_id), absent_node, true, span))
         bool_node: ast_add_expr_bool(^tables, false, span, AST_NODE_GENERATED)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, seen, TYPE_ID_BOOL, bool_node, true, span))
-        list_lit_node: ast_add_expr_list_lit(^tables, [Expr]{}, span, AST_NODE_GENERATED)
+        list_lit_node: ast_add_expr_list_lit(^tables, [ExprNode]{}, span, AST_NODE_GENERATED)
         _df_2616_37: sema_data_decode_error(type_table, ^type_delta)
         body.push(sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, field_errors, _df_2616_37, list_lit_node, true, span))
         // copy: `sema_serde_items_take` stores its own `ok_value`, which is used again below.
@@ -2700,20 +2705,20 @@ sema_serde_items_enum_read_named: fn(type_table: Interner, type_delta: ^[Interne
         // copy: `sema_serde_items_under` stores its own `path`, which is used again below.
         under: sema_serde_items_under(^ast_names, ^tables, path.copy(), reader_read, span)
         // copy: `sema_serde_items_assign_local` stores its own `slot`, which is used again below.
-        stmts: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), stored, span)}
+        stmts: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), stored, span)}
         // copy: `sema_serde_items_push_all` stores its own `field_errors`, which is used again below; `sema_serde_items_push_all` stores its own `failures`, which is used again below.
-        stmts_2: [Stmt]{sema_serde_items_push_all(^ast_names, ^tables, field_errors.copy(), failures.copy(), span)}
+        stmts_2: [StmtNode]{sema_serde_items_push_all(^ast_names, ^tables, field_errors.copy(), failures.copy(), span)}
         bool_node_2: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
         // copy: `sema_serde_items_assign_local` stores its own `seen`, which is used again below.
-        read: [Stmt]{
+        read: [StmtNode]{
             sema_serde_items_assign_local(^ast_names, ^tables, seen.copy(), bool_node_2, span),
             sema_serde_items_result_switch(^ast_names, ^tables, under, ok_value.copy(), stmts, failures.copy(), stmts_2, span),
         }
-        exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, ast_name_text(ast_names, field.name), span)}
+        exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, ast_name_text(ast_names, field.name), span)}
         // copy: `sema_serde_items_ident` stores its own `seen`, which is used again below.
         ident_3: sema_serde_items_ident(^ast_names, ^tables, seen.copy(), span)
-        stmts_7: [Stmt]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
-        members.push(SwitchArm{cond: sema_serde_items_reader_call(^ast_names, ^tables, "key_is", exprs, span), body: [Stmt]{sema_serde_items_if_else(^tables, ident_3, stmts_7, read, span)}, span: span})
+        stmts_7: [StmtNode]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
+        members.push(SwitchArm{cond: sema_serde_items_reader_call(^ast_names, ^tables, "key_is", exprs, span), body: [StmtNode]{sema_serde_items_if_else(^tables, ident_3, stmts_7, read, span)}, span: span})
         // copy: `sema_serde_items_push_all` stores its own `errors`, which this function reads again.
         reported: sema_serde_items_push_all(^ast_names, ^tables, errors.copy(), field_errors, span)
         if {
@@ -2723,7 +2728,7 @@ sema_serde_items_enum_read_named: fn(type_table: Interner, type_delta: ^[Interne
             }
             else -> {
                 value_name: "jet_serde_enum_{stem}_value_{index}"
-                dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [Expr]{}, span)
+                dyn_variant: sema_serde_items_dyn_variant(^ast_names, ^tables, "Null", [ExprNode]{}, span)
                 ty_id3: types_intern_syntax(type_table, ^type_delta, field.ty)
                 decode_call: sema_serde_items_decode_call(type_table, type_delta, ^ast_names, ^tables, dyn_variant, ty_id3, span)
                 null: sema_serde_items_under(^ast_names, ^tables, path, decode_call, span)
@@ -2731,12 +2736,12 @@ sema_serde_items_enum_read_named: fn(type_table: Interner, type_delta: ^[Interne
                 present_value: sema_serde_items_take(^ast_names, ^tables, ok_value.copy(), span)
                 present: ast_add_expr_present(^tables, present_value, span, AST_NODE_GENERATED)
                 // copy: `sema_serde_items_assign_local` stores its own `slot`, which is used again below.
-                stmts_3: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present, span)}
+                stmts_3: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, slot.copy(), present, span)}
                 // copy: `sema_serde_items_push_all` stores its own `errors`, which this function reads again; `sema_serde_items_push_all` stores its own `failures`, which is used again below.
-                stmts_4: [Stmt]{sema_serde_items_push_all(^ast_names, ^tables, errors.copy(), failures.copy(), span)}
+                stmts_4: [StmtNode]{sema_serde_items_push_all(^ast_names, ^tables, errors.copy(), failures.copy(), span)}
                 absent: sema_serde_items_result_switch(^ast_names, ^tables, null, ok_value, stmts_3, failures, stmts_4, span)
                 ident: sema_serde_items_ident(^ast_names, ^tables, seen, span)
-                after.push(sema_serde_items_if_else(^tables, ident, [Stmt]{reported}, [Stmt]{absent}, span))
+                after.push(sema_serde_items_if_else(^tables, ident, [StmtNode]{reported}, [StmtNode]{absent}, span))
                 // copy: `sema_serde_items_take` stores its own `value_name`, which is used again below.
                 args.push(EnumLitArg.Named{label: field.name, expr: sema_serde_items_take(^ast_names, ^tables, value_name.copy(), span)})
                 slots.push(slot)
@@ -2744,25 +2749,25 @@ sema_serde_items_enum_read_named: fn(type_table: Interner, type_delta: ^[Interne
             }
         }
     }
-    reader_call: sema_serde_items_reader_call(^ast_names, ^tables, "begin_object", [Expr]{}, span)
-    stmts_5: [Stmt]{sema_serde_items_read_members(^ast_names, ^tables, members, span)}
-    stmts_6: [Stmt]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
+    reader_call: sema_serde_items_reader_call(^ast_names, ^tables, "begin_object", [ExprNode]{}, span)
+    stmts_5: [StmtNode]{sema_serde_items_read_members(^ast_names, ^tables, members, span)}
+    stmts_6: [StmtNode]{sema_serde_items_reader_skip(^ast_names, ^tables, span)}
     body.push(sema_serde_items_if_else(^tables, reader_call, stmts_5, stmts_6, span))
     loop statement in after { body.push(statement) }
     interned_name_2635_0: name_intern(^ast_names, type_name_value)
     interned_name_2635_1: name_intern(^ast_names, variant)
     built: ast_add_expr_enum_lit(^tables, interned_name_2635_0, interned_name_2635_1, None, args, false, span, AST_NODE_GENERATED)
     present_node: ast_add_expr_present(^tables, built, span, AST_NODE_GENERATED)
-    ^success: [Stmt]{sema_serde_items_assign_local(^ast_names, ^tables, found, present_node, span)}
+    ^success: [StmtNode]{sema_serde_items_assign_local(^ast_names, ^tables, found, present_node, span)}
     ^position: slots.len() - 1
     loop position >= 0 {
         ident_2: sema_serde_items_ident(^ast_names, ^tables, slots[position], span)
-        success = [Stmt]{sema_serde_items_pattern_switch(^ast_names, ^tables, ident_2, "Val", [String]{values[position]}, success, Val([Stmt]{}), span)}
+        success = [StmtNode]{sema_serde_items_pattern_switch(^ast_names, ^tables, ident_2, "Val", [String]{values[position]}, success, Val([StmtNode]{}), span)}
         position -= 1
     }
     // copy: `sema_serde_items_ident` stores its own `errors`, which this function reads again.
     ident_4: sema_serde_items_ident(^ast_names, ^tables, errors.copy(), span)
-    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_4, "is_empty", [Expr]{}, span)
+    method_call: sema_serde_items_method_call(^ast_names, ^tables, ident_4, "is_empty", [ExprNode]{}, span)
     body.push(sema_serde_items_if(^tables, method_call, success, span))
     body
 }
@@ -2796,11 +2801,11 @@ sema_serde_items_string: fn(ast_names: ^NameTable, tables: ^ASTTables, value: ^^
     ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, value)}}, span, AST_NODE_GENERATED)
 }
 
-sema_serde_items_copy: fn(tables: ^ASTTables, value: ^^ExprNode, span: Span) -> ExprNode {
+sema_serde_items_copy: fn(tables: ^ASTTables, value: ExprNode, span: Span) -> ExprNode {
     ast_add_expr_copy(^tables, value, span, AST_NODE_GENERATED)
 }
 
-sema_serde_items_not: fn(tables: ^ASTTables, value: ^^ExprNode, span: Span) -> ExprNode {
+sema_serde_items_not: fn(tables: ^ASTTables, value: ExprNode, span: Span) -> ExprNode {
     ast_add_expr_unary(^tables, UnOp.Not, value, span, AST_NODE_GENERATED)
 }
 
@@ -2810,32 +2815,32 @@ sema_serde_items_field_read: fn(ast_names: ^NameTable, tables: ^ASTTables, base:
     ast_add_expr_field(^tables, field_base, interned_name_2704_0, span, AST_NODE_GENERATED)
 }
 
-sema_serde_items_arg: fn(value: ^^ExprNode, span: Span) -> CallArg {
+sema_serde_items_arg: fn(value: ExprNode, span: Span) -> CallArg {
     CallArg{convention: AccessConvention.Read, expr: value, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
 }
 
-sema_serde_items_method_call: fn(ast_names: ^NameTable, tables: ^ASTTables, receiver: ^^ExprNode, method: ^^String, args: ^^[ExprNode], span: Span) -> ExprNode {
+sema_serde_items_method_call: fn(ast_names: ^NameTable, tables: ^ASTTables, receiver: ExprNode, method: ^^String, args: ^^[ExprNode], span: Span) -> ExprNode {
     call_args: [loop argument in args.move() { sema_serde_items_arg(argument, span) }]
     interned_name_2713_0: name_intern(^ast_names, method)
     ast_add_expr_method_call(^tables, receiver, interned_name_2713_0, span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
 }
 
 // `receiver.decode<ty>()`.
-sema_serde_items_decode_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, receiver: ^^ExprNode, ty: TypeID, span: Span) -> ExprNode {
+sema_serde_items_decode_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, receiver: ExprNode, ty: TypeID, span: Span) -> ExprNode {
     sema_serde_items_codec_call(type_table, type_delta, ^ast_names, ^tables, receiver, "decode", ty, span)
 }
 
 // `receiver.<method><ty>()`: `decode`, or the storage codec's `decode_stored`
 // (of `T` for a `#Secret T`).
-sema_serde_items_codec_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, receiver: ^^ExprNode, method: ^^String, ty: TypeID, span: Span) -> ExprNode {
+sema_serde_items_codec_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, receiver: ExprNode, method: ^^String, ty: TypeID, span: Span) -> ExprNode {
     interned_name_2709_0: name_intern(^ast_names, method)
     ast_add_expr_method_call(^tables, receiver, interned_name_2709_0, span, [Type]{}, [Type]{types_syntax(type_table, type_delta, sema_serde_items_decoded_type(type_table, type_delta, ty))}, [CallArg]{}, AST_NODE_GENERATED)
 }
 
 // `FieldError.under(path, value)`.
-sema_serde_items_under: fn(ast_names: ^NameTable, tables: ^ASTTables, path: ^^String, value: ^^ExprNode, span: Span) -> ExprNode {
+sema_serde_items_under: fn(ast_names: ^NameTable, tables: ^ASTTables, path: ^^String, value: ExprNode, span: Span) -> ExprNode {
     ident: sema_serde_items_ident(^ast_names, ^tables, "FieldError", span)
-    exprs: [Expr]{sema_serde_items_string(^ast_names, ^tables, path, span), value}
+    exprs: [ExprNode]{sema_serde_items_string(^ast_names, ^tables, path, span), value}
     sema_serde_items_method_call(^ast_names, ^tables, ident, "under", exprs, span)
 }
 
@@ -2852,7 +2857,7 @@ sema_serde_items_dyn_variant: fn(ast_names: ^NameTable, tables: ^ASTTables, vari
 
 sema_serde_items_dyn_object: fn(ast_names: ^NameTable, tables: ^ASTTables, entries: ^^[ExprPair], span: Span) -> ExprNode {
     map_lit_node: ast_add_expr_map_lit(^tables, entries, span, AST_NODE_GENERATED)
-    sema_serde_items_dyn_variant(^ast_names, ^tables, "Object", [Expr]{map_lit_node}, span)
+    sema_serde_items_dyn_variant(^ast_names, ^tables, "Object", [ExprNode]{map_lit_node}, span)
 }
 
 sema_serde_items_struct_literal: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, name: ^^String, type_args: ^^[TypeID], fields: ^^[ExprField], span: Span) -> ExprNode {
@@ -2866,7 +2871,7 @@ sema_serde_items_field_error: fn(type_table: Interner, type_delta: [InternerDelt
     sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, string, string_2, span)
 }
 
-sema_serde_items_field_error_value: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, path: ^^ExprNode, reason: ^^ExprNode, span: Span) -> ExprNode {
+sema_serde_items_field_error_value: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, path: ExprNode, reason: ExprNode, span: Span) -> ExprNode {
     interned_name_2762_0: name_intern(^ast_names, "path")
     sema_serde_items_struct_literal(type_table, type_delta, ^ast_names, ^tables, "FieldError", [TypeID]{}, [ExprField]{ExprField{name: interned_name_2762_0, name_span: span, value: path}, ExprField{name: Name{id: U32{192}}, name_span: span, value: reason}}, span)
 }
@@ -2879,23 +2884,23 @@ sema_serde_items_binding: fn(type_table: Interner, type_delta: [InternerDelta], 
     ast_add_stmt_val(^tables, binding)
 }
 
-sema_serde_items_assign_local: fn(ast_names: ^NameTable, tables: ^ASTTables, name: ^^String, value: ^^ExprNode, span: Span) -> StmtNode {
+sema_serde_items_assign_local: fn(ast_names: ^NameTable, tables: ^ASTTables, name: ^^String, value: ExprNode, span: Span) -> StmtNode {
     interned_name_2773_0: name_intern(^ast_names, name)
     place: ast_add_expr_ident(^tables, interned_name_2773_0, span, AST_NODE_GENERATED)
     ast_add_stmt_assign(^tables, place, None, span, value)
 }
 
-sema_serde_items_return: fn(tables: ^ASTTables, value: ^^ExprNode, span: Span) -> StmtNode {
+sema_serde_items_return: fn(tables: ^ASTTables, value: ExprNode, span: Span) -> StmtNode {
     ast_add_stmt_return(^tables, Val(value), span)
 }
 
 // `if cond { body }` (a lexical block: its locals end with it).
-sema_serde_items_if: fn(tables: ^ASTTables, cond: ^^ExprNode, body: ^^[StmtNode], span: Span) -> StmtNode {
+sema_serde_items_if: fn(tables: ^ASTTables, cond: ExprNode, body: ^^[StmtNode], span: Span) -> StmtNode {
     switch_subject: ast_add_expr_bool(^tables, true, span, AST_NODE_GENERATED)
-    ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: cond, body: body, span: span}}, Val([Stmt]{}), span)
+    ast_add_stmt_switch(^tables, switch_subject, [SwitchArm]{SwitchArm{cond: cond, body: body, span: span}}, Val([StmtNode]{}), span)
 }
 
-sema_serde_items_for_each: fn(ast_names: ^NameTable, tables: ^ASTTables, variable: ^^String, collection: ^^ExprNode, body: ^^[StmtNode], span: Span) -> StmtNode {
+sema_serde_items_for_each: fn(ast_names: ^NameTable, tables: ^ASTTables, variable: ^^String, collection: ExprNode, body: ^^[StmtNode], span: Span) -> StmtNode {
     interned_name_2771_0: name_intern(^ast_names, variable)
     ast_add_stmt_for(^tables, interned_name_2771_0, span, None, ForKind.In{collection: collection, step: None, failure_mark: None}, body, span, false, None, None)
 }
@@ -2907,7 +2912,7 @@ sema_serde_items_variant_pattern: fn(ast_names: ^NameTable, tables: ^ASTTables, 
 }
 
 // `if subject == { .Variant(bindings…) -> body } else { else_body }`.
-sema_serde_items_pattern_switch: fn(ast_names: ^NameTable, tables: ^ASTTables, subject: ^^ExprNode, variant: ^^String, bindings: [String], body: ^^[StmtNode], else_body: ^^[StmtNode]?, span: Span) -> StmtNode {
+sema_serde_items_pattern_switch: fn(ast_names: ^NameTable, tables: ^ASTTables, subject: ExprNode, variant: ^^String, bindings: [String], body: ^^[StmtNode], else_body: ^^[StmtNode]?, span: Span) -> StmtNode {
     pattern_test_pattern: sema_serde_items_variant_pattern(^ast_names, ^tables, variant, bindings, span)
     // copy: the arm's pattern test and the switch each hold the subject's tree.
     arm_test: ast_add_expr_pattern_test(^tables, subject.copy(), pattern_test_pattern, span, AST_NODE_GENERATED)
@@ -2915,14 +2920,14 @@ sema_serde_items_pattern_switch: fn(ast_names: ^NameTable, tables: ^ASTTables, s
 }
 
 // `if subject == { .Ok(ok) -> ok_body .Err(err) -> err_body }`.
-sema_serde_items_result_switch: fn(ast_names: ^NameTable, tables: ^ASTTables, subject: ^^ExprNode, ok_binding: ^^String, ok_body: ^^[StmtNode], err_binding: ^^String, err_body: ^^[StmtNode], span: Span) -> StmtNode {
+sema_serde_items_result_switch: fn(ast_names: ^NameTable, tables: ^ASTTables, subject: ExprNode, ok_binding: ^^String, ok_body: ^^[StmtNode], err_binding: ^^String, err_body: ^^[StmtNode], span: Span) -> StmtNode {
     pattern_test_pattern: sema_serde_items_variant_pattern(^ast_names, ^tables, "Ok", [String]{ok_binding}, span)
     // copy: each arm's pattern test and the switch hold the subject's tree.
     ok_test: ast_add_expr_pattern_test(^tables, subject.copy(), pattern_test_pattern, span, AST_NODE_GENERATED)
     pattern_test_pattern_2: sema_serde_items_variant_pattern(^ast_names, ^tables, "Err", [String]{err_binding}, span)
     // copy: each arm's pattern test and the switch hold the subject's tree.
     err_test: ast_add_expr_pattern_test(^tables, subject.copy(), pattern_test_pattern_2, span, AST_NODE_GENERATED)
-    ast_add_stmt_switch(^tables, subject, [SwitchArm]{SwitchArm{cond: ok_test, body: ok_body, span: span}, SwitchArm{cond: err_test, body: err_body, span: span}}, Val([Stmt]{}), span)
+    ast_add_stmt_switch(^tables, subject, [SwitchArm]{SwitchArm{cond: ok_test, body: ok_body, span: span}, SwitchArm{cond: err_test, body: err_body, span: span}}, Val([StmtNode]{}), span)
 }
 
 // ---------------------------------------------------------------------------
@@ -3282,7 +3287,7 @@ sema_codec_set_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: I
 // same graph that reaches the codec demands it afresh.
 sema_codec_undo_body: fn(graph: ^SemaRegistrationGraph, module_index: Int, row: Int) {
     position: sema_codec_impl_position(graph.interner.names, graph.modules[module_index].program.items, graph.modules[module_index].impls[row].target_type_name, graph.modules[module_index].impls[row].trait_name)
-    sema_codec_set_body(^graph, module_index, row, SemaSerdeCodecBody{body: [Stmt]{}, read: [Stmt]{}, wire: [TypeID]{}}, position)
+    sema_codec_set_body(^graph, module_index, row, SemaSerdeCodecBody{body: [StmtNode]{}, read: [StmtNode]{}, wire: [TypeID]{}}, position)
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return
     sema_codec_demand_flush(^graph.codec_demand[0])
     slot: name_pair_find_slot(graph.codec_demand[0].names, trait_name, graph.modules[module_index].impls[row].target_type_name) ?? return

@@ -1,30 +1,30 @@
 // Function-block checking for simple bindings, local writes, returns, and
 // control-flow constructs whose checked tree carries no registry-owned facts.
 use jet_foundation.[
-    ast_over_name_is,
-    ast_over_name_text,
-    NameTable,
-    NAME_UNDERSCORE,
-    Name,
-    name_empty,
+    ASTTables,
     AST_NODE_GENERATED,
     AccessConvention,
     BinOp,
     DIAGNOSTIC_ERROR,
     Diagnostic,
     EffectRowEntry,
-    Expr,
+    ExprNode,
     ForKind,
     INTERNAL_LOOP_ITEM,
+    Interner,
+    InternerDelta,
     Lambda,
     MARKER_OFF,
     MARKER_ON,
     Marker,
+    NAME_UNDERSCORE,
+    Name,
+    NameTable,
     NamedSpan,
     NodeKind,
     OrFallback,
     Span,
-    Stmt,
+    StmtNode,
     SwitchArm,
     Symbol,
     SymbolID,
@@ -38,22 +38,22 @@ use jet_foundation.[
     TPreludeArg,
     TStaticOwner,
     TUnsafeGate,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
+    TypeID,
+    TypeView,
     UnOp,
-    expr_source_end,
-    symbol_key_text,
-    checked_symbol_local,
-    type_name,
-    registration_marker_seals,
-    ASTTables,
-    ExprNode,
-    StmtNode,
     ast_add_expr_binary,
     ast_add_expr_bool,
     ast_add_expr_int,
     ast_add_expr_unary,
     ast_add_stmt_break,
     ast_add_stmt_switch,
+    ast_list_owned,
     ast_over_expr_enum_lit,
     ast_over_expr_field,
     ast_over_expr_ident,
@@ -63,9 +63,12 @@ use jet_foundation.[
     ast_over_expr_paren,
     ast_over_expr_range,
     ast_over_expr_source_end,
-    ast_over_expr_source_start,
     ast_over_expr_source_span,
+    ast_over_expr_source_start,
     ast_over_expr_span,
+    ast_over_lvalue,
+    ast_over_name_is,
+    ast_over_name_text,
     ast_over_stmt_assign,
     ast_over_stmt_assume_det,
     ast_over_stmt_authority_scope,
@@ -103,26 +106,22 @@ use jet_foundation.[
     ast_over_stmt_val,
     ast_over_stmt_while,
     ast_over_stmt_yield,
-    ast_over_lvalue,
-    ast_list_owned,
-    TYPE_ID_BOOL,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
+    checked_symbol_local,
+    expr_source_end,
     interner,
+    name_empty,
+    registration_marker_seals,
+    symbol_key_text,
     type_is_none,
+    type_name,
     type_none,
     type_or,
     type_syntax,
-    TypeView,
-    types_make,
     types_intern_syntax,
+    types_make,
     types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 SemaStatementResult: struct {
@@ -140,7 +139,7 @@ sema_stmt_for_rev_range_from_expr: fn(ast_names: NameTable, tables: ASTTables, o
     if ast_over_expr_kind(tables, own, receiver) == .Range {
         range_view: ast_over_expr_range(tables, own, receiver)
         rstart: range_view.start
-        rend: range_view.end.move()
+        rend: range_view.end
         rexclusive: range_view.exclusive
         rspan: range_view.span
         rev_start: if {
@@ -172,14 +171,14 @@ sema_stmt_for_rev_range: fn(ast_names: NameTable, tables: ASTTables, own: ^ASTTa
         if failure_mark != None { return None }
         if ast_over_expr_kind(tables, own, collection) == .MethodCall {
             method_call_view: ast_over_expr_method_call(tables, own, collection)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
+            receiver: method_call_view.receiver
+            method: method_call_view.method
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            owner_type_args: method_call_view.owner_type_args.copy()
+            owner_type_args: ast_view_owned(method_call_view.owner_type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: method_call_view.type_args.copy()
+            type_args: ast_view_owned(method_call_view.type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: method_call_view.args.copy()
+            args: ast_view_owned(method_call_view.args)
             if ast_over_name_is(ast_names, own, method, "rev") && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 0 {
                 return sema_stmt_for_rev_range_from_expr(ast_names, tables, ^own, receiver, step_expr)
             }
@@ -201,9 +200,9 @@ sema_stmt_block_has_no_fallthrough: fn(type_table: Interner, type_delta: ^[Inter
     if ast_over_stmt_kind(tables, own, last) == {
         .Return -> true
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, ast_over_stmt_loop(tables, own, last).body.copy())
+        .Loop -> !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_loop(tables, own, last).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> sema_stmt_block_has_no_fallthrough(type_table, ^type_delta, ast_names, tables, own, ast_over_stmt_transact(tables, own, last).body.copy())
+        .Transact -> sema_stmt_block_has_no_fallthrough(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_transact(tables, own, last).body))
         .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Yield | .ScopeMember | .DeferClose -> false
     }
 }
@@ -269,7 +268,7 @@ sema_stmt_value_tail_marker: fn(tables: ASTTables, own: ASTTables, statements: [
         if ast_over_stmt_kind(tables, own, last) == {
             .Expr -> {
                 expr_view: ast_over_stmt_expr(tables, own, last)
-                tail: expr_view.expr.move()
+                tail: expr_view.expr
                 return Val(ast_over_expr_span(tables, own, tail))
             }
             .Switch -> {
@@ -280,7 +279,7 @@ sema_stmt_value_tail_marker: fn(tables: ASTTables, own: ASTTables, statements: [
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, own, last)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 return sema_stmt_value_tail_marker(tables, own, body)
             }
             .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> return None
@@ -312,7 +311,7 @@ sema_stmt_check_value_block_end: fn(type_table: Interner, type_delta: ^[Interner
         if ast_over_stmt_kind(tables, own, last) == {
             .Expr -> {
                 expr_view: ast_over_stmt_expr(tables, own, last)
-                value: expr_view.expr.move()
+                value: expr_view.expr
                 if left || !sema_stmt_ends_in_unit_statement(type_table, type_delta, checked, expected, ast_over_expr_span(tables, own, value), diagnostics) { return true }
                 diagnostics.push(sema_stmt_missing_value(type_table, type_delta, expected, None, function_name, ast_over_expr_span(tables, own, value)))
                 return false
@@ -321,7 +320,7 @@ sema_stmt_check_value_block_end: fn(type_table: Interner, type_delta: ^[Interner
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, own, last)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 span: unsafe_view.span
                 return sema_stmt_check_value_block_end(type_table, ^type_delta, ast_names, tables, own, body, checked, expected, span, function_name, scopes, ^diagnostics)
             }
@@ -330,7 +329,7 @@ sema_stmt_check_value_block_end: fn(type_table: Interner, type_delta: ^[Interner
         if !sema_stmt_tree_block_can_fall_through(checked) || sema_stmt_definitely_returns(type_table, ^type_delta, ast_names, tables, own, last) {
             return true
         }
-        diagnostics.push(sema_stmt_missing_value(type_table, type_delta, expected, None, function_name, sema_compiler_index_stmt_span(last)))
+        diagnostics.push(sema_stmt_missing_value(type_table, type_delta, expected, None, function_name, sema_compiler_index_stmt_span(tables, own, last)))
         return false
     }
     true
@@ -386,7 +385,7 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
     // as each of its statements is.
     ^entered_nesting: false
     loop first in statements {
-        if !sema_enter_source_nesting(^check, sema_compiler_index_stmt_span(first)) {
+        if !sema_enter_source_nesting(^check, sema_compiler_index_stmt_span(tables, check.tables_own, first)) {
             return SemaStatementResult{value: [TStmt]{}, complete: false}
         }
         entered_nesting = true
@@ -444,7 +443,7 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
         statement_diagnostics: check.diagnostics.len()
         statement_reasons: check.context.incomplete_reasons.len()
         statement_complete: complete
-        sema_marker_rules_check_statement_facts(^type_delta, tables, sema_compiler_index_stmt_span(statements[index]), program, environment, ^check)
+        sema_marker_rules_check_statement_facts(^type_delta, tables, sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]), program, environment, ^check)
         // #3708: these statements own a failure route of their own (task
         // groups, transactions, reactive scopes, generators, deferred closes).
         if ast_over_stmt_kind(tables, check.tables_own, statements[index]) == {
@@ -460,18 +459,21 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
         unit_result_return: if !type_is_none(return_type) && types_view(program.registration_graph.interner, type_delta, return_type) == .Result(success, _) {
             success == TYPE_ID_UNIT
         } else { false }
-        if index + 1 == statements.len() && statements[index] == .Expr(tail) && (check.context.value_tail_span == (Val(ast_over_expr_span(tables, check.tables_own, tail))) || (unit_result_return && sema_stmt_return_expr_is_carrier(^type_delta, tables, tail, return_type, program, environment, check))) && (ast_over_expr_kind(tables, check.tables_own, tail) == .Todo || !sema_stmt_refutable_expr_diverges(tables, check.tables_own, tail)) {
-            returned: sema_stmt_check_returned_value(^type_delta, tables, tail, return_type, program, environment, ^check)
-            if returned == {
-                .Val(value) -> {
-                    output.push(TStmt.Return{value: Val(value), span: ast_over_expr_span(tables, check.tables_own, tail)})
+        if index + 1 == statements.len() && ast_over_stmt_kind(tables, check.tables_own, statements[index]) == .Expr {
+            tail: ast_over_stmt_expr(tables, check.tables_own, statements[index]).expr
+            if (check.context.value_tail_span == (Val(ast_over_expr_span(tables, check.tables_own, tail))) || (unit_result_return && sema_stmt_return_expr_is_carrier(^type_delta, tables, tail, return_type, program, environment, check))) && (ast_over_expr_kind(tables, check.tables_own, tail) == .Todo || !sema_stmt_refutable_expr_diverges(tables, check.tables_own, tail)) {
+                returned: sema_stmt_check_returned_value(^type_delta, tables, tail, return_type, program, environment, ^check)
+                if returned == {
+                    .Val(value) -> {
+                        output.push(TStmt.Return{value: Val(value), span: ast_over_expr_span(tables, check.tables_own, tail)})
+                    }
+                    .None -> complete = false
                 }
-                .None -> complete = false
+                sema_local_obligation_record_stmt(program.registration_graph.interner.names, tables, ^check, statements[index], "after", reachable)
+                sema_stmt_note_silent_incomplete(tables, statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
+                index += 1
+                skip
             }
-            sema_local_obligation_record_stmt(program.registration_graph.interner.names, tables, ^check, statements[index], "after", reachable)
-            sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
-            index += 1
-            skip
         }
         if ast_over_stmt_kind(tables, check.tables_own, statements[index]) == {
             .Expr -> {
@@ -492,13 +494,12 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 }
             }
             .Switch -> {
-                switch_view: ast_over_stmt_switch(tables, check.tables_own, statements[index])
-                subject: switch_view.subject
-                arms: switch_view.arms
-                else_body: switch_view.else_body
-                span: switch_view.span
-                negated_guard: sema_stmt_negated_test_guard(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, subject, arms, ast_list_owned(else_body), span)
-                exit_guard: if negated_guard == None && index + 1 < statements.len() { sema_stmt_optional_exit_guard_name(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, subject, arms, ast_list_owned(else_body), span, check.scopes) } else { None }
+                subject: ast_over_stmt_switch(tables, check.tables_own, statements[index]).subject
+                arms: ast_view_owned(ast_over_stmt_switch(tables, check.tables_own, statements[index]).arms)
+                else_body: ast_list_owned(ast_over_stmt_switch(tables, check.tables_own, statements[index]).else_body)
+                span: ast_over_stmt_switch(tables, check.tables_own, statements[index]).span
+                negated_guard: sema_stmt_negated_test_guard(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, subject, arms, else_body, span)
+                exit_guard: if negated_guard == None && index + 1 < statements.len() { sema_stmt_optional_exit_guard_name(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, subject, arms, else_body, span, check.scopes) } else { None }
                 if negated_guard == .Val(guard) {
                     // `if !(x == .Val(v)) { exit }` binds `v` for the rest of
                     // the block, as `x == .Val(v) ?? { exit }` does.
@@ -517,7 +518,7 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                     // A guard table that ends a value block with no `else`
                     // can skip every arm (E0114).
                     value_guard: index + 1 == statements.len() && check.context.value_tail_span == (Val(span)) && else_body == None && sema_stmt_refutable_is_subjectless_guard(tables, check.tables_own, subject, span)
-                    checked: sema_stmt_check_switch(^type_delta, tables, subject, arms, ast_list_owned(else_body), span, return_type, program, environment, ^check, loop_depth)
+                    checked: sema_stmt_check_switch(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth)
                     if value_guard {
                         check.diagnostics.push(sema_stmt_missing_value(program.registration_graph.interner, type_delta, return_type, sema_stmt_uncovered_guard_path(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, statements), check.context.function_name, span))
                         complete = false
@@ -529,7 +530,7 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                                 output.push(checked_statement)
                             }
                             if index + 1 < statements.len() {
-                                loop refinement in sema_stmt_exit_guard_bound_refinements(^type_delta, tables, subject, arms, ast_list_owned(else_body), span, program, environment, check) {
+                                loop refinement in sema_stmt_exit_guard_bound_refinements(^type_delta, tables, subject, arms, else_body, span, program, environment, check) {
                                     refined: sema_stmt_check_bounds_refinement(^type_delta, tables, refinement, span, program, environment, ^check)
                                     if refined == {
                                         .Val(refined_statement) -> {
@@ -675,15 +676,14 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", Span{start: span.start, end: span.start + "return".len()}, ^check.diagnostics)
             }
             .For -> {
-                for_view: ast_over_stmt_for(tables, check.tables_own, statements[index])
-                var: for_view.var
-                var_span: for_view.var_span
-                var2: for_view.var2
-                kind: for_view.kind
-                body: for_view.body
-                span: for_view.span
-                arrow_body: for_view.arrow_body
-                label: for_view.label
+                var: ast_over_stmt_for(tables, check.tables_own, statements[index]).var
+                var_span: ast_over_stmt_for(tables, check.tables_own, statements[index]).var_span
+                var2: ast_over_stmt_for(tables, check.tables_own, statements[index]).var2
+                kind: ast_over_stmt_for(tables, check.tables_own, statements[index]).kind
+                body: ast_view_owned(ast_over_stmt_for(tables, check.tables_own, statements[index]).body)
+                span: ast_over_stmt_for(tables, check.tables_own, statements[index]).span
+                arrow_body: ast_over_stmt_for(tables, check.tables_own, statements[index]).arrow_body
+                label: ast_over_stmt_for(tables, check.tables_own, statements[index]).label
                 rev_range: sema_stmt_for_rev_range(program.registration_graph.interner.names, tables, ^check.tables_own, sema_name_text(program, check.context, var), kind, var2)
                 from_rev_range: rev_range != None
                 effective_kind: rev_range ?? kind
@@ -1048,14 +1048,13 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 }
             }
             .CountedLoop -> {
-                counted_loop_view: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index])
-                init: counted_loop_view.init
-                cond: counted_loop_view.cond
-                step: counted_loop_view.step
-                body: counted_loop_view.body
-                span: counted_loop_view.span
-                arrow_body: counted_loop_view.arrow_body
-                label: counted_loop_view.label
+                init: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).init
+                cond: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).cond
+                step: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).step
+                body: ast_view_owned(ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).body)
+                span: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).span
+                arrow_body: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).arrow_body
+                label: ast_over_stmt_counted_loop(tables, check.tables_own, statements[index]).label
                 init_lambda_escapes: check.context.lambda_escapes
                 sema_scope_enter(^check.scopes, ^check.state, "counted@{span.start}")
                 ^loop_scope_valid: true
@@ -1119,12 +1118,11 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 }
             }
             .While -> {
-                while_view: ast_over_stmt_while(tables, check.tables_own, statements[index])
-                condition: while_view.cond
-                body: while_view.body
-                span: while_view.span
-                arrow_body: while_view.arrow_body
-                label: while_view.label
+                condition: ast_over_stmt_while(tables, check.tables_own, statements[index]).cond
+                body: ast_view_owned(ast_over_stmt_while(tables, check.tables_own, statements[index]).body)
+                span: ast_over_stmt_while(tables, check.tables_own, statements[index]).span
+                arrow_body: ast_over_stmt_while(tables, check.tables_own, statements[index]).arrow_body
+                label: ast_over_stmt_while(tables, check.tables_own, statements[index]).label
                 sema_shared_access_lint_busy_wait(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, condition, body, check.scopes, ^check.diagnostics)
                 // `loop items.pop() == .Val(item) { … }` binds the payload for
                 // each pass, checked as `loop { if items.pop() == .Val(item) { … }
@@ -1132,10 +1130,10 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 binding_loop: sema_expression_condition_binds(tables, check.tables_own, condition)
                 if binding_loop {
                     always: ast_add_expr_bool(^check.tables_own, true, span, AST_NODE_GENERATED)
-                    stop: Val([Stmt]{ast_add_stmt_break(^check.tables_own, span)})
+                    stop: Val([StmtNode]{ast_add_stmt_break(^check.tables_own, span)})
                     // copy: the literal holds its own `condition`; `condition` is used again below; the literal holds its own `body`; `body` is used again below.
                     gate: ast_add_stmt_switch(^check.tables_own, always, [SwitchArm]{SwitchArm{cond: condition.copy(), body: body.copy(), span: ast_over_expr_span(tables, check.tables_own, condition)}}, stop, span)
-                    if !sema_stmt_check_loop(^type_delta, tables, [Stmt]{gate}, span, arrow_body, label, return_type, program, environment, ^check, loop_depth, ^output) {
+                    if !sema_stmt_check_loop(^type_delta, tables, [StmtNode]{gate}, span, arrow_body, label, return_type, program, environment, ^check, loop_depth, ^output) {
                         complete = false
                     }
                 }
@@ -1173,7 +1171,8 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                         if !sema_stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, false, !sema_stmt_refutable_expr_is_true(tables, check.tables_own, condition)) {
                             loop_scope_valid = false
                         }
-                        if index > 0 && statements[index - 1] == .Val(previous) {
+                        if index > 0 && ast_over_stmt_kind(tables, check.tables_own, statements[index - 1]) == .Val {
+                            previous: ast_over_stmt_val(tables, check.tables_own, statements[index - 1]).binding
                             sema_stmt_uninit_fill_counted(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, check.scopes, previous, condition, None, body)
                         }
                         if nested.complete && loop_scope_valid {
@@ -1189,11 +1188,10 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 }
             }
             .Loop -> {
-                loop_view: ast_over_stmt_loop(tables, check.tables_own, statements[index])
-                body: loop_view.body
-                span: loop_view.span
-                arrow_body: loop_view.arrow_body
-                label: loop_view.label
+                body: ast_view_owned(ast_over_stmt_loop(tables, check.tables_own, statements[index]).body)
+                span: ast_over_stmt_loop(tables, check.tables_own, statements[index]).span
+                arrow_body: ast_over_stmt_loop(tables, check.tables_own, statements[index]).arrow_body
+                label: ast_over_stmt_loop(tables, check.tables_own, statements[index]).label
                 if !sema_stmt_check_loop(^type_delta, tables, body, span, arrow_body, label, return_type, program, environment, ^check, loop_depth, ^output) {
                     complete = false
                 }
@@ -1317,51 +1315,46 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
                 }
             }
             .ComptimeIf -> {
-                comptime_if_view: ast_over_stmt_comptime_if(tables, check.tables_own, statements[index])
-                cond: comptime_if_view.cond
-                cond_span: comptime_if_view.cond_span
-                then_body: comptime_if_view.then_body
-                else_body: comptime_if_view.else_body
-                span: comptime_if_view.span
-                if !sema_stmt_check_prep_if(^type_delta, tables, cond, cond_span, then_body, ast_list_owned(else_body), span, return_type, program, environment, ^check, loop_depth, ^output) {
+                cond: ast_over_stmt_comptime_if(tables, check.tables_own, statements[index]).cond
+                cond_span: ast_over_stmt_comptime_if(tables, check.tables_own, statements[index]).cond_span
+                then_body: ast_view_owned(ast_over_stmt_comptime_if(tables, check.tables_own, statements[index]).then_body)
+                else_body: ast_list_owned(ast_over_stmt_comptime_if(tables, check.tables_own, statements[index]).else_body)
+                span: ast_over_stmt_comptime_if(tables, check.tables_own, statements[index]).span
+                if !sema_stmt_check_prep_if(^type_delta, tables, cond, cond_span, then_body, else_body, span, return_type, program, environment, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .ComptimeSwitch -> {
-                comptime_switch_view: ast_over_stmt_comptime_switch(tables, check.tables_own, statements[index])
-                subject: comptime_switch_view.subject
-                arms: comptime_switch_view.arms
-                else_body: comptime_switch_view.else_body
-                span: comptime_switch_view.span
-                if !sema_stmt_check_prep_switch(^type_delta, tables, subject, arms, ast_list_owned(else_body), span, return_type, program, environment, ^check, loop_depth, ^output) {
+                subject: ast_over_stmt_comptime_switch(tables, check.tables_own, statements[index]).subject
+                arms: ast_view_owned(ast_over_stmt_comptime_switch(tables, check.tables_own, statements[index]).arms)
+                else_body: ast_list_owned(ast_over_stmt_comptime_switch(tables, check.tables_own, statements[index]).else_body)
+                span: ast_over_stmt_comptime_switch(tables, check.tables_own, statements[index]).span
+                if !sema_stmt_check_prep_switch(^type_delta, tables, subject, arms, else_body, span, return_type, program, environment, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .ComptimeBlock -> {
-                comptime_block_view: ast_over_stmt_comptime_block(tables, check.tables_own, statements[index])
-                body: comptime_block_view.body
-                is_template_loop: comptime_block_view.is_template_loop
-                span: comptime_block_view.span
+                body: ast_view_owned(ast_over_stmt_comptime_block(tables, check.tables_own, statements[index]).body)
+                is_template_loop: ast_over_stmt_comptime_block(tables, check.tables_own, statements[index]).is_template_loop
+                span: ast_over_stmt_comptime_block(tables, check.tables_own, statements[index]).span
                 if is_template_loop {
                     complete = false
                     sema_check_unsupported(^check.context, "the statement-level `#run` block at offset {span.start} is not executed by the self-hosted checker yet")
                 } else if !sema_stmt_check_comptime_block(^type_delta, tables, body, span, program, environment, ^check) { complete = false }
             }
             .ContextBlock -> {
-                context_block_view: ast_over_stmt_context_block(tables, check.tables_own, statements[index])
-                fields: context_block_view.fields
-                body: context_block_view.body
-                span: context_block_view.span
+                fields: ast_view_owned(ast_over_stmt_context_block(tables, check.tables_own, statements[index]).fields)
+                body: ast_view_owned(ast_over_stmt_context_block(tables, check.tables_own, statements[index]).body)
+                span: ast_over_stmt_context_block(tables, check.tables_own, statements[index]).span
                 if !sema_stmt_check_context_block(^type_delta, tables, fields, body, span, return_type, program, environment, ^check, loop_depth, ^output) {
                     complete = false
                 }
             }
             .Layout -> {
-                layout_view: ast_over_stmt_layout(tables, check.tables_own, statements[index])
-                name: layout_view.name
-                name_span: layout_view.name_span
-                body: layout_view.body
-                span: layout_view.span
+                name: ast_over_stmt_layout(tables, check.tables_own, statements[index]).name
+                name_span: ast_over_stmt_layout(tables, check.tables_own, statements[index]).name_span
+                body: ast_view_owned(ast_over_stmt_layout(tables, check.tables_own, statements[index]).body)
+                span: ast_over_stmt_layout(tables, check.tables_own, statements[index]).span
                 if !sema_stmt_check_layout(^type_delta, tables, sema_name_text(program, check.context, name), name_span, body, span, program, environment, ^check, ^output) {
                     complete = false
                 }
@@ -1448,7 +1441,7 @@ sema_check_statements: fn(type_delta: ^[InternerDelta], tables: ASTTables, state
             reachable = false
         }
         sema_local_obligation_record_stmt(program.registration_graph.interner.names, tables, ^check, statements[index], "after", reachable)
-        sema_stmt_note_silent_incomplete(statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
+        sema_stmt_note_silent_incomplete(tables, statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
         index += 1
     }
     sema_stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
@@ -1469,14 +1462,14 @@ sema_stmt_checked_never: fn(statement: TStmt) -> Bool {
 // and no recorded reason names itself, so the stop always says where it is.
 // A nested list records its own statement first; the enclosing one then sees
 // that reason and adds nothing.
-sema_stmt_note_silent_incomplete: fn(statement: StmtNode, was_complete: Bool, complete: Bool, check: ^SemaBodyCheck, diagnostics_start: Int, reasons_start: Int) {
+sema_stmt_note_silent_incomplete: fn(tables: ASTTables, statement: StmtNode, was_complete: Bool, complete: Bool, check: ^SemaBodyCheck, diagnostics_start: Int, reasons_start: Int) {
     if !was_complete || complete {
         return
     }
     if check.context.incomplete_reasons.len() != reasons_start || sema_has_error_since(check.diagnostics, diagnostics_start) {
         return
     }
-    span: sema_compiler_index_stmt_span(statement)
+    span: sema_compiler_index_stmt_span(tables, check.tables_own, statement)
     sema_check_unsupported(^check.context, "the statement at offset {span.start}..{span.end} checked incomplete without a report")
 }
 
@@ -1495,18 +1488,21 @@ sema_stmt_check_unreachable_statement: fn(type_delta: ^[InternerDelta], environm
     // the function hands back. A dead value line keeps the promised type as
     // context (so a bare `None` still types).
     ^dead_value_tail: false
-    if index + 1 == statements.len() && statement == .Expr(tail) && check.context.value_tail_span == (Val(ast_over_expr_span(environment_tables, check.tables_own, tail))) && !sema_stmt_refutable_expr_diverges(environment_tables, check.tables_own, tail) {
-        dead_value_tail = true
-        check.context.value_tail_span = None
-        sema_body_check_swap_state(^check, ^dead_state)
-        dead_tail_complete: sema_stmt_check_dead_value_tail(^type_delta, environment_tables, tail, return_type, program, environment, ^check)
-        sema_body_check_swap_state(^check, ^dead_state)
-        if !dead_tail_complete { complete = false }
+    if index + 1 == statements.len() && ast_over_stmt_kind(environment_tables, check.tables_own, statement) == .Expr {
+        tail: ast_over_stmt_expr(environment_tables, check.tables_own, statement).expr
+        if check.context.value_tail_span == (Val(ast_over_expr_span(environment_tables, check.tables_own, tail))) && !sema_stmt_refutable_expr_diverges(environment_tables, check.tables_own, tail) {
+            dead_value_tail = true
+            check.context.value_tail_span = None
+            sema_body_check_swap_state(^check, ^dead_state)
+            dead_tail_complete: sema_stmt_check_dead_value_tail(^type_delta, environment_tables, tail, return_type, program, environment, ^check)
+            sema_body_check_swap_state(^check, ^dead_state)
+            if !dead_tail_complete { complete = false }
+        }
     }
     check.context.value_tail_span = None
     if !dead_value_tail {
         sema_body_check_swap_state(^check, ^dead_state)
-        dead_result: sema_check_statements(^type_delta, environment_tables, [Stmt]{statement}, return_type, program, environment, ^check, loop_depth)
+        dead_result: sema_check_statements(^type_delta, environment_tables, [StmtNode]{statement}, return_type, program, environment, ^check, loop_depth)
         sema_body_check_swap_state(^check, ^dead_state)
         if !dead_result.complete { complete = false }
     }
@@ -1714,11 +1710,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
     ^complete: true
     if ast_over_stmt_kind(tables, check.tables_own, statement) == {
         .Unsafe -> {
-            unsafe_view: ast_over_stmt_unsafe(tables, check.tables_own, statement)
-            audit: unsafe_view.audit
-            audit_expr: unsafe_view.audit_expr
-            body: unsafe_view.body
-            span: unsafe_view.span
+            audit: ast_over_stmt_unsafe(tables, check.tables_own, statement).audit
+            audit_expr: ast_over_stmt_unsafe(tables, check.tables_own, statement).audit_expr
+            body: ast_view_owned(ast_over_stmt_unsafe(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_unsafe(tables, check.tables_own, statement).span
             if {
                 !sema_effect_check_unsafe_region((if audit != name_empty() { Val(sema_name_text(program, check.context, audit)) } else { None }), audit_expr != None, span, ^check.diagnostics) -> {
                     complete = false
@@ -1744,11 +1739,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Impure -> {
-            impure_view: ast_over_stmt_impure(tables, check.tables_own, statement)
-            reason: impure_view.reason
-            reason_expr: impure_view.reason_expr
-            body: impure_view.body
-            span: impure_view.span
+            reason: ast_over_stmt_impure(tables, check.tables_own, statement).reason
+            reason_expr: ast_over_stmt_impure(tables, check.tables_own, statement).reason_expr
+            body: ast_view_owned(ast_over_stmt_impure(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_impure(tables, check.tables_own, statement).span
             // A checked String argument that is not a literal (`#Impure(reason)`) is a reason.
             if reason == name_empty() && reason_expr == None {
                 check.diagnostics.push(sema_lint("L3102", span, "this `#Impure` block has no reason", "every comptime effect gate records why ambient I/O is needed", "add the reason: `#Impure(\"reading build config\") {{ … }}`"))
@@ -1760,9 +1754,8 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Reactive -> {
-            reactive_view: ast_over_stmt_reactive(tables, check.tables_own, statement)
-            body: reactive_view.body
-            span: reactive_view.span
+            body: ast_view_owned(ast_over_stmt_reactive(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_reactive(tables, check.tables_own, statement).span
             check.state.reactive_bodies.push(span.copy())
             checked: sema_stmt_check_reactive(^type_delta, tables, body, span, program, environment, ^check)
             if checked == {
@@ -1771,9 +1764,8 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Shield -> {
-            shield_view: ast_over_stmt_shield(tables, check.tables_own, statement)
-            body: shield_view.body
-            span: shield_view.span
+            body: ast_view_owned(ast_over_stmt_shield(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_shield(tables, check.tables_own, statement).span
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "shield@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
@@ -1784,9 +1776,8 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
         // failure in it is an error (sema_defer_exit), and what it moves
         // moves when the block ends, as a `defer close` does.
         .Defer -> {
-            defer_view: ast_over_stmt_defer(tables, check.tables_own, statement)
-            body: defer_view.body
-            span: defer_view.span
+            body: ast_view_owned(ast_over_stmt_defer(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_defer(tables, check.tables_own, statement).span
             outer_frame: check.context.defer_frame
             check.context.defer_frame = Val(SemaDeferFrame{loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
             moved_before: check.state.moved.len()
@@ -1800,9 +1791,8 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
         // A lexical block; a no-OS target has no terminal.
         .Live -> {
-            live_view: ast_over_stmt_live(tables, check.tables_own, statement)
-            body: live_view.body
-            span: live_view.span
+            body: ast_view_owned(ast_over_stmt_live(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_live(tables, check.tables_own, statement).span
             if sema_scope_environment_no_os(program, environment, check) {
                 complete = false
                 check.diagnostics.push(sema_error("E3301", span, "`#Live {{ … }}` is not available on a no-OS target.", "No-OS targets have no OS; only `core`-level APIs are available.", "Terminal I/O requires an OS terminal device. Select a hosted target or declare an IO.Write provider."))
@@ -1816,9 +1806,8 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
         // The audited `#Nondeterministic("reason")` body is a lexical block
         // (the gate ledger records the audit).
         .AssumeDet -> {
-            assume_det_view: ast_over_stmt_assume_det(tables, check.tables_own, statement)
-            body: assume_det_view.body
-            span: assume_det_view.span
+            body: ast_view_owned(ast_over_stmt_assume_det(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_assume_det(tables, check.tables_own, statement).span
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "nondeterministic@{span.start}", loop_depth)
             if {
                 !nested.complete -> complete = false
@@ -1826,9 +1815,8 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Region -> {
-            region_view: ast_over_stmt_region(tables, check.tables_own, statement)
-            body: region_view.body
-            span: region_view.span
+            body: ast_view_owned(ast_over_stmt_region(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_region(tables, check.tables_own, statement).span
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "region@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
@@ -1836,13 +1824,12 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .ScopeMember -> {
-            scope_member_view: ast_over_stmt_scope_member(tables, check.tables_own, statement)
-            name: scope_member_view.name
-            args: scope_member_view.args
-            args_span: scope_member_view.args_span
-            body: scope_member_view.body
-            dsl: scope_member_view.dsl
-            span: scope_member_view.span
+            name: ast_over_stmt_scope_member(tables, check.tables_own, statement).name
+            args: ast_view_owned(ast_over_stmt_scope_member(tables, check.tables_own, statement).args)
+            args_span: ast_over_stmt_scope_member(tables, check.tables_own, statement).args_span
+            body: ast_view_owned(ast_over_stmt_scope_member(tables, check.tables_own, statement).body)
+            dsl: ast_over_stmt_scope_member(tables, check.tables_own, statement).dsl
+            span: ast_over_stmt_scope_member(tables, check.tables_own, statement).span
             checked: sema_stmt_check_scope_member(^type_delta, tables, sema_name_text(program, check.context, name), args, args_span, body, dsl, span, return_type, program, environment, ^check, loop_depth)
             // A checked text block's
             // name, site and header were validated by the scope-member pass
@@ -1854,10 +1841,9 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Switched -> {
-            switched_view: ast_over_stmt_switched(tables, check.tables_own, statement)
-            marker: switched_view.marker
-            body: switched_view.body
-            span: switched_view.span
+            marker: ast_over_stmt_switched(tables, check.tables_own, statement).marker
+            body: ast_view_owned(ast_over_stmt_switched(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_switched(tables, check.tables_own, statement).span
             if {
                 sema_name_text(program, check.context, marker.name) == MARKER_OFF || sema_name_text(program, check.context, marker.name) == MARKER_ON -> {
                     condition: sema_switch_condition(program.registration_graph.interner.names, tables, check.tables_own, marker)
@@ -1934,12 +1920,11 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Transact -> {
-            transact_view: ast_over_stmt_transact(tables, check.tables_own, statement)
-            name: transact_view.name
-            name_span: transact_view.name_span
-            body: transact_view.body
-            implicit: transact_view.implicit
-            span: transact_view.span
+            name: ast_over_stmt_transact(tables, check.tables_own, statement).name
+            name_span: ast_over_stmt_transact(tables, check.tables_own, statement).name_span
+            body: ast_view_owned(ast_over_stmt_transact(tables, check.tables_own, statement).body)
+            implicit: ast_over_stmt_transact(tables, check.tables_own, statement).implicit
+            span: ast_over_stmt_transact(tables, check.tables_own, statement).span
             checked: sema_stmt_check_transaction(^type_delta, tables, (if name != name_empty() { Val(sema_name_text(program, check.context, name)) } else { None }), name_span, body, implicit, span, program, environment, ^check)
             if checked == {
                 .Val(value) -> { output.push(value) }
@@ -1947,10 +1932,9 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .Policy -> {
-            policy_view: ast_over_stmt_policy(tables, check.tables_own, statement)
-            declarations: policy_view.declarations
-            body: policy_view.body
-            span: policy_view.span
+            declarations: ast_view_owned(ast_over_stmt_policy(tables, check.tables_own, statement).declarations)
+            body: ast_view_owned(ast_over_stmt_policy(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_policy(tables, check.tables_own, statement).span
             previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
             previous_copies_policy: sema_string_view_push_copies_policy(^check.scopes, declarations)
             // `#Overflow(mode) { … }` is one lexical
@@ -1992,11 +1976,10 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .AuthorityScope -> {
-            authority_scope_view: ast_over_stmt_authority_scope(tables, check.tables_own, statement)
-            caps: authority_scope_view.caps
-            binding: authority_scope_view.binding
-            body: authority_scope_view.body
-            span: authority_scope_view.span
+            caps: ast_view_owned(ast_over_stmt_authority_scope(tables, check.tables_own, statement).caps)
+            binding: ast_over_stmt_authority_scope(tables, check.tables_own, statement).binding
+            body: ast_view_owned(ast_over_stmt_authority_scope(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_authority_scope(tables, check.tables_own, statement).span
             // The body is a lexical block; a named head binds the scoped
             // `Authority` handle. The cap subset check (E0712) runs over the
             // lowered region in the effect pass.
@@ -2046,12 +2029,11 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             }
         }
         .TaskGroup -> {
-            task_group_view: ast_over_stmt_task_group(tables, check.tables_own, statement)
-            name: task_group_view.name
-            name_span: task_group_view.name_span
-            args: task_group_view.args
-            body: task_group_view.body
-            span: task_group_view.span
+            name: ast_over_stmt_task_group(tables, check.tables_own, statement).name
+            name_span: ast_over_stmt_task_group(tables, check.tables_own, statement).name_span
+            args: ast_over_stmt_task_group(tables, check.tables_own, statement).args
+            body: ast_view_owned(ast_over_stmt_task_group(tables, check.tables_own, statement).body)
+            span: ast_over_stmt_task_group(tables, check.tables_own, statement).span
             // An anonymous `task.group { … }` binds a handle no source text can name.
             group_name: if name == name_empty() { "_task_group_{name_span.start}" } else { sema_name_text(program, check.context, name) }
             checked: sema_taskgroup_check_statement(^type_delta, tables, group_name, name_span, args, body, span, return_type, program, environment, ^check, loop_depth)

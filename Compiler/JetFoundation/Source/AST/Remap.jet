@@ -11,6 +11,47 @@ ast_remap_name: fn(name: Name, base: Int, remap: [Name]) -> Name {
     Name{id: name.id}
 }
 
+
+ast_remap_pool: fn<T>(items: ^[T], base: Int, remap: [Name], f: fn(^^T, Int, [Name]) -> T) {
+    if items.len() == 0 { return }
+    ^out: [T]{}
+    items.reverse()
+    loop items.len() > 0 {
+        el: items.pop() ?? break
+        out.push(f(el.move(), base, remap))
+    }
+    loop el in out.move() { items.push(el) }
+}
+
+ast_tables_remap_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {
+    if remap.len() == 0 { return }
+    ast_tables_remap_node_names(^tables, base, remap)
+    ast_remap_pool(^tables.list_call_arg, base, remap, ast_remap_callarg)
+    ast_remap_pool(^tables.list_str_part, base, remap, ast_remap_strpart)
+    ast_remap_pool(^tables.list_str_match_part, base, remap, ast_remap_strmatchpart)
+    ast_remap_pool(^tables.list_bin_match_part, base, remap, ast_remap_binmatchpart)
+    ast_remap_pool(^tables.list_expr_field, base, remap, ast_remap_exprfield)
+    ast_remap_pool(^tables.list_enum_lit_arg, base, remap, ast_remap_enumlitarg)
+    ast_remap_pool(^tables.list_tuple_field, base, remap, ast_remap_tuplefield)
+    ast_remap_pool(^tables.list_pipe_step, base, remap, ast_remap_pipestep)
+    ast_remap_pool(^tables.list_switch_arm, base, remap, ast_remap_switcharm)
+    ast_remap_pool(^tables.list_named_span, base, remap, ast_remap_namedspan)
+    ast_remap_pool(^tables.list_context_field, base, remap, ast_remap_contextfield)
+    ast_remap_pool(^tables.list_pat_slot, base, remap, ast_remap_patslot)
+    ast_remap_pool(^tables.list_struct_pat_field, base, remap, ast_remap_structpatfield)
+    ast_remap_pool(^tables.list_map_pat_entry, base, remap, ast_remap_mappatentry)
+    ast_remap_pool(^tables.calls, base, remap, ast_remap_call)
+    ast_remap_pool(^tables.typed_lit_bodies, base, remap, ast_remap_typedlitbody)
+    ast_remap_pool(^tables.or_fallbacks, base, remap, ast_remap_orfallback)
+    ast_remap_pool(^tables.lambdas, base, remap, ast_remap_lambda)
+    ast_remap_pool(^tables.bindings, base, remap, ast_remap_binding)
+    ast_remap_pool(^tables.for_kinds, base, remap, ast_remap_forkind)
+    ast_remap_pool(^tables.markers, base, remap, ast_remap_marker)
+    ast_remap_pool(^tables.task_group_args, base, remap, ast_remap_taskgroupargs)
+    ast_remap_pool(^tables.pattern_type_heads, base, remap, ast_remap_patterntypehead)
+    ast_remap_pool(^tables.list_pat_rests, base, remap, ast_remap_listpatrest)
+}
+
 ast_program_remap_names: fn(program: ^^Program, base: Int, remap: [Name]) -> Program {
     if remap.len() == 0 { return program.move() }
     ast_remap_program(program.move(), base, remap)
@@ -50,12 +91,12 @@ ast_merge_late_names_with_items: fn(compilation_names: ^NameTable, owned: ^^Pars
     parsed.move()
 }
 
-ast_merge_late_names_delta: fn(interner: Interner, delta: ^InternerDelta, owned: ^^ParseResult) -> ParseResult {
+ast_merge_late_names_delta: fn(interner_value: Interner, delta: ^InternerDelta, owned: ^^ParseResult) -> ParseResult {
     ^parsed: owned.move()
     if parsed.late_names.len() == 0 { return parsed.move() }
     ^remap: [Name]{}
     loop text in parsed.late_names {
-        remap.push(delta_name_intern(interner, ^delta, text))
+        remap.push(delta_name_intern(interner_value, ^delta, text))
     }
     parsed.program = ast_program_remap_names(parsed.program.move(), parsed.late_name_base, remap)
     parsed.late_names = [String]{}
@@ -150,7 +191,7 @@ ast_remap_binding: fn(owned: ^^Binding, base: Int, remap: [Name]) -> Binding {
         Val(ast_remap_bindpattern(opt_15, base, remap))
     } else { None }
     value.pattern = res_16
-    value.init = ast_remap_expr(value.init.move(), base, remap)
+    value.init = ast_remap_expr(value.init, base, remap)
     value.move()
 }
 
@@ -167,7 +208,7 @@ ast_remap_budgetdecl: fn(owned: ^^BudgetDecl, base: Int, remap: [Name]) -> Budge
 ast_remap_budgetfield: fn(owned: ^^BudgetField, base: Int, remap: [Name]) -> BudgetField {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -192,7 +233,7 @@ ast_remap_clicommandbinding: fn(owned: ^^CLICommandBinding, base: Int, remap: [N
         xs_19.push(ast_remap_marker(el_20, base, remap))
     }
     value.markers = xs_19.move()
-    value.target = ast_remap_expr(value.target.move(), base, remap)
+    value.target = ast_remap_expr(value.target, base, remap)
     value.move()
 }
 
@@ -220,7 +261,7 @@ ast_remap_call: fn(owned: ^^Call, base: Int, remap: [Name]) -> Call {
 
 ast_remap_callarg: fn(owned: ^^CallArg, base: Int, remap: [Name]) -> CallArg {
     ^value: owned.move()
-    value.expr = ast_remap_expr(value.expr.move(), base, remap)
+    value.expr = ast_remap_expr(value.expr, base, remap)
     value.flags = ast_remap_callargflags(value.flags.move(), base, remap)
     res_26: if value.label.move() == .Val(opt_25) {
         Val(ast_remap_calllabel(opt_25, base, remap))
@@ -284,15 +325,15 @@ ast_remap_codemodule: fn(owned: ^^CodeModule, base: Int, remap: [Name]) -> CodeM
 ast_remap_compileworkloaddecl: fn(owned: ^^CompileWorkloadDecl, base: Int, remap: [Name]) -> CompileWorkloadDecl {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.target = ast_remap_expr(value.target.move(), base, remap)
-    value.patch = ast_remap_expr(value.patch.move(), base, remap)
+    value.target = ast_remap_expr(value.target, base, remap)
+    value.patch = ast_remap_expr(value.patch, base, remap)
     value.move()
 }
 
 ast_remap_constdef: fn(owned: ^^ConstDef, base: Int, remap: [Name]) -> ConstDef {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     res_44: if value.meta.move() == .Val(opt_43) {
         Val(ast_remap_metaattr(opt_43, base, remap))
     } else { None }
@@ -308,14 +349,14 @@ ast_remap_constdef: fn(owned: ^^ConstDef, base: Int, remap: [Name]) -> ConstDef 
 ast_remap_contextfield: fn(owned: ^^ContextField, base: Int, remap: [Name]) -> ContextField {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
 ast_remap_contractclause: fn(owned: ^^ContractClause, base: Int, remap: [Name]) -> ContractClause {
     ^value: owned.move()
-    value.cond = ast_remap_expr(value.cond.move(), base, remap)
-    value.message_expr = ast_remap_expr(value.message_expr.move(), base, remap)
+    value.cond = ast_remap_expr(value.cond, base, remap)
+    value.message_expr = ast_remap_expr(value.message_expr, base, remap)
     value.move()
 }
 
@@ -517,7 +558,7 @@ ast_remap_errorconvdef: fn(owned: ^^ErrorConvDef, base: Int, remap: [Name]) -> E
     ^value: owned.move()
     value.from_ty = ast_remap_name(value.from_ty, base, remap)
     value.to_ty = ast_remap_name(value.to_ty, base, remap)
-    ^xs_95: [Stmt]{}
+    ^xs_95: [StmtNode]{}
     loop el_96 in value.body.move() {
         xs_95.push(ast_remap_stmt(el_96, base, remap))
     }
@@ -551,222 +592,12 @@ ast_remap_everymarker: fn(owned: ^^EveryMarker, base: Int, remap: [Name]) -> Eve
     value.move()
 }
 
-ast_remap_expr: fn(owned: ^^Expr, base: Int, remap: [Name]) -> Expr {
-    value: owned.move()
-    if value == {
-        .Str(f0, f1, f2) -> {
-            ^xs_99: [StrPart]{}
-            loop el_100 in f0 {
-                xs_99.push(ast_remap_strpart(el_100, base, remap))
-            }
-            Expr.Str{parts: xs_99.move(), span: f1, id: f2}
-        }
-        .StrMatchLit(f0, f1, f2) -> {
-            ^xs_101: [StrMatchPart]{}
-            loop el_102 in f0 {
-                xs_101.push(ast_remap_strmatchpart(el_102, base, remap))
-            }
-            Expr.StrMatchLit{parts: xs_101.move(), span: f1, id: f2}
-        }
-        .BinMatchLit(f0, f1, f2) -> {
-            ^xs_103: [BinMatchPart]{}
-            loop el_104 in f0 {
-                xs_103.push(ast_remap_binmatchpart(el_104, base, remap))
-            }
-            Expr.BinMatchLit{parts: xs_103.move(), span: f1, id: f2}
-        }
-        .Int(f0, f1, f2, f3, f4) -> {
-            Expr.Int{value: f0, span: f1, width: f2, raw: ast_remap_name(f3, base, remap), id: f4}
-        }
-        .Float(f0, f1, f2, f3, f4) -> {
-            Expr.Float{value: f0, span: f1, is_f32: f2, raw: ast_remap_name(f3, base, remap), id: f4}
-        }
-        .Char(f0, f1, f2) -> {
-            Expr.Char{value: ast_remap_name(f0, base, remap), span: f1, id: f2}
-        }
-        .ListLit(f0, f1, f2) -> {
-            ^xs_105: [Expr]{}
-            loop el_106 in f0 {
-                xs_105.push(ast_remap_expr(el_106, base, remap))
-            }
-            Expr.ListLit{elements: xs_105.move(), span: f1, id: f2}
-        }
-        .MemberSpread(f0, f1, f2, f3) -> {
-            ^xs_107: [ExprMember]{}
-            loop el_108 in f1 {
-                xs_107.push(ast_remap_exprmember(el_108, base, remap))
-            }
-            Expr.MemberSpread{base: ast_remap_expr(f0, base, remap), members: xs_107.move(), span: f2, id: f3}
-        }
-        .Spread(f0, f1, f2) -> {
-            Expr.Spread{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .MapLit(f0, f1, f2) -> {
-            ^xs_109: [ExprPair]{}
-            loop el_110 in f0 {
-                xs_109.push(ast_remap_exprpair(el_110, base, remap))
-            }
-            Expr.MapLit{entries: xs_109.move(), span: f1, id: f2}
-        }
-        .Index(f0, f1, f2, f3, f4) -> {
-            Expr.Index{base: ast_remap_expr(f0, base, remap), index: ast_remap_expr(f1, base, remap), span: f2, kind: f3, id: f4}
-        }
-        .Slice(f0, f1, f2, f3, f4, f5) -> {
-            res_112: if f3 == .Val(opt_111) {
-                Val(ast_remap_expr(opt_111, base, remap))
-            } else { None }
-            Expr.Slice{base: ast_remap_expr(f0, base, remap), start: ast_remap_expr(f1, base, remap), end: ast_remap_expr(f2, base, remap), range: res_112, span: f4, id: f5}
-        }
-        .Range(f0, f1, f2, f3, f4) -> {
-            Expr.Range{start: ast_remap_expr(f0, base, remap), end: ast_remap_expr(f1, base, remap), exclusive: f2, span: f3, id: f4}
-        }
-        .Ident(f0, f1, f2) -> {
-            Expr.Ident{name: ast_remap_name(f0, base, remap), span: f1, id: f2}
-        }
-        .Call(f0, f1) -> {
-            Expr.Call{call: ast_remap_call(f0, base, remap), id: f1}
-        }
-        .Unary(f0, f1, f2, f3) -> {
-            Expr.Unary{op: f0, operand: ast_remap_expr(f1, base, remap), span: f2, id: f3}
-        }
-        .Binary(f0, f1, f2, f3, f4) -> {
-            Expr.Binary{op: f0, left: ast_remap_expr(f1, base, remap), right: ast_remap_expr(f2, base, remap), span: f3, id: f4}
-        }
-        .CompareChain(f0, f1, f2, f3, f4) -> {
-            ^xs_113: [Expr]{}
-            loop el_114 in f0 {
-                xs_113.push(ast_remap_expr(el_114, base, remap))
-            }
-            Expr.CompareChain{operands: xs_113.move(), ops: f1, hooks: f2, span: f3, id: f4}
-        }
-        .UnitLit(f0, f1, f2, f3, f4, f5, f6) -> {
-            Expr.UnitLit{raw: ast_remap_name(f0, base, remap), int: f1, float: f2, suffix: ast_remap_name(f3, base, remap), suffix_span: f4, span: f5, id: f6}
-        }
-        .Deref(f0, f1, f2) -> {
-            Expr.Deref{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .RawOf(f0, f1, f2) -> {
-            Expr.RawOf{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .Copy(f0, f1, f2) -> {
-            Expr.Copy{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .Place(f0, f1, f2, f3) -> {
-            Expr.Place{value: ast_remap_expr(f0, base, remap), access: f1, span: f2, id: f3}
-        }
-        .Field(f0, f1, f2, f3) -> {
-            Expr.Field{base: ast_remap_expr(f0, base, remap), member: ast_remap_name(f1, base, remap), span: f2, id: f3}
-        }
-        .OptField(f0, f1, f2, f3, f4, f5) -> {
-            Expr.OptField{base: ast_remap_expr(f0, base, remap), member: ast_remap_name(f1, base, remap), member_span: f2, flatten: f3, span: f4, id: f5}
-        }
-        .MethodCall(f0, f1, f2, f3, f4, f5, f6) -> {
-            ^xs_115: [CallArg]{}
-            loop el_116 in f5 {
-                xs_115.push(ast_remap_callarg(el_116, base, remap))
-            }
-            Expr.MethodCall{receiver: ast_remap_expr(f0, base, remap), method: ast_remap_name(f1, base, remap), method_span: f2, owner_type_args: f3, type_args: f4, args: xs_115.move(), id: f6}
-        }
-        .OptMethodCall(f0, f1, f2, f3, f4, f5, f6) -> {
-            ^xs_117: [CallArg]{}
-            loop el_118 in f4 {
-                xs_117.push(ast_remap_callarg(el_118, base, remap))
-            }
-            Expr.OptMethodCall{receiver: ast_remap_expr(f0, base, remap), method: ast_remap_name(f1, base, remap), method_span: f2, type_args: f3, args: xs_117.move(), span: f5, id: f6}
-        }
-        .StructLit(f0, f1, f2, f3, f4, f5, f6, f7) -> {
-            ^xs_119: [ExprField]{}
-            loop el_120 in f4 {
-                xs_119.push(ast_remap_exprfield(el_120, base, remap))
-            }
-            Expr.StructLit{type_name: ast_remap_name(f0, base, remap), type_args: f1, import_ns: ast_remap_name(f2, base, remap), as_trait: ast_remap_name(f3, base, remap), fields: xs_119.move(), inferred: f5, span: f6, id: f7}
-        }
-        .TypedLit(f0, f1, f2, f3) -> {
-            Expr.TypedLit{head: f0, body: ast_remap_typedlitbody(f1, base, remap), span: f2, id: f3}
-        }
-        .EnumLit(f0, f1, f2, f3, f4, f5, f6) -> {
-            ^xs_121: [EnumLitArg]{}
-            loop el_122 in f3 {
-                xs_121.push(ast_remap_enumlitarg(el_122, base, remap))
-            }
-            Expr.EnumLit{type_name: ast_remap_name(f0, base, remap), variant: ast_remap_name(f1, base, remap), variant_span: f2, args: xs_121.move(), leading_dot: f4, span: f5, id: f6}
-        }
-        .Tainted(f0, f1, f2, f3) -> {
-            Expr.Tainted{value: ast_remap_expr(f0, base, remap), tag: ast_remap_name(f1, base, remap), span: f2, id: f3}
-        }
-        .Present(f0, f1, f2) -> {
-            Expr.Present{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .PatternTest(f0, f1, f2, f3) -> {
-            Expr.PatternTest{subject: ast_remap_expr(f0, base, remap), pattern: ast_remap_pattern(f1, base, remap), span: f2, id: f3}
-        }
-        .Ok(f0, f1, f2) -> {
-            Expr.Ok{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .Err(f0, f1, f2) -> {
-            Expr.Err{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .Try(f0, f1, f2, f3, f4, f5) -> {
-            res_124: if f3 == .Val(opt_123) {
-                Val(ast_remap_expr(opt_123, base, remap))
-            } else { None }
-            Expr.Try{value: ast_remap_expr(f0, base, remap), span: f1, conversion: f2, context: res_124, is_option: f4, id: f5}
-        }
-        .OrFallback(f0, f1, f2, f3, f4) -> {
-            Expr.OrFallback{value: ast_remap_expr(f0, base, remap), fallback: ast_remap_orfallback(f1, base, remap), is_option: f2, span: f3, id: f4}
-        }
-        .If(f0, f1, f2, f3, f4, f5, f6) -> {
-            ^xs_125: [Stmt]{}
-            loop el_126 in f1 {
-                xs_125.push(ast_remap_stmt(el_126, base, remap))
-            }
-            ^xs_127: [Stmt]{}
-            loop el_128 in f3 {
-                xs_127.push(ast_remap_stmt(el_128, base, remap))
-            }
-            Expr.If{cond: ast_remap_expr(f0, base, remap), then_body: xs_125.move(), then_value: ast_remap_expr(f2, base, remap), else_body: xs_127.move(), else_value: ast_remap_expr(f4, base, remap), span: f5, id: f6}
-        }
-        .TupleLit(f0, f1, f2, f3) -> {
-            ^xs_129: [TupleField]{}
-            loop el_130 in f0 {
-                xs_129.push(ast_remap_tuplefield(el_130, base, remap))
-            }
-            Expr.TupleLit{fields: xs_129.move(), span: f1, ty: f2, id: f3}
-        }
-        .Lambda(f0, f1) -> {
-            Expr.Lambda{lambda: ast_remap_lambda(f0, base, remap), id: f1}
-        }
-        .CallValue(f0, f1, f2, f3) -> {
-            ^xs_131: [CallArg]{}
-            loop el_132 in f1 {
-                xs_131.push(ast_remap_callarg(el_132, base, remap))
-            }
-            Expr.CallValue{callee: ast_remap_expr(f0, base, remap), args: xs_131.move(), span: f2, id: f3}
-        }
-        .PtrFromAddr(f0, f1, f2, f3, f4, f5) -> {
-            Expr.PtrFromAddr{alias: ast_remap_name(f0, base, remap), alias_span: f1, elem: f2, addr: ast_remap_expr(f3, base, remap), span: f4, id: f5}
-        }
-        .ComptimeName(f0, f1, f2, f3) -> {
-            Expr.ComptimeName{name: ast_remap_name(f0, base, remap), span: f1, value: f2, id: f3}
-        }
-        .Paren(f0, f1, f2) -> {
-            Expr.Paren{value: ast_remap_expr(f0, base, remap), span: f1, id: f2}
-        }
-        .Pipe(f0, f1, f2, f3) -> {
-            ^xs_133: [PipeStep]{}
-            loop el_134 in f1 {
-                xs_133.push(ast_remap_pipestep(el_134, base, remap))
-            }
-            Expr.Pipe{head: ast_remap_expr(f0, base, remap), steps: xs_133.move(), span: f2, id: f3}
-        }
-        .Bool(_, _, _) | .Unit(_, _) | .Absent(_, _) | .Todo(_, _, _) | .NoElse(_, _) | .TypeValue(_, _, _) -> value
-    }
-}
+ast_remap_expr: fn(owned: ExprNode, base: Int, remap: [Name]) -> ExprNode { ExprNode{id: owned.id} }
 
 ast_remap_exprfield: fn(owned: ^^ExprField, base: Int, remap: [Name]) -> ExprField {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -778,8 +609,8 @@ ast_remap_exprmember: fn(owned: ^^ExprMember, base: Int, remap: [Name]) -> ExprM
 
 ast_remap_exprpair: fn(owned: ^^ExprPair, base: Int, remap: [Name]) -> ExprPair {
     ^value: owned.move()
-    value.key = ast_remap_expr(value.key.move(), base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.key = ast_remap_expr(value.key, base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -954,7 +785,7 @@ ast_remap_func: fn(owned: ^^Func, base: Int, remap: [Name]) -> Func {
         xs_187.push(ast_remap_marker(el_188, base, remap))
     }
     value.markers = xs_187.move()
-    ^xs_189: [Stmt]{}
+    ^xs_189: [StmtNode]{}
     loop el_190 in value.body.move() {
         xs_189.push(ast_remap_stmt(el_190, base, remap))
     }
@@ -1061,7 +892,7 @@ ast_remap_imagelit: fn(owned: ^^ImageLit, base: Int, remap: [Name]) -> ImageLit 
 ast_remap_implconstvalue: fn(owned: ^^ImplConstValue, base: Int, remap: [Name]) -> ImplConstValue {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -1228,7 +1059,7 @@ ast_remap_item: fn(owned: ^^Item, base: Int, remap: [Name]) -> Item {
 ast_remap_itemtemplateloop: fn(owned: ^^ItemTemplateLoop, base: Int, remap: [Name]) -> ItemTemplateLoop {
     ^value: owned.move()
     value.var = ast_remap_name(value.var, base, remap)
-    value.source = ast_remap_expr(value.source.move(), base, remap)
+    value.source = ast_remap_expr(value.source, base, remap)
     ^xs_221: [DeriveBodyItem]{}
     loop el_222 in value.body.move() {
         xs_221.push(ast_remap_derivebodyitem(el_222, base, remap))
@@ -1261,7 +1092,7 @@ ast_remap_lambdabody: fn(owned: ^^LambdaBody, base: Int, remap: [Name]) -> Lambd
             LambdaBody.Expr{value: ast_remap_expr(f0, base, remap)}
         }
         .Block(f0) -> {
-            ^xs_227: [Stmt]{}
+            ^xs_227: [StmtNode]{}
             loop el_228 in f0 {
                 xs_227.push(ast_remap_stmt(el_228, base, remap))
             }
@@ -1296,7 +1127,7 @@ ast_remap_listpatrest: fn(owned: ^^ListPatRest, base: Int, remap: [Name]) -> Lis
 
 ast_remap_mappatentry: fn(owned: ^^MapPatEntry, base: Int, remap: [Name]) -> MapPatEntry {
     ^value: owned.move()
-    value.key = ast_remap_expr(value.key.move(), base, remap)
+    value.key = ast_remap_expr(value.key, base, remap)
     value.slot = ast_remap_patslot(value.slot.move(), base, remap)
     value.move()
 }
@@ -1465,12 +1296,12 @@ ast_remap_moduledecl: fn(owned: ^^ModuleDecl, base: Int, remap: [Name]) -> Modul
         xs_261.push(ast_remap_sourcedecl(el_262, base, remap))
     }
     value.sources = xs_261.move()
-    ^xs_263: [Expr]{}
+    ^xs_263: [ExprNode]{}
     loop el_264 in value.imports.move() {
         xs_263.push(ast_remap_expr(el_264, base, remap))
     }
     value.imports = xs_263.move()
-    ^xs_265: [Expr]{}
+    ^xs_265: [ExprNode]{}
     loop el_266 in value.members.move() {
         xs_265.push(ast_remap_expr(el_266, base, remap))
     }
@@ -1498,7 +1329,7 @@ ast_remap_namerange: fn(owned: ^^NameRange, base: Int, remap: [Name]) -> NameRan
 ast_remap_namedexpr: fn(owned: ^^NamedExpr, base: Int, remap: [Name]) -> NamedExpr {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -1521,7 +1352,7 @@ ast_remap_orfallback: fn(owned: ^^OrFallback, base: Int, remap: [Name]) -> OrFal
             OrFallback.Value{value: ast_remap_expr(f0, base, remap)}
         }
         .Block(f0, f1, f2) -> {
-            ^xs_271: [Stmt]{}
+            ^xs_271: [StmtNode]{}
             loop el_272 in f0 {
                 xs_271.push(ast_remap_stmt(el_272, base, remap))
             }
@@ -1594,85 +1425,7 @@ ast_remap_patslot: fn(owned: ^^PatSlot, base: Int, remap: [Name]) -> PatSlot {
     }
 }
 
-ast_remap_pattern: fn(owned: ^^Pattern, base: Int, remap: [Name]) -> Pattern {
-    value: owned.move()
-    if value == {
-        .Variant(f0, f1, f2, f3) -> {
-            ^xs_287: [PatSlot]{}
-            loop el_288 in f1 {
-                xs_287.push(ast_remap_patslot(el_288, base, remap))
-            }
-            Pattern.Variant{variant: ast_remap_name(f0, base, remap), bindings: xs_287.move(), leading_dot: f2, span: f3}
-        }
-        .Present(f0, f1, f2, f3) -> {
-            res_290: if f2 == .Val(opt_289) {
-                Val(ast_remap_pattern(opt_289, base, remap))
-            } else { None }
-            Pattern.Present{binding: ast_remap_name(f0, base, remap), binding_span: f1, inner: res_290, span: f3}
-        }
-        .Ok(f0, f1, f2, f3) -> {
-            res_292: if f2 == .Val(opt_291) {
-                Val(ast_remap_pattern(opt_291, base, remap))
-            } else { None }
-            Pattern.Ok{binding: ast_remap_name(f0, base, remap), binding_span: f1, inner: res_292, span: f3}
-        }
-        .Err(f0, f1, f2, f3) -> {
-            res_294: if f2 == .Val(opt_293) {
-                Val(ast_remap_pattern(opt_293, base, remap))
-            } else { None }
-            Pattern.Err{binding: ast_remap_name(f0, base, remap), binding_span: f1, inner: res_294, span: f3}
-        }
-        .Or(f0, f1) -> {
-            ^xs_295: [Pattern]{}
-            loop el_296 in f0 {
-                xs_295.push(ast_remap_pattern(el_296, base, remap))
-            }
-            Pattern.Or{alternatives: xs_295.move(), span: f1}
-        }
-        .Struct(f0, f1, f2, f3) -> {
-            ^xs_297: [StructPatField]{}
-            loop el_298 in f0 {
-                xs_297.push(ast_remap_structpatfield(el_298, base, remap))
-            }
-            res_300: if f3 == .Val(opt_299) {
-                Val(ast_remap_patterntypehead(opt_299, base, remap))
-            } else { None }
-            Pattern.Struct{fields: xs_297.move(), rest: f1, span: f2, type_name: res_300}
-        }
-        .List(f0, f1, f2) -> {
-            ^xs_301: [PatSlot]{}
-            loop el_302 in f0 {
-                xs_301.push(ast_remap_patslot(el_302, base, remap))
-            }
-            res_304: if f1 == .Val(opt_303) {
-                Val(ast_remap_listpatrest(opt_303, base, remap))
-            } else { None }
-            Pattern.List{items: xs_301.move(), rest: res_304, span: f2}
-        }
-        .Map(f0, f1, f2) -> {
-            ^xs_305: [MapPatEntry]{}
-            loop el_306 in f0 {
-                xs_305.push(ast_remap_mappatentry(el_306, base, remap))
-            }
-            Pattern.Map{entries: xs_305.move(), rest: f1, span: f2}
-        }
-        .StrMatch(f0, f1) -> {
-            ^xs_307: [StrMatchPart]{}
-            loop el_308 in f0 {
-                xs_307.push(ast_remap_strmatchpart(el_308, base, remap))
-            }
-            Pattern.StrMatch{parts: xs_307.move(), span: f1}
-        }
-        .BinMatch(f0, f1) -> {
-            ^xs_309: [BinMatchPart]{}
-            loop el_310 in f0 {
-                xs_309.push(ast_remap_binmatchpart(el_310, base, remap))
-            }
-            Pattern.BinMatch{parts: xs_309.move(), span: f1}
-        }
-        .Absent(_) | .Range(_, _, _) -> value
-    }
-}
+ast_remap_pattern: fn(owned: PatternNode, base: Int, remap: [Name]) -> PatternNode { PatternNode{id: owned.id} }
 
 ast_remap_patterntypehead: fn(owned: ^^PatternTypeHead, base: Int, remap: [Name]) -> PatternTypeHead {
     ^value: owned.move()
@@ -1698,7 +1451,7 @@ ast_remap_perflit: fn(owned: ^^PerfLit, base: Int, remap: [Name]) -> PerfLit {
 ast_remap_pipestep: fn(owned: ^^PipeStep, base: Int, remap: [Name]) -> PipeStep {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -1720,6 +1473,7 @@ ast_remap_profilelit: fn(owned: ^^ProfileLit, base: Int, remap: [Name]) -> Profi
 
 ast_remap_program: fn(owned: ^^Program, base: Int, remap: [Name]) -> Program {
     ^value: owned.move()
+    ast_tables_remap_names(^value.tables, base, remap)
     ^xs_317: [ImportDecl]{}
     loop el_318 in value.imports.move() {
         xs_317.push(ast_remap_importdecl(el_318, base, remap))
@@ -1730,7 +1484,7 @@ ast_remap_program: fn(owned: ^^Program, base: Int, remap: [Name]) -> Program {
         xs_319.push(ast_remap_item(el_320, base, remap))
     }
     value.items = xs_319.move()
-    ^xs_321: [Stmt]{}
+    ^xs_321: [StmtNode]{}
     loop el_322 in value.script_body.move() {
         xs_321.push(ast_remap_stmt(el_322, base, remap))
     }
@@ -1850,273 +1604,7 @@ ast_remap_statetypeuse: fn(owned: ^^StateTypeUse, base: Int, remap: [Name]) -> S
     value.move()
 }
 
-ast_remap_stmt: fn(owned: ^^Stmt, base: Int, remap: [Name]) -> Stmt {
-    value: owned.move()
-    if value == {
-        .Expr(f0) -> {
-            Stmt.Expr{expr: ast_remap_expr(f0, base, remap)}
-        }
-        .Val(f0) -> {
-            Stmt.Val{binding: ast_remap_binding(f0, base, remap)}
-        }
-        .Assign(f0, f1, f2, f3) -> {
-            Stmt.Assign{place: ast_remap_expr(f0, base, remap), op: f1, op_span: f2, value: ast_remap_expr(f3, base, remap)}
-        }
-        .Return(f0, f1) -> {
-            res_350: if f0 == .Val(opt_349) {
-                Val(ast_remap_expr(opt_349, base, remap))
-            } else { None }
-            Stmt.Return{value: res_350, span: f1}
-        }
-        .While(f0, f1, f2, f3, f4) -> {
-            ^xs_351: [Stmt]{}
-            loop el_352 in f1 {
-                xs_351.push(ast_remap_stmt(el_352, base, remap))
-            }
-            res_354: if f4 == .Val(opt_353) {
-                Val(ast_remap_namedspan(opt_353, base, remap))
-            } else { None }
-            Stmt.While{cond: ast_remap_expr(f0, base, remap), body: xs_351.move(), span: f2, arrow_body: f3, label: res_354}
-        }
-        .For(f0, f1, f2, f3, f4, f5, f6, f7, f8) -> {
-            res_356: if f2 == .Val(opt_355) {
-                Val(ast_remap_namedspan(opt_355, base, remap))
-            } else { None }
-            ^xs_357: [Stmt]{}
-            loop el_358 in f4 {
-                xs_357.push(ast_remap_stmt(el_358, base, remap))
-            }
-            res_360: if f7 == .Val(opt_359) {
-                Val(ast_remap_namedspan(opt_359, base, remap))
-            } else { None }
-            Stmt.For{var: ast_remap_name(f0, base, remap), var_span: f1, var2: res_356, kind: ast_remap_forkind(f3, base, remap), body: xs_357.move(), span: f5, arrow_body: f6, label: res_360, auto_vectorization: f8}
-        }
-        .Switch(f0, f1, f2, f3) -> {
-            ^xs_361: [SwitchArm]{}
-            loop el_362 in f1 {
-                xs_361.push(ast_remap_switcharm(el_362, base, remap))
-            }
-            res_364: if f2 == .Val(opt_363) {
-                ^xs_365: [Stmt]{}
-                loop el_366 in opt_363 {
-                    xs_365.push(ast_remap_stmt(el_366, base, remap))
-                }
-                Val(xs_365.move())
-            } else { None }
-            Stmt.Switch{subject: ast_remap_expr(f0, base, remap), arms: xs_361.move(), else_body: res_364, span: f3}
-        }
-        .BreakValue(f0, f1) -> {
-            Stmt.BreakValue{value: ast_remap_expr(f0, base, remap), span: f1}
-        }
-        .BreakLabel(f0, f1) -> {
-            Stmt.BreakLabel{name: ast_remap_name(f0, base, remap), span: f1}
-        }
-        .BreakLabelValue(f0, f1, f2, f3) -> {
-            Stmt.BreakLabelValue{name: ast_remap_name(f0, base, remap), name_span: f1, value: ast_remap_expr(f2, base, remap), span: f3}
-        }
-        .ContinueLabel(f0, f1) -> {
-            Stmt.ContinueLabel{name: ast_remap_name(f0, base, remap), span: f1}
-        }
-        .Loop(f0, f1, f2, f3) -> {
-            ^xs_367: [Stmt]{}
-            loop el_368 in f0 {
-                xs_367.push(ast_remap_stmt(el_368, base, remap))
-            }
-            res_370: if f3 == .Val(opt_369) {
-                Val(ast_remap_namedspan(opt_369, base, remap))
-            } else { None }
-            Stmt.Loop{body: xs_367.move(), span: f1, arrow_body: f2, label: res_370}
-        }
-        .CountedLoop(f0, f1, f2, f3, f4, f5, f6) -> {
-            res_372: if f2 == .Val(opt_371) {
-                Val(ast_remap_stmt(opt_371, base, remap))
-            } else { None }
-            ^xs_373: [Stmt]{}
-            loop el_374 in f3 {
-                xs_373.push(ast_remap_stmt(el_374, base, remap))
-            }
-            res_376: if f6 == .Val(opt_375) {
-                Val(ast_remap_namedspan(opt_375, base, remap))
-            } else { None }
-            Stmt.CountedLoop{init: ast_remap_binding(f0, base, remap), cond: ast_remap_expr(f1, base, remap), step: res_372, body: xs_373.move(), span: f4, arrow_body: f5, label: res_376}
-        }
-        .Unsafe(f0, f1, f2, f3) -> {
-            res_378: if f1 == .Val(opt_377) {
-                Val(ast_remap_expr(opt_377, base, remap))
-            } else { None }
-            ^xs_379: [Stmt]{}
-            loop el_380 in f2 {
-                xs_379.push(ast_remap_stmt(el_380, base, remap))
-            }
-            Stmt.Unsafe{audit: ast_remap_name(f0, base, remap), audit_expr: res_378, body: xs_379.move(), span: f3}
-        }
-        .Impure(f0, f1, f2, f3) -> {
-            res_382: if f1 == .Val(opt_381) {
-                Val(ast_remap_expr(opt_381, base, remap))
-            } else { None }
-            ^xs_383: [Stmt]{}
-            loop el_384 in f2 {
-                xs_383.push(ast_remap_stmt(el_384, base, remap))
-            }
-            Stmt.Impure{reason: ast_remap_name(f0, base, remap), reason_expr: res_382, body: xs_383.move(), span: f3}
-        }
-        .Reactive(f0, f1) -> {
-            ^xs_385: [Stmt]{}
-            loop el_386 in f0 {
-                xs_385.push(ast_remap_stmt(el_386, base, remap))
-            }
-            Stmt.Reactive{body: xs_385.move(), span: f1}
-        }
-        .Shield(f0, f1) -> {
-            ^xs_387: [Stmt]{}
-            loop el_388 in f0 {
-                xs_387.push(ast_remap_stmt(el_388, base, remap))
-            }
-            Stmt.Shield{body: xs_387.move(), span: f1}
-        }
-        .Switched(f0, f1, f2) -> {
-            ^xs_389: [Stmt]{}
-            loop el_390 in f1 {
-                xs_389.push(ast_remap_stmt(el_390, base, remap))
-            }
-            Stmt.Switched{marker: ast_remap_marker(f0, base, remap), body: xs_389.move(), span: f2}
-        }
-        .Region(f0, f1, f2, f3) -> {
-            ^xs_391: [Stmt]{}
-            loop el_392 in f2 {
-                xs_391.push(ast_remap_stmt(el_392, base, remap))
-            }
-            Stmt.Region{name: ast_remap_name(f0, base, remap), name_span: f1, body: xs_391.move(), span: f3}
-        }
-        .Policy(f0, f1, f2) -> {
-            ^xs_393: [Stmt]{}
-            loop el_394 in f1 {
-                xs_393.push(ast_remap_stmt(el_394, base, remap))
-            }
-            Stmt.Policy{declarations: f0, body: xs_393.move(), span: f2}
-        }
-        .TaskGroup(f0, f1, f2, f3, f4) -> {
-            ^xs_395: [Stmt]{}
-            loop el_396 in f3 {
-                xs_395.push(ast_remap_stmt(el_396, base, remap))
-            }
-            Stmt.TaskGroup{name: ast_remap_name(f0, base, remap), name_span: f1, args: ast_remap_taskgroupargs(f2, base, remap), body: xs_395.move(), span: f4}
-        }
-        .Layout(f0, f1, f2, f3) -> {
-            ^xs_397: [Stmt]{}
-            loop el_398 in f2 {
-                xs_397.push(ast_remap_stmt(el_398, base, remap))
-            }
-            Stmt.Layout{name: ast_remap_name(f0, base, remap), name_span: f1, body: xs_397.move(), span: f3}
-        }
-        .AuthorityScope(f0, f1, f2, f3, f4) -> {
-            ^xs_399: [NamedSpan]{}
-            loop el_400 in f0 {
-                xs_399.push(ast_remap_namedspan(el_400, base, remap))
-            }
-            res_402: if f2 == .Val(opt_401) {
-                Val(ast_remap_namedspan(opt_401, base, remap))
-            } else { None }
-            ^xs_403: [Stmt]{}
-            loop el_404 in f3 {
-                xs_403.push(ast_remap_stmt(el_404, base, remap))
-            }
-            Stmt.AuthorityScope{caps: xs_399.move(), caps_span: f1, binding: res_402, body: xs_403.move(), span: f4}
-        }
-        .ComptimeIf(f0, f1, f2, f3, f4, f5) -> {
-            ^xs_405: [Stmt]{}
-            loop el_406 in f2 {
-                xs_405.push(ast_remap_stmt(el_406, base, remap))
-            }
-            res_408: if f3 == .Val(opt_407) {
-                ^xs_409: [Stmt]{}
-                loop el_410 in opt_407 {
-                    xs_409.push(ast_remap_stmt(el_410, base, remap))
-                }
-                Val(xs_409.move())
-            } else { None }
-            Stmt.ComptimeIf{cond: ast_remap_expr(f0, base, remap), cond_span: f1, then_body: xs_405.move(), else_body: res_408, span: f4, selected_then: f5}
-        }
-        .ComptimeSwitch(f0, f1, f2, f3) -> {
-            ^xs_411: [SwitchArm]{}
-            loop el_412 in f1 {
-                xs_411.push(ast_remap_switcharm(el_412, base, remap))
-            }
-            res_414: if f2 == .Val(opt_413) {
-                ^xs_415: [Stmt]{}
-                loop el_416 in opt_413 {
-                    xs_415.push(ast_remap_stmt(el_416, base, remap))
-                }
-                Val(xs_415.move())
-            } else { None }
-            Stmt.ComptimeSwitch{subject: ast_remap_expr(f0, base, remap), arms: xs_411.move(), else_body: res_414, span: f3}
-        }
-        .ComptimeBlock(f0, f1, f2) -> {
-            ^xs_417: [Stmt]{}
-            loop el_418 in f0 {
-                xs_417.push(ast_remap_stmt(el_418, base, remap))
-            }
-            Stmt.ComptimeBlock{body: xs_417.move(), is_template_loop: f1, span: f2}
-        }
-        .ContextBlock(f0, f1, f2) -> {
-            ^xs_419: [ContextField]{}
-            loop el_420 in f0 {
-                xs_419.push(ast_remap_contextfield(el_420, base, remap))
-            }
-            ^xs_421: [Stmt]{}
-            loop el_422 in f1 {
-                xs_421.push(ast_remap_stmt(el_422, base, remap))
-            }
-            Stmt.ContextBlock{fields: xs_419.move(), body: xs_421.move(), span: f2}
-        }
-        .Live(f0, f1) -> {
-            ^xs_423: [Stmt]{}
-            loop el_424 in f0 {
-                xs_423.push(ast_remap_stmt(el_424, base, remap))
-            }
-            Stmt.Live{body: xs_423.move(), span: f1}
-        }
-        .AssumeDet(f0, f1, f2, f3) -> {
-            ^xs_425: [Stmt]{}
-            loop el_426 in f2 {
-                xs_425.push(ast_remap_stmt(el_426, base, remap))
-            }
-            Stmt.AssumeDet{reason: ast_remap_name(f0, base, remap), reason_expr: ast_remap_expr(f1, base, remap), body: xs_425.move(), span: f3}
-        }
-        .Transact(f0, f1, f2, f3, f4) -> {
-            ^xs_427: [Stmt]{}
-            loop el_428 in f2 {
-                xs_427.push(ast_remap_stmt(el_428, base, remap))
-            }
-            Stmt.Transact{name: ast_remap_name(f0, base, remap), name_span: f1, body: xs_427.move(), implicit: f3, span: f4}
-        }
-        .Yield(f0, f1) -> {
-            Stmt.Yield{value: ast_remap_expr(f0, base, remap), span: f1}
-        }
-        .ScopeMember(f0, f1, f2, f3, f4, f5, f6, f7) -> {
-            ^xs_429: [Expr]{}
-            loop el_430 in f2 {
-                xs_429.push(ast_remap_expr(el_430, base, remap))
-            }
-            ^xs_431: [Stmt]{}
-            loop el_432 in f4 {
-                xs_431.push(ast_remap_stmt(el_432, base, remap))
-            }
-            Stmt.ScopeMember{name: ast_remap_name(f0, base, remap), name_span: f1, args: xs_429.move(), args_span: f3, body: xs_431.move(), dsl: f5, dot_span: f6, span: f7}
-        }
-        .DeferClose(f0, f1) -> {
-            Stmt.DeferClose{close: ast_remap_expr(f0, base, remap), span: f1}
-        }
-        .Defer(f0, f1) -> {
-            ^xs_433: [Stmt]{}
-            loop el_434 in f0 {
-                xs_433.push(ast_remap_stmt(el_434, base, remap))
-            }
-            Stmt.Defer{body: xs_433.move(), span: f1}
-        }
-        .Break(_) | .Continue(_) -> value
-    }
-}
+ast_remap_stmt: fn(owned: StmtNode, base: Int, remap: [Name]) -> StmtNode { StmtNode{id: owned.id} }
 
 ast_remap_strmatchpart: fn(owned: ^^StrMatchPart, base: Int, remap: [Name]) -> StrMatchPart {
     value: owned.move()
@@ -2217,7 +1705,7 @@ ast_remap_structdef: fn(owned: ^^StructDef, base: Int, remap: [Name]) -> StructD
         xs_455.push(ast_remap_marker(el_456, base, remap))
     }
     value.type_markers = xs_455.move()
-    ^xs_457: [Stmt]{}
+    ^xs_457: [StmtNode]{}
     loop el_458 in value.validate_block.move() {
         xs_457.push(ast_remap_stmt(el_458, base, remap))
     }
@@ -2258,8 +1746,8 @@ ast_remap_structpatfield: fn(owned: ^^StructPatField, base: Int, remap: [Name]) 
 
 ast_remap_switcharm: fn(owned: ^^SwitchArm, base: Int, remap: [Name]) -> SwitchArm {
     ^value: owned.move()
-    value.cond = ast_remap_expr(value.cond.move(), base, remap)
-    ^xs_467: [Stmt]{}
+    value.cond = ast_remap_expr(value.cond, base, remap)
+    ^xs_467: [StmtNode]{}
     loop el_468 in value.body.move() {
         xs_467.push(ast_remap_stmt(el_468, base, remap))
     }
@@ -2325,7 +1813,7 @@ ast_remap_testdef: fn(owned: ^^TestDef, base: Int, remap: [Name]) -> TestDef {
         xs_487.push(ast_remap_param(el_488, base, remap))
     }
     value.params = xs_487.move()
-    ^xs_489: [Stmt]{}
+    ^xs_489: [StmtNode]{}
     loop el_490 in value.body.move() {
         xs_489.push(ast_remap_stmt(el_490, base, remap))
     }
@@ -2430,7 +1918,7 @@ ast_remap_traitmethodsig: fn(owned: ^^TraitMethodSig, base: Int, remap: [Name]) 
     }
     value.params = xs_519.move()
     res_522: if value.default_body.move() == .Val(opt_521) {
-        ^xs_523: [Stmt]{}
+        ^xs_523: [StmtNode]{}
         loop el_524 in opt_521 {
             xs_523.push(ast_remap_stmt(el_524, base, remap))
         }
@@ -2453,7 +1941,7 @@ ast_remap_traitmethodsig: fn(owned: ^^TraitMethodSig, base: Int, remap: [Name]) 
 ast_remap_tuplefield: fn(owned: ^^TupleField, base: Int, remap: [Name]) -> TupleField {
     ^value: owned.move()
     value.name = ast_remap_name(value.name, base, remap)
-    value.value = ast_remap_expr(value.value.move(), base, remap)
+    value.value = ast_remap_expr(value.value, base, remap)
     value.move()
 }
 
@@ -2503,7 +1991,7 @@ ast_remap_typedlitbody: fn(owned: ^^TypedLitBody, base: Int, remap: [Name]) -> T
             TypedLitBody.Fields{fields: xs_537.move()}
         }
         .Elements(f0) -> {
-            ^xs_539: [Expr]{}
+            ^xs_539: [ExprNode]{}
             loop el_540 in f0 {
                 xs_539.push(ast_remap_expr(el_540, base, remap))
             }
@@ -2593,7 +2081,7 @@ ast_remap_userpolicydecl: fn(owned: ^^UserPolicyDecl, base: Int, remap: [Name]) 
         xs_551.push(ast_remap_param(el_552, base, remap))
     }
     value.params = xs_551.move()
-    ^xs_553: [Stmt]{}
+    ^xs_553: [StmtNode]{}
     loop el_554 in value.body.move() {
         xs_553.push(ast_remap_stmt(el_554, base, remap))
     }

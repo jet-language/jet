@@ -44,7 +44,8 @@ use {
         types_syntax,
         NAME_WELL_KNOWN_COUNT,
         Name,
-        ast_remap_expr,
+        ast_copy_expr,
+        ast_tables_remap_names,
     ]
     jet_parser.[
         parse_generated_source,
@@ -181,16 +182,17 @@ sema_call_histories_parse_expr_in: fn(ast_names: NameTable, check: ^SemaBodyChec
     if parsed.program.items.pop() == .Val(.Func(func_val)) {
         ^function: func_val
         if function.body.len() != 1 { return None }
-        if function.body.pop() == .Val(.Expr(expr)) {
+        if function.body.pop() == .Val(stmt) && ast_stmt_kind(parsed.program.tables, stmt) == .Expr {
+            expr: ast_stmt_expr(parsed.program.tables, stmt).expr
             if parsed.names.texts.len() > NAME_WELL_KNOWN_COUNT {
                 ^remap: [Name]{}
                 loop idx in NAME_WELL_KNOWN_COUNT..<parsed.names.texts.len() {
                     remap.push(sema_check_intern_name(ast_names, ^check.context, parsed.names.texts[idx]))
                 }
                 sema_sync_own_names(^check)
-                return Val(ast_remap_expr(expr, NAME_WELL_KNOWN_COUNT, remap))
+                ast_tables_remap_names(^parsed.program.tables, NAME_WELL_KNOWN_COUNT, remap)
             }
-            return Val(expr)
+            return Val(ast_copy_expr(parsed.program.tables, parsed.program.tables, expr, ^check.tables_own))
         }
     }
     None
@@ -211,7 +213,7 @@ sema_call_histories_parse_expr: fn(text: String, start: Int) -> ExprNode? {
     if parsed.program.items[0] == .Func(function) {
         if function.body.len() != 1 { return None }
         // copy: the result owns its `expr`; the view it is read from is a borrowed node's.
-        if ast_stmt_kind(parsed.program.tables, function.body[0]) == .Expr { return Val(ast_stmt_expr(parsed.program.tables, function.body[0]).expr.copy()) }
+        if ast_stmt_kind(parsed.program.tables, function.body[0]) == .Expr { return Val(ast_stmt_expr(parsed.program.tables, function.body[0]).expr) }
     }
     None
 }

@@ -2,28 +2,31 @@
 // Reactive subscriptions are recorded by lambda checking; these helpers only
 // construct the native operation and preserve its ordinary call/effect facts.
 use jet_foundation.[
-    NameTable,
+    ASTTables,
     AST_NODE_GENERATED,
-    BodyHandleOp,
     AccessConvention,
+    BodyHandleOp,
     CallArg,
     CallLabel,
     Diagnostic,
     EffectRowEntry,
-    Expr,
+    ExprNode,
     FunctionDefaultRef,
+    Interner,
+    InternerDelta,
+    NameTable,
     NodeKind,
     ParamZone,
     Span,
     SymbolID,
     SymbolKind,
+    TYPE_ID_BOOL,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
-    type_name,
-    core_identity_is,
-    core_identity_module,
-    core_record_leaf,
-    ASTTables,
-    ExprNode,
+    TypeID,
+    TypeView,
     ast_add_expr_absent,
     ast_over_expr_ident,
     ast_over_expr_kind,
@@ -32,22 +35,19 @@ use jet_foundation.[
     ast_over_expr_method_call,
     ast_over_expr_paren,
     ast_over_expr_span,
-    TYPE_ID_BOOL,
-    TYPE_ID_INT,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
+    core_identity_is,
+    core_identity_module,
+    core_record_leaf,
     interner,
     type_is_none,
+    type_name,
     type_none,
-    type_syntax,
-    TypeView,
-    types_make,
     type_or,
+    type_syntax,
+    types_make,
     types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 sema_reactive_unit_type: fn() -> TypeID { TYPE_ID_UNIT }
@@ -358,7 +358,7 @@ sema_ui_handle_interactive_role: fn(tables: ASTTables, expr: ExprNode, program: 
             if ast_over_expr_kind(tables, check.tables_own, receiver) == {
                 .Ident -> {
                     ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
-                    alias: ident_view.name.move()
+                    alias: ident_view.name
                     if !sema_ui_handle_imported_ui_alias(sema_name_text(program, check.context, alias), program, environment, check) { return None }
                     if sema_name_is(program, check.context, method, "aria_role_button") { return Val("button") }
                     if sema_name_is(program, check.context, method, "aria_role_text_input") { return Val("text input") }
@@ -384,15 +384,15 @@ sema_call_core_ui_focus_group_lint: fn(tables: ASTTables, args: [CallArg], span:
                 if ast_over_expr_kind(tables, check.tables_own, item) == {
                     .MethodCall -> {
                         method_call_view: ast_over_expr_method_call(tables, check.tables_own, item)
-                        receiver: method_call_view.receiver.move()
-                        method: method_call_view.method.move()
+                        receiver: method_call_view.receiver
+                        method: method_call_view.method
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                        call_args: method_call_view.args.copy()
+                        call_args: ast_view_owned(method_call_view.args)
                         if !sema_name_is(program, check.context, method, "node_role") || call_args.len() != 4 { skip }
                         alias: if ast_over_expr_kind(tables, check.tables_own, receiver) == {
                             .Ident -> {
                                 ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
-                                name: ident_view.name.move()
+                                name: ident_view.name
                                 Val(name)
                             }
                             .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None

@@ -2,13 +2,14 @@ use jet_lexer.[TokenTables, token_name_text]
 // Shared marker projection bodies for declaration parsers. Keep the original
 // marker list on each AST node and return its newly computed typed projections.
 use jet_foundation.[
+    ASTTables,
     COMPILER_BUILD_CPU_CACHE_LINE_GENERIC,
     Call,
     CallLabel,
     EnumDef,
     EveryArg,
     EveryMarker,
-    Expr,
+    ExprNode,
     Func,
     JobCachePolicy,
     JobMetadata,
@@ -27,15 +28,8 @@ use jet_foundation.[
     StructDef,
     StructLayout,
     UnOp,
-    ast_job_metadata,
-    codable_derives,
-    jet_layout_integer_backing_name,
-    marker_registered_signature,
-    owned_trait_auto_derive_marker,
-    owned_trait_family,
-    ASTTables,
-    ExprNode,
     ast_expr_bool,
+    ast_expr_call,
     ast_expr_enum_lit,
     ast_expr_field,
     ast_expr_ident,
@@ -45,9 +39,15 @@ use jet_foundation.[
     ast_expr_map_lit,
     ast_expr_span,
     ast_expr_str,
-    ast_expr_unit_lit,
-    ast_expr_call,
     ast_expr_unary,
+    ast_expr_unit_lit,
+    ast_job_metadata,
+    codable_derives,
+    jet_target_layout_enum_c_tag,
+    jet_layout_integer_backing_name,
+    marker_registered_signature,
+    owned_trait_auto_derive_marker,
+    owned_trait_family,
         NAME_LAYOUT,
         NAME_MARKER_CODABLE,
         name_empty,
@@ -74,12 +74,13 @@ use jet_foundation.[
         NAME_TARGET_LOWER,
         NameTable,
         ast_name_text,
+        ast_view_owned,
 ]
 
 // A struct or enum's derives and serde markers. A family marker (`#Codable`)
 // derives each of its traits, `#Codable(only: …)` the one it names; a
 // refused auto-derive (`!Debug`) derives nothing.
-parser_split_type_markers: fn(state: JetParserState, markers: [Marker]) -> {derives: [NamedSpan], serde_markers: [Marker]} {
+parser_split_type_markers: fn(state: JetParserState, tables: ASTTables, markers: [Marker]) -> {derives: [NamedSpan], serde_markers: [Marker]} {
     ^serde: [Marker]{}
     ^derives: [NamedSpan]{}
     loop marker in markers {
@@ -88,7 +89,7 @@ parser_split_type_markers: fn(state: JetParserState, markers: [Marker]) -> {deri
         family: owned_trait_family(marker_text)
         if family.len() > 0 {
             loop name in family {
-                if marker.name != NAME_MARKER_CODABLE || codable_derives(marker, name) {
+                if marker.name != NAME_MARKER_CODABLE || codable_derives(tables, marker, name) {
                     derives.push(NamedSpan{name: if name == "Encode" { NAME_ENCODE } else { NAME_DECODE }, span: marker.name_span})
                 }
             }
@@ -105,7 +106,7 @@ parser_split_type_markers: fn(state: JetParserState, markers: [Marker]) -> {deri
 }
 
 parser_apply_struct_type_markers: fn(state: JetParserState, value: ^StructDef, markers: ^^[Marker]) {
-    {derives, serde_markers}: parser_split_type_markers(state, markers)
+    {derives, serde_markers}: parser_split_type_markers(state, state.ast[0], markers)
     value.serde_markers = serde_markers
     value.derives = derives
     value.auto_derive_default = true
@@ -114,7 +115,7 @@ parser_apply_struct_type_markers: fn(state: JetParserState, value: ^StructDef, m
 }
 
 parser_apply_enum_type_markers: fn(state: JetParserState, value: ^EnumDef, markers: ^^[Marker]) {
-    {derives, serde_markers}: parser_split_type_markers(state, markers)
+    {derives, serde_markers}: parser_split_type_markers(state, state.ast[0], markers)
     value.serde_markers = serde_markers
     value.derives = derives
     value.auto_derive_default = true
@@ -130,6 +131,7 @@ parser_apply_enum_type_markers: fn(state: JetParserState, value: ^EnumDef, marke
         }
     }
     value.type_markers = markers.move()
+    value.c_tag = jet_target_layout_enum_c_tag(state.ast[0], value)
 }
 
 // `marker_argument_shape_error`: E0930 names the rule's registered signature at
@@ -456,7 +458,7 @@ parser_marker_binding_slots: fn(state: JetParserState, marker: Marker, names: [S
 // fit the parameter list.
 parser_marker_bindings: fn(state: JetParserState, marker: Marker, names: [String]) -> [ExprNode?]? {
     slots: parser_marker_binding_slots(state, marker, names, [String]{}) ?? return None
-    ^values: [Expr?]{}
+    ^values: [ExprNode?]{}
     loop _ in 0..<names.len() { values.push(None) }
     loop (index, parameter) in slots { values[parameter] = parser_marker_expression(marker, index) }
     Val(values)
@@ -657,7 +659,7 @@ parser_job_string_list: fn(state: ^JetParserState, marker: Marker, field: String
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(state.ast[0], expression)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            values: list_lit_view.elements.copy()
+            values: ast_view_owned(list_lit_view.elements)
             ^result: [String]{}
             loop item in values {
                 word: parser_job_word(state, state.ast[0], item) ?? {
@@ -689,12 +691,12 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(state.ast[0], expression)
             variant: enum_lit_view.variant
-            args: enum_lit_view.args
+            args: ast_view_owned(enum_lit_view.args)
             if !parser_name_is(state, variant, "Unless") || args.len() != 1 {
                 parser_job_metadata_error(^state, "skip", "a reason string or .Unless(.Platform(.Linux))", marker.span)
                 return None
             }
-            ^platform_expr: Expr?{None}
+            ^platform_expr: ExprNode?{None}
             if args[0] == {
                 .Positional(value) -> { platform_expr = Val(value) }
                 .Named(_, _) -> {}
@@ -706,14 +708,14 @@ parser_job_skip: fn(state: ^JetParserState, marker: Marker, expression: ExprNode
             if ast_expr_kind(state.ast[0], value) == {
                 .EnumLit -> {
                     enum_lit_view_2: ast_expr_enum_lit(state.ast[0], value)
-                    platform_constructor: enum_lit_view_2.variant.move()
+                    platform_constructor: enum_lit_view_2.variant
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    platform_args: enum_lit_view_2.args.copy()
+                    platform_args: ast_view_owned(enum_lit_view_2.args)
                     if !parser_name_is(state, platform_constructor, "Platform") || platform_args.len() != 1 {
                         parser_job_metadata_error(^state, "skip", ".Unless(.Platform(.Linux))", marker.span)
                         return None
                     }
-                    ^platform_value: Expr?{None}
+                    ^platform_value: ExprNode?{None}
                     if platform_args[0] == {
                         .Positional(platform) -> { platform_value = Val(platform) }
                         .Named(_, _) -> {}
@@ -888,7 +890,7 @@ parser_job_every_from_marker: fn(state: JetParserState, tables: ASTTables, marke
         }
         .Str -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            parts: ast_expr_str(tables, schedule).parts.copy()
+            parts: ast_view_owned(ast_expr_str(tables, schedule).parts)
             span: ast_expr_str(tables, schedule).span
             if {
                 parts.len() == 1 -> if parts[0] == {

@@ -16,7 +16,6 @@ use jet_foundation.[
     Call,
     CallArg,
     Diagnostic,
-    Expr,
     ASTTables,
     ExternFn,
     Field,
@@ -136,6 +135,7 @@ use jet_foundation.[
     types_intern_syntax,
     types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 SEMA_TAINT_ORIGIN_NET: "$origin.net"
@@ -1387,13 +1387,13 @@ sema_taint_type_of_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], 
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expression)
-            receiver: opt_method_call_view.receiver.move()
-            method: opt_method_call_view.method.move()
+            receiver: opt_method_call_view.receiver
+            method: opt_method_call_view.method
             method_span: opt_method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: opt_method_call_view.type_args.copy()
+            type_args: ast_view_owned(opt_method_call_view.type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: opt_method_call_view.args.copy()
+            args: ast_view_owned(opt_method_call_view.args)
             ^own: ast_tables_over(tables)
             return sema_taint_type_of_expr(type_table, ^type_delta, ast_names, tables, state, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args))
         }
@@ -1551,13 +1551,13 @@ sema_taint_tags_of: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expression)
-            receiver: opt_method_call_view.receiver.move()
-            method: opt_method_call_view.method.move()
+            receiver: opt_method_call_view.receiver
+            method: opt_method_call_view.method
             method_span: opt_method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: opt_method_call_view.type_args.copy()
+            type_args: ast_view_owned(opt_method_call_view.type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: opt_method_call_view.args.copy()
+            args: ast_view_owned(opt_method_call_view.args)
             ^own: ast_tables_over(tables)
             return sema_taint_tags_of(type_table, ^type_delta, ast_names, tables, ^state, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args))
         }
@@ -2569,7 +2569,7 @@ sema_taint_same_length: fn(state: SemaTaintFlowState, first: String, second: Str
 // first. The prefix's fixed tag is the chain's value so far, so the chain
 // costs one tags walk per operand.
 sema_taint_check_binary_chain: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, state: ^SemaTaintFlowState, expression: ExprNode) {
-    ^nodes: [Expr]{}
+    ^nodes: [ExprNode]{}
     ^operand: expression
     loop {
         if ast_expr_kind(tables, operand) == .Binary {
@@ -2915,7 +2915,8 @@ sema_taint_crossing_walk: fn(type_delta: ^[InternerDelta], tables: ASTTables, gr
     ^walk_fixed: sema_taint_fixed_tags(graph, state.catalog, module_identity)
     sema_taint_add(^walk_fixed, tag_value)
     ^walk_wrapping: false
-    if sema_function_arithmetic_policy(graph.interner.names, callee.markers) == .Val(policy) {
+    walk_tables: if walked_index >= 0 { graph.modules[walked_index].program.tables } else { tables }
+    if sema_function_arithmetic_policy(graph.interner.names, walk_tables, callee.markers) == .Val(policy) {
         walk_wrapping = sema_taint_mode_wraps(Val(policy.mode))
     }
     state.frames.push(SemaTaintWalkFrame{
@@ -3329,13 +3330,13 @@ sema_taint_check_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_expr_opt_method_call(tables, expression)
-            receiver: opt_method_call_view.receiver.move()
-            method: opt_method_call_view.method.move()
+            receiver: opt_method_call_view.receiver
+            method: opt_method_call_view.method
             method_span: opt_method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: opt_method_call_view.type_args.copy()
+            type_args: ast_view_owned(opt_method_call_view.type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: opt_method_call_view.args.copy()
+            args: ast_view_owned(opt_method_call_view.args)
             ^own: ast_tables_over(tables)
             sema_taint_check_expr(^type_delta, tables, graph, ^state, expr_optional_method_call_as_call(^own, receiver, method, method_span, type_args, args))
         }
@@ -3710,12 +3711,12 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_switch(^type_delta, tables, graph, ^state, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), switch_view.span)
+            sema_taint_check_switch(^type_delta, tables, graph, ^state, switch_view.subject, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span)
         }
         .ComptimeSwitch -> {
             comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_switch(^type_delta, tables, graph, ^state, comptime_switch_view.subject, comptime_switch_view.arms.copy(), ast_list_owned(comptime_switch_view.else_body), comptime_switch_view.span)
+            sema_taint_check_switch(^type_delta, tables, graph, ^state, comptime_switch_view.subject, ast_view_owned(comptime_switch_view.arms), ast_list_owned(comptime_switch_view.else_body), comptime_switch_view.span)
         }
         .CountedLoop -> {
             counted_loop_view: ast_stmt_counted_loop(tables, statement)
@@ -3735,7 +3736,7 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_loop_body(^type_delta, tables, graph, ^state, loop_view.body.copy())
+            sema_taint_check_loop_body(^type_delta, tables, graph, ^state, ast_view_owned(loop_view.body))
         }
         .Unsafe -> {
             unsafe_view: ast_stmt_unsafe(tables, statement)
@@ -3797,47 +3798,47 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, reactive_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(reactive_view.body))
         }
         .Shield -> {
             shield_view: ast_stmt_shield(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, shield_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(shield_view.body))
         }
         .Defer -> {
             defer_view: ast_stmt_defer(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, defer_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(defer_view.body))
         }
         .Switched -> {
             switched_view: ast_stmt_switched(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, switched_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(switched_view.body))
         }
         .Region -> {
             region_view: ast_stmt_region(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, region_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(region_view.body))
         }
         .Layout -> {
             layout_view: ast_stmt_layout(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, layout_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(layout_view.body))
         }
         .AuthorityScope -> {
             authority_scope_view: ast_stmt_authority_scope(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, authority_scope_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(authority_scope_view.body))
         }
         .Transact -> {
             transact_view: ast_stmt_transact(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, transact_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(transact_view.body))
         }
         .Live -> {
             live_view: ast_stmt_live(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, live_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(live_view.body))
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
@@ -3855,7 +3856,7 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         .ComptimeBlock -> {
             comptime_block_view: ast_stmt_comptime_block(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_taint_check_block(^type_delta, tables, graph, ^state, comptime_block_view.body.copy())
+            sema_taint_check_block(^type_delta, tables, graph, ^state, ast_view_owned(comptime_block_view.body))
         }
         .ContextBlock -> {
             context_block_view: ast_stmt_context_block(tables, statement)
@@ -4026,7 +4027,7 @@ sema_taint_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, g
     state.frames[state.top].flow = sema_taint_flow_start()
     state.frames[state.top].diagnostics = [Diagnostic]{}
     state.frames[state.top].wrapping = false
-    if sema_function_arithmetic_policy(graph.interner.names, function.markers) == .Val(policy) {
+    if sema_function_arithmetic_policy(graph.interner.names, tables, function.markers) == .Val(policy) {
         state.frames[state.top].wrapping = sema_taint_mode_wraps(Val(policy.mode))
     }
     sema_taint_initial_parameter_bindings(^type_delta, graph, ^state, function, owner)

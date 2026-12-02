@@ -1,23 +1,26 @@
 // Checked collection, scalar, indexing, slicing, and range expressions.
 use jet_foundation.[
-    ast_over_name_text,
-    NameTable,
-    NAME_PANIC,
-    NAME_TIME,
-    name_empty,
-    BodyHandleOp,
+    ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
+    BinOp,
+    BodyHandleOp,
     Call,
     CallArg,
     Diagnostic,
     DiagnosticLabel,
-    Expr,
     ExprMember,
+    ExprNode,
     ExprPair,
     IndexKind,
+    Interner,
+    InternerDelta,
     MARKER_CODABLE,
     Measure,
+    NAME_PANIC,
+    NAME_TIME,
+    NameTable,
     NodeKind,
     OWNED_ROLE_INDEX,
     OrFallback,
@@ -25,37 +28,24 @@ use jet_foundation.[
     Span,
     StrPart,
     SymbolKind,
-    BinOp,
     TComptimeValue,
     TGenericParam,
     TIndexKind,
     TIndexProof,
+    TYPE_ID_CHAR,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     TupleField,
     Type,
+    TypeID,
+    TypeIDTupleField,
     TypeTupleField,
+    TypeView,
     UnOp,
     UnitFamilyDef,
     UnitRatio,
-    AST_EMPTY_CALL_ARG_FLAGS,
-    expr_is_map_slot_or,
-    is_compute_tensor_family,
-    measure_expression,
-    measure_literal_value,
-    name_index,
-    name_intern,
-    name_table,
-    slots_parts,
-    owned_trait_bundle,
-    owned_trait_codec,
-    owned_role_method,
-    owned_trait_for_role,
-    type_identity_equal,
-    type_name,
-    module_is_core,
-    type_is_string_view_element,
-    type_written_head,
-    ASTTables,
-    ExprNode,
     ast_add_expr_call,
     ast_add_expr_field,
     ast_add_expr_method_call,
@@ -83,26 +73,36 @@ use jet_foundation.[
     ast_over_expr_tainted,
     ast_over_expr_typed_lit,
     ast_over_expr_unary,
-    TYPE_ID_CHAR,
-    TYPE_ID_FLOAT,
-    TYPE_ID_INT,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
+    ast_over_name_text,
+    expr_is_map_slot_or,
     interner,
+    is_compute_tensor_family,
+    measure_expression,
+    measure_literal_value,
+    module_is_core,
+    name_empty,
+    name_index,
+    name_intern,
+    name_table,
+    owned_role_method,
+    owned_trait_bundle,
+    owned_trait_codec,
+    owned_trait_for_role,
+    slots_parts,
+    type_identity_equal,
     type_is_none,
+    type_is_string_view_element,
+    type_name,
     type_none,
+    type_or,
     type_syntax,
     type_view,
-    TypeIDTupleField,
-    TypeView,
-    types_make,
+    type_written_head,
     types_intern_syntax,
+    types_make,
     types_syntax,
     types_view,
-    type_or,
+    ast_view_owned,
 ]
 
 sema_expression_unit_literal_type_name: fn(name: String) -> String {
@@ -507,7 +507,7 @@ sema_expression_list_elements: fn(type_delta: ^[InternerDelta], tables: ASTTable
         if ast_over_expr_kind(tables, check.tables_own, element) == {
             .Spread -> {
                 spread_view: ast_over_expr_spread(tables, check.tables_own, element)
-                value: spread_view.value.move()
+                value: spread_view.value
                 spread_span: spread_view.span
                 checked: sema_check_expression(^type_delta, tables, value, type_none(), program, environment, ^check) ?? return None
                 if !sema_copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
@@ -680,14 +680,14 @@ sema_expression_member_spread_fields: fn(base: ExprNode, members: [ExprMember], 
 }
 
 sema_expression_list_member_spreads: fn(tables: ASTTables, elements: [ExprNode], check: ^SemaBodyCheck) -> [ExprNode] {
-    ^expanded: [Expr]{}
+    ^expanded: [ExprNode]{}
     loop element in elements {
         if ast_over_expr_kind(tables, check.tables_own, element) == {
             .MemberSpread -> {
                 member_spread_view: ast_over_expr_member_spread(tables, check.tables_own, element)
-                base: member_spread_view.base.move()
+                base: member_spread_view.base
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                members: member_spread_view.members.copy()
+                members: ast_view_owned(member_spread_view.members)
                 span: member_spread_view.span
                 loop field in sema_expression_member_spread_fields(base, members, span, ^check) {
                     expanded.push(field)
@@ -1488,7 +1488,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // key it has no value for stops the program like a missing map key.
     if result_ty == None && sema_expression_index_hook(^type_delta, program, environment, check, base_ty, OWNED_ROLE_INDEX) {
         // copy: the index read keeps its base; the hook call owns its receiver.
-        hook_read: sema_expression_index_hook_call(program.registration_graph.interner.names, tables, base.copy(), sema_expression_index_hook_method(OWNED_ROLE_INDEX), [Expr]{index}, span, ^check)
+        hook_read: sema_expression_index_hook_call(program.registration_graph.interner.names, tables, base.copy(), sema_expression_index_hook_method(OWNED_ROLE_INDEX), [ExprNode]{index}, span, ^check)
         interned_name_1424_0: sema_intern_name(program, ^check.context, "index miss")
         miss_text: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_1424_0}}, span, AST_NODE_GENERATED)
         panic_call: ast_add_expr_call(^check.tables_own, Call{name: NAME_PANIC, name_span: span, type_args: [Type]{}, args: [CallArg]{sema_expression_index_hook_arg(tables, check.tables_own, miss_text)}}, AST_NODE_GENERATED)
@@ -1628,7 +1628,7 @@ sema_expression_index_hook_method: fn(role: String) -> String {
 }
 
 // `receiver.method(args…)`, a generated hook call.
-sema_expression_index_hook_call: fn(ast_names: NameTable, tables: ASTTables, receiver: ^^ExprNode, method: ^^String, args: [ExprNode], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_index_hook_call: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, method: ^^String, args: [ExprNode], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     call_args: [loop value in args { sema_expression_index_hook_arg(tables, check.tables_own, value) }]
     ast_add_expr_method_call(^check.tables_own, receiver, sema_check_intern_name(ast_names, ^check.context, method), span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
 }
@@ -1793,7 +1793,7 @@ sema_expression_interpolation_derived: fn(type_delta: ^[InternerDelta], ty: Type
     // Matched in place: a pattern on the indexed path copies the whole item.
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.source == .SourceAST(item) {
-        return sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, item, graph.modules[module_index].declared_trait_impls).printable && !sema_comparability_rendering_blocked(^type_delta, graph, resolved.target_module_identity, item, "Printable")
+        return sema_type_metadata_auto_derives(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).printable && !sema_comparability_rendering_blocked(^type_delta, graph, resolved.target_module_identity, item, "Printable")
     }
     false
 }

@@ -474,10 +474,46 @@ dimension_from_identity: fn(identity: String) -> Dimension? {
     Val(Dimension{axes: axes})
 }
 
-Exactness: enum {
+ExactnessKindTag: enum {
     Exact,
-    Approximate(precision: Int),
+    Approximate,
     Measured,
+}
+
+Exactness: struct {
+    kind: ExactnessKindTag,
+    precision: Int{0},
+}
+
+#Equatable
+TypeView: enum {
+    Int,
+    Float,
+    Bool,
+    String,
+    Char,
+    List(element: TypeID),
+    Map(key: TypeID, key_span: Span?, value: TypeID),
+    Shared(inner: TypeID),
+    Option(inner: TypeID),
+    Result(ok: TypeID, err: TypeID),
+    // `ret` is the none id (type_none) for a function type written without
+    // a result.
+    Fn(params: [TypeID], ret: TypeID, effect_bound: [EffectRowEntry]?, param_contract: [CallContractRow]?, call_metadata: FunctionCallMetadata?, return_view_provenance: ViewProvenanceMap?),
+    Named(name: String),
+    Apply(name: String, args: [TypeID]),
+    TraitObject(bounds: [String]),
+    Tuple(fields: [TypeIDTupleField]),
+    FixedList(elem: TypeID, len: Measure),
+    IntN(signed: Bool, bits: Int),
+    InlineRange(base: TypeID, lo: Int, hi: Int),
+    Float32,
+    Tagged(marker: TagMarker, inner: TypeID),
+    Union(members: [TypeID]),
+    Case(name: String, payload: TypeID),
+    Quantity(base: TypeID, dimension: Dimension),
+    Measure(measure: Measure),
+    Never,
 }
 
 KnowledgeFact: enum {
@@ -2389,9 +2425,9 @@ knowledge_fact_key: fn(fact: KnowledgeFact) -> String {
         .Interval(lo, hi) -> "interval:{lo}..{hi}"
         .Layout(bytes) -> "layout:{bytes}"
         .Measure(value) -> "measure:{measure_key(value)}"
-        .Exactness(value) -> if value == {
+        .Exactness(value) -> if value.kind == {
             .Exact -> "exactness:exact"
-            .Approximate(precision) -> "exactness:approximate:{precision}"
+            .Approximate -> "exactness:approximate:{value.precision}"
             .Measured -> "exactness:measured"
         }
         .Dimension(value) -> "dimension:{dimension_identity(value)}"
@@ -2423,13 +2459,13 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
     ^entries: [KnowledgeEntry]{}
     if ty == {
         .Int -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Exact}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
         }
         .Float -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Approximate{precision: 53}}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Approximate, precision: 53}}})
         }
         .Float32 -> {
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Approximate{precision: 24}}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Approximate, precision: 24}}})
         }
         .IntN(signed, bits) -> {
             ^lower: 0
@@ -2440,7 +2476,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
             }
             entries.push(KnowledgeEntry{path: [String]{}, plane: "Interval", fact: KnowledgeFact.Interval{lo: lower, hi: upper}})
             entries.push(KnowledgeEntry{path: [String]{}, plane: "Layout", fact: KnowledgeFact.Layout{bytes: (bits + 7) /% 8}})
-            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Exact}})
+            entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
         }
         .InlineRange(base, lo, hi) -> {
             entries = merge_type_knowledge(entries, type_identity_knowledge(base), [String]{})
@@ -2523,7 +2559,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
             if {
                 name == "Measurement" && args.len() == 1 -> {
                     entries = merge_type_knowledge(entries, type_identity_knowledge(args[0]), [String]{"value"})
-                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Measured}})
+                    entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Measured}}})
                 }
                 else -> {
                     loop (i, arg) in args {
@@ -2547,7 +2583,7 @@ type_identity_knowledge: fn(ty: Type) -> KnowledgeVector {
         .Named(_) | .Never -> {
             name: type_written_head(ty)
             if core_exact_number(name) {
-                entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness.Exact}})
+                entries.push(KnowledgeEntry{path: [String]{}, plane: "Exactness", fact: KnowledgeFact.Exactness{value: Exactness{kind: ExactnessKindTag.Exact}}})
             }
             lanes: type_simd_lane_arity(name)
             if lanes != None {

@@ -38,19 +38,19 @@ codable_option: fn(marker: Marker, label: Name) -> ExprNode? {
 }
 
 // The menu word of the labeled option `label` (`Encode` for `only: .Encode`).
-codable_option_word: fn(marker: Marker, label: Name) -> Name? {
+codable_option_word: fn(tables: ASTTables, marker: Marker, label: Name) -> Name? {
     value: codable_option(marker, label) ?? return None
-    if value == .EnumLit(_, variant, _, _, _, _, _) { return Val(variant) }
+    if ast_expr_kind(tables, value) == .EnumLit { return Val(ast_expr_enum_lit(tables, value).variant) }
     None
 }
 
 // The field form of a `#Codable(.Skip)` or `#Codable(.Flatten)` marker: its
 // one unlabeled menu word.
-codable_form: fn(marker: Marker) -> Name? {
+codable_form: fn(tables: ASTTables, marker: Marker) -> Name? {
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
-        if marker.args[index] == .Expr(value) && value == .EnumLit(_, variant, _, _, _, _, _) {
-            return Val(variant)
+        if marker.args[index] == .Expr(value) && ast_expr_kind(tables, value) == .EnumLit {
+            return Val(ast_expr_enum_lit(tables, value).variant)
         }
     }
     None
@@ -58,43 +58,43 @@ codable_form: fn(marker: Marker) -> Name? {
 
 // Whether `#Codable` derives the codec trait `trait_name` (`Encode` or
 // `Decode`): both directions, unless `only:` names one.
-codable_derives: fn(marker: Marker, trait_name: String) -> Bool {
-    only: codable_option_word(marker, NAME_CODABLE_ONLY) ?? return true
+codable_derives: fn(tables: ASTTables, marker: Marker, trait_name: String) -> Bool {
+    only: codable_option_word(tables, marker, NAME_CODABLE_ONLY) ?? return true
     if only == NAME_ENCODE { return trait_name == "Encode" }
     if only == NAME_DECODE { return trait_name == "Decode" }
     false
 }
 
 // Whether a field's markers leave it off the wire (`#Codable(.Skip)`).
-codable_skips: fn(markers: [Marker]) -> Bool {
+codable_skips: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     marker: codable_marker(markers) ?? return false
-    codable_form(marker) == Val(NAME_SKIP)
+    codable_form(tables, marker) == Val(NAME_SKIP)
 }
 
 // Whether a field's markers splice its keys into the enclosing object
 // (`#Codable(.Flatten)`).
-codable_flattens: fn(markers: [Marker]) -> Bool {
+codable_flattens: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     marker: codable_marker(markers) ?? return false
-    codable_form(marker) == Val(NAME_FLATTEN)
+    codable_form(tables, marker) == Val(NAME_FLATTEN)
 }
 
 // Whether a type's decoder refuses a key it doesn't declare
 // (`#Codable(unknown: .Deny)`).
-codable_denies_unknown: fn(markers: [Marker]) -> Bool {
+codable_denies_unknown: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     marker: codable_marker(markers) ?? return false
-    codable_option_word(marker, NAME_CODABLE_UNKNOWN) == Val(NAME_DENY)
+    codable_option_word(tables, marker, NAME_CODABLE_UNKNOWN) == Val(NAME_DENY)
 }
 
 // Whether a struct's wire shape is published (`#Codable(published)`, or
 // `published: true`).
-codable_published: fn(markers: [Marker]) -> Bool {
+codable_published: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     marker: codable_marker(markers) ?? return false
-    if codable_option(marker, NAME_CODABLE_PUBLISHED) == .Val(value) && value == .Bool(flag, _, _) {
-        return flag
+    if codable_option(marker, NAME_CODABLE_PUBLISHED) == .Val(value) && ast_expr_kind(tables, value) == .Bool {
+        return ast_expr_bool(tables, value).value
     }
     loop index in 0..<marker.args.len() {
         if index < marker.arg_labels.len() && marker.arg_labels[index] != None { skip }
-        if marker.args[index] == .Expr(value) && value == .Ident(name, _, _) && name == NAME_CODABLE_PUBLISHED {
+        if marker.args[index] == .Expr(value) && ast_expr_kind(tables, value) == .Ident && ast_expr_ident(tables, value).name == NAME_CODABLE_PUBLISHED {
             return true
         }
     }
@@ -104,31 +104,38 @@ codable_published: fn(markers: [Marker]) -> Bool {
 // The key an enum's case name rides under beside its fields
 // (`tag: .Field("kind")`): "" when the key isn't written as one string, None
 // for any other tag. With no `tag:`, the case name keys the payload.
-codable_tag_field: fn(names: NameTable, markers: [Marker]) -> String? {
+codable_tag_field: fn(names: NameTable, tables: ASTTables, markers: [Marker]) -> String? {
     marker: codable_marker(markers) ?? return None
     value: codable_option(marker, NAME_CODABLE_TAG) ?? return None
-    if value == .EnumLit(_, variant, _, args, _, _, _) && variant == NAME_FIELD {
-        return Val(codable_tag_key(names, args) ?? "")
+    if ast_expr_kind(tables, value) == .EnumLit {
+        v: ast_expr_enum_lit(tables, value)
+        if v.variant == NAME_FIELD {
+            return Val(codable_tag_key(names, tables, v.args) ?? "")
+        }
     }
     None
 }
 
 // Whether an enum writes its payload alone, without its case name, and
 // decodes by trying each case's shape (`tag: .None`).
-codable_untagged: fn(markers: [Marker]) -> Bool {
+codable_untagged: fn(tables: ASTTables, markers: [Marker]) -> Bool {
     marker: codable_marker(markers) ?? return false
-    codable_option_word(marker, NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+    codable_option_word(tables, marker, NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
 }
 
 // The key text of `tag: .Field("kind")`: its one string literal argument.
-codable_tag_key: fn(names: NameTable, args: [EnumLitArg]) -> String? {
+codable_tag_key: fn(names: NameTable, tables: ASTTables, args: View<EnumLitArg>) -> String? {
     if args.len() != 1 { return None }
     value: if args[0] == {
         .Positional(expression) -> expression
         .Named(_, expression) -> expression
     }
-    if value == .Str(parts, _, _) && parts.len() == 1 {
-        if parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
+    if ast_expr_kind(tables, value) == .Str {
+        v: ast_expr_str(tables, value)
+        parts: v.parts
+        if parts.len() == 1 {
+            if parts[0] == .Lit(text) { return Val(ast_name_text(names, text)) }
+        }
     }
     None
 }

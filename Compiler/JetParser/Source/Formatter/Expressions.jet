@@ -13,7 +13,6 @@ use {
         Call,
         CallArg,
         EnumLitArg,
-        Expr,
         ExprField,
         ForKind,
         INTERNAL_LOOP_ITEM,
@@ -26,7 +25,6 @@ use {
         PipeStep,
         PlaceAccess,
         Span,
-        Stmt,
         StrMatchPart,
         StrPart,
         StrSelector,
@@ -129,7 +127,8 @@ use {
         ast_name_is,
         name_empty,
         Name,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_COLON,
         TOKEN_GT,
@@ -150,7 +149,7 @@ use {
 
 // `(subject, table_op)`.
 JetFmtDispatchHead: struct {
-    subject: Expr,
+    subject: ExprNode,
     op: BinOp,
 }
 
@@ -162,18 +161,18 @@ JetFmtFnEntry: struct {
 
 // The parts of an `Expr.If` as an optional record.
 JetFmtIf: struct {
-    cond: Expr,
-    then_body: [Stmt],
-    then_value: Expr,
-    else_body: [Stmt],
-    else_value: Expr,
+    cond: ExprNode,
+    then_body: [StmtNode],
+    then_value: ExprNode,
+    else_body: [StmtNode],
+    else_value: ExprNode,
     span: Span,
 }
 
 JetFmtBinary: struct {
     op: BinOp,
-    left: Expr,
-    right: Expr,
+    left: ExprNode,
+    right: ExprNode,
     span: Span,
 }
 
@@ -182,10 +181,10 @@ jfmt_if_parts: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> JetFmtIf
         if_view: ast_over_expr_if(tables, own, expr)
         cond: if_view.cond.move()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        then_body: if_view.then_body.copy()
+        then_body: ast_view_owned(if_view.then_body)
         then_value: if_view.then_value.move()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        else_body: if_view.else_body.copy()
+        else_body: ast_view_owned(if_view.else_body)
         else_value: if_view.else_value.move()
         span: if_view.span
         return Val(JetFmtIf{cond: cond, then_body: then_body, then_value: then_value, else_body: else_body, else_value: else_value, span: span})
@@ -328,7 +327,7 @@ jfmt_expr_start: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int {
         .Binary -> jfmt_expr_start(tables, own, ast_over_expr_binary(tables, own, expr).left)
         .CompareChain -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            operands: ast_over_expr_compare_chain(tables, own, expr).operands.copy()
+            operands: ast_view_owned(ast_over_expr_compare_chain(tables, own, expr).operands)
             if operands.len() > 0 { jfmt_expr_start(tables, own, operands[0]) } else { own_value }
         }
         .Range -> jfmt_expr_start(tables, own, ast_over_expr_range(tables, own, expr).start)
@@ -1538,7 +1537,7 @@ jfmt_fmt_typed_lit: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, head: Type
                 head != None && ast_over_expr_kind(tables, own, value) == .Str -> {
                     str_view: ast_over_expr_str(tables, own, value)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    jfmt_fmt_typed_head_str(tables, own, ^f, str_view.parts.copy(), str_view.span)
+                    jfmt_fmt_typed_head_str(tables, own, ^f, ast_view_owned(str_view.parts), str_view.span)
                 }
                 head != None && jfmt_fmt_head_loop(tables, own, ^f, value, None) -> {}
                 else -> jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
@@ -1643,7 +1642,7 @@ jfmt_fmt_method_call: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiver
             return
         }
     }
-    if task_form_of(receiver, method) == .Val(form) {
+    if task_form_of(tables, receiver, method) == .Val(form) {
         if jfmt_fmt_task_surface_method(tables, own, ^f, form, args, jfmt_task_marker_head(tables, own, f, receiver, form)) {
             return
         }
@@ -2603,15 +2602,15 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
     if ast_over_stmt_kind(tables, own, controller) == {
         .For -> {
             for_view: ast_over_stmt_for(tables, own, controller)
-            var: for_view.var.move()
-            var2: for_view.var2.move()
-            kind: for_view.kind.move()
+            var: for_view.var
+            var2: for_view.var2
+            kind: for_view.kind
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            inner: for_view.body.copy()
+            inner: ast_view_owned(for_view.body)
             span: for_view.span
             jfmt_write(^f, jfmt_loop_word(kind))
             jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, inner)
-            ^current: if ast_loop_destructures(f.names, var, inner) { inner[1..<inner.len()] } else { inner }
+            ^current: if ast_loop_destructures(f.names, tables, var, inner) { inner[1..<inner.len()] } else { inner }
             loop current.len() == 1 {
                 ^nested: false
                 if ast_over_stmt_kind(tables, own, current[0]) == .For {
@@ -2623,7 +2622,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
                     jfmt_write(^f, ", ")
                     jfmt_fmt_for_header(tables, own, ^f, next_var, next_var2, next_kind, next_body)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    current = if ast_loop_destructures(f.names, next_var, next_body) { next_body[1..<next_body.len()].copy() } else { next_body }
+                    current = if ast_loop_destructures(f.names, tables, next_var, next_body) { next_body[1..<next_body.len()].copy() } else { next_body }
                     nested = true
                 }
                 if !nested { break }
@@ -2632,11 +2631,11 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
         }
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, controller)
-            init: counted_loop_view.init.move()
+            init: counted_loop_view.init
             cond: counted_loop_view.cond.move()
-            step: counted_loop_view.step.move()
+            step: counted_loop_view.step
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            inner: counted_loop_view.body.copy()
+            inner: ast_view_owned(counted_loop_view.body)
             span: counted_loop_view.span
             jfmt_write(^f, "loop ")
             jfmt_fmt_binding(tables, own, ^f, init)
@@ -2782,7 +2781,7 @@ jfmt_fmt_value_loop_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body
 // `entry_value` is the value of a map head's `key: value` entry, written
 // after the item that is its key.
 jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: Lambda, entry_value: ExprNode?) {
-    ^stmts: [Stmt]{}
+    ^stmts: [StmtNode]{}
     if lambda.body == .Block(block) { stmts = block }
     if stmts.len() == 0 {
         return
@@ -2795,15 +2794,15 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
         if ast_over_stmt_kind(tables, own, current) == {
             .For -> {
                 for_view: ast_over_stmt_for(tables, own, current)
-                var: for_view.var.move()
-                var2: for_view.var2.move()
-                kind: for_view.kind.move()
+                var: for_view.var
+                var2: for_view.var2
+                kind: for_view.kind
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
+                body: ast_view_owned(for_view.body)
                 if !first_clause { jfmt_write(^f, ", ") }
                 first_clause = false
                 jfmt_fmt_for_header(tables, own, ^f, var, var2, kind, body)
-                statements: if ast_loop_destructures(f.names, var, body) { body[1..<body.len()] } else { body }
+                statements: if ast_loop_destructures(f.names, tables, var, body) { body[1..<body.len()] } else { body }
                 if statements.len() == 1 {
                     if ast_over_stmt_kind(tables, own, statements[0]) == .For {
                         current = statements[0]
@@ -2815,11 +2814,11 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
             }
             .CountedLoop -> {
                 counted_loop_view: ast_over_stmt_counted_loop(tables, own, current)
-                init: counted_loop_view.init.move()
+                init: counted_loop_view.init
                 cond: counted_loop_view.cond.move()
-                step: counted_loop_view.step.move()
+                step: counted_loop_view.step
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
+                body: ast_view_owned(counted_loop_view.body)
                 jfmt_fmt_binding(tables, own, ^f, init)
                 jfmt_write(^f, ", ")
                 jfmt_fmt_expr(tables, own, ^f, cond, JFMT_PREC_OR_FALLBACK)
@@ -2850,7 +2849,7 @@ jfmt_fmt_collecting_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body
 }
 
 jfmt_fmt_collecting_body_stmts: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, statements: [StmtNode], entry_value: ExprNode?) {
-    ^tail_value: Expr?{None}
+    ^tail_value: ExprNode?{None}
     if statements.len() > 0 && ast_over_stmt_kind(tables, own, statements[statements.len() - 1]) == .Yield { tail_value = Val(ast_over_stmt_yield(tables, own, statements[statements.len() - 1]).value) }
     value: tail_value ?? {
         jfmt_write(^f, " {{}}")
@@ -2939,7 +2938,7 @@ jfmt_fmt_lambda: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lambda: Lambd
         jfmt_write(^f, if lambda.effects == None { " -> " } else { " " })
         jfmt_fmt_type(^f, ret)
     }
-    statements: if lambda.body == .Block(body) { body } else { [Stmt]{} }
+    statements: if lambda.body == .Block(body) { body } else { [StmtNode]{} }
     // A one-line empty body stays `{{}}`, as a function's does: `fn(value) {{}}`.
     // Opened onto two lines it would turn the call or literal holding it
     // multi-line, and a second pass would lay that out again.
@@ -3426,7 +3425,7 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
             // `task expr` and `task { expr }` fold to one node; ask the source.
             if jfmt_value_was_braced(tables, own, f, value) {
                 jfmt_write(^f, "{{")
-                if !jfmt_try_inline_value_block(tables, own, ^f, [Stmt]{}, value) {
+                if !jfmt_try_inline_value_block(tables, own, ^f, [StmtNode]{}, value) {
                     jfmt_newline(^f)
                     previous: f.trailing_comment_limit
                     if lambda.span.end < previous { f.trailing_comment_limit = lambda.span.end }
@@ -3445,19 +3444,19 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
         return true
     }
     if form == .Timeout || args.len() != 1 { return false }
-    ^branches: [Expr]{}
+    ^branches: [ExprNode]{}
     ^names: [String]{}
     ^named: false
     if ast_over_expr_kind(tables, own, args[0].expr) == {
         .ListLit -> {
             list_lit_view: ast_over_expr_list_lit(tables, own, args[0].expr)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            branches = list_lit_view.elements.copy()
+            branches = ast_view_owned(list_lit_view.elements)
         }
         .TupleLit -> {
             tuple_lit_view: ast_over_expr_tuple_lit(tables, own, args[0].expr)
             named = true
-            loop field in tuple_lit_view.fields.move() {
+            loop field in ast_view_owned(tuple_lit_view.fields) {
                 names.push(jfmt_name(f, field.name))
                 branches.push(field.value)
             }
@@ -3474,12 +3473,12 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
         if ast_over_expr_kind(tables, own, branch) == .MethodCall {
             method_call_view: ast_over_expr_method_call(tables, own, branch)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            receiver: method_call_view.receiver.copy()
+            receiver: method_call_view.receiver
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            spawn_method: method_call_view.method.copy()
+            spawn_method: method_call_view.method
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            spawn_args: method_call_view.args.copy()
-            if task_form_of(receiver, spawn_method) == .Val(branch_form) && branch_form == .Spawn && spawn_args.len() == 1 {
+            spawn_args: ast_view_owned(method_call_view.args)
+            if task_form_of(tables, receiver, spawn_method) == .Val(branch_form) && branch_form == .Spawn && spawn_args.len() == 1 {
                 if ast_over_expr_kind(tables, own, spawn_args[0].expr) == .Lambda {
                     lambda_view: ast_over_expr_lambda(tables, own, spawn_args[0].expr)
                     lambda: lambda_view.lambda
@@ -3554,15 +3553,18 @@ jfmt_fmt_call_args_with_template: fn(tables: ASTTables, own: ASTTables, f: ^JetF
 // holds one value stays on its line: `#code { "traced" }`, since a line that
 // is a bare value is no template item of its own.
 jfmt_fmt_template_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, template_arg: CallArg) {
-    if template_arg.flags.template_items == .Val(items) && items.len() == 1 && items[0] == .Stmt(.Expr(value)) && !jfmt_source_span_multiline(f, template_arg.span) {
-        mark: jfmt_mark(f)
-        jfmt_write(^f, " {{ ")
-        jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
-        if !jfmt_out_since_has_newline(f, mark.out_len) {
-            jfmt_write(^f, " }}")
-            return
+    if template_arg.flags.template_items == .Val(items) && items.len() == 1 && !jfmt_source_span_multiline(f, template_arg.span) {
+        if items[0] == .Stmt(stmt) && ast_over_stmt_kind(tables, own, stmt) == .Expr {
+            value: ast_over_stmt_expr(tables, own, stmt).expr
+            mark: jfmt_mark(f)
+            jfmt_write(^f, " {{ ")
+            jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
+            if !jfmt_out_since_has_newline(f, mark.out_len) {
+                jfmt_write(^f, " }}")
+                return
+            }
+            jfmt_rollback(^f, mark)
         }
-        jfmt_rollback(^f, mark)
     }
     jfmt_write(^f, " {{")
     jfmt_newline(^f)

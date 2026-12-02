@@ -4,95 +4,57 @@ use {
     jet_lexer.[lex, lexed_sweep_names]
     textparse: core.text.parse
     jet_foundation.[
-        ast_over_name_text,
-        ast_name_text,
-        NameTable,
-        NAME_ERR,
-        NAME_PANIC,
-        NAME_SELF,
-        Name,
-        name_empty,
+        ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
         AccessConvention,
-        build_time_refused,
-        module_is_none,
-        module_none,
         AppliedRuleApplication,
         Binding,
         BodyTree,
-        Call,
-        CallArg,
         CORE_ERROR_TYPES,
         CORE_RECORD_LITERAL_ROWS,
+        Call,
+        CallArg,
         DIAGNOSTIC_ERROR,
         Diagnostic,
         DiagnosticFixApplicability,
         ErrorConvDef,
-        Expr,
+        ExprNode,
+        FAILURE_INTO_ERR_METHOD,
         FnBody,
         Func,
+        Interner,
         InternerDelta,
         Item,
         JET_CORE_OWNER_ANNOTATION_SUFFIXES,
-        dead_key_circumflex_base,
-        dead_key_circumflex_fix,
-        dead_key_circumflex_why,
-        TYPE_NAMES,
         MARKER_ERROR,
         Marker,
+        ModuleID,
+        NAME_ERR,
+        NAME_PANIC,
+        NAME_SELF,
+        Name,
+        NameTable,
         NodeKind,
-        PatSlot,
-        Pattern,
         Param,
         ParamZone,
+        PatSlot,
+        PatternNode,
         RuleSite,
         Span,
-        Stmt,
+        StmtNode,
         StrPart,
         SymbolKind,
-        TTryConvert,
         TFuncKind,
+        TTryConvert,
+        TYPE_ID_NEVER,
+        TYPE_ID_STRING,
+        TYPE_NAMES,
         TextEdit,
         Type,
+        TypeID,
         TypeParam,
-        AST_EMPTY_CALL_ARG_FLAGS,
-        ast_func,
-        body_each_expr_child,
-        body_each_stmt_child,
-        body_node_index,
-        core_module_export,
-        core_module_has_type,
-        core_record_field,
-        FAILURE_INTO_ERR_METHOD,
-        failure_into_err_node,
-        diagnostic_with_edit,
-        diagnostic_with_edit_grade,
-        name_index,
-        name_intern,
-        name_pair_slot,
-        name_table_sized,
-        symbol_find,
-        symbol_key_text,
-        symbol_none,
-        type_is_failure_inferred_mark,
-        type_name,
-        type_union_member_tag,
-        foundation_named_type,
-        foundation_byte_text,
-        ir_host_value_name,
-        ir_runtime_handle_row,
-        ModuleID,
-        module_is_core,
-        owned_trait_conversion,
-        module_text,
-        ASTTables,
-        ExprNode,
-        PatternNode,
-        StmtNode,
-        ast_expr_call,
-        ast_expr_kind,
-        ast_expr_method_call,
-        ast_expr_paren,
+        TypeView,
         ast_add_expr_call,
         ast_add_expr_copy,
         ast_add_expr_field,
@@ -106,6 +68,13 @@ use {
         ast_add_pattern_variant,
         ast_add_stmt_expr,
         ast_add_stmt_val,
+        ast_expr_call,
+        ast_expr_kind,
+        ast_expr_method_call,
+        ast_expr_paren,
+        ast_func,
+        ast_merge_late_names_delta,
+        ast_name_text,
         ast_over_expr_call,
         ast_over_expr_field,
         ast_over_expr_ident,
@@ -115,28 +84,61 @@ use {
         ast_over_expr_pattern_test,
         ast_over_expr_span,
         ast_over_expr_str,
+        ast_over_name_text,
         ast_over_pattern_err,
         ast_over_pattern_kind,
         ast_over_pattern_variant,
-        TYPE_ID_NEVER,
-        TYPE_ID_STRING,
-        TypeID,
-        TypeView,
-        interner,
-        types_make,
-        Interner,
-        type_is_none,
-        type_none,
-        type_syntax,
-        type_view,
-        types_syntax,
-        types_intern_syntax,
-        types_view,
+        ast_over_stmt_expr,
+        ast_over_stmt_kind,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        body_each_expr_child,
+        body_each_stmt_child,
+        body_node_index,
+        build_time_refused,
+        core_module_export,
+        core_module_has_type,
+        core_record_field,
+        dead_key_circumflex_base,
+        dead_key_circumflex_fix,
+        dead_key_circumflex_why,
         delta_name_intern,
         delta_name_text,
+        diagnostic_with_edit,
+        diagnostic_with_edit_grade,
+        failure_into_err_node,
+        foundation_byte_text,
+        foundation_named_type,
+        interner,
         interner_fork_delta,
+        ir_host_value_name,
+        ir_runtime_handle_row,
+        module_is_core,
+        module_is_none,
+        module_none,
+        module_text,
+        name_empty,
+        name_index,
+        name_intern,
+        name_pair_slot,
+        name_table_sized,
         name_text,
-        ast_merge_late_names_delta,
+        owned_trait_conversion,
+        symbol_find,
+        symbol_key_text,
+        symbol_none,
+        type_is_failure_inferred_mark,
+        type_is_none,
+        type_name,
+        type_none,
+        type_syntax,
+        type_union_member_tag,
+        type_view,
+        types_intern_syntax,
+        types_make,
+        types_syntax,
+        types_view,
+        ast_view_owned,
     ]
     jet_parser.[
         parse_source,
@@ -345,8 +347,8 @@ sema_prelude_conversion_body: fn(type_delta: ^[InternerDelta], source: TypeID, l
 // an `Err` that shows any other member, as the conversion into `Err` does. A
 // closed union still binds whole.
 SemaCatchAllErr: struct {
-    cond: Expr,
-    bind: [Stmt],
+    cond: ExprNode,
+    bind: [StmtNode],
 }
 
 SEMA_CATCH_ALL_ERR_PREFIX: "__caught_"
@@ -358,15 +360,20 @@ sema_catch_all_err_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, cond
         pattern: pattern_test_view.pattern
         span: pattern_test_view.span
         node: pattern_test_view.id
-        if pattern == .Err(name, name_span, inner, pattern_span) {
-            if inner == None {
-                return sema_catch_all_err_rewrite(^type_delta, tables, subject, sema_name_text(program, check.context, name), name_span, pattern_span, span, node, program, environment, ^check)
+        if ast_over_pattern_kind(tables, check.tables_own, pattern) == .Err {
+            err_pat: ast_over_pattern_err(tables, check.tables_own, pattern)
+            if err_pat.inner == None {
+                return sema_catch_all_err_rewrite(^type_delta, tables, subject, sema_name_text(program, check.context, err_pat.binding), err_pat.binding_span, err_pat.span, span, node, program, environment, ^check)
             }
         }
-        if pattern == .Variant(variant, slots, leading_dot, pattern_span) {
-            if variant == NAME_ERR && leading_dot && slots.len() == 1 {
-                if slots[0] == .Bind(name, name_span) {
-                    return sema_catch_all_err_rewrite(^type_delta, tables, subject, sema_name_text(program, check.context, name), name_span, pattern_span, span, node, program, environment, ^check)
+        if ast_over_pattern_kind(tables, check.tables_own, pattern) == .Variant {
+            vp_variant: ast_over_pattern_variant(tables, check.tables_own, pattern).variant
+            vp_leading: ast_over_pattern_variant(tables, check.tables_own, pattern).leading_dot
+            vp_bindings: ast_view_owned(ast_over_pattern_variant(tables, check.tables_own, pattern).bindings)
+            pat_span: ast_over_pattern_variant(tables, check.tables_own, pattern).span
+            if vp_variant == NAME_ERR && vp_leading && vp_bindings.len() == 1 {
+                if vp_bindings[0] == .Bind(name, name_span) {
+                    return sema_catch_all_err_rewrite(^type_delta, tables, subject, sema_name_text(program, check.context, name), name_span, pat_span, span, node, program, environment, ^check)
                 }
             }
         }
@@ -416,7 +423,7 @@ sema_catch_all_err_rewrite: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             interned_name_389_1: sema_intern_name(program, ^check.context, "{payload}")
             pattern_test_pattern: ast_add_pattern_variant(^check.tables_own, interned_name_389_0, [PatSlot]{PatSlot.Bind{name: interned_name_389_1, span: name_span}}, true, name_span)
             test: ast_add_expr_pattern_test(^check.tables_own, pattern_test_subject, pattern_test_pattern, name_span, AST_NODE_GENERATED)
-            chain = ast_add_expr_if(^check.tables_own, test, [Stmt]{}, value, [Stmt]{}, chain, name_span, AST_NODE_GENERATED)
+            chain = ast_add_expr_if(^check.tables_own, test, [StmtNode]{}, value, [StmtNode]{}, chain, name_span, AST_NODE_GENERATED)
             position -= 1
         }
         interned_name_394_0: sema_intern_name(program, ^check.context, "{name}")
@@ -424,7 +431,7 @@ sema_catch_all_err_rewrite: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         interned_name_395_0: sema_intern_name(program, ^check.context, hidden)
         pattern_test_pattern_2: ast_add_pattern_err(^check.tables_own, interned_name_395_0, name_span, None, pattern_span)
         test: ast_add_expr_pattern_test(^check.tables_own, subject.copy(), pattern_test_pattern_2, span, node)  // copy: the written condition keeps its subject
-        return Val(SemaCatchAllErr{cond: test, bind: [Stmt]{bind}})
+        return Val(SemaCatchAllErr{cond: test, bind: [StmtNode]{bind}})
     }
     None
 }
@@ -459,7 +466,7 @@ sema_failure_err_coercion: fn(type_delta: ^[InternerDelta], tables: ASTTables, e
     if ast_over_expr_kind(tables, check.tables_own, expr) == .Field {
         field_view: ast_over_expr_field(tables, check.tables_own, expr)
         base: field_view.base
-        member: field_view.member.move()
+        member: field_view.member
         span: field_view.span
         id: field_view.id
         // Only `Err`'s own fields can be answered through the conversion.
@@ -560,7 +567,7 @@ sema_failure_set_into_err: fn(type_delta: ^[InternerDelta], tables: ASTTables, v
             interned_name_524_1: sema_intern_name(program, ^check.context, "{payload}")
             pattern_test_pattern: ast_add_pattern_variant(^check.tables_own, interned_name_524_0, [PatSlot]{PatSlot.Bind{name: interned_name_524_1, span: span}}, true, span)
             test: ast_add_expr_pattern_test(^check.tables_own, pattern_test_subject, pattern_test_pattern, span, AST_NODE_GENERATED)
-            chain = ast_add_expr_if(^check.tables_own, test, [Stmt]{}, converted, [Stmt]{}, chain, span, AST_NODE_GENERATED)
+            chain = ast_add_expr_if(^check.tables_own, test, [StmtNode]{}, converted, [StmtNode]{}, chain, span, AST_NODE_GENERATED)
             position -= 1
         }
         return Val(chain)
@@ -578,7 +585,7 @@ sema_failure_set_into_err: fn(type_delta: ^[InternerDelta], tables: ASTTables, v
 // Prelude's), checked as the host method that keeps the failure on the Err
 // (FAILURE_INTO_ERR_METHOD). A conversion that takes the value takes a copy,
 // so the failure stays readable after the read.
-sema_failure_member_into_err: fn(type_delta: ^[InternerDelta], value: ^^ExprNode, member: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
+sema_failure_member_into_err: fn(type_delta: ^[InternerDelta], value: ExprNode, member: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> ExprNode? {
     normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, member)
     taken: ast_add_expr_copy(^check.tables_own, value, span, AST_NODE_GENERATED)
     if types_view(program.registration_graph.interner, type_delta, normalized) == TypeView.Named{name: "Err"} { return Val(taken) }
@@ -587,6 +594,7 @@ sema_failure_member_into_err: fn(type_delta: ^[InternerDelta], value: ^^ExprNode
     key: sema_failure_declared_conversion(^type_delta, member, target, environment, program, check.scopes) ?? sema_prelude_error_conversion_key(^type_delta, member, target, environment, program) ?? return None
     // copy: the literal holds its own `member`; the caller keeps `member`.
     interned_name_552_0: sema_intern_name(program, ^check.context, "{FAILURE_INTO_ERR_METHOD}{key}")
+    sema_sync_own_names(^check)
     Val(ast_add_expr_method_call(^check.tables_own, taken, interned_name_552_0, span, [Type]{}, [Type]{types_syntax(program.registration_graph.interner, type_delta, member)}, [CallArg]{}, AST_NODE_GENERATED))
 }
 
@@ -635,7 +643,7 @@ sema_gone_failure_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, cond:
         ^index: Int?{None}
         if ast_over_expr_kind(tables, check.tables_own, subject) == .Ident {
             ident_view: ast_over_expr_ident(tables, check.tables_own, subject)
-            subject_name: ident_view.name.move()
+            subject_name: ident_view.name
             index = sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, subject_name))
         }
         found: index ?? return None
@@ -1163,7 +1171,7 @@ sema_error_conversion_hook_body: fn(ast_names: ^NameTable, tables: ^ASTTables, r
     interned_name_1129_0: name_intern(^ast_names, sema_error_conversion_routine_name(ast_names, route))
     call: Call{name: interned_name_1129_0, name_span: span, type_args: [Type]{}, args: [CallArg]{argument}}
     expr_expr: ast_add_expr_call(^tables, call, AST_NODE_GENERATED)
-    [Stmt]{ast_add_stmt_expr(^tables, expr_expr)}
+    [StmtNode]{ast_add_stmt_expr(^tables, expr_expr)}
 }
 
 // The routine name of one declared conversion, by the leaf names of its two
@@ -1246,7 +1254,7 @@ sema_error_conversion_routine: fn(type_table: Interner, type_delta: ^[InternerDe
 // propagation site recorded. The routine keeps the declaration's own
 // Prelude/Errors.jet spans: its `self` parameter is declared before every use
 // in its body, so span-ordered name resolution finds it.
-sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, delta: ^InternerDelta, diagnostics: ^[Diagnostic]) -> {function: Func, name: String}? {
+sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, delta: ^InternerDelta, diagnostics: ^[Diagnostic]) -> {function: Func, name: String, tables: ASTTables}? {
     leaf: sema_prelude_conversion_spelling(program.registration_graph.interner, type_delta, source)
     conv_bytes: "impl {leaf} -> Err {{\n{sema_prelude_conversion_body(^type_delta, source, leaf, environment, program)}}}\n".bytes()
     ^lexed: lex(conv_bytes)
@@ -1271,7 +1279,7 @@ sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, 
             function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty_text}, err: Type.Never})
             function.return_type_span = Val(definition.to_span)
             function.body = definition.body
-            Val({function: function, name: routine_name})
+            Val({function: function, name: routine_name, tables: parsed.program.tables.move()})
         }
         .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
@@ -1456,8 +1464,9 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         }
         conversion: built.function
         routine_name: built.name
+        conv_tables: built.tables
         key: symbol_key_text(SymbolKind.Function, module_identity, "", routine_name)
-        sym_ty: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, tables, conversion, false, key, environment.source_file, environment.source_origin, environment.source_segments)
+        sym_ty: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, conv_tables, conv_tables, conversion, false, key, environment.source_file, environment.source_origin, environment.source_segments)
         symbol: Symbol{id: sema_symbol_find(program, key) ?? symbol_none(), kind: SymbolKind.Function, name: routine_name, module_identity: environment.module_identity, owner: None, span: conversion.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, sym_ty)), visibility: 0}
         if !sema_scope_add_module_symbol(^scopes, symbol, key) {
             complete = false
@@ -1468,7 +1477,7 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         references_before: name_references.len()
         requests_before: comptime_requests.len()
         scopes.type_delta = [InternerDelta]{conv_delta}
-        ^checked: sema_function_check(^type_delta, tables, conversion, key, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
+        ^checked: sema_function_check(^type_delta, conv_tables, conversion, key, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references)
         // The routine is the shipped Prelude declaration checked under this
         // module's name: its spans are offsets into that generated text, not
         // into anything the author wrote, so its warnings and lints are dropped.
@@ -1476,7 +1485,7 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         if !checked.complete {
             complete = false
             if keep_going {
-                ^trap: sema_keep_going_trap_references(^name_references, references_before, checked, sema_keep_going_stub(^type_delta, tables, conversion, symbol.id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
+                ^trap: sema_keep_going_trap_references(^name_references, references_before, checked, sema_keep_going_stub(^type_delta, conv_tables, conversion, symbol.id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks))
                 if trap.in_place() == .Val(trapped) {
                     sema_drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, requests_before)
                 } else { scopes.type_delta = [InternerDelta]{} }
@@ -2204,7 +2213,7 @@ sema_drop_reason_problem: fn(tables: ASTTables, own: ASTTables, args: [CallArg])
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return Val(literal_problem)
     }
-    if parts.len() == 1 && parts[0] == (StrPart.Lit{text: name_empty()}) {
+    if parts.len() == 1 && parts[0] == .Lit(text) && text == name_empty() {
         return Val(SemaDropReasonProblem{what: "`.drop()` reason must not be empty", why: "the reason documents why this result is intentionally discarded", fix: "write `.drop(\"why this is fine to ignore\")` with a real explanation"})
     }
     loop part in parts {
@@ -2261,18 +2270,18 @@ sema_never_return_is_err: fn(tables: ASTTables, own: ASTTables, value: ExprNode)
 // E2423: the declared bottom contract must have no normal exit. `panic`, and a
 // call whose resolved callee promises `Never` (a direct call, or a member
 // called through a module alias).
-sema_never_expr_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
-    if ast_expr_kind(tables, expr) == {
+sema_never_expr_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
+    if ast_over_expr_kind(tables, own, expr) == {
         .Paren -> {
-            paren_view: ast_expr_paren(tables, expr)
+            paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_never_expr_diverges(^type_delta, tables, inner, environment, program, scopes)
+            sema_never_expr_diverges(^type_delta, tables, own, inner, environment, program, scopes)
         }
         .Call -> {
-            call_view: ast_expr_call(tables, expr)
+            call_view: ast_over_expr_call(tables, own, expr)
             call: call_view.call
             if call.name == NAME_PANIC { return true }
-            index: sema_scope_resolve_index(scopes, sema_program_name_text(program, call.name)) ?? return false
+            index: sema_scope_resolve_index(scopes, sema_scope_name_text(program, scopes, call.name)) ?? return false
             symbol_type: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, scopes, index)
             if !type_is_none(symbol_type) {
                 if types_view(program.registration_graph.interner, type_delta, symbol_type) == .Fn(_, ret, _, _, _, _) {
@@ -2284,12 +2293,12 @@ sema_never_expr_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, ex
             false
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(tables, expr)
+            method_call_view: ast_over_expr_method_call(tables, own, expr)
             receiver: method_call_view.receiver
             method: method_call_view.method
-            sema_never_module_call_diverges(^type_delta, tables, receiver, sema_scope_name_text(program, scopes, method), environment, program, scopes)
+            sema_never_module_call_diverges(^type_delta, tables, own, receiver, sema_scope_name_text(program, scopes, method), environment, program, scopes)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_stmt_refutable_expr_diverges(tables, tables, expr)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> sema_stmt_refutable_expr_diverges(tables, own, expr)
     }
 }
 
@@ -2307,8 +2316,8 @@ sema_never_callee_return_diverges: fn(type_table: Interner, type_delta: [Interne
 // `alias.member(...)` (or `alias.leaf.member(...)` into a Core submodule)
 // through a visible, unshadowed Core or source module alias diverges when the
 // member it resolves to promises `Never` (`cli_process.exit(code)`).
-sema_never_module_call_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
-    path: sema_expr_core_module_receiver_path(program.registration_graph.interner.names, tables, tables, receiver) ?? return false
+sema_never_module_call_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, receiver: ExprNode, method: String, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable) -> Bool {
+    path: sema_expr_core_module_receiver_path(program.registration_graph.interner.names, tables, own, receiver) ?? return false
     if !sema_expr_core_module_alias_visible(path.alias, scopes) { return false }
     nested: path.leaves.len() > 0
     ^found: sema_call_core_import_target(environment, program, path.alias)
@@ -2347,16 +2356,17 @@ sema_function_promises_never: fn(func: Func) -> Bool {
     }
 }
 
-sema_check_never_fallthrough: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
+sema_check_never_fallthrough: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     if !sema_function_promises_never(func) { return true }
     loop statement in func.body {
-        if statement == .Expr(expr) {
-            if sema_never_expr_diverges(^type_delta, tables, expr, environment, program, scopes) { return true }
+        if ast_over_stmt_kind(tables, own, statement) == .Expr {
+            expr: ast_over_stmt_expr(tables, own, statement).expr
+            if sema_never_expr_diverges(^type_delta, tables, own, expr, environment, program, scopes) { return true }
         }
-        if sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, tables, statement) { return true }
+        if sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, statement) { return true }
     }
     ^span: func.return_type_span ?? func.name_span
-    if func.body.len() > 0 { span = sema_compiler_index_stmt_span(func.body[func.body.len() - 1]) }
+    if func.body.len() > 0 { span = sema_compiler_index_stmt_span(tables, own, func.body[func.body.len() - 1]) }
     diagnostics.push(sema_error("E2423", span, "Function `{sema_scope_name_text(program, scopes, func.name)}` promises `Never` but can reach the end.", "A declared `Never` return means every path must stop; this path falls through instead.", "End every path with `panic`, a `Never` call, or another diverging operation, or remove `Never`."))
     false
 }

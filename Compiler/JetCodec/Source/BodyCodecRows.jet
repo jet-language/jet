@@ -22,23 +22,80 @@
 use {
     body_codec_math: core.math
     jet_foundation.[
+        ASTExprKind,
+        ASTPatternKind,
+        ASTStmtKind,
+        ASTTables,
+        AutoVectorizationFacts,
+        BinMatchPart,
+        BinOp,
+        Binding,
+        Call,
+        CallArg,
+        CallClose,
+        ContextField,
+        CtValue,
         DeclID,
         DeclRow,
+        EnumLitArg,
+        ExprField,
+        ExprMember,
+        ExprNode,
+        ExprPair,
+        ForKind,
+        IndexKind,
+        Lambda,
+        ListPatRest,
+        MapPatEntry,
+        Marker,
         ModuleID,
         NAME_WELL_KNOWN_COUNT,
         Name,
         NameTable,
+        NamedSpan,
+        NodeRange,
+        OrFallback,
+        PatSlot,
+        PatternNode,
+        PatternTypeHead,
+        PipeStep,
+        PolicyDeclaration,
         ast_name_text,
         name_empty,
         name_table_compilation,
         SYMBOL_LOCAL_BIT,
+        StmtNode,
+        StrMatchPart,
+        StrPart,
+        StructPatField,
+        Span,
+        SwitchArm,
         SymbolID,
         SymbolKind,
         TComptimeEnumArg,
         TComptimeField,
         TComptimeMapEntry,
         TComptimeValue,
+        TaskGroupArgs,
+        TryConvert,
+        TupleField,
+        Type,
         TypeID,
+        TypedLitBody,
+        ast_add_expr_binary,
+        ast_add_expr_int,
+        ast_add_expr_str,
+        ast_add_pattern_variant,
+        ast_add_stmt_return,
+        ast_expr_equal,
+        ast_expr_int,
+        ast_pattern_equal,
+        ast_pattern_variant,
+        ast_program,
+        ast_stmt_equal,
+        ast_tables,
+        ast_tables_apply_node_names,
+        ast_tables_collect_node_names,
         comptime_type_id_row,
         name_index,
         name_intern,
@@ -678,4 +735,494 @@ body_codec_get_list_tcomptimeenumarg: fn(bytes: [U8], input: ^BodyCodecIn) -> [T
     ^values: [TComptimeEnumArg]{}
     loop _ in 0..<count { values.push(body_codec_get_tcomptimeenumarg(bytes, ^input)) }
     values
+}
+
+// --- Flat SoA AST handles and ASTTables columns ---
+
+body_codec_put_exprnode: fn(out: ^BodyCodecOut, value: ExprNode) {
+    body_codec_put_u32(^out, value.id)
+}
+
+body_codec_get_exprnode: fn(bytes: [U8], input: ^BodyCodecIn) -> ExprNode {
+    ExprNode{id: body_codec_get_u32(bytes, ^input)}
+}
+
+body_codec_put_stmtnode: fn(out: ^BodyCodecOut, value: StmtNode) {
+    body_codec_put_u32(^out, value.id)
+}
+
+body_codec_get_stmtnode: fn(bytes: [U8], input: ^BodyCodecIn) -> StmtNode {
+    StmtNode{id: body_codec_get_u32(bytes, ^input)}
+}
+
+body_codec_put_patternnode: fn(out: ^BodyCodecOut, value: PatternNode) {
+    body_codec_put_u32(^out, value.id)
+}
+
+body_codec_get_patternnode: fn(bytes: [U8], input: ^BodyCodecIn) -> PatternNode {
+    PatternNode{id: body_codec_get_u32(bytes, ^input)}
+}
+
+body_codec_put_noderange: fn(out: ^BodyCodecOut, value: NodeRange) {
+    body_codec_put_u32(^out, value.start)
+    body_codec_put_u32(^out, value.len)
+}
+
+body_codec_get_noderange: fn(bytes: [U8], input: ^BodyCodecIn) -> NodeRange {
+    start: body_codec_get_u32(bytes, ^input)
+    len: body_codec_get_u32(bytes, ^input)
+    NodeRange{start: start, len: len}
+}
+
+body_codec_put_u32_col: fn(out: ^BodyCodecOut, values: [U32]) {
+    body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_u32(^out, v) }
+}
+
+body_codec_get_u32_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [U32] {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^values: [U32]{}
+    loop _ in 0..<count { values.push(body_codec_get_u32(bytes, ^input)) }
+    values
+}
+
+body_codec_put_i32_col: fn(out: ^BodyCodecOut, values: [I32]) {
+    body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_i32(^out, v) }
+}
+
+body_codec_get_i32_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [I32] {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^values: [I32]{}
+    loop _ in 0..<count { values.push(body_codec_get_i32(bytes, ^input)) }
+    values
+}
+
+body_codec_put_int_col: fn(out: ^BodyCodecOut, values: [Int]) {
+    body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_int(^out, v) }
+}
+
+body_codec_get_int_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Int] {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^values: [Int]{}
+    loop _ in 0..<count { values.push(body_codec_get_int(bytes, ^input)) }
+    values
+}
+
+body_codec_put_float_col: fn(out: ^BodyCodecOut, values: [Float]) {
+    body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_float(^out, v) }
+}
+
+body_codec_get_float_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Float] {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^values: [Float]{}
+    loop _ in 0..<count { values.push(body_codec_get_float(bytes, ^input)) }
+    values
+}
+
+body_codec_put_string_col: fn(out: ^BodyCodecOut, values: [String]) {
+    body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_string(^out, v) }
+}
+
+body_codec_get_string_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [String] {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^values: [String]{}
+    loop _ in 0..<count { values.push(body_codec_get_string(bytes, ^input)) }
+    values
+}
+
+body_codec_put_bool_col: fn(out: ^BodyCodecOut, values: [Bool]) {
+    body_codec_put_count(^out, values.len())
+    loop v in values { body_codec_put_bool(^out, v) }
+}
+
+body_codec_get_bool_col: fn(bytes: [U8], input: ^BodyCodecIn) -> [Bool] {
+    count: body_codec_get_count(bytes, ^input, 1)
+    ^values: [Bool]{}
+    loop _ in 0..<count { values.push(body_codec_get_bool(bytes, ^input)) }
+    values
+}
+
+// Serialize all flat SoA columns of `ASTTables` once per Program so every
+// `ExprNode`, `StmtNode`, and `PatternNode` handle id resolves against them.
+body_codec_put_asttables: fn(out: ^BodyCodecOut, t: ASTTables) {
+    body_codec_put_u32(^out, t.expr_base)
+    body_codec_put_u32(^out, t.stmt_base)
+    body_codec_put_u32(^out, t.pattern_base)
+
+    body_codec_put_count(^out, t.expr_tag.len())
+    loop v in t.expr_tag { body_codec_put_astexprkind(^out, v) }
+    body_codec_put_u32_col(^out, t.expr_span_start)
+    body_codec_put_u32_col(^out, t.expr_span_end)
+    body_codec_put_int_col(^out, t.expr_fact_id)
+    body_codec_put_u32_col(^out, t.expr_a)
+    body_codec_put_u32_col(^out, t.expr_b)
+
+    body_codec_put_count(^out, t.stmt_tag.len())
+    loop v in t.stmt_tag { body_codec_put_aststmtkind(^out, v) }
+    body_codec_put_u32_col(^out, t.stmt_a)
+    body_codec_put_u32_col(^out, t.stmt_b)
+
+    body_codec_put_count(^out, t.pattern_tag.len())
+    loop v in t.pattern_tag { body_codec_put_astpatternkind(^out, v) }
+    body_codec_put_u32_col(^out, t.pattern_a)
+    body_codec_put_u32_col(^out, t.pattern_b)
+
+    body_codec_put_u32_col(^out, t.extra)
+    body_codec_put_int_col(^out, t.ints)
+    body_codec_put_float_col(^out, t.floats)
+    body_codec_put_string_col(^out, t.strings)
+
+    body_codec_put_count(^out, t.list_expr.len())
+    loop v in t.list_expr { body_codec_put_exprnode(^out, v) }
+    body_codec_put_count(^out, t.list_stmt.len())
+    loop v in t.list_stmt { body_codec_put_stmtnode(^out, v) }
+    body_codec_put_count(^out, t.list_pattern.len())
+    loop v in t.list_pattern { body_codec_put_patternnode(^out, v) }
+    body_codec_put_count(^out, t.list_type.len())
+    loop v in t.list_type { body_codec_put_type(^out, v) }
+    body_codec_put_count(^out, t.list_call_arg.len())
+    loop v in t.list_call_arg { body_codec_put_callarg(^out, v) }
+    body_codec_put_count(^out, t.list_str_part.len())
+    loop v in t.list_str_part { body_codec_put_strpart(^out, v) }
+    body_codec_put_count(^out, t.list_str_match_part.len())
+    loop v in t.list_str_match_part { body_codec_put_strmatchpart(^out, v) }
+    body_codec_put_count(^out, t.list_bin_match_part.len())
+    loop v in t.list_bin_match_part { body_codec_put_binmatchpart(^out, v) }
+    body_codec_put_count(^out, t.list_expr_member.len())
+    loop v in t.list_expr_member { body_codec_put_exprmember(^out, v) }
+    body_codec_put_count(^out, t.list_expr_pair.len())
+    loop v in t.list_expr_pair { body_codec_put_exprpair(^out, v) }
+    body_codec_put_count(^out, t.list_bin_op.len())
+    loop v in t.list_bin_op { body_codec_put_binop(^out, v) }
+    body_codec_put_bool_col(^out, t.list_bool)
+    body_codec_put_count(^out, t.list_expr_field.len())
+    loop v in t.list_expr_field { body_codec_put_exprfield(^out, v) }
+    body_codec_put_count(^out, t.list_enum_lit_arg.len())
+    loop v in t.list_enum_lit_arg { body_codec_put_enumlitarg(^out, v) }
+    body_codec_put_count(^out, t.list_tuple_field.len())
+    loop v in t.list_tuple_field { body_codec_put_tuplefield(^out, v) }
+    body_codec_put_count(^out, t.list_pipe_step.len())
+    loop v in t.list_pipe_step { body_codec_put_pipestep(^out, v) }
+    body_codec_put_count(^out, t.list_switch_arm.len())
+    loop v in t.list_switch_arm { body_codec_put_switcharm(^out, v) }
+    body_codec_put_count(^out, t.list_policy_decl.len())
+    loop v in t.list_policy_decl { body_codec_put_policydeclaration(^out, v) }
+    body_codec_put_count(^out, t.list_named_span.len())
+    loop v in t.list_named_span { body_codec_put_namedspan(^out, v) }
+    body_codec_put_count(^out, t.list_context_field.len())
+    loop v in t.list_context_field { body_codec_put_contextfield(^out, v) }
+    body_codec_put_count(^out, t.list_pat_slot.len())
+    loop v in t.list_pat_slot { body_codec_put_patslot(^out, v) }
+    body_codec_put_count(^out, t.list_struct_pat_field.len())
+    loop v in t.list_struct_pat_field { body_codec_put_structpatfield(^out, v) }
+    body_codec_put_count(^out, t.list_map_pat_entry.len())
+    loop v in t.list_map_pat_entry { body_codec_put_mappatentry(^out, v) }
+
+    body_codec_put_count(^out, t.index_kinds.len())
+    loop v in t.index_kinds { body_codec_put_indexkind(^out, v) }
+    body_codec_put_count(^out, t.calls.len())
+    loop v in t.calls { body_codec_put_call(^out, v) }
+    body_codec_put_count(^out, t.typed_lit_bodies.len())
+    loop v in t.typed_lit_bodies { body_codec_put_typedlitbody(^out, v) }
+    body_codec_put_count(^out, t.try_converts.len())
+    loop v in t.try_converts { body_codec_put_tryconvert(^out, v) }
+    body_codec_put_count(^out, t.or_fallbacks.len())
+    loop v in t.or_fallbacks { body_codec_put_orfallback(^out, v) }
+    body_codec_put_count(^out, t.lambdas.len())
+    loop v in t.lambdas { body_codec_put_lambda(^out, v) }
+    body_codec_put_count(^out, t.ct_values.len())
+    loop v in t.ct_values { body_codec_put_ctvalue(^out, v) }
+    body_codec_put_count(^out, t.bindings.len())
+    loop v in t.bindings { body_codec_put_binding(^out, v) }
+    body_codec_put_count(^out, t.for_kinds.len())
+    loop v in t.for_kinds { body_codec_put_forkind(^out, v) }
+    body_codec_put_count(^out, t.auto_vec_facts.len())
+    loop v in t.auto_vec_facts { body_codec_put_autovectorizationfacts(^out, v) }
+    body_codec_put_count(^out, t.markers.len())
+    loop v in t.markers { body_codec_put_marker(^out, v) }
+    body_codec_put_count(^out, t.task_group_args.len())
+    loop v in t.task_group_args { body_codec_put_taskgroupargs(^out, v) }
+    body_codec_put_count(^out, t.pattern_type_heads.len())
+    loop v in t.pattern_type_heads { body_codec_put_patterntypehead(^out, v) }
+    body_codec_put_count(^out, t.list_pat_rests.len())
+    loop v in t.list_pat_rests { body_codec_put_listpatrest(^out, v) }
+
+    body_codec_put_count(^out, t.call_closes.len())
+    loop v in t.call_closes { body_codec_put_callclose(^out, v) }
+
+    ^node_names: [Name]{}
+    ast_tables_collect_node_names(t, ^node_names)
+    body_codec_put_count(^out, node_names.len())
+    loop n in node_names { body_codec_put_name(^out, n) }
+}
+
+body_codec_get_asttables: fn(bytes: [U8], input: ^BodyCodecIn) -> ASTTables {
+    expr_base: body_codec_get_u32(bytes, ^input)
+    stmt_base: body_codec_get_u32(bytes, ^input)
+    pattern_base: body_codec_get_u32(bytes, ^input)
+
+    c_et: body_codec_get_count(bytes, ^input, 1)
+    ^expr_tag: [ASTExprKind]{}
+    loop _ in 0..<c_et { expr_tag.push(body_codec_get_astexprkind(bytes, ^input)) }
+    expr_span_start: body_codec_get_u32_col(bytes, ^input)
+    expr_span_end: body_codec_get_u32_col(bytes, ^input)
+    expr_fact_id: body_codec_get_int_col(bytes, ^input)
+    expr_a: body_codec_get_u32_col(bytes, ^input)
+    expr_b: body_codec_get_u32_col(bytes, ^input)
+
+    c_st: body_codec_get_count(bytes, ^input, 1)
+    ^stmt_tag: [ASTStmtKind]{}
+    loop _ in 0..<c_st { stmt_tag.push(body_codec_get_aststmtkind(bytes, ^input)) }
+    stmt_a: body_codec_get_u32_col(bytes, ^input)
+    stmt_b: body_codec_get_u32_col(bytes, ^input)
+
+    c_pt: body_codec_get_count(bytes, ^input, 1)
+    ^pattern_tag: [ASTPatternKind]{}
+    loop _ in 0..<c_pt { pattern_tag.push(body_codec_get_astpatternkind(bytes, ^input)) }
+    pattern_a: body_codec_get_u32_col(bytes, ^input)
+    pattern_b: body_codec_get_u32_col(bytes, ^input)
+
+    extra: body_codec_get_u32_col(bytes, ^input)
+    ints: body_codec_get_int_col(bytes, ^input)
+    floats: body_codec_get_float_col(bytes, ^input)
+    strings: body_codec_get_string_col(bytes, ^input)
+
+    c_le: body_codec_get_count(bytes, ^input, 1)
+    ^list_expr: [ExprNode]{}
+    loop _ in 0..<c_le { list_expr.push(body_codec_get_exprnode(bytes, ^input)) }
+    c_ls: body_codec_get_count(bytes, ^input, 1)
+    ^list_stmt: [StmtNode]{}
+    loop _ in 0..<c_ls { list_stmt.push(body_codec_get_stmtnode(bytes, ^input)) }
+    c_lp: body_codec_get_count(bytes, ^input, 1)
+    ^list_pattern: [PatternNode]{}
+    loop _ in 0..<c_lp { list_pattern.push(body_codec_get_patternnode(bytes, ^input)) }
+    c_lt: body_codec_get_count(bytes, ^input, 1)
+    ^list_type: [Type]{}
+    loop _ in 0..<c_lt { list_type.push(body_codec_get_type(bytes, ^input)) }
+    c_lca: body_codec_get_count(bytes, ^input, 1)
+    ^list_call_arg: [CallArg]{}
+    loop _ in 0..<c_lca { list_call_arg.push(body_codec_get_callarg(bytes, ^input)) }
+    c_lsp: body_codec_get_count(bytes, ^input, 1)
+    ^list_str_part: [StrPart]{}
+    loop _ in 0..<c_lsp { list_str_part.push(body_codec_get_strpart(bytes, ^input)) }
+    c_lsmp: body_codec_get_count(bytes, ^input, 1)
+    ^list_str_match_part: [StrMatchPart]{}
+    loop _ in 0..<c_lsmp { list_str_match_part.push(body_codec_get_strmatchpart(bytes, ^input)) }
+    c_lbmp: body_codec_get_count(bytes, ^input, 1)
+    ^list_bin_match_part: [BinMatchPart]{}
+    loop _ in 0..<c_lbmp { list_bin_match_part.push(body_codec_get_binmatchpart(bytes, ^input)) }
+    c_lem: body_codec_get_count(bytes, ^input, 1)
+    ^list_expr_member: [ExprMember]{}
+    loop _ in 0..<c_lem { list_expr_member.push(body_codec_get_exprmember(bytes, ^input)) }
+    c_lep: body_codec_get_count(bytes, ^input, 1)
+    ^list_expr_pair: [ExprPair]{}
+    loop _ in 0..<c_lep { list_expr_pair.push(body_codec_get_exprpair(bytes, ^input)) }
+    c_lbo: body_codec_get_count(bytes, ^input, 1)
+    ^list_bin_op: [BinOp]{}
+    loop _ in 0..<c_lbo { list_bin_op.push(body_codec_get_binop(bytes, ^input)) }
+    list_bool: body_codec_get_bool_col(bytes, ^input)
+    c_lef: body_codec_get_count(bytes, ^input, 1)
+    ^list_expr_field: [ExprField]{}
+    loop _ in 0..<c_lef { list_expr_field.push(body_codec_get_exprfield(bytes, ^input)) }
+    c_lela: body_codec_get_count(bytes, ^input, 1)
+    ^list_enum_lit_arg: [EnumLitArg]{}
+    loop _ in 0..<c_lela { list_enum_lit_arg.push(body_codec_get_enumlitarg(bytes, ^input)) }
+    c_ltf: body_codec_get_count(bytes, ^input, 1)
+    ^list_tuple_field: [TupleField]{}
+    loop _ in 0..<c_ltf { list_tuple_field.push(body_codec_get_tuplefield(bytes, ^input)) }
+    c_lps: body_codec_get_count(bytes, ^input, 1)
+    ^list_pipe_step: [PipeStep]{}
+    loop _ in 0..<c_lps { list_pipe_step.push(body_codec_get_pipestep(bytes, ^input)) }
+    c_lsa: body_codec_get_count(bytes, ^input, 1)
+    ^list_switch_arm: [SwitchArm]{}
+    loop _ in 0..<c_lsa { list_switch_arm.push(body_codec_get_switcharm(bytes, ^input)) }
+    c_lpd: body_codec_get_count(bytes, ^input, 1)
+    ^list_policy_decl: [PolicyDeclaration]{}
+    loop _ in 0..<c_lpd { list_policy_decl.push(body_codec_get_policydeclaration(bytes, ^input)) }
+    c_lns: body_codec_get_count(bytes, ^input, 1)
+    ^list_named_span: [NamedSpan]{}
+    loop _ in 0..<c_lns { list_named_span.push(body_codec_get_namedspan(bytes, ^input)) }
+    c_lcf: body_codec_get_count(bytes, ^input, 1)
+    ^list_context_field: [ContextField]{}
+    loop _ in 0..<c_lcf { list_context_field.push(body_codec_get_contextfield(bytes, ^input)) }
+    c_lpsl: body_codec_get_count(bytes, ^input, 1)
+    ^list_pat_slot: [PatSlot]{}
+    loop _ in 0..<c_lpsl { list_pat_slot.push(body_codec_get_patslot(bytes, ^input)) }
+    c_lspf: body_codec_get_count(bytes, ^input, 1)
+    ^list_struct_pat_field: [StructPatField]{}
+    loop _ in 0..<c_lspf { list_struct_pat_field.push(body_codec_get_structpatfield(bytes, ^input)) }
+    c_lmpe: body_codec_get_count(bytes, ^input, 1)
+    ^list_map_pat_entry: [MapPatEntry]{}
+    loop _ in 0..<c_lmpe { list_map_pat_entry.push(body_codec_get_mappatentry(bytes, ^input)) }
+
+    c_ik: body_codec_get_count(bytes, ^input, 1)
+    ^index_kinds: [IndexKind]{}
+    loop _ in 0..<c_ik { index_kinds.push(body_codec_get_indexkind(bytes, ^input)) }
+    c_ca: body_codec_get_count(bytes, ^input, 1)
+    ^calls: [Call]{}
+    loop _ in 0..<c_ca { calls.push(body_codec_get_call(bytes, ^input)) }
+    c_tlb: body_codec_get_count(bytes, ^input, 1)
+    ^typed_lit_bodies: [TypedLitBody]{}
+    loop _ in 0..<c_tlb { typed_lit_bodies.push(body_codec_get_typedlitbody(bytes, ^input)) }
+    c_tc: body_codec_get_count(bytes, ^input, 1)
+    ^try_converts: [TryConvert]{}
+    loop _ in 0..<c_tc { try_converts.push(body_codec_get_tryconvert(bytes, ^input)) }
+    c_of: body_codec_get_count(bytes, ^input, 1)
+    ^or_fallbacks: [OrFallback]{}
+    loop _ in 0..<c_of { or_fallbacks.push(body_codec_get_orfallback(bytes, ^input)) }
+    c_la: body_codec_get_count(bytes, ^input, 1)
+    ^lambdas: [Lambda]{}
+    loop _ in 0..<c_la { lambdas.push(body_codec_get_lambda(bytes, ^input)) }
+    c_cv: body_codec_get_count(bytes, ^input, 1)
+    ^ct_values: [CtValue]{}
+    loop _ in 0..<c_cv { ct_values.push(body_codec_get_ctvalue(bytes, ^input)) }
+    c_bi: body_codec_get_count(bytes, ^input, 1)
+    ^bindings: [Binding]{}
+    loop _ in 0..<c_bi { bindings.push(body_codec_get_binding(bytes, ^input)) }
+    c_fk: body_codec_get_count(bytes, ^input, 1)
+    ^for_kinds: [ForKind]{}
+    loop _ in 0..<c_fk { for_kinds.push(body_codec_get_forkind(bytes, ^input)) }
+    c_avf: body_codec_get_count(bytes, ^input, 1)
+    ^auto_vec_facts: [AutoVectorizationFacts]{}
+    loop _ in 0..<c_avf { auto_vec_facts.push(body_codec_get_autovectorizationfacts(bytes, ^input)) }
+    c_mk: body_codec_get_count(bytes, ^input, 1)
+    ^markers: [Marker]{}
+    loop _ in 0..<c_mk { markers.push(body_codec_get_marker(bytes, ^input)) }
+    c_tga: body_codec_get_count(bytes, ^input, 1)
+    ^task_group_args: [TaskGroupArgs]{}
+    loop _ in 0..<c_tga { task_group_args.push(body_codec_get_taskgroupargs(bytes, ^input)) }
+    c_pth: body_codec_get_count(bytes, ^input, 1)
+    ^pattern_type_heads: [PatternTypeHead]{}
+    loop _ in 0..<c_pth { pattern_type_heads.push(body_codec_get_patterntypehead(bytes, ^input)) }
+    c_lpr: body_codec_get_count(bytes, ^input, 1)
+    ^list_pat_rests: [ListPatRest]{}
+    loop _ in 0..<c_lpr { list_pat_rests.push(body_codec_get_listpatrest(bytes, ^input)) }
+
+    c_cc: body_codec_get_count(bytes, ^input, 1)
+    ^call_closes: [CallClose]{}
+    loop _ in 0..<c_cc { call_closes.push(body_codec_get_callclose(bytes, ^input)) }
+
+    c_nn: body_codec_get_count(bytes, ^input, 1)
+    ^node_names: [Name]{}
+    loop _ in 0..<c_nn { node_names.push(body_codec_get_name(bytes, ^input)) }
+
+    ^tables: ASTTables{
+        expr_base: expr_base,
+        stmt_base: stmt_base,
+        pattern_base: pattern_base,
+        expr_tag: expr_tag,
+        expr_span_start: expr_span_start,
+        expr_span_end: expr_span_end,
+        expr_fact_id: expr_fact_id,
+        expr_a: expr_a,
+        expr_b: expr_b,
+        stmt_tag: stmt_tag,
+        stmt_a: stmt_a,
+        stmt_b: stmt_b,
+        pattern_tag: pattern_tag,
+        pattern_a: pattern_a,
+        pattern_b: pattern_b,
+        extra: extra,
+        ints: ints,
+        floats: floats,
+        strings: strings,
+        list_expr: list_expr,
+        list_stmt: list_stmt,
+        list_pattern: list_pattern,
+        list_type: list_type,
+        list_call_arg: list_call_arg,
+        list_str_part: list_str_part,
+        list_str_match_part: list_str_match_part,
+        list_bin_match_part: list_bin_match_part,
+        list_expr_member: list_expr_member,
+        list_expr_pair: list_expr_pair,
+        list_bin_op: list_bin_op,
+        list_bool: list_bool,
+        list_expr_field: list_expr_field,
+        list_enum_lit_arg: list_enum_lit_arg,
+        list_tuple_field: list_tuple_field,
+        list_pipe_step: list_pipe_step,
+        list_switch_arm: list_switch_arm,
+        list_policy_decl: list_policy_decl,
+        list_named_span: list_named_span,
+        list_context_field: list_context_field,
+        list_pat_slot: list_pat_slot,
+        list_struct_pat_field: list_struct_pat_field,
+        list_map_pat_entry: list_map_pat_entry,
+        index_kinds: index_kinds,
+        calls: calls,
+        typed_lit_bodies: typed_lit_bodies,
+        try_converts: try_converts,
+        or_fallbacks: or_fallbacks,
+        lambdas: lambdas,
+        ct_values: ct_values,
+        bindings: bindings,
+        for_kinds: for_kinds,
+        auto_vec_facts: auto_vec_facts,
+        markers: markers,
+        task_group_args: task_group_args,
+        pattern_type_heads: pattern_type_heads,
+        list_pat_rests: list_pat_rests,
+        call_closes: call_closes,
+    }
+    if !input.failed && !ast_tables_apply_node_names(^tables, node_names) {
+        input.failed = true
+    }
+    tables
+}
+
+#Test("SoA ASTTables and Program binary codec round-trip identically") {
+    ^names: name_table_compilation()
+    n_42: name_intern(^names, "42")
+    n_hi: name_intern(^names, "hi=")
+    n_ok: name_intern(^names, "Ok")
+    n_v: name_intern(^names, "v")
+    ^t: ast_tables()
+    s1: Span{start: 0, end: 2}
+    s2: Span{start: 5, end: 8}
+    s3: Span{start: 0, end: 8}
+    e1: ast_add_expr_int(^t, 42, s1, None, n_42, 1000000000001)
+    e2: ast_add_expr_str(^t, [StrPart]{StrPart.Lit{text: n_hi}, StrPart.Interp{expr: e1, format: None}}, s2, 1000000000002)
+    e3: ast_add_expr_binary(^t, BinOp.Add, e1, e2, s3, 1000000000003)
+    st: ast_add_stmt_return(^t, Val(e3), s3)
+    pat: ast_add_pattern_variant(^t, n_ok, [PatSlot]{PatSlot.Bind{name: n_v, span: s1}}, true, s1)
+    t.call_closes.push(CallClose{name_start: 1, close_end: 7})
+
+    ^prog: ast_program()
+    prog.script_body.push(st)
+    prog.tables = t
+
+    ^out: body_codec_out()
+    out.names = names.move()
+    body_codec_put_program(^out, prog)
+    ^inp: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, name_table: out.names.move()}
+    decoded: body_codec_get_program(out.bytes, ^inp)
+    assert(!inp.failed)
+    assert_eq(inp.at, out.bytes.len())
+    assert_eq(decoded.script_body.len(), 1)
+    assert(ast_stmt_equal(prog.tables, st, decoded.tables, decoded.script_body[0]))
+    assert(ast_expr_equal(prog.tables, e3, decoded.tables, e3))
+    assert(ast_pattern_equal(prog.tables, pat, decoded.tables, pat))
+    assert_eq(decoded.tables.call_closes.len(), 1)
+    assert_eq(decoded.tables.call_closes[0].close_end, 7)
+
+    // Re-encoding must produce identical bytes.
+    ^out2: body_codec_out()
+    out2.names = inp.name_table.move()
+    body_codec_put_program(^out2, decoded)
+    assert_eq(out2.bytes, out.bytes)
+
+    // Decoding into a fresh NameTable must re-intern inline node Name words cleanly.
+    ^fresh_names: name_table_compilation()
+    _: name_intern(^fresh_names, "shift_id_a")
+    _: name_intern(^fresh_names, "shift_id_b")
+    ^inp2: BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [SymbolID]{}, decls: [DeclID]{}, modules: [ModuleID]{}, name_table: fresh_names}
+    decoded2: body_codec_get_program(out.bytes, ^inp2)
+    assert(!inp2.failed)
+    assert_eq(ast_name_text(inp2.name_table, ast_expr_int(decoded2.tables, e1).raw), "42")
+    assert_eq(ast_name_text(inp2.name_table, ast_pattern_variant(decoded2.tables, pat).variant), "Ok")
 }

@@ -1,6 +1,6 @@
 // Adapted from the existing origin/port/compiler port. Score checked parser
 // nodes, never source heuristics.
-use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, SwitchArm, ast_expr_binary, ast_expr_call, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_expr_paren, ast_expr_span, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, ast_visit_body, ast_visit_expr, ast_visit_statement, ast_list_owned, Name, NameTable, ast_name_text]
+use jet_foundation.[ASTTables, ExprNode, Func, Item, Program, Span, StmtNode, SwitchArm, ast_expr_binary, ast_expr_call, ast_expr_if, ast_expr_kind, ast_expr_lambda, ast_expr_paren, ast_expr_span, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_while, ast_visit_body, ast_visit_expr, ast_visit_statement, ast_list_owned, Name, NameTable, ast_name_text, ast_view_owned]
 
 JetCLIComplexityReport: struct {
     name: String,
@@ -159,17 +159,17 @@ jet_cli_complexity_statement: fn(tables: ASTTables, statement: StmtNode, control
         .While -> {
             while_view: ast_stmt_while(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_loop(tables, while_view.body.copy(), while_view.span, ^controls, ^nesting)
+            jet_cli_complexity_loop(tables, ast_view_owned(while_view.body), while_view.span, ^controls, ^nesting)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_loop(tables, for_view.body.copy(), for_view.span, ^controls, ^nesting)
+            jet_cli_complexity_loop(tables, ast_view_owned(for_view.body), for_view.span, ^controls, ^nesting)
         }
         .Loop -> {
             loop_view: ast_stmt_loop(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_loop(tables, loop_view.body.copy(), loop_view.span, ^controls, ^nesting)
+            jet_cli_complexity_loop(tables, ast_view_owned(loop_view.body), loop_view.span, ^controls, ^nesting)
         }
         .CountedLoop -> {
             counted_view: ast_stmt_counted_loop(tables, statement)
@@ -177,27 +177,27 @@ jet_cli_complexity_statement: fn(tables: ASTTables, statement: StmtNode, control
             nesting.push(counted_view.span.move())
             if counted_view.step == .Val(value) { jet_cli_complexity_statement(tables, value, ^controls, ^nesting) }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_body(tables, counted_view.body.copy(), ^controls, ^nesting)
+            jet_cli_complexity_body(tables, ast_view_owned(counted_view.body), ^controls, ^nesting)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_switch(tables, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), switch_view.span, ^controls, ^nesting)
+            jet_cli_complexity_switch(tables, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span, ^controls, ^nesting)
         }
         .ComptimeSwitch -> {
             switch_view: ast_stmt_comptime_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_switch(tables, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), switch_view.span, ^controls, ^nesting)
+            jet_cli_complexity_switch(tables, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), switch_view.span, ^controls, ^nesting)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
             span: comptime_if_view.span
             controls.push(span.copy())
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            jet_cli_complexity_body(tables, comptime_if_view.then_body.copy(), ^controls, ^nesting)
+            jet_cli_complexity_body(tables, ast_view_owned(comptime_if_view.then_body), ^controls, ^nesting)
             // copy: the bodies stay the statement's; the extent walk reads its own list.
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            ^bodies: [[StmtNode]]{comptime_if_view.then_body.copy()}
+            ^bodies: [[StmtNode]]{ast_view_owned(comptime_if_view.then_body)}
             if comptime_if_view.else_body == .Val(body) {
                 jet_cli_complexity_body(tables, body, ^controls, ^nesting)
                 bodies.push(body.copy())
@@ -205,39 +205,39 @@ jet_cli_complexity_statement: fn(tables: ASTTables, statement: StmtNode, control
             nesting.push(Span{start: span.start, end: jet_cli_complexity_body_extent(tables, bodies, span.end)})
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> jet_cli_complexity_body(tables, ast_stmt_unsafe(tables, statement).body.copy(), ^controls, ^nesting)
+        .Unsafe -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_unsafe(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> jet_cli_complexity_body(tables, ast_stmt_impure(tables, statement).body.copy(), ^controls, ^nesting)
+        .Impure -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_impure(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> jet_cli_complexity_body(tables, ast_stmt_reactive(tables, statement).body.copy(), ^controls, ^nesting)
+        .Reactive -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_reactive(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> jet_cli_complexity_body(tables, ast_stmt_shield(tables, statement).body.copy(), ^controls, ^nesting)
+        .Shield -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_shield(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> jet_cli_complexity_body(tables, ast_stmt_defer(tables, statement).body.copy(), ^controls, ^nesting)
+        .Defer -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_defer(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> jet_cli_complexity_body(tables, ast_stmt_switched(tables, statement).body.copy(), ^controls, ^nesting)
+        .Switched -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_switched(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> jet_cli_complexity_body(tables, ast_stmt_region(tables, statement).body.copy(), ^controls, ^nesting)
+        .Region -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_region(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> jet_cli_complexity_body(tables, ast_stmt_policy(tables, statement).body.copy(), ^controls, ^nesting)
+        .Policy -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_policy(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> jet_cli_complexity_body(tables, ast_stmt_task_group(tables, statement).body.copy(), ^controls, ^nesting)
+        .TaskGroup -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_task_group(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> jet_cli_complexity_body(tables, ast_stmt_layout(tables, statement).body.copy(), ^controls, ^nesting)
+        .Layout -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_layout(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> jet_cli_complexity_body(tables, ast_stmt_authority_scope(tables, statement).body.copy(), ^controls, ^nesting)
+        .AuthorityScope -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_authority_scope(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> jet_cli_complexity_body(tables, ast_stmt_comptime_block(tables, statement).body.copy(), ^controls, ^nesting)
+        .ComptimeBlock -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_comptime_block(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> jet_cli_complexity_body(tables, ast_stmt_live(tables, statement).body.copy(), ^controls, ^nesting)
+        .Live -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_live(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> jet_cli_complexity_body(tables, ast_stmt_transact(tables, statement).body.copy(), ^controls, ^nesting)
+        .Transact -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_transact(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> jet_cli_complexity_body(tables, ast_stmt_scope_member(tables, statement).body.copy(), ^controls, ^nesting)
+        .ScopeMember -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_scope_member(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ContextBlock -> jet_cli_complexity_body(tables, ast_stmt_context_block(tables, statement).body.copy(), ^controls, ^nesting)
+        .ContextBlock -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_context_block(tables, statement).body), ^controls, ^nesting)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> jet_cli_complexity_body(tables, ast_stmt_assume_det(tables, statement).body.copy(), ^controls, ^nesting)
+        .AssumeDet -> jet_cli_complexity_body(tables, ast_view_owned(ast_stmt_assume_det(tables, statement).body), ^controls, ^nesting)
         .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
     }
 }

@@ -31,7 +31,8 @@ use {
         NAME_PER_SITE,
         NAME_SKIP,
         NAME_TRACK,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_EOF,
         TOKEN_HASH,
@@ -91,9 +92,9 @@ parser_policy_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [Stmt
 // method or block body: the arithmetic declaration, sourced to the marker so
 // the formatter writes it back as `#Overflow`. None for any other marker, and
 // for a shape the typed marker-argument check reports.
-parser_overflow_declaration: fn(marker: Marker, scope: PolicyScope, target: Span?) -> PolicyDeclaration? {
+parser_overflow_declaration: fn(tables: ASTTables, marker: Marker, scope: PolicyScope, target: Span?) -> PolicyDeclaration? {
     if marker.name != NAME_MARKER_OVERFLOW { return None }
-    mode: overflow_marker_mode(marker) ?? return None
+    mode: overflow_marker_mode(tables, marker) ?? return None
     Val(PolicyDeclaration{key: PolicyKey.Arithmetic, value: PolicyValue.Arithmetic{mode: mode}, scope: scope, span: marker.span, target: target, source: MARKER_OVERFLOW})
 }
 
@@ -101,7 +102,7 @@ parser_overflow_declaration: fn(marker: Marker, scope: PolicyScope, target: Span
 // argument still keeps the body, with no mode open.
 parser_overflow_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode {
     ^declarations: [PolicyDeclaration]{}
-    if parser_overflow_declaration(marker, PolicyScope.Block, Val(span)) == .Val(declaration) {
+    if parser_overflow_declaration(state.ast[0], marker, PolicyScope.Block, Val(span)) == .Val(declaration) {
         state.block_policy_declarations.push(declaration.copy())
         declarations.push(declaration)
     }
@@ -115,7 +116,7 @@ parser_overflow_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [St
 // open.
 parser_runtime_block_stmt: fn(state: ^JetParserState, marker: Marker, body: [StmtNode], span: Span) -> StmtNode {
     ^declarations: [PolicyDeclaration]{}
-    if runtime_marker_mode(marker) == .Val(value) {
+    if runtime_marker_mode(state.ast[0], marker) == .Val(value) {
         declaration: PolicyDeclaration{key: PolicyKey.Runtime, value: value, scope: PolicyScope.Block, span: marker.span, target: Val(span), source: MARKER_RUNTIME}
         state.block_policy_declarations.push(declaration.copy())
         declarations.push(declaration)
@@ -133,10 +134,10 @@ parser_unsafe_obligation_policy: fn(state: ^JetParserState, marker: Marker, scop
     written: values[1] ?? return None
     if ast_expr_kind(state.ast[0], written) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(state.ast[0], written)
-        type_name: enum_lit_view.type_name.move()
-        variant: enum_lit_view.variant.move()
+        type_name: enum_lit_view.type_name
+        variant: enum_lit_view.variant
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        args: enum_lit_view.args.copy()
+        args: ast_view_owned(enum_lit_view.args)
         span: enum_lit_view.span
         if type_name != name_empty() || args.len() > 0 { return None }
         value: if {
@@ -185,10 +186,10 @@ parser_policy_declarations_from_marker: fn(state: ^JetParserState, marker: Marke
                 variant: if ast_expr_kind(state.ast[0], expr) == {
                     .EnumLit -> {
                         enum_lit_view: ast_expr_enum_lit(state.ast[0], expr)
-                        type_name: enum_lit_view.type_name.move()
-                        written: enum_lit_view.variant.move()
+                        type_name: enum_lit_view.type_name
+                        written: enum_lit_view.variant
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                        args: enum_lit_view.args.copy()
+                        args: ast_view_owned(enum_lit_view.args)
                         if type_name == name_empty() && args.len() == 0 { parser_name_text(state, written) } else { "" }
                     }
                     .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""

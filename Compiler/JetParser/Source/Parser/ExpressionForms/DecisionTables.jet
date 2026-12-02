@@ -5,34 +5,18 @@
 // surface while allowing the shared expression dispatcher to remain small.
 use {
     jet_foundation.[
+        ASTTables,
         AST_NODE_GENERATED,
         BinOp,
         CallArg,
-        Expr,
         EnumLitArg,
+        ExprNode,
         INTERNAL_TABLE_SUBJECT,
         Lambda,
         Span,
-        Stmt,
+        StmtNode,
         TextEdit,
         UnOp,
-        ASTTables,
-        ExprNode,
-        StmtNode,
-        ast_expr_binary,
-        ast_expr_call,
-        ast_expr_compare_chain,
-        ast_expr_field,
-        ast_expr_ident,
-        ast_expr_index,
-        ast_expr_kind,
-        ast_expr_method_call,
-        ast_expr_paren,
-        ast_expr_pattern_test,
-        ast_expr_span,
-        ast_expr_unary,
-        ast_pattern_kind,
-        ast_pattern_variant,
         ast_add_expr_binary,
         ast_add_expr_bool,
         ast_add_expr_call,
@@ -48,12 +32,27 @@ use {
         ast_add_expr_pattern_test,
         ast_add_expr_unary,
         ast_add_stmt_expr,
+        ast_expr_binary,
+        ast_expr_call,
+        ast_expr_compare_chain,
+        ast_expr_field,
+        ast_expr_ident,
+        ast_expr_index,
+        ast_expr_kind,
+        ast_expr_method_call,
+        ast_expr_paren,
+        ast_expr_pattern_test,
+        ast_expr_span,
+        ast_expr_unary,
+        ast_pattern_kind,
+        ast_pattern_variant,
         NAME_KW_NONE,
         name_empty,
         NAME_HOLE,
         NAME_UNDERSCORE,
         Name,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_AND_AND,
         TOKEN_BREAK,
@@ -86,15 +85,15 @@ use {
 }
 
 ParserExpressionFormValueBranch: struct {
-    body: [Stmt],
-    value: Expr,
+    body: [StmtNode],
+    value: ExprNode,
     span: Span,
 }
 
 ParserExpressionFormArm: struct {
-    cond: Expr,
-    body: [Stmt],
-    value: Expr,
+    cond: ExprNode,
+    body: [StmtNode],
+    value: ExprNode,
 }
 
 parser_expression_form_error: fn(state: ^JetParserState, code: String, span: Span, what: String, why: String, fix: String) {
@@ -352,7 +351,7 @@ parser_expression_form_dispatch_atom: fn(state: ^JetParserState, depth: Int) -> 
     ParsedExpr{expr: ast_add_expr_binary(^state.ast[0], comparator_op, lhs.expr.move(), rhs.expr.move(), span, binary_id), span: span}
 }
 
-parser_expression_form_combine: fn(state: ^JetParserState, left: ^^ExprNode, right: ^^ExprNode, op: BinOp) -> ExprNode {
+parser_expression_form_combine: fn(state: ^JetParserState, left: ExprNode, right: ExprNode, op: BinOp) -> ExprNode {
     binary_span: parser_cover(ast_expr_span(state.ast[0], left), ast_expr_span(state.ast[0], right))
     binary_id: parser_node_id(^state)
     ast_add_expr_binary(^state.ast[0], op, left, right, binary_span, binary_id)
@@ -396,7 +395,7 @@ parser_expression_form_arm_atom: fn(state: ^JetParserState, subject: ExprNode, o
 
 // One `atom | atom …` group: its condition, its atom count and its source span.
 ParserExpressionFormAlternates: struct {
-    cond: Expr,
+    cond: ExprNode,
     count: Int,
     span: Span,
 }
@@ -506,7 +505,7 @@ parser_expression_form_redundant_dispatch: fn(state: ^JetParserState, subject: E
 
 parser_expression_form_value_block: fn(state: ^JetParserState, depth: Int) -> ParserExpressionFormValueBranch {
     open: parser_expect(^state, TOKEN_LBRACE, "to open a value branch")
-    ^statements: [Stmt]{}
+    ^statements: [StmtNode]{}
     loop {
         // As in `parser_parse_body_block`: stop under an enclosing abort.
         if parser_aborting(^state) {
@@ -604,10 +603,10 @@ parser_expression_form_selected_value: fn(state: ^JetParserState, depth: Int) ->
         }
         end: parser_prev_token_end(state)
         no_else_id: parser_node_id(^state)
-        return ParserExpressionFormValueBranch{body: [Stmt]{control}, value: ast_add_expr_no_else(^state.ast[0], Span{start: end, end: end}, no_else_id), span: Span{start: start.start, end: end}}
+        return ParserExpressionFormValueBranch{body: [StmtNode]{control}, value: ast_add_expr_no_else(^state.ast[0], Span{start: end, end: end}, no_else_id), span: Span{start: start.start, end: end}}
     }
     value: parser_parse_expression(^state, 1, depth + 1)
-    ParserExpressionFormValueBranch{body: [Stmt]{}, value: value.expr, span: value.span}
+    ParserExpressionFormValueBranch{body: [StmtNode]{}, value: value.expr, span: value.span}
 }
 
 parser_expression_form_nest_arms: fn(state: ^JetParserState, arms: [ParserExpressionFormArm], else_body: [StmtNode], else_value: ExprNode, start: Span, end: Span) -> ParsedExpr {
@@ -619,7 +618,7 @@ parser_expression_form_nest_arms: fn(state: ^JetParserState, arms: [ParserExpres
         arm: arms[index]
         if_id: parser_node_id(^state)
         fallback_value = ast_add_expr_if(^state.ast[0], arm.cond.move(), arm.body.move(), arm.value.move(), fallback_body, fallback_value, full_span, if_id)
-        fallback_body = [Stmt]{}
+        fallback_body = [StmtNode]{}
         index -= 1
     }
     ParsedExpr{expr: fallback_value, span: full_span}
@@ -627,7 +626,7 @@ parser_expression_form_nest_arms: fn(state: ^JetParserState, arms: [ParserExpres
 
 parser_expression_form_parse_guard_table: fn(state: ^JetParserState, start: Span, depth: Int) -> ParsedExpr {
     ^arms: [ParserExpressionFormArm]{}
-    ^else_body: [Stmt]{}
+    ^else_body: [StmtNode]{}
     no_else_id: parser_node_id(^state)
     ^else_value: ast_add_expr_no_else(^state.ast[0], start, no_else_id)
     ^end: start
@@ -676,7 +675,7 @@ parser_expression_form_parse_guard_table: fn(state: ^JetParserState, start: Span
     parser_expression_form_nest_arms(^state, arms, else_body, else_value, start, end)
 }
 
-parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject: ^^ExprNode, op: BinOp, start: Span, depth: Int) -> ParsedExpr {
+parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject: ExprNode, op: BinOp, start: Span, depth: Int) -> ParsedExpr {
     subject_hole: parser_dispatch_hole_marked(state.ast[0], subject)
     // A subject that is not a plain name is the arms' `it`, as in the statement
     // form: the heads test it through a generated grouping, which sema binds
@@ -687,7 +686,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         head_subject = ast_add_expr_paren(^state.ast[0], head_subject.move(), paren_span, AST_NODE_GENERATED)
     }
     ^arms: [ParserExpressionFormArm]{}
-    ^else_body: [Stmt]{}
+    ^else_body: [StmtNode]{}
     no_else_id: parser_node_id(^state)
     ^else_value: ast_add_expr_no_else(^state.ast[0], start, no_else_id)
     ^end: start
@@ -923,7 +922,7 @@ parser_dispatch_underscore_holes: fn(tables: ASTTables, expr: ExprNode, undersco
 
 // `header` with `candidate` in its hole. Every rebuilt node gets a fresh id,
 // since each arm's copy of the header is checked on its own.
-parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidate: ^^ExprNode) -> ExprNode {
+parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidate: ExprNode) -> ExprNode {
     // copy: the literal holds its own `header`; the caller keeps `header`.
     if parser_dispatch_hole_count(state.ast[0], header) == 0 { return header.copy() }
     if ast_expr_kind(state.ast[0], header) == {
@@ -994,11 +993,11 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         }
         .CompareChain -> {
             compare_chain_view: ast_expr_compare_chain(state.ast[0], header)
-            ^filled: compare_chain_view.operands.move()
+            ^filled: ast_view_owned(compare_chain_view.operands)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            ops: compare_chain_view.ops.copy()
+            ops: ast_view_owned(compare_chain_view.ops)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            hooks: compare_chain_view.hooks.copy()
+            hooks: ast_view_owned(compare_chain_view.hooks)
             span: compare_chain_view.span
             ^at: 0
             loop at < filled.len() && parser_dispatch_hole_count(state.ast[0], filled[at]) == 0 { at += 1 }
@@ -1016,14 +1015,14 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         .MethodCall -> {
             method_call_view: ast_expr_method_call(state.ast[0], header)
             receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
+            method: method_call_view.method
             method_span: method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            owner_type_args: method_call_view.owner_type_args.copy()
+            owner_type_args: ast_view_owned(method_call_view.owner_type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: method_call_view.type_args.copy()
+            type_args: ast_view_owned(method_call_view.type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: method_call_view.args.copy()
+            args: ast_view_owned(method_call_view.args)
             if {
                 parser_dispatch_hole_count(state.ast[0], receiver) > 0 -> {
                     method_call_receiver: parser_dispatch_hole_fill(^state, receiver, candidate)
@@ -1042,7 +1041,7 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
     }
 }
 
-parser_dispatch_hole_fill_args: fn(state: ^JetParserState, args: ^^[CallArg], candidate: ^^ExprNode) -> [CallArg] {
+parser_dispatch_hole_fill_args: fn(state: ^JetParserState, args: ^^[CallArg], candidate: ExprNode) -> [CallArg] {
     ^filled: args
     ^at: 0
     loop at < filled.len() && parser_dispatch_hole_count(state.ast[0], filled[at].expr) == 0 { at += 1 }
@@ -1071,7 +1070,7 @@ parser_dispatch_hole_marked: fn(tables: ASTTables, expr: ExprNode) -> Bool {
 
 // A hole table's header as its arms fill it: grouped over the span of the
 // header as written (`cond`), so each filled copy keeps where it was written.
-parser_dispatch_hole_header: fn(state: ^JetParserState, header: ^^ExprNode, cond: Span) -> ExprNode {
+parser_dispatch_hole_header: fn(state: ^JetParserState, header: ExprNode, cond: Span) -> ExprNode {
     paren_id: parser_node_id(^state)
     ast_add_expr_paren(^state.ast[0], header, cond, paren_id)
 }
@@ -1080,7 +1079,7 @@ parser_dispatch_hole_header: fn(state: ^JetParserState, header: ^^ExprNode, cond
 // over the same span. No written group spans exactly the group inside it,
 // so sema knows the pair as a hole table header, which runs once for each
 // arm tried (sema_expr_hole_header).
-parser_dispatch_hole_filled: fn(state: ^JetParserState, candidate: ^^ExprNode) -> ExprNode {
+parser_dispatch_hole_filled: fn(state: ^JetParserState, candidate: ExprNode) -> ExprNode {
     header: state.dispatch_hole_headers[state.dispatch_hole_headers.len() - 1]
     filled: parser_dispatch_hole_fill(^state, header, candidate)
     span: ast_expr_span(state.ast[0], filled)
@@ -1112,9 +1111,13 @@ parser_dispatch_hole_group_ahead: fn(state: ^JetParserState) -> Bool {
 parser_dispatch_hole_pattern: fn(state: ^JetParserState, subject: ExprNode, pattern: ^^ParsedPattern) -> ExprNode {
     if ast_pattern_kind(state.ast[0], pattern.pattern) == .Variant {
         variant_view: ast_pattern_variant(state.ast[0], pattern.pattern)
-        if variant_view.bindings.len() == 0 && (variant_view.leading_dot || variant_view.variant == NAME_KW_NONE) {
+        empty_bindings: variant_view.bindings.len() == 0
+        leading_dot: variant_view.leading_dot
+        variant_name: variant_view.variant
+        variant_span: variant_view.span
+        if empty_bindings && (leading_dot || variant_name == NAME_KW_NONE) {
             enum_lit_id: parser_node_id(^state)
-            case_value: ast_add_expr_enum_lit(^state.ast[0], name_empty(), variant_view.variant.move(), Val(variant_view.span), [EnumLitArg]{}, variant_view.leading_dot, variant_view.span, enum_lit_id)
+            case_value: ast_add_expr_enum_lit(^state.ast[0], name_empty(), variant_name, Val(variant_span), [EnumLitArg]{}, leading_dot, variant_span, enum_lit_id)
             return parser_dispatch_hole_filled(^state, case_value)
         }
     }
@@ -1156,7 +1159,7 @@ parser_dispatch_hole_candidate_pattern: fn(state: ^JetParserState, span: Span) {
 // with `op` turned to face it. The table keeps its pattern and range heads
 // and its coverage.
 ParserDispatchHoleComparison: struct {
-    subject: Expr,
+    subject: ExprNode,
     op: BinOp,
     hole: Span,
     hole_left: Bool,
@@ -1255,7 +1258,7 @@ parser_expression_form_dispatch_op_kind: fn(op: BinOp) -> Bool {
 // stands for; any other header reads its arms against the hole marker, so
 // each arm's atoms become filled headers. It needs an `else` like any table
 // with comparison heads.
-parser_expression_form_parse_hole_table: fn(state: ^JetParserState, header: ^^ExprNode, cond: Span, start: Span, depth: Int) -> ParsedExpr {
+parser_expression_form_parse_hole_table: fn(state: ^JetParserState, header: ExprNode, cond: Span, start: Span, depth: Int) -> ParsedExpr {
     parser_dispatch_hole_check_header(^state, header, cond)
     compared: parser_dispatch_hole_comparison(state.ast[0], header)
     if compared == .Val(table) {
@@ -1332,7 +1335,7 @@ parser_expression_form_parse_if: fn(state: ^JetParserState, depth: Int, lint_sty
     if parser_aborting(^state) {
         return ParsedExpr{expr: condition.expr, span: parser_cover(start.span, condition.span)}
     }
-    ^else_body: [Stmt]{}
+    ^else_body: [StmtNode]{}
     no_else_id: parser_node_id(^state)
     ^else_value: ast_add_expr_no_else(^state.ast[0], then_branch.span, no_else_id)
     ^end: then_branch.span
@@ -1379,7 +1382,7 @@ parser_expression_form_if_branch: fn(state: ^JetParserState, depth: Int, head: S
         found: parser_describe_token(state, token)
         parser_add_error(^state, token.span, "expected `{{` to open the `{head}` branch of a value `if`, found {found}", "an `if` used as a value writes each branch inside braces", "write the branch as `{{ value }}`")
         no_else_id: parser_node_id(^state)
-        return ParserExpressionFormValueBranch{body: [Stmt]{}, value: ast_add_expr_no_else(^state.ast[0], token.span, no_else_id), span: token.span}
+        return ParserExpressionFormValueBranch{body: [StmtNode]{}, value: ast_add_expr_no_else(^state.ast[0], token.span, no_else_id), span: token.span}
     }
     parser_bump(^state)
     body_start: parser_current(^state).span.start

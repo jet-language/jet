@@ -1,69 +1,50 @@
 // Checked field, place, borrow, dereference, and mutation expressions.
 use {
     jet_foundation.[
-        ast_over_name_text,
-        name_empty,
-        NameTable,
-        BodyHandleOp,
+        ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
         AccessConvention,
+        BodyHandleOp,
         CallArg,
         Diagnostic,
         DiagnosticFixApplicability,
+        EffectRowEntry,
         EnumLitArg,
-        Expr,
+        ExprNode,
+        ForKind,
         IndexKind,
         InternalTag,
-        NodeKind,
-        PlaceAccess,
-        Span,
-        Symbol,
-        SymbolID,
-        SymbolKind,
-        TFieldRef,
-        TGenericParam,
-        TLocal,
-        TIndexKind,
-        TERMINAL_FACTS,
-        TagMarker,
-        TextEdit,
-        Type,
-        type_none,
-        builtin_numeric_kind,
-        foundation_named_type,
-        AST_EMPTY_CALL_ARG_FLAGS,
-        ast_program,
-        core_source_owns_type,
-        core_record_field,
-        core_record_field_is_core_only,
-        diagnostic_with_edit,
-        diagnostic_with_edit_grade,
-        diagnostic_with_migration_edit,
-        boundary_head_carrier_module,
-        symbol_key_text,
-        checked_symbol_local,
-        type_name,
-        EffectRowEntry,
-        ForKind,
+        Interner,
+        InternerDelta,
         Lambda,
         LambdaBody,
         LambdaParam,
-        NamedSpan,
-        Stmt,
-        ast_empty_lambda_meta,
-        ModuleID,
-        module_is_core,
-        module_none,
-        module_is_none,
-        module_text,
         Measure,
-        TypedLitBody,
-        measure_literal_value,
-        name_find,
+        ModuleID,
+        NameTable,
+        NamedSpan,
+        NodeKind,
         PipeStep,
-        pipe_value_name,
-        ASTTables,
-        ExprNode,
+        PlaceAccess,
+        Span,
+        StmtNode,
+        Symbol,
+        SymbolID,
+        SymbolKind,
+        TERMINAL_FACTS,
+        TFieldRef,
+        TGenericParam,
+        TIndexKind,
+        TLocal,
+        TYPE_ID_INT,
+        TYPE_ID_STRING,
+        TagMarker,
+        TextEdit,
+        Type,
+        TypeID,
+        TypeView,
+        TypedLitBody,
         ast_add_expr_call_value,
         ast_add_expr_field,
         ast_add_expr_ident,
@@ -77,6 +58,7 @@ use {
         ast_add_expr_typed_lit,
         ast_add_stmt_for,
         ast_add_stmt_yield,
+        ast_empty_lambda_meta,
         ast_over_expr_binary,
         ast_over_expr_field,
         ast_over_expr_id,
@@ -89,19 +71,36 @@ use {
         ast_over_expr_source_start,
         ast_over_expr_span,
         ast_over_expr_unary,
-        TYPE_ID_INT,
-        TYPE_ID_STRING,
-        TypeID,
-        Interner,
-        InternerDelta,
+        ast_over_name_text,
+        ast_program,
+        boundary_head_carrier_module,
+        builtin_numeric_kind,
+        checked_symbol_local,
+        core_record_field,
+        core_record_field_is_core_only,
+        core_source_owns_type,
+        diagnostic_with_edit,
+        diagnostic_with_edit_grade,
+        diagnostic_with_migration_edit,
+        foundation_named_type,
         interner,
+        measure_literal_value,
+        module_is_core,
+        module_is_none,
+        module_none,
+        module_text,
+        name_empty,
+        name_find,
+        pipe_value_name,
+        symbol_key_text,
         type_is_none,
+        type_name,
+        type_none,
         type_or,
         type_syntax,
         type_view,
-        TypeView,
-        types_make,
         types_intern_syntax,
+        types_make,
         types_syntax,
         types_view,
     ]
@@ -712,7 +711,7 @@ sema_expression_field_checked: fn(type_delta: ^[InternerDelta], tables: ASTTable
     // A compiler-owned reflection record (`RANGE.start`,
     // `EXACTNESS.kind`) exists only as a compile-time value; its rows are typed
     // for prepared-constant paths, which codegen folds to their values.
-    reflection: sema_fact_reflection_field(type_delta, program.registration_graph.interner, base, member, span, context)
+    reflection: sema_fact_reflection_field(^type_delta, program.registration_graph.interner, base, member, span, context)
     if reflection == .Val(value) {
         return sema_expr_expected(^type_delta, value, expected, environment, program, ^diagnostics)
     }
@@ -956,7 +955,7 @@ sema_expression_field: fn(type_delta: ^[InternerDelta], tables: ASTTables, field
             nested: field_view.member
             if ast_over_expr_kind(tables, check.tables_own, root) == .Ident {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, root)
-                alias: ident_view.name.move()
+                alias: ident_view.name
                 nested_constant: sema_expression_core_nested_constant(^type_delta, sema_name_text(program, check.context, alias), sema_name_text(program, check.context, nested), member, member_span, span, expected, program, environment, ^check)
                 if nested_constant.handled { return nested_constant.value }
             }
@@ -1261,10 +1260,10 @@ sema_expression_rows_view: fn(type_delta: ^[InternerDelta], base: ExprNode, memb
     label: NamedSpan{name: sema_intern_name(program, ^check.context, "__jet_collect_loop_{span.start}"), span: span}
     yield_item: ast_add_stmt_yield(^check.tables_own, item, Span{start: span.start, end: span.start})
     interned_name_1216_0: sema_intern_name(program, ^check.context, "__row")
-    walk: ast_add_stmt_for(^check.tables_own, interned_name_1216_0, span, None, ForKind.In{collection: rows, step: None, failure_mark: None}, [Stmt]{yield_item}, span, false, Val(label), None)
+    walk: ast_add_stmt_for(^check.tables_own, interned_name_1216_0, span, None, ForKind.In{collection: rows, step: None, failure_mark: None}, [StmtNode]{yield_item}, span, false, Val(label), None)
     ^meta: ast_empty_lambda_meta()
     meta.collecting_loop = true
-    lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: [Stmt]{walk}}, span: span, meta: meta}
+    lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: [StmtNode]{walk}}, span: span, meta: meta}
     callee: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
     Val(ast_add_expr_call_value(^check.tables_own, callee, [CallArg]{}, span, AST_NODE_GENERATED))
 }
@@ -1567,7 +1566,7 @@ sema_expression_core_member_unknown: fn(module_row: SemaRegistrationModule, memb
 // `read` is None where no function type is expected or the type has no such
 // method.
 SemaBoundMethodRead: struct {
-    read: Expr?,
+    read: ExprNode?,
     invalid: Bool,
 }
 
@@ -1601,7 +1600,7 @@ sema_expression_bound_method: fn(type_delta: ^[InternerDelta], tables: ASTTables
     // copy: the hidden name is both the receiver read and the binding the pipe step declares.
     interned_name_1549_0: sema_intern_name(program, ^check.context, hidden)
     ^receiver_expr: ast_add_expr_ident(^check.tables_own, interned_name_1549_0, ast_over_expr_span(tables, check.tables_own, base), AST_NODE_GENERATED)
-    ^head: Expr?{None}
+    ^head: ExprNode?{None}
     if {
         sema_expression_bound_receiver_rooted(tables, check.tables_own, base) -> receiver_expr = owned
         else -> head = Val(owned)
@@ -1725,7 +1724,7 @@ SEMA_SWIZZLE_SET_BIT: 8
 SEMA_WITH_LANES_BIT: 16
 
 SemaSwizzleRead: struct {
-    read: Expr?,
+    read: ExprNode?,
     invalid: Bool,
 }
 
@@ -1754,7 +1753,7 @@ sema_expression_swizzle_read: fn(type_delta: ^[InternerDelta], tables: ASTTables
 }
 
 // The read of `count` lanes, packed two bits each, of `base`.
-sema_expression_swizzle_read_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, base: ^^ExprNode, slots: SemaSwizzleSlots, packed: Int, count: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_swizzle_read_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, base: ExprNode, slots: SemaSwizzleSlots, packed: Int, count: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     if slots.lanes && (count == 1 || slots.declared & (1 << count) != 0) {
         args: [loop index in 0..<count {
             lane: (packed >> (index * 2)) & 3
@@ -1777,12 +1776,12 @@ sema_expression_swizzle_read_expr: fn(type_table: Interner, type_delta: ^[Intern
 }
 
 // The array holding the slots of `value`: its `lanes` field, or itself.
-sema_expression_swizzle_owner: fn(ast_names: NameTable, value: ^^ExprNode, slots: SemaSwizzleSlots, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_swizzle_owner: fn(ast_names: NameTable, value: ExprNode, slots: SemaSwizzleSlots, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     if slots.lanes { ast_add_expr_field(^check.tables_own, value, sema_check_intern_name(ast_names, ^check.context, "lanes"), span, AST_NODE_GENERATED) } else { value }
 }
 
 // Slot `lane` of `value`.
-sema_expression_swizzle_slot: fn(ast_names: NameTable, value: ^^ExprNode, slots: SemaSwizzleSlots, lane: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_swizzle_slot: fn(ast_names: NameTable, value: ExprNode, slots: SemaSwizzleSlots, lane: Int, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     owner: sema_expression_swizzle_owner(ast_names, value, slots, span, ^check)
     lane_expr: ast_add_expr_int(^check.tables_own, lane, span, None, name_empty(), AST_NODE_GENERATED)
     ast_add_expr_index(^check.tables_own, owner, lane_expr, span, IndexKind.Unknown, AST_NODE_GENERATED)
@@ -1795,7 +1794,7 @@ sema_expression_swizzle_literal: fn(type_table: Interner, type_delta: ^[Interner
 }
 
 // `head |> value`, where `value` reads `head` as `name` `reads` times.
-sema_expression_swizzle_bound: fn(ast_names: NameTable, head: ^^ExprNode, name: ^^String, reads: Int, value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_expression_swizzle_bound: fn(ast_names: NameTable, head: ExprNode, name: ^^String, reads: Int, value: ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ast_add_expr_pipe(^check.tables_own, head, [PipeStep]{PipeStep{name: sema_check_intern_name(ast_names, ^check.context, name), value: value, reads: reads, span: span}}, span, AST_NODE_GENERATED)
 }
 

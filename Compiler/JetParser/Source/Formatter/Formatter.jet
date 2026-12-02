@@ -10,15 +10,15 @@ use {
         AST_NODE_GENERATED,
         AccessConvention,
         AppliedRuleApplication,
+        BLOCK_COMMENT_OPEN,
         BinOp,
         Binding,
-        BLOCK_COMMENT_OPEN,
         COMMENT_PREFIX,
         CtFloat,
-        Diagnostic,
         DIAGNOSTIC_ERROR,
         DIAGNOSTIC_LINT,
-        Expr,
+        Diagnostic,
+        ExprNode,
         FencedStatement,
         Func,
         IdentifierClass,
@@ -32,45 +32,17 @@ use {
         Program,
         RuleSite,
         Span,
-        Stmt,
+        StmtNode,
         SwitchArm,
         TextEdit,
         Type,
         UnOp,
-        ast_comptime_debug_escape,
-        ast_comptime_float_text,
-        classify_identifier,
-        diagnostic_registry_row,
-        foundation_byte_text,
         Name,
         NameTable,
         ast_name_is,
         ast_name_text,
         name_empty,
-        name_index,
-        name_intern,
-        name_start,
-        name_table,
         name_table_compilation,
-        type_name,
-        ExprNode,
-        StmtNode,
-        ast_expr_binary,
-        ast_expr_enum_lit,
-        ast_expr_field,
-        ast_expr_if,
-        ast_expr_kind,
-        ast_expr_unary,
-        ast_stmt_counted_loop,
-        ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_kind,
-        ast_stmt_loop,
-        ast_stmt_return,
-        ast_stmt_switch,
-        ast_stmt_val,
-        ast_stmt_while,
-        ast_expr_source_start,
         ast_add_expr_if,
         ast_add_expr_unit,
         ast_add_stmt_counted_loop,
@@ -80,6 +52,16 @@ use {
         ast_add_stmt_return,
         ast_add_stmt_switch,
         ast_add_stmt_while,
+        ast_comptime_debug_escape,
+        ast_comptime_float_text,
+        ast_expr_binary,
+        ast_expr_enum_lit,
+        ast_expr_field,
+        ast_expr_if,
+        ast_expr_kind,
+        ast_expr_source_start,
+        ast_expr_unary,
+        ast_list_owned,
         ast_over_expr_binary,
         ast_over_expr_call,
         ast_over_expr_call_value,
@@ -98,6 +80,7 @@ use {
         ast_over_expr_span,
         ast_over_expr_try,
         ast_over_expr_unary,
+        ast_over_lvalue,
         ast_over_stmt_assign,
         ast_over_stmt_assume_det,
         ast_over_stmt_authority_scope,
@@ -135,13 +118,29 @@ use {
         ast_over_stmt_val,
         ast_over_stmt_while,
         ast_over_stmt_yield,
-        ast_over_lvalue,
-        ast_list_owned,
+        ast_stmt_counted_loop,
+        ast_stmt_expr,
+        ast_stmt_for,
+        ast_stmt_kind,
+        ast_stmt_loop,
+        ast_stmt_return,
+        ast_stmt_switch,
+        ast_stmt_val,
+        ast_stmt_while,
+        classify_identifier,
+        diagnostic_registry_row,
+        foundation_byte_text,
+        name_index,
+        name_intern,
+        name_start,
+        name_table,
+        type_name,
         NAME_MARKER_NO_PRELUDE,
         NAME_MARKER_TARGET,
         NAME_MARKER_HTML,
         NAME_VAL,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
         TOKEN_COMMA,
@@ -2084,7 +2083,7 @@ jfmt_fmt_empty_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, braces: 
         return
     }
     if !jfmt_span_has_comment(f, braces.open, braces.close) {
-        jfmt_fmt_body_expanded(tables, own, ^f, [Stmt]{})
+        jfmt_fmt_body_expanded(tables, own, ^f, [StmtNode]{})
         return
     }
     f.indent += 1
@@ -2133,12 +2132,12 @@ jfmt_is_redundant_optional_value: fn(tables: ASTTables, value: ExprNode) -> Bool
     false
 }
 
-jfmt_unwrap_redundant_optional_value: fn(tables: ^ASTTables, value: ^^ExprNode) -> ExprNode {
-    if !jfmt_is_redundant_optional_value(tables, value) { return value }
+jfmt_unwrap_redundant_optional_value: fn(tables: ^ASTTables, value: ExprNode) -> ExprNode {
+    if !jfmt_is_redundant_optional_value(tables, value) { return value.copy() }
     if ast_expr_kind(tables, value) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(tables, value)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        args: enum_lit_view.args.copy()
+        args: ast_view_owned(enum_lit_view.args)
         ^list: args
         if list.pop() == .Val(.Positional(inner)) { return inner }
     }
@@ -2149,16 +2148,16 @@ jfmt_is_if_expr: fn(tables: ASTTables, expr: ExprNode) -> Bool {
     ast_expr_kind(tables, expr) == .If
 }
 
-jfmt_strip_optional_returns_in_if: fn(tables: ^ASTTables, expr: ^^ExprNode) -> ExprNode {
-    if !jfmt_is_if_expr(tables, expr) { return expr }
+jfmt_strip_optional_returns_in_if: fn(tables: ^ASTTables, expr: ExprNode) -> ExprNode {
+    if !jfmt_is_if_expr(tables, expr) { return expr.copy() }
     if ast_expr_kind(tables, expr) == .If {
         if_view: ast_expr_if(tables, expr)
         cond: if_view.cond.move()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        then_body: if_view.then_body.copy()
+        then_body: ast_view_owned(if_view.then_body)
         then_value: if_view.then_value.move()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        else_body: if_view.else_body.copy()
+        else_body: ast_view_owned(if_view.else_body)
         else_value: if_view.else_value.move()
         span: if_view.span
         if_then_body: jfmt_strip_optional_returns_in_body(^tables, then_body)
@@ -2192,7 +2191,7 @@ jfmt_strip_optional_switch_arms: fn(tables: ^ASTTables, arms: ^^[SwitchArm]) -> 
     loop reversed.len() > 0 {
         ^arm: reversed.pop() ?? break
         body: arm.body.move()
-        arm.body = [Stmt]{}
+        arm.body = [StmtNode]{}
         arm.body = jfmt_strip_optional_returns_in_body(^tables, body)
         out.push(arm)
     }
@@ -2201,12 +2200,12 @@ jfmt_strip_optional_switch_arms: fn(tables: ^ASTTables, arms: ^^[SwitchArm]) -> 
 
 jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) -> [StmtNode] {
     ^source: body.move()
-    ^reversed: [Stmt]{}
+    ^reversed: [StmtNode]{}
     loop source.len() > 0 {
         stmt: source.pop() ?? break
         reversed.push(stmt)
     }
-    ^out: [Stmt]{}
+    ^out: [StmtNode]{}
     loop reversed.len() > 0 {
         stmt: reversed.pop() ?? break
         if !jfmt_stmt_strips_optional(tables, stmt) {
@@ -2235,48 +2234,47 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 while_view: ast_stmt_while(tables, stmt)
                 cond: while_view.cond.move()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: while_view.body.copy()
+                inner: ast_view_owned(while_view.body)
                 span: while_view.span
                 arrow_body: while_view.arrow_body
-                label: while_view.label.move()
+                label: while_view.label
                 while_body: jfmt_strip_optional_returns_in_body(^tables, inner)
                 out.push(ast_add_stmt_while(^tables, cond, while_body, span, arrow_body, label))
             }
             .For -> {
                 for_view: ast_stmt_for(tables, stmt)
-                var: for_view.var.move()
+                var: for_view.var
                 var_span: for_view.var_span
-                var2: for_view.var2.move()
-                kind: for_view.kind.move()
-                // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: for_view.body.copy()
+                var2: for_view.var2
+                kind: ast_stmt_for(tables, stmt).kind
+                inner: ast_view_owned(for_view.body)
                 span: for_view.span
                 arrow_body: for_view.arrow_body
-                label: for_view.label.move()
-                facts: for_view.auto_vectorization.move()
+                label: for_view.label
+                facts: ast_stmt_for(tables, stmt).auto_vectorization
                 for_body: jfmt_strip_optional_returns_in_body(^tables, inner)
                 out.push(ast_add_stmt_for(^tables, var, var_span, var2, kind, for_body, span, arrow_body, label, facts))
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: loop_view.body.copy()
+                inner: ast_view_owned(loop_view.body)
                 span: loop_view.span
                 arrow_body: loop_view.arrow_body
-                label: loop_view.label.move()
+                label: loop_view.label
                 loop_body: jfmt_strip_optional_returns_in_body(^tables, inner)
                 out.push(ast_add_stmt_loop(^tables, loop_body, span, arrow_body, label))
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, stmt)
-                init: counted_loop_view.init.move()
+                init: ast_stmt_counted_loop(tables, stmt).init
                 cond: counted_loop_view.cond.move()
-                step: counted_loop_view.step.move()
+                step: counted_loop_view.step
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: counted_loop_view.body.copy()
+                inner: ast_view_owned(counted_loop_view.body)
                 span: counted_loop_view.span
                 arrow_body: counted_loop_view.arrow_body
-                label: counted_loop_view.label.move()
+                label: counted_loop_view.label
                 counted_loop_body: jfmt_strip_optional_returns_in_body(^tables, inner)
                 out.push(ast_add_stmt_counted_loop(^tables, init, cond, step, counted_loop_body, span, arrow_body, label))
             }
@@ -2284,11 +2282,11 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 switch_view: ast_stmt_switch(tables, stmt)
                 subject: switch_view.subject.move()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: ast_list_owned(switch_view.else_body)
                 span: switch_view.span
                 stripped_arms: jfmt_strip_optional_switch_arms(^tables, arms)
-                ^stripped_else: [Stmt]?{None}
+                ^stripped_else: [StmtNode]?{None}
                 if else_body == .Val(inner) {
                     stripped_else = Val(jfmt_strip_optional_returns_in_body(^tables, inner))
                 }
@@ -2304,7 +2302,7 @@ jfmt_strip_optional_func: fn(tables: ^ASTTables, function: ^^Func) -> Func {
     ^updated: function.move()
     if updated.return_type == .Val(.Option(_)) {
         raw_body: updated.body.move()
-        updated.body = [Stmt]{}
+        updated.body = [StmtNode]{}
         ^body: jfmt_strip_optional_returns_in_body(^tables, raw_body)
         if body.len() > 0 && ast_stmt_kind(tables, body[body.len() - 1]) == .Expr {
             tail: ast_stmt_expr(tables, body[body.len() - 1]).expr
@@ -2563,16 +2561,16 @@ jfmt_guard_clause_edit: fn(tables: ASTTables, f: JetFmt, function: Func) -[]> Te
     if ast_stmt_kind(tables, last) == .Switch {
         switch_view: ast_stmt_switch(tables, last)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        subject: switch_view.subject.copy()
+        subject: switch_view.subject
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        arms: switch_view.arms.copy()
+        arms: ast_view_owned(switch_view.arms)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        else_body: switch_view.else_body.copy()
+        else_body: ast_list_owned(switch_view.else_body)
         span: switch_view.span
         if !parser_is_subjectless_guard(tables, tables, subject, span) || arms.len() != 1 || arms[0].through != None {
             return None
         }
-        otherwise: ast_list_owned(else_body) ?? return None
+        otherwise: else_body ?? return None
         then_body: arms[0].body
         if then_body.len() == 0 || otherwise.len() == 0 { return None }
         then_leaves: then_body.len() == 1 && jfmt_statement_leaves(tables, then_body[0])

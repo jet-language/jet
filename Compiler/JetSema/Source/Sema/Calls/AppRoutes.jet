@@ -28,11 +28,7 @@
 // `.head(head)` to `App.__head<V>`, the page metadata of the screen whose
 // state is `V` (sema_call_app_head).
 use jet_foundation.[
-    name_empty,
-    ast_name_is,
-    ast_name_text,
-    NameTable,
-    Name,
+    ASTTables,
     AST_NODE_GENERATED,
     AccessConvention,
     Call,
@@ -40,43 +36,39 @@ use jet_foundation.[
     CompilerThreads,
     Diagnostic,
     EnumLitArg,
-    Expr,
     ExprField,
+    ExprNode,
     Field,
+    Interner,
+    InternerDelta,
     Lambda,
     LambdaBody,
     LambdaParam,
     ModuleID,
+    Name,
+    NameTable,
     NamedSpan,
     NodeKind,
     OrFallback,
     Span,
-    Stmt,
+    StmtNode,
     StrPart,
     SymbolKind,
+    TYPE_ID_BOOL,
+    TYPE_ID_FLOAT,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
+    TYPE_ID_UNIT,
     Type,
+    TypeID,
+    TypeView,
     TypedLitBody,
-    ast_binding,
-    ast_empty_lambda_meta,
-    compiler_threads_admit,
-    compiler_threads_joined,
-    compiler_threads_partition,
-    module_is_core,
-    name_count,
-    name_find,
-    name_intern,
-    name_table,
-    type_name,
-    ExprNode,
-    ASTTables,
-    ast_add_expr_str,
-    ast_add_expr_typed_lit,
     ast_add_expr_absent,
     ast_add_expr_bool,
-    ast_add_expr_enum_lit,
-    ast_add_expr_struct_lit,
     ast_add_expr_call,
     ast_add_expr_call_value,
+    ast_add_expr_enum_lit,
     ast_add_expr_field,
     ast_add_expr_ident,
     ast_add_expr_int,
@@ -85,32 +77,39 @@ use jet_foundation.[
     ast_add_expr_method_call,
     ast_add_expr_or_fallback,
     ast_add_expr_present,
+    ast_add_expr_str,
+    ast_add_expr_struct_lit,
+    ast_add_expr_typed_lit,
     ast_add_stmt_expr,
     ast_add_stmt_val,
+    ast_binding,
+    ast_empty_lambda_meta,
+    ast_name_is,
+    ast_name_text,
     ast_over_expr_field,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_span,
-    TYPE_ID_BOOL,
-    TYPE_ID_FLOAT,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
+    compiler_threads_admit,
+    compiler_threads_joined,
+    compiler_threads_partition,
     interner,
+    module_is_core,
+    name_count,
+    name_empty,
+    name_find,
+    name_intern,
+    name_table,
     type_is_none,
+    type_name,
     type_none,
+    type_or,
     type_syntax,
     type_view,
-    TypeView,
-    types_make,
     types_intern_syntax,
+    types_make,
     types_syntax,
     types_view,
-    type_or,
 ]
 
 // The app module's graph type, its query marker, and the graph's members
@@ -223,7 +222,7 @@ sema_call_app_screen: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
     rejected: SemaMethodSpecialCheck{handled: true, value: None}
     graph: program.registration_graph
     ^positional: [CallArg]{}
-    ^signed_in: Expr?{None}
+    ^signed_in: ExprNode?{None}
     loop argument in args {
         if argument.spread {
             check.diagnostics.push(sema_error("E0104", argument.span, "`.screen` can't spread its arguments", "`.screen(path, view, signed_in:)` takes a path, a view and whether only a signed-in caller opens it", "pass each argument"))
@@ -483,7 +482,7 @@ sema_call_app_sitemap: fn(type_delta: ^[InternerDelta], tables: ASTTables, recei
     }
     graph_name: "__jet_sitemap_graph_{span.start}"
     state_name: "__jet_sitemap_state_{span.start}"
-    ^names: [Expr]{}
+    ^names: [ExprNode]{}
     texts: [loop field in found.fields.move() {
         names.push(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, span))
         // copy: every field's read names the one state parameter
@@ -636,7 +635,7 @@ sema_app_screen_opener: fn(type_delta: ^[InternerDelta], tables: ASTTables, view
     state_binding: ast_add_stmt_val(^check.tables_own, ast_binding(sema_check_intern_name(graph.interner.names, ^check.context, state_name), span, false, state, None))
     present: ast_add_expr_present(^check.tables_own, shown, span, AST_NODE_GENERATED)
     present_value: ast_add_stmt_expr(^check.tables_own, present)
-    body: [Stmt]{state_binding, present_value}
+    body: [StmtNode]{state_binding, present_value}
     p1: sema_app_lambda_param(graph.interner, type_delta, graph.interner.names, ^check.context, graph_name, type_none(), span)
     p2: sema_app_lambda_param(graph.interner, type_delta, graph.interner.names, ^check.context, fields_name, type_none(), span)
     params: [LambdaParam]{p1, p2}
@@ -648,9 +647,9 @@ sema_app_screen_opener: fn(type_delta: ^[InternerDelta], tables: ASTTables, view
 // the graph `graph_expr`: `graph.__address_state<V>(names,
 // [graph.__address_json<T>(fields, name), …])`, each field read as its own
 // type `T`.
-sema_app_state_made: fn(type_delta: ^[InternerDelta], graph_expr: ^^ExprNode, found: SemaAppState, state_ty: TypeID, fields_name: String, graph: SemaRegistrationGraph, span: Span, check: ^SemaBodyCheck) -> ExprNode {
-    ^names: [Expr]{}
-    ^values: [Expr]{}
+sema_app_state_made: fn(type_delta: ^[InternerDelta], graph_expr: ExprNode, found: SemaAppState, state_ty: TypeID, fields_name: String, graph: SemaRegistrationGraph, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+    ^names: [ExprNode]{}
+    ^values: [ExprNode]{}
     loop index in 0..<found.fields.len() {
         names.push(sema_app_text(graph.interner.names, ^check.tables_own, ^check.context, found.fields[index], span))
         field_ty: sema_type_resolve_declared(^type_delta, graph, found.types[index], found.module_identity)
@@ -671,7 +670,7 @@ sema_app_strings: fn(type_table: Interner, type_delta: ^[InternerDelta], element
 }
 
 // `receiver.member<type_args>(args)`.
-sema_app_member_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, receiver: ^^ExprNode, member: ^^String, type_args: ^^[TypeID], args: ^^[CallArg], span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_app_member_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, receiver: ExprNode, member: ^^String, type_args: ^^[TypeID], args: ^^[CallArg], span: Span, check: ^SemaBodyCheck) -> ExprNode {
     ast_add_expr_method_call(^check.tables_own, receiver, sema_check_intern_name(ast_names, ^check.context, member), span, [Type]{}, [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, AST_NODE_GENERATED)
 }
 
@@ -680,7 +679,7 @@ sema_app_lambda_param: fn(type_table: Interner, type_delta: [InternerDelta], ast
 }
 
 // `fn(params) { value }`.
-sema_app_lambda: fn(params: ^^[LambdaParam], value: ^^ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
+sema_app_lambda: fn(params: ^^[LambdaParam], value: ExprNode, span: Span, check: ^SemaBodyCheck) -> ExprNode {
     lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}
     ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
 }
@@ -693,7 +692,7 @@ sema_call_app_api: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver:
     graph: program.registration_graph
     shape: "`.api<S>(path, max_upload:)` declares the service `S` its clients reach at `path`"
     ^positional: [CallArg]{}
-    ^max_upload: Expr?{None}
+    ^max_upload: ExprNode?{None}
     loop argument in args {
         if argument.spread {
             check.diagnostics.push(sema_error("E0104", argument.span, "`.api` can't spread its arguments", shape, "pass each argument"))
@@ -794,7 +793,7 @@ sema_call_app_address: fn(type_delta: ^[InternerDelta], tables: ASTTables, membe
     state_slot: params.len() - 1
     sema_scope_enter(^check.scopes, ^check.state, "address:{span.start}")
     ^body: [TStmt]{}
-    ^locals: [Expr?]{}
+    ^locals: [ExprNode?]{}
     loop _ in params { locals.push(None) }
     ^view: Type?{None}
     ^view_span: span
@@ -806,7 +805,7 @@ sema_call_app_address: fn(type_delta: ^[InternerDelta], tables: ASTTables, membe
         // own (E0120), and a name reads the same value each time.
         if ast_over_expr_kind(tables, check.tables_own, value) == .Ident {
             ident_view: ast_over_expr_ident(tables, check.tables_own, value)
-            name: ident_view.name.move()
+            name: ident_view.name
             name_span: ident_view.span
             if slot == state_slot {
                 read: sema_app_checked_name(^type_delta, tables, sema_name_text(program, check.context, name), name_span, program, environment, ^check) ?? {
@@ -844,7 +843,7 @@ sema_call_app_address: fn(type_delta: ^[InternerDelta], tables: ASTTables, membe
         return rejected
     }
     opened: locals[state_slot] ?? panic("the state's argument was bound above")
-    ^names: [Expr]{}
+    ^names: [ExprNode]{}
     texts: [loop field in found.fields.move() {
         names.push(sema_app_text(program.registration_graph.interner.names, ^check.tables_own, ^check.context, field, view_span))
         interned_name_808_0: sema_intern_name(program, ^check.context, field)

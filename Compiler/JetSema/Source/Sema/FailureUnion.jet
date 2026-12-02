@@ -70,6 +70,7 @@ use jet_foundation.[
     types_view,
     type_or,
     name_intern,
+    ast_view_owned,
 ]
 
 // Rounds of the call-graph join before a still-growing row widens to the
@@ -193,11 +194,11 @@ sema_failure_union_record_err: fn(type_delta: ^[InternerDelta], tables: ASTTable
     if ast_over_expr_kind(tables, check.tables_own, value) == .EnumLit {
         enum_lit_view: ast_over_expr_enum_lit(tables, check.tables_own, value)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        owner: enum_lit_view.type_name.copy()
+        owner: enum_lit_view.type_name
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        variant: enum_lit_view.variant.copy()
+        variant: enum_lit_view.variant
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        args: enum_lit_view.args.copy()
+        args: ast_view_owned(enum_lit_view.args)
         span: enum_lit_view.span
         if owner == name_empty() {
             ^payload: [SemaFailureCaseField]{}
@@ -233,15 +234,15 @@ sema_failure_union_type_name: fn(function: String) -> String {
     "{sema_casing_acronym_name(sema_casing_pascal_words(function))}Error"
 }
 
-sema_failure_union_case_payload: fn(interner: ^Interner, type_delta: [InternerDelta], case_row: SemaFailureCase) -> VariantPayload {
+sema_failure_union_case_payload: fn(type_table: ^Interner, type_delta: [InternerDelta], case_row: SemaFailureCase) -> VariantPayload {
     if case_row.payload.len() == 0 { return VariantPayload.Unit }
     if case_row.payload.len() == 1 && case_row.payload[0].label == None {
-        return VariantPayload.Single{ty: types_syntax(interner, type_delta, case_row.payload[0].ty), span: case_row.span}
+        return VariantPayload.Single{ty: types_syntax(type_table, type_delta, case_row.payload[0].ty), span: case_row.span}
     }
     ^fields: [VariantField]{}
     loop (index, field) in case_row.payload {
-        field_ty: types_syntax(interner, type_delta, field.ty)
-        field_name: name_intern(^interner.names, field.label ?? "value{index + 1}")
+        field_ty: types_syntax(type_table, type_delta, field.ty)
+        field_name: name_intern(^type_table.names, field.label ?? "value{index + 1}")
         fields.push(VariantField{name: field_name, name_span: case_row.span, ty: field_ty, ty_span: case_row.span})
     }
     VariantPayload.Named{fields: fields}
@@ -273,17 +274,17 @@ sema_failure_union_same_payload: fn(left: VariantPayload, right: VariantPayload)
 // spell, so its report shows with `{e}` and `{e:Debug}` when every payload
 // can be shown. It takes no structural equality: those providers attach at
 // registration, before any type is minted.
-sema_failure_union_enum: fn(interner: ^Interner, type_delta: ^[InternerDelta], type_name_text: String, function: Func, variants: ^^[Variant]) -> EnumDef {
+sema_failure_union_enum: fn(type_table: ^Interner, type_delta: ^[InternerDelta], type_name_text: String, function: Func, variants: ^^[Variant]) -> EnumDef {
     span: function.name_span
-    m_err: sema_failure_union_marker(^interner.names, "Error", span)
-    m_pr: sema_failure_union_marker(^interner.names, "Printable", span)
-    m_db: sema_failure_union_marker(^interner.names, "Debug", span)
+    m_err: sema_failure_union_marker(^type_table.names, "Error", span)
+    m_pr: sema_failure_union_marker(^type_table.names, "Printable", span)
+    m_db: sema_failure_union_marker(^type_table.names, "Debug", span)
     markers: [Marker]{m_err, m_pr, m_db}
     ^definition: EnumDef{
         span: function.span,
         is_pub: function.is_pub,
         is_package_pub: function.is_package_pub,
-        name: name_intern(^interner.names, type_name_text),
+        name: name_intern(^type_table.names, type_name_text),
         name_span: function.name_span,
         type_params: [TypeParam]{},
         variants: variants.move(),
@@ -299,9 +300,9 @@ sema_failure_union_enum: fn(interner: ^Interner, type_delta: ^[InternerDelta], t
         type_markers: markers,
         groups: [EnumGroup]{},
     }
-    if sema_type_metadata_enum_auto_ok(interner, ^type_delta, definition) {
-        n_pr: name_intern(^interner.names, "Printable")
-        n_db: name_intern(^interner.names, "Debug")
+    if sema_type_metadata_enum_auto_ok(type_table, ^type_delta, definition) {
+        n_pr: name_intern(^type_table.names, "Printable")
+        n_db: name_intern(^type_table.names, "Debug")
         definition.derives = [NamedSpan]{NamedSpan{name: n_pr, span: span}, NamedSpan{name: n_db, span: span}}
     }
     definition

@@ -2,16 +2,8 @@
 // same-subject and map-group lints, state loops, and the bounds an exit guard
 // refines.
 use jet_foundation.[
-    ast_over_name_text,
-    ast_name_text,
-    NameTable,
-    NAME_GET,
-    NAME_MOVE,
-    NAME_PANIC,
-    Name,
-    name_empty,
-    AST_NODE_GENERATED,
     ASTTables,
+    AST_NODE_GENERATED,
     AccessConvention,
     BinOp,
     BindName,
@@ -20,16 +12,21 @@ use jet_foundation.[
     CallArg,
     Diagnostic,
     DiagnosticFixApplicability,
-    Expr,
     ExprNode,
+    Interner,
+    InternerDelta,
     LValue,
     Lambda,
+    NAME_GET,
+    NAME_MOVE,
+    NAME_PANIC,
+    Name,
+    NameTable,
     NamedSpan,
     OrFallback,
-    Pattern,
+    PatternNode,
     PlaceAccess,
     Span,
-    Stmt,
     StmtNode,
     SwitchArm,
     Symbol,
@@ -39,25 +36,22 @@ use jet_foundation.[
     TLocal,
     TPatternBindingFact,
     TPatternPosition,
-    Type,
-    UnOp,
-    ast_binding,
-    ast_visit_statement,
-    ast_visit_expr,
-    measure_literal_value,
-    symbol_key_text,
-    checked_symbol_local,
-    type_name,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
     TextEdit,
-    diagnostic_with_edit_grade,
-    PatternNode,
+    Type,
+    TypeID,
+    UnOp,
     ast_add_expr_ident,
     ast_add_expr_no_else,
     ast_add_expr_or_fallback,
     ast_add_pattern_or,
     ast_add_pattern_present,
     ast_add_stmt_switch,
-    ast_over_expr,
+    ast_binding,
+    ast_list_owned,
+    ast_name_text,
     ast_over_expr_binary,
     ast_over_expr_bool,
     ast_over_expr_call,
@@ -102,10 +96,11 @@ use jet_foundation.[
     ast_over_expr_tuple_lit,
     ast_over_expr_typed_lit,
     ast_over_expr_unary,
+    ast_over_lvalue,
+    ast_over_name_text,
     ast_over_pattern_kind,
     ast_over_pattern_or,
     ast_over_pattern_variant,
-    ast_over_stmt,
     ast_over_stmt_assign,
     ast_over_stmt_assume_det,
     ast_over_stmt_authority_scope,
@@ -139,22 +134,23 @@ use jet_foundation.[
     ast_over_stmt_val,
     ast_over_stmt_while,
     ast_over_stmt_yield,
-    ast_over_lvalue,
-    ast_list_owned,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_STRING,
-    TypeID,
-    Interner,
-    InternerDelta,
+    ast_visit_expr,
+    ast_visit_statement,
+    checked_symbol_local,
+    diagnostic_with_edit_grade,
     interner,
+    measure_literal_value,
+    name_empty,
+    symbol_key_text,
     type_is_none,
+    type_name,
     type_none,
     type_syntax,
     type_view,
     types_intern_syntax,
     types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 SemaRefutableFallbackCheck: struct {
@@ -247,7 +243,7 @@ sema_stmt_leading_guard_variant: fn(ast_names: NameTable, tables: ASTTables, own
             if ast_over_pattern_kind(tables, own, pattern) == {
                 .Variant -> {
                     variant_view: ast_over_pattern_variant(tables, own, pattern)
-                    variant_name: variant_view.variant.move()
+                    variant_name: variant_view.variant
                     return Val(ast_over_name_text(ast_names, own, variant_name))
                 }
                 .Present -> return Val("Val")
@@ -302,7 +298,7 @@ sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own
                     .Str -> {
                         str_view: ast_over_expr_str(tables, own, right)
                         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                        parts: str_view.parts.copy()
+                        parts: ast_view_owned(str_view.parts)
                         if parts.len() == 1 && parts[0] == .Lit(text) { "s:{ast_over_name_text(ast_names, own, text)}" } else { "" }
                     }
                     .Int -> {
@@ -312,7 +308,7 @@ sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own
                     }
                     .Char -> {
                         char_view: ast_over_expr_char(tables, own, right)
-                        value: char_view.value.move()
+                        value: char_view.value
                         "c:{ast_over_name_text(ast_names, own, value)}"
                     }
                     .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
@@ -337,7 +333,7 @@ sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNod
                 run_end += 1
             }
             if run_end - index >= 3 && sema_stmt_categorical_guard_distinct_count(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end, subject) {
-                ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
+                ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
                 if sema_stmt_same_subject_table_edit(tables, statements, index, run_end, subject, program, environment, check) == .Val(edit) {
                     diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
                 }
@@ -419,17 +415,17 @@ sema_stmt_map_group_moved: fn(ast_names: NameTable, tables: ASTTables, own: ASTT
             value: or_fallback_view.value
             if ast_over_expr_kind(tables, own, value) == .MethodCall {
                 method_call_view: ast_over_expr_method_call(tables, own, value)
-                receiver: method_call_view.receiver.move()
+                receiver: method_call_view.receiver
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                args: method_call_view.args.copy()
+                args: ast_view_owned(method_call_view.args)
                 ^map: ""
                 // copy: the literal holds its own `name`; the view it is read from is a borrowed node's.
-                if ast_over_expr_kind(tables, own, receiver) == .Ident { map = ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, receiver).name.copy()) } else { return false }
+                if ast_over_expr_kind(tables, own, receiver) == .Ident { map = ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, receiver).name) } else { return false }
                 if !sema_stmt_map_group_declared(ast_names, tables, own, statements, index, map, scopes) { return false }
                 root: sema_stmt_map_group_key_root(ast_names, tables, own, args[0].expr) ?? return false
                 // The statements between run from the take's end to the line
                 // of the store.
-                store: sema_compiler_index_stmt_span(statements[stored])
+                store: sema_compiler_index_stmt_span(tables, own, statements[stored])
                 ^line_start: store.start
                 loop line_start > 0 && raw[line_start - 1] != (U8{10}) { line_start -= 1 }
                 between: sema_stmt_source_text(raw, Span{start: taken.span.end, end: line_start}) ?? ""
@@ -482,7 +478,7 @@ sema_stmt_map_group_mutable: fn(ast_names: NameTable, tables: ASTTables, own: AS
 // The variable `key` reads when it is that variable or a field of one.
 sema_stmt_map_group_key_root: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, key: ExprNode) -> String? {
     // copy: the result owns its `name`; the view it is read from is a borrowed node's.
-    if ast_over_expr_kind(tables, own, key) == .Ident { return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, key).name.copy())) }
+    if ast_over_expr_kind(tables, own, key) == .Ident { return Val(ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, key).name)) }
     if ast_over_expr_kind(tables, own, key) == .Field { return sema_stmt_map_group_key_root(ast_names, tables, own, ast_over_expr_field(tables, own, key).base) }
     None
 }
@@ -507,9 +503,9 @@ sema_stmt_map_group_takes: fn(tables: ASTTables, own: ASTTables, statement: Stmt
             fallback: or_fallback_view.fallback
             if ast_over_expr_kind(tables, own, value) == .MethodCall {
                 method_call_view: ast_over_expr_method_call(tables, own, value)
-                method: method_call_view.method.move()
+                method: method_call_view.method
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                args: method_call_view.args.copy()
+                args: ast_view_owned(method_call_view.args)
                 if method != NAME_GET || args.len() != 1 { return false }
                 return fallback == .Value(_)
             }
@@ -532,10 +528,10 @@ sema_stmt_map_group_take: fn(ast_names: NameTable, tables: ASTTables, own: ASTTa
             span: or_fallback_view.span
             if ast_over_expr_kind(tables, own, value) == .MethodCall {
                 method_call_view: ast_over_expr_method_call(tables, own, value)
-                receiver: method_call_view.receiver.move()
-                method: method_call_view.method.move()
+                receiver: method_call_view.receiver
+                method: method_call_view.method
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                args: method_call_view.args.copy()
+                args: ast_view_owned(method_call_view.args)
                 if method != NAME_GET || args.len() != 1 { return None }
                 if fallback == .Value(group) {
                     map: sema_stmt_source_text(raw, ast_over_expr_source_span(tables, own, receiver)) ?? return None
@@ -590,12 +586,12 @@ sema_stmt_map_group_write: fn(ast_names: NameTable, tables: ASTTables, own: ASTT
         call: expr_view.expr
         if ast_over_expr_kind(tables, own, call) == .MethodCall {
             method_call_view: ast_over_expr_method_call(tables, own, call)
-            receiver: method_call_view.receiver.move()
-            method: method_call_view.method.move()
+            receiver: method_call_view.receiver
+            method: method_call_view.method
             writes: [String]{"push", "extend", "insert", "append", "sort", "reverse"}
             if ast_over_expr_kind(tables, own, receiver) == .Ident {
                 ident_view: ast_over_expr_ident(tables, own, receiver)
-                local: ident_view.name.move()
+                local: ident_view.name
                 if ast_over_name_text(ast_names, own, local) == name && writes.contains(ast_over_name_text(ast_names, own, method)) { return Val(ast_over_name_text(ast_names, own, method.copy())) }
             }
         }
@@ -610,13 +606,13 @@ sema_stmt_map_group_edit: fn(ast_names: NameTable, tables: ASTTables, own: ASTTa
     method: sema_stmt_map_group_write(ast_names, tables, own, statements[index + 1], taken.name) ?? return None
     // A method call is spanned at its name; its arguments run from the `(`
     // right after it to the matching `)`.
-    open: sema_compiler_index_stmt_span(statements[index + 1]).end
+    open: sema_compiler_index_stmt_span(tables, own, statements[index + 1]).end
     if open >= raw.len() || raw[open] != (U8{40}) { return None }
     close: sema_stmt_scan_close(raw, open + 1) ?? return None
     arguments: sema_stmt_source_text(raw, Span{start: open, end: close + 1}) ?? return None
     // The take starts at its local's `^` mark, just before the name span.
     start: if taken.span.start > 0 && raw[taken.span.start - 1] == (U8{94}) { taken.span.start - 1 } else { taken.span.start }
-    last: sema_compiler_index_stmt_span(statements[index + 2])
+    last: sema_compiler_index_stmt_span(tables, own, statements[index + 2])
     // A `name.move()` store is spanned at `move`; only a plain store is
     // rewritten.
     if ast_over_stmt_kind(tables, own, statements[index + 2]) == .Assign {
@@ -684,7 +680,7 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
     raw: graph.modules[caller].source_bytes
-    first: sema_compiler_index_stmt_span(statements[start])
+    first: sema_compiler_index_stmt_span(tables, check.tables_own, statements[start])
     if first.start < 0 || first.start > raw.len() { return None }
     ^line_start: first.start
     loop line_start > 0 && raw[line_start - 1] != (U8{10}) { line_start -= 1 }
@@ -809,7 +805,7 @@ sema_stmt_categorical_condition_subject: fn(ast_names: NameTable, tables: ASTTab
             if ast_over_expr_kind(tables, own, left) == {
                 .Ident -> {
                     ident_view: ast_over_expr_ident(tables, own, left)
-                    name: ident_view.name.move()
+                    name: ident_view.name
                     return if sema_stmt_is_category_literal(tables, own, right) { Val("{ast_over_name_text(ast_names, own, name)}") } else { None }
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return None
@@ -949,7 +945,7 @@ SemaStmtNameScan: struct {
 
 sema_stmt_expr_mentions: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, name: String) -> Bool {
     ^scan: SemaStmtNameScan{name: name, found: false}
-    ast_visit_expr(tables, own, expression, fn(value: ExprNode) { sema_stmt_note_name_mention(ast_names, tables, own, ^scan, ast_over_expr(tables, own, value)) })
+    ast_visit_expr(tables, own, expression, fn(value: ExprNode) { sema_stmt_note_name_mention(ast_names, tables, own, ^scan, value) })
     scan.found
 }
 
@@ -972,15 +968,14 @@ sema_stmt_state_body_writes: fn(type_table: Interner, type_delta: ^[InternerDelt
 // that writes it (a write place or argument, a method call on it, or an
 // assignment inside a lambda, `if` or fallback body).
 sema_stmt_state_writes: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, statement: StmtNode, name: String) -> Bool {
-    view: ast_over_stmt(tables, own, statement)
-    if ast_over_stmt_kind(tables, own, view) == .Assign {
-        assign_view: ast_over_stmt_assign(tables, own, view)
+    if ast_over_stmt_kind(tables, own, statement) == .Assign {
+        assign_view: ast_over_stmt_assign(tables, own, statement)
         target: ast_over_lvalue(tables, own, assign_view.place)
         if sema_stmt_lvalue_root_is(ast_names, tables, own, target, name) { return true }
     }
-    if sema_stmt_state_nested_writes(type_table, ^type_delta, ast_names, tables, own, view, name) { return true }
+    if sema_stmt_state_nested_writes(type_table, ^type_delta, ast_names, tables, own, statement, name) { return true }
     ^scan: SemaStmtNameScan{name: name, found: false}
-    ast_visit_statement(tables, own, statement, fn(value: ExprNode) { sema_stmt_note_state_write(type_table, ^type_delta, ast_names, tables, own, ^scan, ast_over_expr(tables, own, value)) }, true)
+    ast_visit_statement(tables, own, statement, fn(value: ExprNode) { sema_stmt_note_state_write(type_table, ^type_delta, ast_names, tables, own, ^scan, value) }, true)
     scan.found
 }
 
@@ -1757,23 +1752,23 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(type_table: Interner, type_del
             .Break | .BreakValue -> allow_unlabeled
             .BreakLabel -> {
                 break_label_view: ast_over_stmt_break_label(tables, own, statement)
-                name: break_label_view.name.move()
+                name: break_label_view.name
                 !sema_stmt_refutable_label_is_nested(nested_labels, ast_over_name_text(ast_names, own, name))
             }
             .BreakLabelValue -> {
                 break_label_value_view: ast_over_stmt_break_label_value(tables, own, statement)
-                name: break_label_value_view.name.move()
+                name: break_label_value_view.name
                 !sema_stmt_refutable_label_is_nested(nested_labels, ast_over_name_text(ast_names, own, name))
             }
             .Expr -> {
                 expr_view: ast_over_stmt_expr(tables, own, statement)
-                expr: expr_view.expr.move()
+                expr: expr_view.expr
                 sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, expr, nested_labels, allow_unlabeled)
             }
             .Assign -> {
                 assign_view: ast_over_stmt_assign(tables, own, statement)
                 target: ast_over_lvalue(tables, own, assign_view.place)
-                value: assign_view.value.move()
+                value: assign_view.value
                 sema_stmt_refutable_lvalue_can_break(type_table, ^type_delta, ast_names, tables, own, target, nested_labels, allow_unlabeled) || sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, value, nested_labels, allow_unlabeled)
             }
             .Val -> {
@@ -1784,11 +1779,11 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(type_table: Interner, type_del
             .Switch -> {
                 switch_view: ast_over_stmt_switch(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                subject: switch_view.subject.copy()
+                subject: switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
+                arms: ast_view_owned(switch_view.arms)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                else_body: switch_view.else_body.copy()
+                else_body: ast_list_owned(switch_view.else_body)
                 ^found: sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, subject, nested_labels, allow_unlabeled)
                 loop arm in arms {
                     if sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, arm.cond, nested_labels, allow_unlabeled) || sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, arm.body, nested_labels, allow_unlabeled) {
@@ -1803,11 +1798,11 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(type_table: Interner, type_del
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_over_stmt_comptime_switch(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                subject: comptime_switch_view.subject.copy()
+                subject: comptime_switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: comptime_switch_view.arms.copy()
+                arms: ast_view_owned(comptime_switch_view.arms)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                else_body: comptime_switch_view.else_body.copy()
+                else_body: ast_list_owned(comptime_switch_view.else_body)
                 ^found: sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, subject, nested_labels, allow_unlabeled)
                 loop arm in arms {
                     if sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, arm.cond, nested_labels, allow_unlabeled) || sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, arm.body, nested_labels, allow_unlabeled) {
@@ -1822,33 +1817,33 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(type_table: Interner, type_del
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: loop_view.body.copy()
+                body: ast_view_owned(loop_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: loop_view.label.copy()
+                label: loop_view.label
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, sema_stmt_refutable_loop_labels(ast_names, nested_labels, label), false)
             }
             .While -> {
                 while_view: ast_over_stmt_while(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: while_view.body.copy()
+                body: ast_view_owned(while_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: while_view.label.copy()
+                label: while_view.label
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, sema_stmt_refutable_loop_labels(ast_names, nested_labels, label), false)
             }
             .For -> {
                 for_view: ast_over_stmt_for(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
+                body: ast_view_owned(for_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: for_view.label.copy()
+                label: for_view.label
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, sema_stmt_refutable_loop_labels(ast_names, nested_labels, label), false)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_over_stmt_counted_loop(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
+                body: ast_view_owned(counted_loop_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: counted_loop_view.label.copy()
+                label: counted_loop_view.label
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, sema_stmt_refutable_loop_labels(ast_names, nested_labels, label), false)
             }
             // A marker block runs its body in line, so a `break` inside it
@@ -1856,122 +1851,122 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(type_table: Interner, type_del
             .ComptimeIf -> {
                 comptime_if_view: ast_over_stmt_comptime_if(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: comptime_if_view.then_body.copy()
+                then_body: ast_view_owned(comptime_if_view.then_body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                else_body: comptime_if_view.else_body.copy()
+                else_body: ast_list_owned(comptime_if_view.else_body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, then_body, nested_labels, allow_unlabeled) || (else_body != None && sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, ast_list_owned(else_body) ?? [Stmt]{}.copy(), nested_labels, allow_unlabeled))
+                sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, then_body, nested_labels, allow_unlabeled) || (else_body != None && sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, else_body ?? [StmtNode]{}, nested_labels, allow_unlabeled))
             }
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Impure -> {
                 impure_view: ast_over_stmt_impure(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: impure_view.body.copy()
+                body: ast_view_owned(impure_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Reactive -> {
                 reactive_view: ast_over_stmt_reactive(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: reactive_view.body.copy()
+                body: ast_view_owned(reactive_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Shield -> {
                 shield_view: ast_over_stmt_shield(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: shield_view.body.copy()
+                body: ast_view_owned(shield_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Defer -> {
                 defer_view: ast_over_stmt_defer(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: defer_view.body.copy()
+                body: ast_view_owned(defer_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Switched -> {
                 switched_view: ast_over_stmt_switched(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: switched_view.body.copy()
+                body: ast_view_owned(switched_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Region -> {
                 region_view: ast_over_stmt_region(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: region_view.body.copy()
+                body: ast_view_owned(region_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Policy -> {
                 policy_view: ast_over_stmt_policy(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: policy_view.body.copy()
+                body: ast_view_owned(policy_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .TaskGroup -> {
                 task_group_view: ast_over_stmt_task_group(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: task_group_view.body.copy()
+                body: ast_view_owned(task_group_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Layout -> {
                 layout_view: ast_over_stmt_layout(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: layout_view.body.copy()
+                body: ast_view_owned(layout_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .AuthorityScope -> {
                 authority_scope_view: ast_over_stmt_authority_scope(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: authority_scope_view.body.copy()
+                body: ast_view_owned(authority_scope_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_over_stmt_comptime_block(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: comptime_block_view.body.copy()
+                body: ast_view_owned(comptime_block_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .ContextBlock -> {
                 context_block_view: ast_over_stmt_context_block(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: context_block_view.body.copy()
+                body: ast_view_owned(context_block_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Live -> {
                 live_view: ast_over_stmt_live(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: live_view.body.copy()
+                body: ast_view_owned(live_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .AssumeDet -> {
                 assume_det_view: ast_over_stmt_assume_det(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: assume_det_view.body.copy()
+                body: ast_view_owned(assume_det_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Transact -> {
                 transact_view: ast_over_stmt_transact(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: transact_view.body.copy()
+                body: ast_view_owned(transact_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .ScopeMember -> {
                 scope_member_view: ast_over_stmt_scope_member(tables, own, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: scope_member_view.body.copy()
+                body: ast_view_owned(scope_member_view.body)
                 sema_stmt_refutable_loop_body_can_break_inner(type_table, ^type_delta, ast_names, tables, own, body, nested_labels, allow_unlabeled)
             }
             .Return -> {
                 return_view: ast_over_stmt_return(tables, own, statement)
-                value: return_view.value.move()
+                value: return_view.value
                 sema_stmt_refutable_optional_expr_can_break(type_table, ^type_delta, ast_names, tables, own, value, nested_labels, allow_unlabeled)
             }
             .Yield -> {
                 yield_view: ast_over_stmt_yield(tables, own, statement)
-                value: yield_view.value.move()
+                value: yield_view.value
                 sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, value, nested_labels, allow_unlabeled)
             }
             .Continue | .ContinueLabel | .DeferClose -> false
@@ -2012,7 +2007,9 @@ sema_stmt_refutable_contextual_pattern: fn(type_table: Interner, type_delta: [In
                 if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, subject_ty)) == {
                     .Option(_) -> {
                         binding: sema_pattern_normalize_contextual_binding(ast_names, slots[0], span)
-                        return ast_add_pattern_present(^own, sema_check_intern_name(ast_names, ^context, binding.name), binding.span, None, span)
+                        bound_name: sema_check_intern_name(ast_names, ^context, binding.name)
+                        sema_sync_own_names_from_context(^own, context)
+                        return ast_add_pattern_present(^own, bound_name, binding.span, None, span)
                     }
                     .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
                 }
@@ -2289,9 +2286,9 @@ sema_stmt_check_refutable_binding: fn(type_delta: ^[InternerDelta], tables: ASTT
         fact: sema_stmt_refutable_capture_fact(program.registration_graph.interner.names, checked_pattern.bindings, name)
         // A refused hole has no binding fact; recovery must leave its
         // existing value visible rather than declaring it a second time.
-        if fact == None && (if pattern == {
-            .StrMatch(_, _) | .BinMatch(_, _) -> true
-            .Variant(_, _, _, _) | .Present(_, _, _, _) | .Absent(_) | .Ok(_, _, _, _) | .Err(_, _, _, _) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _, _, _) | .List(_, _, _) | .Map(_, _, _) -> false
+        if fact == None && (if ast_over_pattern_kind(tables, check.tables_own, pattern) == {
+            .StrMatch | .BinMatch -> true
+            .Variant | .Present | .Absent | .Ok | .Err | .Range | .Or | .Struct | .List | .Map -> false
         }) && !sema_pattern_hole_name_available(sema_name_text(program, check.context, name.name), check.scopes) { skip }
         ty: if fact == {
             .Val(value) -> value.ty
@@ -2338,7 +2335,7 @@ sema_stmt_optional_exit_guard_name: fn(type_table: Interner, type_delta: ^[Inter
 // `x == .Val(v) ?? { … }`.
 SemaStmtNegatedTest: struct {
     binding: Binding,
-    pattern: Pattern,
+    pattern: PatternNode,
     names: [BindName],
 }
 
@@ -2492,7 +2489,7 @@ sema_stmt_exit_guard_false_bounds: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             if ast_over_expr_kind(tables, check.tables_own, left) == .Ident {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, left)
-                name: ident_view.name.move()
+                name: ident_view.name
                 name_span: ident_view.span
                 limit: sema_stmt_guard_limit(^type_delta, tables, right, program, environment, check) ?? return
                 sema_stmt_note_false_bound(sema_name_text(program, check.context, name), name_span, op, limit, check.scopes, ^refinements)
@@ -2500,7 +2497,7 @@ sema_stmt_exit_guard_false_bounds: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             if ast_over_expr_kind(tables, check.tables_own, right) == .Ident {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, right)
-                name: ident_view.name.move()
+                name: ident_view.name
                 name_span: ident_view.span
                 limit: sema_stmt_guard_limit(^type_delta, tables, left, program, environment, check) ?? return
                 mirrored: if op == {
@@ -2539,7 +2536,7 @@ sema_stmt_guard_limit: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
             if method != Name{id: U32{359}} || args.len() != 0 { return None }
             if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
                 ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
-                list_name: ident_view.name.move()
+                list_name: ident_view.name
                 index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, list_name)) ?? return None
                 refut_ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
     if !type_is_none(refut_ty) && types_view(program.registration_graph.interner, type_delta, refut_ty) == .FixedList(_, length) {

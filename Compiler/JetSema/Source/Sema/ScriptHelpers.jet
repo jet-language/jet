@@ -3,7 +3,7 @@
 // types the script's own statements give them, which only a check of the
 // generated `run: fn` (sema_script_entry) knows, and a parameter is `^` when
 // a check of the function's body finds it written.
-use jet_foundation.[AST_NODE_GENERATED, ASTTables, AccessConvention, BodyTree, DIAGNOSTIC_ERROR, DeclID, Diagnostic, Expr, ExprNode, FnBody, Func, Interner, Item, ModuleID, Span, Symbol, SymbolKind, TEffectSpan, TFuncKind, TLocal, TTypeDef, TypeKind, Type, ast_expr, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_visit_body, body_node, body_stmt, body_tree_remap_types, fn_body_remap_types, body_type_id, checked_builtin_mutates_receiver, compiler_transfer_rows, decl_table_add, decl_table_index, delta_has_rows, diagnostic_with_label, interner_merge_delta, module_text, name_column, name_column_get, name_column_set_first, name_column_table, symbol_is_local, symbol_key_text, symbol_local_keys_text, type_kind, ast_add_expr_ident, ast_over_expr_ident, ast_over_expr_kind, TypeID, InternerDelta, types_syntax, NAME_RUN, NameTable, ast_name_text, ast_over_name_text]
+use jet_foundation.[ASTTables, AST_NODE_GENERATED, AccessConvention, BodyTree, DIAGNOSTIC_ERROR, DeclID, Diagnostic, ExprNode, FnBody, Func, Interner, InternerDelta, Item, ModuleID, NAME_RUN, NameTable, Span, Symbol, SymbolKind, TEffectSpan, TFuncKind, TLocal, TTypeDef, Type, TypeID, TypeKind, ast_add_expr_ident, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_name_text, ast_over_expr_ident, ast_over_expr_kind, ast_over_name_text, ast_stmt_kind, ast_stmt_val, ast_visit_body, body_node, body_stmt, body_tree_remap_types, body_type_id, checked_builtin_mutates_receiver, compiler_transfer_rows, decl_table_add, decl_table_index, delta_has_rows, diagnostic_with_label, fn_body_remap_types, interner_merge_delta, module_text, name_column, name_column_get, name_column_set_first, name_column_table, symbol_is_local, symbol_key_text, symbol_local_keys_text, type_kind, types_syntax]
 
 // A script variable as the script's own statements bind it: its checked type,
 // and whether it is a changeable binding a function may change.
@@ -197,10 +197,10 @@ sema_script_probe_check_func: fn(type_delta: ^[InternerDelta], probe: ^SemaScrip
 // the body its check reads. The answer of a node starting at `at`, else of
 // the statement it lies in; None when no function holds `at` or none
 // answers.
-sema_script_probe_answer: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptProbe, plan: SemaFunctionMemoryPlan, at: Int, expression: ^^ExprNode) -> SemaEvalProbeAnswer? {
+sema_script_probe_answer: fn(type_delta: ^[InternerDelta], probe: ^SemaScriptProbe, plan: SemaFunctionMemoryPlan, at: Int, probe_tables: ^^ASTTables, expression: ExprNode) -> SemaEvalProbeAnswer? {
     module_index: probe.module_index
     job: sema_script_probe_job(^type_delta, probe.program.registration_graph, module_index, at) ?? return None
-    asked: SemaEvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, expressions: [Expr]{expression.move()}}
+    asked: SemaEvalProbe{module_identity: probe.program.registration_graph.modules[module_index].module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{expression}}
     probe.program.registration_graph.eval_probes = Val(sema_eval_probes([SemaEvalProbe]{asked.move()}))
     checked: sema_script_probe_recheck(^type_delta, ^probe, plan, job)
     probe.program.registration_graph.eval_probes = None
@@ -570,7 +570,7 @@ sema_script_functions: fn(ast_names: NameTable, items: [Item]) -> [String] {
 // calls or names. A name `function` binds itself is its own.
 sema_script_function_uses: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, locals: [String], functions: [String]) -> SemaScriptUses {
     ^uses: SemaScriptUses{variables: [String]{}, functions: [Int]{}}
-    ast_visit_body(tables, tables, function.body, fn(expression: ExprNode) { sema_script_note_use(ast_names, tables, ^uses, locals, functions, function, ast_expr(tables, expression)) }, true)
+    ast_visit_body(tables, tables, function.body, fn(expression: ExprNode) { sema_script_note_use(ast_names, tables, ^uses, locals, functions, function, expression) }, true)
     uses
 }
 
@@ -579,20 +579,20 @@ sema_script_note_use: fn(ast_names: NameTable, tables: ASTTables, uses: ^SemaScr
         ident_view: ast_expr_ident(tables, expression)
         name: ident_view.name
         // copy: the expression keeps its name; the list owns one per variable
-        if locals.contains(ast_name_text(ast_names, name)) && !uses.variables.contains(ast_name_text(ast_names, name)) && !sema_script_function_hides(ast_names, function, ast_name_text(ast_names, name)) {
+        if locals.contains(ast_name_text(ast_names, name)) && !uses.variables.contains(ast_name_text(ast_names, name)) && !sema_script_function_hides(ast_names, tables, function, ast_name_text(ast_names, name)) {
             uses.variables.push(ast_name_text(ast_names, name.copy()))
         }
-        sema_script_note_function(ast_names, ^uses, functions, function, ast_name_text(ast_names, name))
+        sema_script_note_function(ast_names, tables, ^uses, functions, function, ast_name_text(ast_names, name))
     }
     if ast_expr_kind(tables, expression) == .Call {
         call_view: ast_expr_call(tables, expression)
         call: call_view.call
-        sema_script_note_function(ast_names, ^uses, functions, function, ast_name_text(ast_names, call.name))
+        sema_script_note_function(ast_names, tables, ^uses, functions, function, ast_name_text(ast_names, call.name))
     }
 }
 
-sema_script_note_function: fn(ast_names: NameTable, uses: ^SemaScriptUses, functions: [String], function: Func, name: String) {
-    if sema_script_function_hides(ast_names, function, name) {
+sema_script_note_function: fn(ast_names: NameTable, tables: ASTTables, uses: ^SemaScriptUses, functions: [String], function: Func, name: String) {
+    if sema_script_function_hides(ast_names, tables, function, name) {
         return
     }
     loop (row, candidate) in functions {
@@ -605,12 +605,12 @@ sema_script_note_function: fn(ast_names: NameTable, uses: ^SemaScriptUses, funct
 
 // Whether `function` binds `name` itself, as a parameter it declares or a
 // local of its top-level statements.
-sema_script_function_hides: fn(ast_names: NameTable, function: Func, name: String) -> Bool {
+sema_script_function_hides: fn(ast_names: NameTable, tables: ASTTables, function: Func, name: String) -> Bool {
     loop parameter in function.params {
         if ast_name_text(ast_names, parameter.name) == name && !parameter.script_variable { return true }
     }
     loop statement in function.body {
-        if statement == .Val(binding) && ast_name_text(ast_names, binding.name) == name { return true }
+        if ast_stmt_kind(tables, statement) == .Val && ast_name_text(ast_names, ast_stmt_val(tables, statement).binding.name) == name { return true }
     }
     false
 }
@@ -657,16 +657,19 @@ priv sema_script_unbound_variable_for: fn(type_table: Interner, type_delta: ^[In
     why: if in_lines { "`{helper}` uses the script's `{name}`{through}, so each call passes it, and this call runs before the line that sets it" } else { "`{helper}` uses `{name}`{through}, and only the script's own lines pass it by themselves" }
     fix: if in_lines { "move this call below the line that sets `{name}`" } else { "pass it by name: `{helper}(…, {name}: …)`" }
     diagnostic: sema_error("E0107", call_span, what, why, fix)
-    bound: sema_script_binding_span(ast_names, items, name) ?? return diagnostic
+    bound: sema_script_binding_span(ast_names, tables, items, name) ?? return diagnostic
     diagnostic_with_label(diagnostic, bound, "`{name}` is set here")
 }
 
 // Where the script's own lines bind `name`, at the binding's name.
-sema_script_binding_span: fn(ast_names: NameTable, items: [Item], name: String) -> Span? {
+sema_script_binding_span: fn(ast_names: NameTable, tables: ASTTables, items: [Item], name: String) -> Span? {
     entry: sema_script_entry_function_item(ast_names, items, "run") ?? return None
     if items[entry] == .Func(function) {
         loop statement in function.body {
-            if statement == .Val(binding) && ast_name_text(ast_names, binding.name) == name { return Val(binding.name_span) }
+            if ast_stmt_kind(tables, statement) == .Val {
+                binding: ast_stmt_val(tables, statement).binding
+                if ast_name_text(ast_names, binding.name) == name { return Val(binding.name_span) }
+            }
         }
     }
     None
@@ -692,7 +695,7 @@ sema_script_chain_formatted: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop item in items {
         if item == .Func(function) && sema_script_function(function) {
             uses.push(sema_script_function_uses(type_table, ^type_delta, ast_names, tables, function, locals, functions))
-            hides.push(sema_script_function_hides(ast_names, function, name))
+            hides.push(sema_script_function_hides(ast_names, tables, function, name))
         }
     }
     ^parents: [Int]{}

@@ -853,7 +853,7 @@ sema_fact_constant_path: fn(value: TExpr, context: SemaCheckContext) -> Bool {
 // `record.field` over a compiler-owned reflection record. The checked read
 // keeps a field reference with no nominal owner; codegen folds the prepared
 // constant path to its value.
-sema_fact_reflection_field: fn(type_delta: [InternerDelta], type_table: Interner, base: TExpr, member: String, span: Span, context: SemaCheckContext) -> TExpr? {
+sema_fact_reflection_field: fn(type_delta: ^[InternerDelta], type_table: Interner, base: TExpr, member: String, span: Span, context: SemaCheckContext) -> TExpr? {
     ^owner_name: ""
     if types_view(type_table, type_delta, base.ty) == {
         .Never -> owner_name = "Never"
@@ -861,8 +861,7 @@ sema_fact_reflection_field: fn(type_delta: [InternerDelta], type_table: Interner
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
     }
     if !sema_fact_constant_path(base, context) { return None }
-    ^local_delta: [InternerDelta]{}
-    field_ty: sema_fact_reflection_field_type(type_table, ^local_delta, owner_name, member)
+    field_ty: sema_fact_reflection_field_type(type_table, ^type_delta, owner_name, member)
     if type_is_none(field_ty) { return None }
     reference: TFieldRef{owner: None, name: member, ty: field_ty, boxed: false}
     Val(sema_tree_node(type_table, type_delta, field_ty, TExprKind.Field{receiver: base, field: reference}, span))
@@ -1338,7 +1337,6 @@ SemaInstanceConstants: struct {
 sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], reflections: [SemaTypeReflection], values: [SemaComptimeItemValue], diagnostics: ^[Diagnostic]) -> SemaInstanceConstants {
     ^rows: [TConstantDef]{}
     ^sources: [SemaComptimeBodySource]{}
-    ^types: [InternerDelta]{}
     // The value each reflection's site took at its instance, once the
     // instance's copy has landed, by reflection.
     ^known: [Bool?]{}
@@ -1352,15 +1350,15 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
         if !counts { skip }
         caller: sema_registration_module_index(graph, reflection.module_identity) ?? -1
         if reflection.type_id {
-            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^types, "TypeId"), is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^types, caller, reflection.ty)})
+            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "TypeId"), is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^type_delta, caller, reflection.ty)})
             skip
         }
         if reflection.site == "" {
-            info: sema_fact_type_info_of(graph, ^types, reflection.ty, reflection.module_identity) ?? {
+            info: sema_fact_type_info_of(graph, ^type_delta, reflection.ty, reflection.module_identity) ?? {
                 sema_fact_report_located(graph, reflection.read_module_identity, sema_fact_no_type_info_error(reflection.span, reflection.params[0], type_name(types_syntax(graph.interner, type_delta, reflection.ty))), ^diagnostics)
                 skip
             }
-            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^types, "TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
+            rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
             skip
         }
         site: sema_fact_generic_site(modules, reflection.site) ?? skip
@@ -1375,13 +1373,13 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
         ^ids: [TComptimeValue]{}
         ^infos: [TComptimeValue?]{}
         loop arg in args {
-            ids.push(sema_comptime_reflection_type_id(graph, ^types, caller, arg))
-            infos.push(if sema_fact_type_info_of(graph, ^types, arg, reflection.module_identity) == .Val(info) { Val(sema_fact_declared_value(info)) } else { None })
+            ids.push(sema_comptime_reflection_type_id(graph, ^type_delta, caller, arg))
+            infos.push(if sema_fact_type_info_of(graph, ^type_delta, arg, reflection.module_identity) == .Val(info) { Val(sema_fact_declared_value(info)) } else { None })
         }
         refl_carrier: type_carrier_identity(types_syntax(graph.interner, type_delta, reflection.ty))
-        sources.push(sema_comptime_generic_site_instance(graph.interner, ^types, site, reflection.params, ids, infos, refl_carrier))
+        sources.push(sema_comptime_generic_site_instance(graph.interner, ^type_delta, site, reflection.params, ids, infos, refl_carrier))
     }
-    remap: sema_comptime_reflection_merge_types(^graph.interner, ^types)
+    remap: sema_comptime_reflection_merge_types(^graph.interner, ^type_delta)
     if remap.types.len() > 0 {
         loop index in 0..<rows.len() {
             rows[index].ty = type_id_remap(rows[index].ty, remap)

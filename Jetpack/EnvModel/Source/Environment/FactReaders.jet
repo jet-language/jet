@@ -715,7 +715,7 @@ envmodel_dedupe_fields: fn(fields: [NamedCtValue]) -> EnvFieldDedupe {
     loop field in fields {
         if result.get(field.name) == {
             .Val(existing) -> {
-                if existing != field.value {
+                if !envmodel_ct_value_equal(existing, field.value) {
                     return EnvFieldDedupe{fields: result, conflict: Val(field.name)}
                 }
             }
@@ -854,4 +854,63 @@ envmodel_normal_project_path: fn(value: String) -> Bool {
         }
     }
     true
+}
+
+envmodel_ct_value_equal: fn(left: CtValue, right: CtValue) -> Bool {
+    if left == {
+        .Int(a) -> if right == .Int(b) { a == b } else { false }
+        .Float(a) -> if right == .Float(b) { a == b } else { false }
+        .Bool(a) -> if right == .Bool(b) { a == b } else { false }
+        .Char(a) -> if right == .Char(b) { a == b } else { false }
+        .Str(a) -> if right == .Str(b) { a == b } else { false }
+        .BigInt(a) -> if right == .BigInt(b) { a == b } else { false }
+        .Bytes(a) -> if right == .Bytes(b) { a == b } else { false }
+        .List(a) -> {
+            if right == .List(b) {
+                if a.len() != b.len() { return false }
+                loop i in 0..<a.len() {
+                    if !envmodel_ct_value_equal(a[i], b[i]) { return false }
+                }
+                true
+            } else { false }
+        }
+        .Map(a) -> {
+            if right == .Map(b) {
+                if a.len() != b.len() { return false }
+                loop i in 0..<a.len() {
+                    if a[i].key != b[i].key || !envmodel_ct_value_equal(a[i].value, b[i].value) { return false }
+                }
+                true
+            } else { false }
+        }
+        .Struct(ta, fa) -> {
+            if right == .Struct(tb, fb) {
+                if ta != tb || fa.len() != fb.len() { return false }
+                loop i in 0..<fa.len() {
+                    if fa[i].name != fb[i].name || !envmodel_ct_value_equal(fa[i].value, fb[i].value) { return false }
+                }
+                true
+            } else { false }
+        }
+        .Enum(ta, va, aa) -> {
+            if right == .Enum(tb, vb, ab) {
+                if ta != tb || va != vb || aa.len() != ab.len() { return false }
+                loop i in 0..<aa.len() {
+                    if aa[i].label != ab[i].label || !envmodel_ct_value_equal(aa[i].value, ab[i].value) { return false }
+                }
+                true
+            } else { false }
+        }
+        .Present(a) -> if right == .Present(b) { envmodel_ct_value_equal(a, b) } else { false }
+        .Failed(a) -> {
+            if right == .Failed(b) {
+                if a == {
+                    .Clean(ta) -> if b == .Clean(tb) { ta == tb } else { false }
+                    .Told(va) -> if b == .Told(vb) { envmodel_ct_value_equal(va, vb) } else { false }
+                }
+            } else { false }
+        }
+        .Unit -> right == .Unit
+        .Closure(a) -> if right == .Closure(b) { a.opaque != None && a.opaque == b.opaque } else { false }
+    }
 }

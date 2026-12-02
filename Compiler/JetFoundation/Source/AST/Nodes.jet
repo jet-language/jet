@@ -1,22 +1,41 @@
-// The AST's node handles and the tables they index. A reader reaches a node
-// through its tables: `ast_expr`, `ast_stmt` and `ast_pattern` give its view
-// (the `Expr`, `Stmt` or `Pattern` value, whose children are handles again),
-// the `_kind` readers give only its tag, and `ast_expr_span`/`ast_expr_id`
-// read one field. A builder files a node it made with `ast_add_expr`,
-// `ast_add_stmt` or `ast_add_pattern` and keeps the handle.
+// The AST's 4-byte node handles and the flat Structure-of-Arrays (SoA) tables
+// they index (Docs/Spec/compiler-data.md).
 //
-// Until the parser writes the AST as columns (Docs/Spec/compiler-data.md), a
-// handle is the tree node itself and the tables hold only `call_closes`. Then
-// a handle becomes the node's id into its file's columns and a view is built
-// from them, and no reader or builder changes. The nodes' own child fields
-// keep their `Expr`, `Stmt` and `Pattern` types until then: a type's derived
-// equality does not look through an alias.
+// Each handle (`ExprNode`, `StmtNode`, `PatternNode`) is a 4-byte `U32` id
+// into its file's `ASTTables`. Id 0 is reserved for "none"; live node ids start
+// at `expr_base`/`stmt_base`/`pattern_base` (1 in a standalone table, or the
+// base table's end in an overlay created by `ast_tables_over`).
+//
+// Handles opt out of derived `Equatable` (`#!Equatable`) so `==` never silently
+// compares raw ids: two structurally equal subtrees have distinct ids, and
+// structural comparison uses `ast_expr_equal`/`ast_stmt_equal`/`ast_pattern_equal`.
 
-ExprNode: Expr
+#!Equatable
+ExprNode: struct {
+    id: U32,
+}
 
-StmtNode: Stmt
+#!Equatable
+StmtNode: struct {
+    id: U32,
+}
 
-PatternNode: Pattern
+#!Equatable
+PatternNode: struct {
+    id: U32,
+}
+
+// A contiguous slice of rows inside one of `ASTTables`' flat list columns.
+NodeRange: struct {
+    start: U32,
+    len: U32,
+}
+
+// Sentinel start offset for an absent optional list (`[T]?` == None).
+AST_NO_RANGE: U32{4294967295}
+
+// Sentinel start offset for an absent optional span (`Span?` == None).
+AST_NO_SPAN: U32{4294967295}
 
 // Where a call written in this file closes. A call's own span is only its
 // name, which its diagnostics point at, so a reader that needs the whole
@@ -31,15 +50,84 @@ CallClose: struct {
     close_end: Int,
 }
 
-// One file's tables. The rows are keyed by byte offsets into that file's
-// source, so they belong to the file's own Program: a module's reader reads
-// its own `program.tables`, and a Program cut into pieces carries each
-// piece's rows with it (JetDriver/Driver/CoreInterface.jet).
+// One file's flat SoA AST tables. Every node is a row across parallel arrays;
+// variable-length child lists live contiguously in typed flat side pools
+// indexed by `NodeRange{start, len}` words in `a`/`b`/`extra`. Zero heap-boxed
+// AST tree enum values exist.
 ASTTables: struct {
-    // Every call the parser matched in the file, mostly in source order (a
-    // Core module's held declarations append theirs). A call the compiler
-    // built (a desugaring, a compile-time expansion, a codemod's output)
-    // has no row: its end is unknown, never guessed.
+    // First node id owned by this table (1 for standalone tables; base end for overlays).
+    expr_base: U32{U32{1}},
+    stmt_base: U32{U32{1}},
+    pattern_base: U32{U32{1}},
+
+    // Expression primary parallel columns (indexed by `node.id - expr_base`).
+    expr_tag: [ASTExprKind]{[ASTExprKind]{}},
+    expr_span_start: [U32]{[U32]{}},
+    expr_span_end: [U32]{[U32]{}},
+    expr_fact_id: [Int]{[Int]{}},
+    expr_a: [U32]{[U32]{}},
+    expr_b: [U32]{[U32]{}},
+
+    // Statement primary parallel columns (indexed by `node.id - stmt_base`).
+    stmt_tag: [ASTStmtKind]{[ASTStmtKind]{}},
+    stmt_a: [U32]{[U32]{}},
+    stmt_b: [U32]{[U32]{}},
+
+    // Pattern primary parallel columns (indexed by `node.id - pattern_base`).
+    pattern_tag: [ASTPatternKind]{[ASTPatternKind]{}},
+    pattern_a: [U32]{[U32]{}},
+    pattern_b: [U32]{[U32]{}},
+
+    // Shared flat word buffer for nodes whose payload exceeds 2 U32 words.
+    extra: [U32]{[U32]{}},
+
+    // Flat wide-scalar and non-interned text columns.
+    ints: [Int]{[Int]{}},
+    floats: [Float]{[Float]{}},
+    strings: [String]{[String]{}},
+
+    // Flat typed child-list columns (indexed by NodeRange{start, len}).
+    list_expr: [ExprNode]{[ExprNode]{}},
+    list_stmt: [StmtNode]{[StmtNode]{}},
+    list_pattern: [PatternNode]{[PatternNode]{}},
+    list_type: [Type]{[Type]{}},
+    list_call_arg: [CallArg]{[CallArg]{}},
+    list_str_part: [StrPart]{[StrPart]{}},
+    list_str_match_part: [StrMatchPart]{[StrMatchPart]{}},
+    list_bin_match_part: [BinMatchPart]{[BinMatchPart]{}},
+    list_expr_member: [ExprMember]{[ExprMember]{}},
+    list_expr_pair: [ExprPair]{[ExprPair]{}},
+    list_bin_op: [BinOp]{[BinOp]{}},
+    list_bool: [Bool]{[Bool]{}},
+    list_expr_field: [ExprField]{[ExprField]{}},
+    list_enum_lit_arg: [EnumLitArg]{[EnumLitArg]{}},
+    list_tuple_field: [TupleField]{[TupleField]{}},
+    list_pipe_step: [PipeStep]{[PipeStep]{}},
+    list_switch_arm: [SwitchArm]{[SwitchArm]{}},
+    list_policy_decl: [PolicyDeclaration]{[PolicyDeclaration]{}},
+    list_named_span: [NamedSpan]{[NamedSpan]{}},
+    list_context_field: [ContextField]{[ContextField]{}},
+    list_pat_slot: [PatSlot]{[PatSlot]{}},
+    list_struct_pat_field: [StructPatField]{[StructPatField]{}},
+    list_map_pat_entry: [MapPatEntry]{[MapPatEntry]{}},
+
+    // Flat typed auxiliary record side pools (indexed by 1 U32 word).
+    index_kinds: [IndexKind]{[IndexKind]{}},
+    calls: [Call]{[Call]{}},
+    typed_lit_bodies: [TypedLitBody]{[TypedLitBody]{}},
+    try_converts: [TryConvert]{[TryConvert]{}},
+    or_fallbacks: [OrFallback]{[OrFallback]{}},
+    lambdas: [Lambda]{[Lambda]{}},
+    ct_values: [CtValue]{[CtValue]{}},
+    bindings: [Binding]{[Binding]{}},
+    for_kinds: [ForKind]{[ForKind]{}},
+    auto_vec_facts: [AutoVectorizationFacts]{[AutoVectorizationFacts]{}},
+    markers: [Marker]{[Marker]{}},
+    task_group_args: [TaskGroupArgs]{[TaskGroupArgs]{}},
+    pattern_type_heads: [PatternTypeHead]{[PatternTypeHead]{}},
+    list_pat_rests: [ListPatRest]{[ListPatRest]{}},
+
+    // Every call the parser matched in the file, mostly in source order.
     call_closes: [CallClose]{[CallClose]{}},
     // Optional body-local name delta mirrored from `SemaCheckContext.type_delta`
     // so overlay AST readers can resolve synthesized `Name`s without copying
@@ -50,27 +138,236 @@ ASTTables: struct {
 
 ast_tables: fn() -> ASTTables { ASTTables{} }
 
-ast_expr: fn(_tables: ASTTables, node: ExprNode) -> Expr { node.copy() }
+// Zero-copy transfer of all columns from `from` into an empty `to`, leaving
+// `from` empty. Used when moving `Program.tables` in and out of collection
+// elements without copying.
+ast_tables_transfer: fn(to: ^ASTTables, from: ^ASTTables) {
+    to.expr_base = from.expr_base
+    to.stmt_base = from.stmt_base
+    to.pattern_base = from.pattern_base
+    compiler_transfer_rows<ASTExprKind>(^to.expr_tag, ^from.expr_tag)
+    compiler_transfer_rows<U32>(^to.expr_span_start, ^from.expr_span_start)
+    compiler_transfer_rows<U32>(^to.expr_span_end, ^from.expr_span_end)
+    compiler_transfer_rows<Int>(^to.expr_fact_id, ^from.expr_fact_id)
+    compiler_transfer_rows<U32>(^to.expr_a, ^from.expr_a)
+    compiler_transfer_rows<U32>(^to.expr_b, ^from.expr_b)
+    compiler_transfer_rows<ASTStmtKind>(^to.stmt_tag, ^from.stmt_tag)
+    compiler_transfer_rows<U32>(^to.stmt_a, ^from.stmt_a)
+    compiler_transfer_rows<U32>(^to.stmt_b, ^from.stmt_b)
+    compiler_transfer_rows<ASTPatternKind>(^to.pattern_tag, ^from.pattern_tag)
+    compiler_transfer_rows<U32>(^to.pattern_a, ^from.pattern_a)
+    compiler_transfer_rows<U32>(^to.pattern_b, ^from.pattern_b)
+    compiler_transfer_rows<U32>(^to.extra, ^from.extra)
+    compiler_transfer_rows<Int>(^to.ints, ^from.ints)
+    compiler_transfer_rows<Float>(^to.floats, ^from.floats)
+    compiler_transfer_rows<String>(^to.strings, ^from.strings)
+    compiler_transfer_rows<ExprNode>(^to.list_expr, ^from.list_expr)
+    compiler_transfer_rows<StmtNode>(^to.list_stmt, ^from.list_stmt)
+    compiler_transfer_rows<PatternNode>(^to.list_pattern, ^from.list_pattern)
+    compiler_transfer_rows<Type>(^to.list_type, ^from.list_type)
+    compiler_transfer_rows<CallArg>(^to.list_call_arg, ^from.list_call_arg)
+    compiler_transfer_rows<StrPart>(^to.list_str_part, ^from.list_str_part)
+    compiler_transfer_rows<StrMatchPart>(^to.list_str_match_part, ^from.list_str_match_part)
+    compiler_transfer_rows<BinMatchPart>(^to.list_bin_match_part, ^from.list_bin_match_part)
+    compiler_transfer_rows<ExprMember>(^to.list_expr_member, ^from.list_expr_member)
+    compiler_transfer_rows<ExprPair>(^to.list_expr_pair, ^from.list_expr_pair)
+    compiler_transfer_rows<BinOp>(^to.list_bin_op, ^from.list_bin_op)
+    compiler_transfer_rows<Bool>(^to.list_bool, ^from.list_bool)
+    compiler_transfer_rows<ExprField>(^to.list_expr_field, ^from.list_expr_field)
+    compiler_transfer_rows<EnumLitArg>(^to.list_enum_lit_arg, ^from.list_enum_lit_arg)
+    compiler_transfer_rows<TupleField>(^to.list_tuple_field, ^from.list_tuple_field)
+    compiler_transfer_rows<PipeStep>(^to.list_pipe_step, ^from.list_pipe_step)
+    compiler_transfer_rows<SwitchArm>(^to.list_switch_arm, ^from.list_switch_arm)
+    compiler_transfer_rows<PolicyDeclaration>(^to.list_policy_decl, ^from.list_policy_decl)
+    compiler_transfer_rows<NamedSpan>(^to.list_named_span, ^from.list_named_span)
+    compiler_transfer_rows<ContextField>(^to.list_context_field, ^from.list_context_field)
+    compiler_transfer_rows<PatSlot>(^to.list_pat_slot, ^from.list_pat_slot)
+    compiler_transfer_rows<StructPatField>(^to.list_struct_pat_field, ^from.list_struct_pat_field)
+    compiler_transfer_rows<MapPatEntry>(^to.list_map_pat_entry, ^from.list_map_pat_entry)
+    compiler_transfer_rows<IndexKind>(^to.index_kinds, ^from.index_kinds)
+    compiler_transfer_rows<Call>(^to.calls, ^from.calls)
+    compiler_transfer_rows<TypedLitBody>(^to.typed_lit_bodies, ^from.typed_lit_bodies)
+    compiler_transfer_rows<TryConvert>(^to.try_converts, ^from.try_converts)
+    compiler_transfer_rows<OrFallback>(^to.or_fallbacks, ^from.or_fallbacks)
+    compiler_transfer_rows<Lambda>(^to.lambdas, ^from.lambdas)
+    compiler_transfer_rows<CtValue>(^to.ct_values, ^from.ct_values)
+    compiler_transfer_rows<Binding>(^to.bindings, ^from.bindings)
+    compiler_transfer_rows<ForKind>(^to.for_kinds, ^from.for_kinds)
+    compiler_transfer_rows<AutoVectorizationFacts>(^to.auto_vec_facts, ^from.auto_vec_facts)
+    compiler_transfer_rows<Marker>(^to.markers, ^from.markers)
+    compiler_transfer_rows<TaskGroupArgs>(^to.task_group_args, ^from.task_group_args)
+    compiler_transfer_rows<PatternTypeHead>(^to.pattern_type_heads, ^from.pattern_type_heads)
+    compiler_transfer_rows<ListPatRest>(^to.list_pat_rests, ^from.list_pat_rests)
+    compiler_transfer_rows<CallClose>(^to.call_closes, ^from.call_closes)
+    to.delta_name_base = from.delta_name_base
+    compiler_transfer_rows<NameTable>(^to.delta_names, ^from.delta_names)
+}
 
-ast_stmt: fn(_tables: ASTTables, node: StmtNode) -> Stmt { node.copy() }
 
-ast_pattern: fn(_tables: ASTTables, node: PatternNode) -> Pattern { node.copy() }
+#[Specified, Layout(U8)]
+ASTExprKind: enum {
+    Str = 0,
+    StrMatchLit = 1,
+    BinMatchLit = 2,
+    Int = 3,
+    Float = 4,
+    Bool = 5,
+    Unit = 6,
+    Char = 7,
+    ListLit = 8,
+    MemberSpread = 9,
+    Spread = 10,
+    MapLit = 11,
+    Index = 12,
+    Slice = 13,
+    Range = 14,
+    Ident = 15,
+    Call = 16,
+    Unary = 17,
+    Binary = 18,
+    CompareChain = 19,
+    UnitLit = 20,
+    Deref = 21,
+    RawOf = 22,
+    Copy = 23,
+    Place = 24,
+    Field = 25,
+    OptField = 26,
+    MethodCall = 27,
+    OptMethodCall = 28,
+    StructLit = 29,
+    TypedLit = 30,
+    EnumLit = 31,
+    Tainted = 32,
+    Present = 33,
+    Absent = 34,
+    Todo = 35,
+    NoElse = 36,
+    PatternTest = 37,
+    Ok = 38,
+    Err = 39,
+    Try = 40,
+    OrFallback = 41,
+    If = 42,
+    TupleLit = 43,
+    Lambda = 44,
+    CallValue = 45,
+    PtrFromAddr = 46,
+    ComptimeName = 47,
+    TypeValue = 48,
+    Paren = 49,
+    Pipe = 50,
+}
 
-// The span a diagnostic about the expression points at (`expr_span`).
-ast_expr_span: fn(_tables: ASTTables, node: ExprNode) -> Span { expr_span(node) }
+#[Specified, Layout(U8)]
+ASTStmtKind: enum {
+    Expr = 0,
+    Val = 1,
+    Assign = 2,
+    Return = 3,
+    While = 4,
+    For = 5,
+    Switch = 6,
+    Break = 7,
+    BreakValue = 8,
+    Continue = 9,
+    BreakLabel = 10,
+    BreakLabelValue = 11,
+    ContinueLabel = 12,
+    Loop = 13,
+    CountedLoop = 14,
+    Unsafe = 15,
+    Impure = 16,
+    Reactive = 17,
+    Shield = 18,
+    Switched = 19,
+    Region = 20,
+    Policy = 21,
+    TaskGroup = 22,
+    Layout = 23,
+    AuthorityScope = 24,
+    ComptimeIf = 25,
+    ComptimeSwitch = 26,
+    ComptimeBlock = 27,
+    ContextBlock = 28,
+    Live = 29,
+    AssumeDet = 30,
+    Transact = 31,
+    Yield = 32,
+    ScopeMember = 33,
+    DeferClose = 34,
+    Defer = 35,
+}
 
-// The expression's NodeId (`expr_node_id`).
-ast_expr_id: fn(_tables: ASTTables, node: ExprNode) -> Int { expr_node_id(node) }
+#[Specified, Layout(U8)]
+ASTPatternKind: enum {
+    Variant = 0,
+    Present = 1,
+    Absent = 2,
+    Ok = 3,
+    Err = 4,
+    Range = 5,
+    Or = 6,
+    Struct = 7,
+    List = 8,
+    Map = 9,
+    StrMatch = 10,
+    BinMatch = 11,
+}
 
-// The expression's source extent from its first byte (`expr_source_span`).
-ast_expr_source_span: fn(_tables: ASTTables, node: ExprNode) -> Span { expr_source_span(node) }
+// --- Direct column readers (O(1), zero allocation) ---
 
-// The expression's first source byte (`expr_source_start`).
-ast_expr_source_start: fn(_tables: ASTTables, node: ExprNode) -> Int { expr_source_start(node) }
+ast_expr_kind: fn(tables: ASTTables, node: ExprNode) -> ASTExprKind {
+    tables.expr_tag[Int{node.id - tables.expr_base}].copy()
+}
+
+ast_stmt_kind: fn(tables: ASTTables, node: StmtNode) -> ASTStmtKind {
+    tables.stmt_tag[Int{node.id - tables.stmt_base}].copy()
+}
+
+ast_pattern_kind: fn(tables: ASTTables, node: PatternNode) -> ASTPatternKind {
+    tables.pattern_tag[Int{node.id - tables.pattern_base}].copy()
+}
+
+// The span a diagnostic about the expression points at.
+ast_expr_span: fn(tables: ASTTables, node: ExprNode) -> Span {
+    row: Int{node.id - tables.expr_base}
+    Span{start: Int{tables.expr_span_start[row]}, end: Int{tables.expr_span_end[row]}}
+}
+
+// The expression's NodeId (`AST_NODE_GENERATED` for a compiler-built one).
+ast_expr_id: fn(tables: ASTTables, node: ExprNode) -> Int {
+    tables.expr_fact_id[Int{node.id - tables.expr_base}]
+}
+
+// The first source byte of an expression. A method call is spanned at its
+// method name and an index or slice at its brackets, so a chain or place path
+// starts at its receiver or base.
+ast_expr_source_start: fn(tables: ASTTables, node: ExprNode) -> Int {
+    ^cur: node
+    loop {
+        kind: ast_expr_kind(tables, cur)
+        if {
+            kind == .Paren -> return ast_expr_span(tables, cur).start
+            kind == .Field -> cur = ast_expr_field(tables, cur).base
+            kind == .OptField -> cur = ast_expr_opt_field(tables, cur).base
+            kind == .Index -> cur = ast_expr_index(tables, cur).base
+            kind == .Slice -> cur = ast_expr_slice(tables, cur).base
+            kind == .MethodCall -> cur = ast_expr_method_call(tables, cur).receiver
+            kind == .OptMethodCall -> cur = ast_expr_opt_method_call(tables, cur).receiver
+            else -> return ast_expr_span(tables, cur).start
+        }
+    }
+}
+
+// The expression's source extent from its first byte (`ast_expr_source_start`).
+ast_expr_source_span: fn(tables: ASTTables, node: ExprNode) -> Span {
+    Span{start: ast_expr_source_start(tables, node), end: ast_expr_span(tables, node).end}
+}
 
 // The byte after the `)` that closes the written call whose name starts at
 // `start`; None for a call the compiler built (CallClose).
-ast_call_close_end: fn(tables: ASTTables, own: ASTTables, start: Int) -> Int? {
+ast_call_close_end: fn(tables: ASTTables, _own: ASTTables, start: Int) -> Int? {
     loop close in tables.call_closes {
         if close.name_start == start { return Val(close.close_end) }
     }
@@ -82,298 +379,29 @@ ast_call_close_end: fn(tables: ASTTables, own: ASTTables, start: Int) -> Int? {
 // other expression, the end of its own span, which the parser makes cover the
 // whole of it. None when the tree can't tell: a call with no CallClose row, or
 // `x?(note)`, whose span stops at the note before its `)`.
-expr_source_end: fn(tables: ASTTables, expr: Expr) -> Int? {
-    if expr == .Call(call, _) { return ast_call_close_end(tables, tables, call.name_span.start) }
-    if expr == .MethodCall(_, _, method_span, _, _, _, _) { return ast_call_close_end(tables, tables, method_span.start) }
-    if expr == .OptMethodCall(_, _, method_span, _, _, _, _) { return ast_call_close_end(tables, tables, method_span.start) }
-    if expr == .Try(_, _, _, context, _, _) {
-        if context != None { return None }
+expr_source_end: fn(tables: ASTTables, expr: ExprNode) -> Int? {
+    kind: ast_expr_kind(tables, expr)
+    if {
+        kind == .Call || kind == .MethodCall || kind == .OptMethodCall -> return ast_call_close_end(tables, tables, ast_expr_span(tables, expr).start)
+        kind == .Try -> {
+            if ast_expr_try(tables, expr).context != None { return None }
+        }
+        else -> {}
     }
-    Val(expr_span(expr).end)
+    Val(ast_expr_span(tables, expr).end)
 }
 
 // Where `expr` is written, from its first byte to the byte after its last
-// (expr_source_start, expr_source_end); None when its end is unknown.
-expr_written_span: fn(tables: ASTTables, expr: Expr) -> Span? {
-    Val(Span{start: expr_source_start(expr), end: expr_source_end(tables, expr) ?? return None})
-}
-
-ast_add_expr: fn(_tables: ^ASTTables, view: ^^Expr) -> ExprNode { view }
-
-ast_add_stmt: fn(_tables: ^ASTTables, view: ^^Stmt) -> StmtNode { view }
-
-ast_add_pattern: fn(_tables: ^ASTTables, view: ^^Pattern) -> PatternNode { view }
-
-// A copy of `node`'s subtree, every node under it included, filed into
-// `dst`; `node` is a handle into `src`, the result one into `dst`. This is
-// how a template written in one module is spliced into another (Sema
-// Derives.jet sema_derive_template_import): a handle means something only
-// with its own tables. Until the parser writes columns a handle is the tree
-// itself, so the subtree's copy is the node's own deep copy; then each node
-// is appended to `dst` and its children's handles renumbered.
-ast_copy_expr: fn(_src: ASTTables, own: ASTTables, node: ExprNode, _dst: ^ASTTables) -> ExprNode {
-    // copy: the subtree is spliced into other tables, which own their copy.
-    node.copy()
-}
-
-ast_copy_stmt: fn(_src: ASTTables, own: ASTTables, node: StmtNode, _dst: ^ASTTables) -> StmtNode {
-    // copy: the subtree is spliced into other tables, which own their copy.
-    node.copy()
-}
-
-ast_copy_pattern: fn(_src: ASTTables, node: PatternNode, _dst: ^ASTTables) -> PatternNode {
-    // copy: the subtree is spliced into other tables, which own their copy.
-    node.copy()
-}
-
-// ast_copy_expr for every node an item holds (a function's body, a
-// constant's value, a field's default …).
-ast_copy_item: fn(_src: ASTTables, own: ASTTables, item: Item, _dst: ^ASTTables) -> Item {
-    // copy: the item is spliced into other tables, which own their copy.
-    item.copy()
-}
-
-// ast_copy_item for an impl block alone.
-ast_copy_impl: fn(_src: ASTTables, definition: ImplDef, _dst: ^ASTTables) -> ImplDef {
-    // copy: the impl is spliced into other tables, which own their copy.
-    definition.copy()
-}
-
-// ast_copy_item for a generic module template alone (its parameters and
-// body).
-ast_copy_generic_module: fn(_src: ASTTables, definition: GenericModuleDef, _dst: ^ASTTables) -> GenericModuleDef {
-    // copy: the template is spliced into other tables, which own their copy.
-    definition.copy()
-}
-
-ASTExprKind: enum {
-    Str,
-    StrMatchLit,
-    BinMatchLit,
-    Int,
-    Float,
-    Bool,
-    Unit,
-    Char,
-    ListLit,
-    MemberSpread,
-    Spread,
-    MapLit,
-    Index,
-    Slice,
-    Range,
-    Ident,
-    Call,
-    Unary,
-    Binary,
-    CompareChain,
-    UnitLit,
-    Deref,
-    RawOf,
-    Copy,
-    Place,
-    Field,
-    OptField,
-    MethodCall,
-    OptMethodCall,
-    StructLit,
-    TypedLit,
-    EnumLit,
-    Tainted,
-    Present,
-    Absent,
-    Todo,
-    NoElse,
-    PatternTest,
-    Ok,
-    Err,
-    Try,
-    OrFallback,
-    If,
-    TupleLit,
-    Lambda,
-    CallValue,
-    PtrFromAddr,
-    ComptimeName,
-    TypeValue,
-    Paren,
-    Pipe,
-}
-
-ASTStmtKind: enum {
-    Expr,
-    Val,
-    Assign,
-    Return,
-    While,
-    For,
-    Switch,
-    Break,
-    BreakValue,
-    Continue,
-    BreakLabel,
-    BreakLabelValue,
-    ContinueLabel,
-    Loop,
-    CountedLoop,
-    Unsafe,
-    Impure,
-    Reactive,
-    Shield,
-    Switched,
-    Region,
-    Policy,
-    TaskGroup,
-    Layout,
-    AuthorityScope,
-    ComptimeIf,
-    ComptimeSwitch,
-    ComptimeBlock,
-    ContextBlock,
-    Live,
-    AssumeDet,
-    Transact,
-    Yield,
-    ScopeMember,
-    DeferClose,
-    Defer,
-}
-
-ASTPatternKind: enum {
-    Variant,
-    Present,
-    Absent,
-    Ok,
-    Err,
-    Range,
-    Or,
-    Struct,
-    List,
-    Map,
-    StrMatch,
-    BinMatch,
-}
-
-ast_expr_kind: fn(_tables: ASTTables, node: ExprNode) -> ASTExprKind {
-    if node == {
-        .Str(_, _, _) -> .Str
-        .StrMatchLit(_, _, _) -> .StrMatchLit
-        .BinMatchLit(_, _, _) -> .BinMatchLit
-        .Int(_, _, _, _, _) -> .Int
-        .Float(_, _, _, _, _) -> .Float
-        .Bool(_, _, _) -> .Bool
-        .Unit(_, _) -> .Unit
-        .Char(_, _, _) -> .Char
-        .ListLit(_, _, _) -> .ListLit
-        .MemberSpread(_, _, _, _) -> .MemberSpread
-        .Spread(_, _, _) -> .Spread
-        .MapLit(_, _, _) -> .MapLit
-        .Index(_, _, _, _, _) -> .Index
-        .Slice(_, _, _, _, _, _) -> .Slice
-        .Range(_, _, _, _, _) -> .Range
-        .Ident(_, _, _) -> .Ident
-        .Call(_, _) -> .Call
-        .Unary(_, _, _, _) -> .Unary
-        .Binary(_, _, _, _, _) -> .Binary
-        .CompareChain(_, _, _, _, _) -> .CompareChain
-        .UnitLit(_, _, _, _, _, _, _) -> .UnitLit
-        .Deref(_, _, _) -> .Deref
-        .RawOf(_, _, _) -> .RawOf
-        .Copy(_, _, _) -> .Copy
-        .Place(_, _, _, _) -> .Place
-        .Field(_, _, _, _) -> .Field
-        .OptField(_, _, _, _, _, _) -> .OptField
-        .MethodCall(_, _, _, _, _, _, _) -> .MethodCall
-        .OptMethodCall(_, _, _, _, _, _, _) -> .OptMethodCall
-        .StructLit(_, _, _, _, _, _, _, _) -> .StructLit
-        .TypedLit(_, _, _, _) -> .TypedLit
-        .EnumLit(_, _, _, _, _, _, _) -> .EnumLit
-        .Tainted(_, _, _, _) -> .Tainted
-        .Present(_, _, _) -> .Present
-        .Absent(_, _) -> .Absent
-        .Todo(_, _, _) -> .Todo
-        .NoElse(_, _) -> .NoElse
-        .PatternTest(_, _, _, _) -> .PatternTest
-        .Ok(_, _, _) -> .Ok
-        .Err(_, _, _) -> .Err
-        .Try(_, _, _, _, _, _) -> .Try
-        .OrFallback(_, _, _, _, _) -> .OrFallback
-        .If(_, _, _, _, _, _, _) -> .If
-        .TupleLit(_, _, _, _) -> .TupleLit
-        .Lambda(_, _) -> .Lambda
-        .CallValue(_, _, _, _) -> .CallValue
-        .PtrFromAddr(_, _, _, _, _, _) -> .PtrFromAddr
-        .ComptimeName(_, _, _, _) -> .ComptimeName
-        .TypeValue(_, _, _) -> .TypeValue
-        .Paren(_, _, _) -> .Paren
-        .Pipe(_, _, _, _) -> .Pipe
-    }
-}
-
-ast_stmt_kind: fn(_tables: ASTTables, node: StmtNode) -> ASTStmtKind {
-    if node == {
-        .Expr(_) -> .Expr
-        .Val(_) -> .Val
-        .Assign(_, _, _, _) -> .Assign
-        .Return(_, _) -> .Return
-        .While(_, _, _, _, _) -> .While
-        .For(_, _, _, _, _, _, _, _, _) -> .For
-        .Switch(_, _, _, _) -> .Switch
-        .Break(_) -> .Break
-        .BreakValue(_, _) -> .BreakValue
-        .Continue(_) -> .Continue
-        .BreakLabel(_, _) -> .BreakLabel
-        .BreakLabelValue(_, _, _, _) -> .BreakLabelValue
-        .ContinueLabel(_, _) -> .ContinueLabel
-        .Loop(_, _, _, _) -> .Loop
-        .CountedLoop(_, _, _, _, _, _, _) -> .CountedLoop
-        .Unsafe(_, _, _, _) -> .Unsafe
-        .Impure(_, _, _, _) -> .Impure
-        .Reactive(_, _) -> .Reactive
-        .Shield(_, _) -> .Shield
-        .Switched(_, _, _) -> .Switched
-        .Region(_, _, _, _) -> .Region
-        .Policy(_, _, _) -> .Policy
-        .TaskGroup(_, _, _, _, _) -> .TaskGroup
-        .Layout(_, _, _, _) -> .Layout
-        .AuthorityScope(_, _, _, _, _) -> .AuthorityScope
-        .ComptimeIf(_, _, _, _, _, _) -> .ComptimeIf
-        .ComptimeSwitch(_, _, _, _) -> .ComptimeSwitch
-        .ComptimeBlock(_, _, _) -> .ComptimeBlock
-        .ContextBlock(_, _, _) -> .ContextBlock
-        .Live(_, _) -> .Live
-        .AssumeDet(_, _, _, _) -> .AssumeDet
-        .Transact(_, _, _, _, _) -> .Transact
-        .Yield(_, _) -> .Yield
-        .ScopeMember(_, _, _, _, _, _, _, _) -> .ScopeMember
-        .DeferClose(_, _) -> .DeferClose
-        .Defer(_, _) -> .Defer
-    }
-}
-
-ast_pattern_kind: fn(_tables: ASTTables, node: PatternNode) -> ASTPatternKind {
-    if node == {
-        .Variant(_, _, _, _) -> .Variant
-        .Present(_, _, _, _) -> .Present
-        .Absent(_) -> .Absent
-        .Ok(_, _, _, _) -> .Ok
-        .Err(_, _, _, _) -> .Err
-        .Range(_, _, _) -> .Range
-        .Or(_, _) -> .Or
-        .Struct(_, _, _, _) -> .Struct
-        .List(_, _, _) -> .List
-        .Map(_, _, _) -> .Map
-        .StrMatch(_, _) -> .StrMatch
-        .BinMatch(_, _) -> .BinMatch
-    }
+// (ast_expr_source_start, expr_source_end); None when its end is unknown.
+expr_written_span: fn(tables: ASTTables, expr: ExprNode) -> Span? {
+    Val(Span{start: ast_expr_source_start(tables, expr), end: expr_source_end(tables, expr) ?? return None})
 }
 
 // The place an assignment writes (`Stmt.Assign.place`), read as its LValue
 // case. LValue is this view only; the AST stores the place node the parser
 // built for the left side: a name, a field or an indexed slot. A node of any
 // other kind reads as the parser's error place, the local `__jet_error`.
-// A name or child node is copied out of the view until node handles are ids.
-ast_lvalue: fn(tables: ASTTables, place: ExprNode) -> LValue from place {
+ast_lvalue: fn(tables: ASTTables, place: ExprNode) -> LValue {
     kind: ast_expr_kind(tables, place)
     if {
         kind == .Ident -> {
@@ -382,12 +410,581 @@ ast_lvalue: fn(tables: ASTTables, place: ExprNode) -> LValue from place {
         }
         kind == .Field -> {
             field_view: ast_expr_field(tables, place)
-            LValue.Field{base: field_view.base.move(), field: field_view.member, span: field_view.span}
+            LValue.Field{base: field_view.base, field: field_view.member, span: field_view.span}
         }
         kind == .Index -> {
             index_view: ast_expr_index(tables, place)
-            LValue.Index{base: index_view.base.move(), index: index_view.index.move(), span: index_view.span, kind: index_view.kind.move()}
+            LValue.Index{base: index_view.base, index: index_view.index, span: index_view.span, kind: index_view.kind}
         }
         else -> LValue.Local{name: NAME_JET_ERROR, name_span: ast_expr_span(tables, place)}
     }
+}
+
+// --- Internal SoA row-push and column-encode/decode helpers (used by Views.jet) ---
+
+ast_push_expr_row: fn(t: ^ASTTables, tag: ^^ASTExprKind, span: Span, id: Int, a: U32, b: U32) -> ExprNode {
+    node_id: t.expr_base + U32{t.expr_tag.len()}
+    t.expr_tag.push(tag.move())
+    t.expr_span_start.push(U32{if span.start < 0 { 0 } else { span.start }})
+    t.expr_span_end.push(U32{if span.end < 0 { 0 } else { span.end }})
+    t.expr_fact_id.push(id)
+    t.expr_a.push(a)
+    t.expr_b.push(b)
+    ExprNode{id: node_id}
+}
+
+ast_push_stmt_row: fn(t: ^ASTTables, tag: ^^ASTStmtKind, a: U32, b: U32) -> StmtNode {
+    node_id: t.stmt_base + U32{t.stmt_tag.len()}
+    t.stmt_tag.push(tag.move())
+    t.stmt_a.push(a)
+    t.stmt_b.push(b)
+    StmtNode{id: node_id}
+}
+
+ast_push_pattern_row: fn(t: ^ASTTables, tag: ^^ASTPatternKind, a: U32, b: U32) -> PatternNode {
+    node_id: t.pattern_base + U32{t.pattern_tag.len()}
+    t.pattern_tag.push(tag.move())
+    t.pattern_a.push(a)
+    t.pattern_b.push(b)
+    PatternNode{id: node_id}
+}
+
+ast_enc_opt_expr: fn(v: ExprNode?) -> U32 {
+    if v == .Val(n) { n.id } else { U32{0} }
+}
+
+ast_dec_opt_expr: fn(w: U32) -> ExprNode? {
+    if w == 0 { None } else { Val(ExprNode{id: w}) }
+}
+
+ast_enc_opt_stmt: fn(v: StmtNode?) -> U32 {
+    if v == .Val(n) { n.id } else { U32{0} }
+}
+
+ast_dec_opt_stmt: fn(w: U32) -> StmtNode? {
+    if w == 0 { None } else { Val(StmtNode{id: w}) }
+}
+
+ast_enc_opt_pattern: fn(v: PatternNode?) -> U32 {
+    if v == .Val(n) { n.id } else { U32{0} }
+}
+
+ast_dec_opt_pattern: fn(w: U32) -> PatternNode? {
+    if w == 0 { None } else { Val(PatternNode{id: w}) }
+}
+
+ast_enc_opt_name: fn(v: Name?) -> U32 {
+    if v == .Val(n) { n.id + U32{1} } else { U32{0} }
+}
+
+ast_dec_opt_name: fn(w: U32) -> Name? {
+    if w == 0 { None } else { Val(Name{id: w - U32{1}}) }
+}
+
+ast_enc_bool: fn(v: Bool) -> U32 { if v { U32{1} } else { U32{0} } }
+
+ast_dec_bool: fn(w: U32) -> Bool { w != 0 }
+
+ast_enc_opt_bool: fn(v: Bool?) -> U32 {
+    if v == .Val(b) { if b { U32{2} } else { U32{1} } } else { U32{0} }
+}
+
+ast_dec_opt_bool: fn(w: U32) -> Bool? {
+    if w == {
+        U32{1} -> Val(false)
+        U32{2} -> Val(true)
+        else -> None
+    }
+}
+
+ast_enc_span_start: fn(s: Span) -> U32 { U32{if s.start < 0 { 0 } else { s.start }} }
+
+ast_enc_span_end: fn(s: Span) -> U32 { U32{if s.end < 0 { 0 } else { s.end }} }
+
+ast_enc_opt_span_start: fn(v: Span?) -> U32 {
+    if v == .Val(s) { ast_enc_span_start(s) } else { AST_NO_SPAN }
+}
+
+ast_enc_opt_span_end: fn(v: Span?) -> U32 {
+    if v == .Val(s) { ast_enc_span_end(s) } else { U32{0} }
+}
+
+ast_dec_opt_span: fn(w0: U32, w1: U32) -> Span? {
+    if w0 == AST_NO_SPAN { None } else { Val(Span{start: Int{w0}, end: Int{w1}}) }
+}
+
+ast_enc_un_op: fn(v: UnOp) -> U32 {
+    if v == {
+        .Neg -> U32{0}
+        .Not -> U32{1}
+        .Complement -> U32{2}
+    }
+}
+
+ast_dec_un_op: fn(w: U32) -> UnOp {
+    if w == {
+        U32{0} -> UnOp.Neg
+        U32{1} -> UnOp.Not
+        else -> UnOp.Complement
+    }
+}
+
+ast_enc_bin_op: fn(v: BinOp) -> U32 {
+    if v == {
+        .Add -> U32{0}
+        .Sub -> U32{1}
+        .Mul -> U32{2}
+        .Div -> U32{3}
+        .FloorDiv -> U32{4}
+        .Mod -> U32{5}
+        .Rem -> U32{6}
+        .Pow -> U32{7}
+        .BitAnd -> U32{8}
+        .BitOr -> U32{9}
+        .BitXor -> U32{10}
+        .Shl -> U32{11}
+        .Shr -> U32{12}
+        .Eq -> U32{13}
+        .Ne -> U32{14}
+        .Lt -> U32{15}
+        .Gt -> U32{16}
+        .Le -> U32{17}
+        .Ge -> U32{18}
+        .Compare -> U32{19}
+        .And -> U32{20}
+        .Or -> U32{21}
+    }
+}
+
+ast_dec_bin_op: fn(w: U32) -> BinOp {
+    if w == {
+        U32{0} -> BinOp.Add
+        U32{1} -> BinOp.Sub
+        U32{2} -> BinOp.Mul
+        U32{3} -> BinOp.Div
+        U32{4} -> BinOp.FloorDiv
+        U32{5} -> BinOp.Mod
+        U32{6} -> BinOp.Rem
+        U32{7} -> BinOp.Pow
+        U32{8} -> BinOp.BitAnd
+        U32{9} -> BinOp.BitOr
+        U32{10} -> BinOp.BitXor
+        U32{11} -> BinOp.Shl
+        U32{12} -> BinOp.Shr
+        U32{13} -> BinOp.Eq
+        U32{14} -> BinOp.Ne
+        U32{15} -> BinOp.Lt
+        U32{16} -> BinOp.Gt
+        U32{17} -> BinOp.Le
+        U32{18} -> BinOp.Ge
+        U32{19} -> BinOp.Compare
+        U32{20} -> BinOp.And
+        else -> BinOp.Or
+    }
+}
+
+ast_enc_opt_bin_op: fn(v: BinOp?) -> U32 {
+    if v == .Val(op) { ast_enc_bin_op(op) + U32{1} } else { U32{0} }
+}
+
+ast_dec_opt_bin_op: fn(w: U32) -> BinOp? {
+    if w == 0 { None } else { Val(ast_dec_bin_op(w - U32{1})) }
+}
+
+ast_enc_place_access: fn(v: PlaceAccess) -> U32 {
+    if v == {
+        .Read -> U32{0}
+        .Write -> U32{1}
+        .Take -> U32{2}
+    }
+}
+
+ast_dec_place_access: fn(w: U32) -> PlaceAccess {
+    if w == {
+        U32{0} -> PlaceAccess.Read
+        U32{1} -> PlaceAccess.Write
+        else -> PlaceAccess.Take
+    }
+}
+
+ast_enc_opt_integer_width: fn(v: IntegerWidth?) -> U32 {
+    if v == .Val(w) {
+        U32{(w.bits << 1) | (if w.signed { 1 } else { 0 })} + U32{1}
+    } else {
+        U32{0}
+    }
+}
+
+ast_dec_opt_integer_width: fn(w: U32) -> IntegerWidth? {
+    if w == 0 { return None }
+    raw: Int{w - U32{1}}
+    Val(IntegerWidth{signed: (raw & 1) != 0, bits: raw >> 1})
+}
+
+ast_push_int: fn(t: ^ASTTables, v: Int) -> U32 {
+    idx: U32{t.ints.len()}
+    t.ints.push(v)
+    idx
+}
+
+ast_push_opt_int: fn(t: ^ASTTables, v: Int?) -> U32 {
+    if v == .Val(n) { ast_push_int(^t, n) + U32{1} } else { U32{0} }
+}
+
+ast_dec_opt_int: fn(t: ASTTables, w: U32) -> Int? {
+    if w == 0 { None } else { Val(t.ints[Int{w - U32{1}}]) }
+}
+
+ast_push_float: fn(t: ^ASTTables, v: Float) -> U32 {
+    idx: U32{t.floats.len()}
+    t.floats.push(v)
+    idx
+}
+
+ast_push_opt_float: fn(t: ^ASTTables, v: Float?) -> U32 {
+    if v == .Val(n) { ast_push_float(^t, n) + U32{1} } else { U32{0} }
+}
+
+ast_dec_opt_float: fn(t: ASTTables, w: U32) -> Float? {
+    if w == 0 { None } else { Val(t.floats[Int{w - U32{1}}]) }
+}
+
+ast_push_string: fn(t: ^ASTTables, v: ^^String) -> U32 {
+    idx: U32{t.strings.len()}
+    t.strings.push(v)
+    idx
+}
+
+ast_push_opt_string: fn(t: ^ASTTables, v: ^^String?) -> U32 {
+    if v == .Val(s) { ast_push_string(^t, s) + U32{1} } else { U32{0} }
+}
+
+ast_dec_opt_string: fn(t: ASTTables, w: U32) -> String? {
+    if w == 0 { None } else { Val(t.strings[Int{w - U32{1}}].copy()) }
+}
+
+// --- Flat side-pool push/decode helpers for auxiliary records ---
+
+ast_push_type: fn(t: ^ASTTables, v: ^^Type) -> U32 {
+    idx: U32{t.list_type.len()}
+    t.list_type.push(v)
+    idx
+}
+
+ast_push_opt_type: fn(t: ^ASTTables, v: ^^Type?) -> U32 {
+    if v == .Val(item) { ast_push_type(^t, item) + U32{1} } else { U32{0} }
+}
+
+ast_dec_opt_type: fn(t: ASTTables, w: U32) -> Type? {
+    if w == 0 { None } else { Val(t.list_type[Int{w - U32{1}}].copy()) }
+}
+
+ast_push_index_kind: fn(t: ^ASTTables, v: ^^IndexKind) -> U32 {
+    idx: U32{t.index_kinds.len()}
+    t.index_kinds.push(v)
+    idx
+}
+
+ast_push_call: fn(t: ^ASTTables, v: ^^Call) -> U32 {
+    idx: U32{t.calls.len()}
+    t.calls.push(v)
+    idx
+}
+
+ast_push_typed_lit_body: fn(t: ^ASTTables, v: ^^TypedLitBody) -> U32 {
+    idx: U32{t.typed_lit_bodies.len()}
+    t.typed_lit_bodies.push(v)
+    idx
+}
+
+ast_push_try_convert: fn(t: ^ASTTables, v: ^^TryConvert) -> U32 {
+    idx: U32{t.try_converts.len()}
+    t.try_converts.push(v)
+    idx
+}
+
+ast_push_or_fallback: fn(t: ^ASTTables, v: ^^OrFallback) -> U32 {
+    idx: U32{t.or_fallbacks.len()}
+    t.or_fallbacks.push(v)
+    idx
+}
+
+ast_push_lambda: fn(t: ^ASTTables, v: ^^Lambda) -> U32 {
+    idx: U32{t.lambdas.len()}
+    t.lambdas.push(v)
+    idx
+}
+
+ast_push_opt_ct_value: fn(t: ^ASTTables, v: ^^CtValue?) -> U32 {
+    if v == .Val(item) {
+        idx: U32{t.ct_values.len()}
+        t.ct_values.push(item)
+        idx + U32{1}
+    } else {
+        U32{0}
+    }
+}
+
+ast_dec_opt_ct_value: fn(t: ASTTables, w: U32) -> CtValue? {
+    if w == 0 { None } else { Val(t.ct_values[Int{w - U32{1}}].copy()) }
+}
+
+ast_push_opt_named_span: fn(t: ^ASTTables, v: NamedSpan?) -> U32 {
+    if v == .Val(item) {
+        idx: U32{t.list_named_span.len()}
+        t.list_named_span.push(NamedSpan{name: Name{id: item.name.id}, span: Span{start: item.span.start, end: item.span.end}})
+        idx + U32{1}
+    } else {
+        U32{0}
+    }
+}
+
+ast_dec_opt_named_span: fn(t: ASTTables, w: U32) -> NamedSpan? {
+    if w == 0 { None } else { Val(t.list_named_span[Int{w - U32{1}}]) }
+}
+
+ast_push_binding: fn(t: ^ASTTables, v: ^^Binding) -> U32 {
+    idx: U32{t.bindings.len()}
+    t.bindings.push(v)
+    idx
+}
+
+ast_push_for_kind: fn(t: ^ASTTables, v: ^^ForKind) -> U32 {
+    idx: U32{t.for_kinds.len()}
+    t.for_kinds.push(v)
+    idx
+}
+
+ast_push_opt_auto_vec_facts: fn(t: ^ASTTables, v: ^^AutoVectorizationFacts?) -> U32 {
+    if v == .Val(item) {
+        idx: U32{t.auto_vec_facts.len()}
+        t.auto_vec_facts.push(item)
+        idx + U32{1}
+    } else {
+        U32{0}
+    }
+}
+
+ast_dec_opt_auto_vec_facts: fn(t: ASTTables, w: U32) -> AutoVectorizationFacts? {
+    if w == 0 { None } else { Val(t.auto_vec_facts[Int{w - U32{1}}].copy()) }
+}
+
+ast_push_marker: fn(t: ^ASTTables, v: ^^Marker) -> U32 {
+    idx: U32{t.markers.len()}
+    t.markers.push(v)
+    idx
+}
+
+ast_push_task_group_args: fn(t: ^ASTTables, v: TaskGroupArgs) -> U32 {
+    idx: U32{t.task_group_args.len()}
+    t.task_group_args.push(TaskGroupArgs{limit: if v.limit == .Val(n) { Val(ExprNode{id: n.id}) } else { None }, stack: if v.stack == .Val(n) { Val(ExprNode{id: n.id}) } else { None }})
+    idx
+}
+
+ast_push_opt_pattern_type_head: fn(t: ^ASTTables, v: PatternTypeHead?) -> U32 {
+    if v == .Val(item) {
+        idx: U32{t.pattern_type_heads.len()}
+        t.pattern_type_heads.push(PatternTypeHead{name: Name{id: item.name.id}, span: Span{start: item.span.start, end: item.span.end}})
+        idx + U32{1}
+    } else {
+        U32{0}
+    }
+}
+
+ast_dec_opt_pattern_type_head: fn(t: ASTTables, w: U32) -> PatternTypeHead? {
+    if w == 0 { None } else { Val(t.pattern_type_heads[Int{w - U32{1}}]) }
+}
+
+ast_push_opt_list_pat_rest: fn(t: ^ASTTables, v: ListPatRest?) -> U32 {
+    if v == .Val(item) {
+        idx: U32{t.list_pat_rests.len()}
+        t.list_pat_rests.push(ListPatRest{name: if item.name == .Val(b) { Val(BindName{name: Name{id: b.name.id}, span: Span{start: b.span.start, end: b.span.end}, rename: if b.rename == .Val(r) { Val(BindNameRename{name: Name{id: r.name.id}, span: Span{start: r.span.start, end: r.span.end}}) } else { None }, mutable: b.mutable}) } else { None }, span: Span{start: item.span.start, end: item.span.end}})
+        idx + U32{1}
+    } else {
+        U32{0}
+    }
+}
+
+ast_dec_opt_list_pat_rest: fn(t: ASTTables, w: U32) -> ListPatRest? {
+    if w == 0 { None } else { Val(t.list_pat_rests[Int{w - U32{1}}].copy()) }
+}
+
+// --- Flat side-pool list push helpers returning NodeRange{start, len} ---
+
+ast_push_list_expr: fn(t: ^ASTTables, items: ^^[ExprNode]) -> NodeRange {
+    start: U32{t.list_expr.len()}
+    len: U32{items.len()}
+    t.list_expr.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_stmt: fn(t: ^ASTTables, items: ^^[StmtNode]) -> NodeRange {
+    start: U32{t.list_stmt.len()}
+    len: U32{items.len()}
+    t.list_stmt.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_opt_list_stmt: fn(t: ^ASTTables, items: ^^[StmtNode]?) -> NodeRange {
+    if items == .Val(list) { ast_push_list_stmt(^t, list) } else { NodeRange{start: AST_NO_RANGE, len: U32{0}} }
+}
+
+ast_push_list_pattern: fn(t: ^ASTTables, items: ^^[PatternNode]) -> NodeRange {
+    start: U32{t.list_pattern.len()}
+    len: U32{items.len()}
+    t.list_pattern.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_type: fn(t: ^ASTTables, items: ^^[Type]) -> NodeRange {
+    start: U32{t.list_type.len()}
+    len: U32{items.len()}
+    t.list_type.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_call_arg: fn(t: ^ASTTables, items: ^^[CallArg]) -> NodeRange {
+    start: U32{t.list_call_arg.len()}
+    len: U32{items.len()}
+    t.list_call_arg.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_str_part: fn(t: ^ASTTables, items: ^^[StrPart]) -> NodeRange {
+    start: U32{t.list_str_part.len()}
+    len: U32{items.len()}
+    t.list_str_part.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_str_match_part: fn(t: ^ASTTables, items: ^^[StrMatchPart]) -> NodeRange {
+    start: U32{t.list_str_match_part.len()}
+    len: U32{items.len()}
+    t.list_str_match_part.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_bin_match_part: fn(t: ^ASTTables, items: ^^[BinMatchPart]) -> NodeRange {
+    start: U32{t.list_bin_match_part.len()}
+    len: U32{items.len()}
+    t.list_bin_match_part.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_expr_member: fn(t: ^ASTTables, items: ^^[ExprMember]) -> NodeRange {
+    start: U32{t.list_expr_member.len()}
+    len: U32{items.len()}
+    t.list_expr_member.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_expr_pair: fn(t: ^ASTTables, items: ^^[ExprPair]) -> NodeRange {
+    start: U32{t.list_expr_pair.len()}
+    len: U32{items.len()}
+    t.list_expr_pair.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_bin_op: fn(t: ^ASTTables, items: ^^[BinOp]) -> NodeRange {
+    start: U32{t.list_bin_op.len()}
+    len: U32{items.len()}
+    t.list_bin_op.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_bool: fn(t: ^ASTTables, items: ^^[Bool]) -> NodeRange {
+    start: U32{t.list_bool.len()}
+    len: U32{items.len()}
+    t.list_bool.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_expr_field: fn(t: ^ASTTables, items: ^^[ExprField]) -> NodeRange {
+    start: U32{t.list_expr_field.len()}
+    len: U32{items.len()}
+    t.list_expr_field.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_enum_lit_arg: fn(t: ^ASTTables, items: ^^[EnumLitArg]) -> NodeRange {
+    start: U32{t.list_enum_lit_arg.len()}
+    len: U32{items.len()}
+    t.list_enum_lit_arg.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_tuple_field: fn(t: ^ASTTables, items: ^^[TupleField]) -> NodeRange {
+    start: U32{t.list_tuple_field.len()}
+    len: U32{items.len()}
+    t.list_tuple_field.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_pipe_step: fn(t: ^ASTTables, items: ^^[PipeStep]) -> NodeRange {
+    start: U32{t.list_pipe_step.len()}
+    len: U32{items.len()}
+    t.list_pipe_step.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_switch_arm: fn(t: ^ASTTables, items: ^^[SwitchArm]) -> NodeRange {
+    start: U32{t.list_switch_arm.len()}
+    len: U32{items.len()}
+    t.list_switch_arm.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_policy_decl: fn(t: ^ASTTables, items: ^^[PolicyDeclaration]) -> NodeRange {
+    start: U32{t.list_policy_decl.len()}
+    len: U32{items.len()}
+    t.list_policy_decl.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_named_span: fn(t: ^ASTTables, items: ^^[NamedSpan]) -> NodeRange {
+    start: U32{t.list_named_span.len()}
+    len: U32{items.len()}
+    t.list_named_span.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_context_field: fn(t: ^ASTTables, items: ^^[ContextField]) -> NodeRange {
+    start: U32{t.list_context_field.len()}
+    len: U32{items.len()}
+    t.list_context_field.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_pat_slot: fn(t: ^ASTTables, items: ^^[PatSlot]) -> NodeRange {
+    start: U32{t.list_pat_slot.len()}
+    len: U32{items.len()}
+    t.list_pat_slot.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_struct_pat_field: fn(t: ^ASTTables, items: ^^[StructPatField]) -> NodeRange {
+    start: U32{t.list_struct_pat_field.len()}
+    len: U32{items.len()}
+    t.list_struct_pat_field.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+ast_push_list_map_pat_entry: fn(t: ^ASTTables, items: ^^[MapPatEntry]) -> NodeRange {
+    start: U32{t.list_map_pat_entry.len()}
+    len: U32{items.len()}
+    t.list_map_pat_entry.extend(items)
+    NodeRange{start: start, len: len}
+}
+
+// NodeRange element accessors for callers working directly with ranges.
+ast_expr_range_at: fn(t: ASTTables, range: NodeRange, index: Int) -> ExprNode {
+    t.list_expr[Int{range.start} + index]
+}
+
+ast_stmt_range_at: fn(t: ASTTables, range: NodeRange, index: Int) -> StmtNode {
+    t.list_stmt[Int{range.start} + index]
+}
+
+ast_pattern_range_at: fn(t: ASTTables, range: NodeRange, index: Int) -> PatternNode {
+    t.list_pattern[Int{range.start} + index]
 }

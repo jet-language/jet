@@ -2,32 +2,35 @@
 // A site has no typed value until its expression is staged and its owner body
 // is checked again with that value available.
 use jet_foundation.[
+    ASTTables,
     COMPTIME_SITE_TRAIT,
-    ModuleID,
-    module_index,
-    Expr,
     CompilerTraceSink,
+    ExprNode,
+    Interner,
+    InternerDelta,
+    ModuleID,
     Name,
     NodeKind,
     Span,
     SymbolKind,
     TComptimeReport,
     TComptimeValue,
+    TYPE_ID_BOOL,
     Type,
+    TypeID,
+    TypeView,
+    ast_copy_expr,
+    ast_tables,
+    interner,
+    module_index,
     name_find,
     name_index,
     name_intern,
     name_table_sized,
     name_text,
-    ExprNode,
-    TYPE_ID_BOOL,
-    TypeID, types_view,
-    Interner,
-    InternerDelta,
-    interner,
-    TypeView,
-    types_make,
     types_intern_syntax,
+    types_make,
+    types_view,
 ]
 
 sema_comptime_body_destination_key: fn(function_key: String, source_span: Span, site_span: Span) -> String {
@@ -421,6 +424,8 @@ sema_comptime_body_work_flush: fn(values: SemaComptimeBodyValues, trace_sink: Co
 
 sema_comptime_body_capture: fn(
     type_delta: ^[InternerDelta],
+    tables: ASTTables,
+    own: ASTTables,
     context: ^SemaCheckContext,
     environment: SemaScopeEnvironment,
     program: SemaProgramTables,
@@ -431,13 +436,14 @@ sema_comptime_body_capture: fn(
     source_span: Span,
     site_span: Span,
 ) -> SemaComptimeBodySource {
-    sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^context, environment, scopes, name, expression, expected_type, source_span, site_span, false, false, false)
+    sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, own, ^context, environment, scopes, name, expression, expected_type, source_span, site_span, false, false, false)
 }
 
 // An explicit local `name: #run value` whose value is not known yet, staged
 // to be computed while compiling; its failures are reported.
 sema_comptime_body_capture_binding: fn(
     type_delta: ^[InternerDelta],
+    tables: ASTTables,
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
@@ -447,13 +453,14 @@ sema_comptime_body_capture_binding: fn(
     source_span: Span,
     site_span: Span,
 ) {
-    ^_: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, false, true, false)
+    ^_: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, false, true, false)
 }
 
 // An immutable local `name: value` that calls code, staged to be computed
 // while compiling; it stays run-time code when that fails, without a report.
 sema_comptime_body_capture_local: fn(
     type_delta: ^[InternerDelta],
+    tables: ASTTables,
     program: SemaProgramTables,
     environment: SemaScopeEnvironment,
     check: ^SemaBodyCheck,
@@ -463,7 +470,7 @@ sema_comptime_body_capture_local: fn(
     source_span: Span,
     site_span: Span,
 ) {
-    ^_: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, true, false, false)
+    ^_: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, check.scopes, name, expression, expected_type, source_span, site_span, true, false, false)
 }
 
 // The prepared local that marks a generic body's compile-time site
@@ -548,8 +555,8 @@ sema_comptime_generic_site_params: fn(type_delta: [InternerDelta], type_table: I
 // name is the site's key. The program stages one copy of the site per
 // instance and publishes each value as a constant row
 // (comptime_site_constant_key), which the instance reads.
-sema_comptime_generic_site_read: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, name: String, expression: ExprNode, ty: TypeID, params: [TypeID], source_span: Span, site_span: Span) -> TExpr {
-    source: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, ^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
+sema_comptime_generic_site_read: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, name: String, expression: ExprNode, ty: TypeID, params: [TypeID], source_span: Span, site_span: Span) -> TExpr {
+    source: sema_comptime_body_capture_site(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, check.scopes, name, expression, ty, source_span, site_span, false, false, true)
     owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: COMPTIME_SITE_TRAIT, args: params})
     sema_node(program.registration_graph.interner, ^check.context, ty, NodeKind.TraitConst{owner: owner, trait_name: COMPTIME_SITE_TRAIT, name: source.key}, source_span)
 }
@@ -578,6 +585,7 @@ sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[Inte
         destination_key: "{site.destination_key}#{identity}",
         name: "{site.name}",
         expression: site.expression,
+        tables: site.tables,
         expected_type: site.expected_type,
         span: site.span,
         site_span: site.site_span,
@@ -590,11 +598,13 @@ sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[Inte
 }
 
 sema_comptime_body_capture_site: fn(type_delta: ^[InternerDelta], type_table: Interner,
+    tables: ASTTables,
+    own: ASTTables,
     context: ^SemaCheckContext,
     environment: SemaScopeEnvironment,
     scopes: SemaScopeTable,
     name: String,
-    expression: Expr,
+    expression: ExprNode,
     expected_type: TypeID,
     source_span: Span,
     site_span: Span,
@@ -613,6 +623,8 @@ sema_comptime_body_capture_site: fn(type_delta: ^[InternerDelta], type_table: In
         prepared.push(SemaComptimePreparedLocal{name: SEMA_COMPTIME_GENERIC_SITE_LOCAL, ty: TYPE_ID_BOOL, value: TComptimeValue.Bool{value: true}, span: source_span})
     }
     prepared.extend(sema_comptime_body_prepared_locals(type_table, ^type_delta, environment, scopes))
+    ^expr_tables: ast_tables()
+    copied_expr: ast_copy_expr(tables, own, expression, ^expr_tables)
     source: SemaComptimeBodySource{
         module_identity: environment.module_identity,
         function_key: function_key,
@@ -620,7 +632,8 @@ sema_comptime_body_capture_site: fn(type_delta: ^[InternerDelta], type_table: In
         key: key,
         destination_key: destination_key,
         name: "{name}",
-        expression: expression,
+        expression: copied_expr,
+        tables: expr_tables,
         expected_type: expected_type,
         span: source_span,
         site_span: site_span,
@@ -748,6 +761,7 @@ sema_comptime_body_item_source: fn(source: SemaComptimeBodySource) -> SemaCompti
         source_file: source.source_file,
         kind: SemaComptimeItemKind.BodyExpression,
         expression: source.expression,
+        tables: Val(source.tables),
         expected_type: source.expected_type,
         span: source.span,
         dependencies: [String]{},

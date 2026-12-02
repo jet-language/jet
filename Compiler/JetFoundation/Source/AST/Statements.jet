@@ -1,68 +1,30 @@
 // Statements and their parser/semantic support records.
 
-Stmt: enum {
-    Expr(expr: Expr),
-    Val(binding: Binding),
-    Assign(place: Expr, op: BinOp?, op_span: Span, value: Expr),
-    Return(value: Expr?, span: Span),
-    While(cond: Expr, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?),
-    For(var: Name, var_span: Span, var2: NamedSpan?, kind: ForKind, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?, auto_vectorization: AutoVectorizationFacts?),
-    Switch(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span),
-    Break(span: Span),
-    BreakValue(value: Expr, span: Span),
-    Continue(span: Span),
-    BreakLabel(name: Name, span: Span),
-    BreakLabelValue(name: Name, name_span: Span, value: Expr, span: Span),
-    ContinueLabel(name: Name, span: Span),
-    Loop(body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?),
-    CountedLoop(init: Binding, cond: Expr, step: Stmt?, body: [Stmt], span: Span, arrow_body: Bool, label: NamedSpan?),
-    Unsafe(audit: Name, audit_expr: Expr?, body: [Stmt], span: Span),
-    Impure(reason: Name, reason_expr: Expr?, body: [Stmt], span: Span),
-    Reactive(body: [Stmt], span: Span),
-    Shield(body: [Stmt], span: Span),
-    Switched(marker: Marker, body: [Stmt], span: Span),
-    Region(name: Name, name_span: Span, body: [Stmt], span: Span),
-    Policy(declarations: [PolicyDeclaration], body: [Stmt], span: Span),
-    TaskGroup(name: Name, name_span: Span, args: TaskGroupArgs, body: [Stmt], span: Span),
-    Layout(name: Name, name_span: Span, body: [Stmt], span: Span),
-    AuthorityScope(caps: [NamedSpan], caps_span: Span, binding: NamedSpan?, body: [Stmt], span: Span),
-    ComptimeIf(cond: Expr, cond_span: Span, then_body: [Stmt], else_body: [Stmt]?, span: Span, selected_then: Bool?),
-    ComptimeSwitch(subject: Expr, arms: [SwitchArm], else_body: [Stmt]?, span: Span),
-    ComptimeBlock(body: [Stmt], is_template_loop: Bool, span: Span),
-    ContextBlock(fields: [ContextField], body: [Stmt], span: Span),
-    Live(body: [Stmt], span: Span),
-    AssumeDet(reason: Name, reason_expr: Expr, body: [Stmt], span: Span),
-    Transact(name: Name, name_span: Span?, body: [Stmt], implicit: Bool, span: Span),
-    Yield(value: Expr, span: Span),
-    ScopeMember(name: Name, name_span: Span, args: [Expr], args_span: Span?, body: [Stmt], dsl: Bool, dot_span: Span, span: Span),
-    DeferClose(close: Expr, span: Span),
-    Defer(body: [Stmt], span: Span),
-}
 
 // `defer statement` or `defer { … }`: the body runs when its block ends,
 // on every exit, latest defer first.
 
 IfStmt: struct {
-    cond: Expr,
-    then_body: [Stmt],
+    cond: ExprNode,
+    then_body: [StmtNode],
     else_branch: ElseBranch?,
     span: Span,
 }
 
 ElseBranch: enum {
     ElseIf(branch: IfStmt),
-    Else(body: [Stmt]),
+    Else(body: [StmtNode]),
 }
 
 // `task.group g(limit: n, stack: bytes) { … }`: either argument may be left out.
 TaskGroupArgs: struct {
-    limit: Expr?{None},
-    stack: Expr?{None},
+    limit: ExprNode?{None},
+    stack: ExprNode?{None},
 }
 
 SwitchArm: struct {
-    cond: Expr,
-    body: [Stmt],
+    cond: ExprNode,
+    body: [StmtNode],
     span: Span,
     // `#Through` before the arm: the next arm's body runs after this one.
     through: Span?{None},
@@ -70,7 +32,7 @@ SwitchArm: struct {
 
 ContextField: struct {
     name: Name,
-    value: Expr,
+    value: ExprNode,
     span: Span,
     borrowed: Bool{false},
     mark_span: Span?{None},
@@ -149,9 +111,9 @@ PolicyScope: enum {
 }
 
 ForKind: enum {
-    Range(start: Expr, end: Expr, step: Expr?, exclusive: Bool),
-    In(collection: Expr, step: Expr?, failure_mark: Span?),
-    InMut(collection: Expr, step: Expr?, failure_mark: Span?),
+    Range(start: ExprNode, end: ExprNode, step: ExprNode?, exclusive: Bool),
+    In(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
+    InMut(collection: ExprNode, step: ExprNode?, failure_mark: Span?),
 }
 
 // A destructuring loop head (`loop {a, b} in rows`, `loop Row{a, b} in
@@ -164,12 +126,14 @@ AST_LOOP_ROW_PREFIX: "__jet_loop_row_"
 // `var` is a hidden row and `body` opens with the generated binding that
 // takes it apart. A refutable binding (`row == Pattern ?? fallback`) has no
 // head form, so a loop that opens with one has none.
-ast_loop_destructures: fn(names: NameTable, var: Name, body: [Stmt]) -> Bool {
+ast_loop_destructures: fn(names: NameTable, tables: ASTTables, var: Name, body: [StmtNode]) -> Bool {
     if !ast_name_text(names, var).starts_with(AST_LOOP_ROW_PREFIX) || body.len() == 0 { return false }
-    if body[0] == .Val(binding) {
+    if ast_stmt_kind(tables, body[0]) == .Val {
+        binding: ast_stmt_val(tables, body[0]).binding
         if binding.pattern == .Val(.Refutable(_, _, _, _)) { return false }
-        if binding.pattern != None && binding.init == .Ident(name, _, id) {
-            return name == var && id == AST_NODE_GENERATED
+        if binding.pattern != None && ast_expr_kind(tables, binding.init) == .Ident {
+            ident: ast_expr_ident(tables, binding.init)
+            return ident.name == var && ident.id == AST_NODE_GENERATED
         }
     }
     false
@@ -179,15 +143,15 @@ ast_loop_destructures: fn(names: NameTable, var: Name, body: [Stmt]) -> Bool {
 // `ast_lvalue` (Nodes.jet). The AST stores the place node, never an LValue.
 LValue: enum {
     Local(name: Name, name_span: Span),
-    Index(base: Expr, index: Expr, span: Span, kind: IndexKind),
-    Field(base: Expr, field: Name, span: Span),
+    Index(base: ExprNode, index: ExprNode, span: Span, kind: IndexKind),
+    Field(base: ExprNode, field: Name, span: Span),
 }
 
 MetaField: enum {
-    Category(value: Expr, span: Span),
+    Category(value: ExprNode, span: Span),
     Tunable(span: Span),
-    Maturity(value: Expr, span: Span),
-    Unknown(name: Name, value: Expr?, span: Span),
+    Maturity(value: ExprNode, span: Span),
+    Unknown(name: Name, value: ExprNode?, span: Span),
 }
 
 MetaAttr: struct {
@@ -211,7 +175,7 @@ Binding: struct {
     pattern: BindPattern?,
     ty: Type?,
     ty_span: Span?,
-    init: Expr,
+    init: ExprNode,
     is_comptime: Bool,
     ct: CtValue?,
     uninit: Bool,
@@ -255,7 +219,7 @@ AutoVectorizationFacts: struct {
     proven_indexes: [Int],
 }
 
-ast_binding: fn(name: Name, name_span: Span, mutable: Bool, init: Expr, sigil_span: Span?) -> Binding {
+ast_binding: fn(name: Name, name_span: Span, mutable: Bool, init: ExprNode, sigil_span: Span?) -> Binding {
     Binding{
         mutable: mutable,
         markers: [Marker]{},

@@ -20,7 +20,6 @@ use {
     jet_foundation.[
         DIAGNOSTIC_ERROR,
         Diagnostic,
-        Expr,
         FnBody,
         Lambda,
         LambdaBody,
@@ -48,11 +47,15 @@ use {
         ASTTables,
         ExprNode,
         StmtNode,
+        ast_copy_expr,
         ast_over_expr_ident,
         ast_over_expr_kind,
         ast_over_expr_span,
         ast_over_stmt_kind,
         ast_over_stmt_val,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        ast_tables,
         TypeID,
         Interner,
         InternerDelta,
@@ -76,7 +79,8 @@ use {
 SemaEvalProbe: struct {
     module_identity: ModuleID,
     offset: Int,
-    expressions: [Expr],
+    expressions: [ExprNode],
+    tables: ASTTables{ast_tables()},
 }
 
 // The check of expression `expression` of probe `probe` (rows of
@@ -125,13 +129,14 @@ SemaEvalAsk: struct {
     local: Int,
     row: Int,
     exact: Bool,
-    expressions: [Expr],
+    expressions: [ExprNode],
 }
 
 SemaEvalProbeParse: struct {
-    expression: Expr?,
+    expression: ExprNode?,
     diagnostics: [Diagnostic],
     names: NameTable{name_table_compilation()},
+    tables: ASTTables{ast_tables()},
 }
 
 SEMA_EVAL_PROBE_LEAD: "eval_probe: fn() {{\n"
@@ -233,8 +238,9 @@ sema_eval_probe_parse: fn(text: String, offset: Int) -> SemaEvalProbeParse {
     if sema_has_error_since(diagnostics, 0) {
         return SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
     }
-    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(func) && func.body.len() == 1 && func.body[0] == .Expr(value) {
-        return SemaEvalProbeParse{expression: Val(value), diagnostics: diagnostics, names: parsed.names.move()}
+    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Func(func) && func.body.len() == 1 && ast_stmt_kind(parsed.program.tables, func.body[0]) == .Expr {
+        value: ast_stmt_expr(parsed.program.tables, func.body[0]).expr
+        return SemaEvalProbeParse{expression: Val(value), diagnostics: diagnostics, names: parsed.names.move(), tables: parsed.program.tables}
     }
     diagnostics.push(sema_error("E0003", Span{start: offset, end: offset + text.len()}, "the debugger evaluates one expression", "`{text}` is not a single expression", "write one expression, such as a name, a field or a call"))
     SemaEvalProbeParse{expression: None, diagnostics: diagnostics}
@@ -291,7 +297,7 @@ sema_eval_probe_visit: fn(type_delta: ^[InternerDelta], tables: ASTTables, span:
 // `total: f()` starts there at its `:`, and a debugger's stop on its line
 // asks at `total`.
 sema_eval_probe_stmt_span: fn(tables: ASTTables, own: ASTTables, statement: StmtNode) -> Span {
-    span: sema_compiler_index_stmt_span(statement)
+    span: sema_compiler_index_stmt_span(tables, own, statement)
     if ast_over_stmt_kind(tables, own, statement) == .Val {
         val_view: ast_over_stmt_val(tables, own, statement)
         binding: val_view.binding
@@ -379,9 +385,13 @@ sema_eval_probe_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, value
     probe_context.eval_walk = SemaEvalWalk{}
     probe_context.fresh_expr_ids = true
     probe_context.lambda_escapes = Val(false)
-    span: ast_over_expr_span(tables, check.tables_own, value)
-    lent: sema_eval_probe_lends(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, value, check)
-    lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: value}, span: span, meta: ast_empty_lambda_meta()}
+    ^probe_value: value
+    if program.registration_graph.eval_probes == .Val(probes) && probe >= 0 && probe < probes.probes.len() {
+        probe_value = ast_copy_expr(probes.probes[probe].tables, probes.probes[probe].tables, value, ^check.tables_own)
+    }
+    span: ast_over_expr_span(tables, check.tables_own, probe_value)
+    lent: sema_eval_probe_lends(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, probe_value, check)
+    lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Expr{value: probe_value}, span: span, meta: ast_empty_lambda_meta()}
     expected: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{}, ret: type_none(), effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
     ^diagnostics: [Diagnostic]{}
     sema_body_check_swap(^check, ^probe_state, ^probe_context)

@@ -16,7 +16,6 @@ use jet_foundation.[
     Binding,
     CallArg,
     Diagnostic,
-    Expr,
     ExprNode,
     IndexKind,
     LValue,
@@ -63,7 +62,6 @@ use jet_foundation.[
     ast_add_expr_int,
     ast_add_expr_lambda,
     ast_add_expr_place,
-    ast_over_expr,
     ast_over_expr_binary,
     ast_over_expr_call_value,
     ast_over_expr_field,
@@ -101,6 +99,7 @@ use jet_foundation.[
     types_syntax,
     types_view,
     TypeIDTupleField,
+    ast_view_owned,
 ]
 
 sema_stmt_destructure_names: fn(pattern: BindPattern) -> [BindName] {
@@ -459,7 +458,7 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             }
             if ast_over_expr_kind(tables, check.tables_own, binding.init) == .ListLit && ast_over_expr_list_lit(tables, check.tables_own, binding.init).elements.len() != elements.len() {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                items: ast_over_expr_list_lit(tables, check.tables_own, binding.init).elements.copy()
+                items: ast_view_owned(ast_over_expr_list_lit(tables, check.tables_own, binding.init).elements)
                 sema_stmt_destructure_count(elements.len(), items.len(), false, true, pattern_span, ^check.diagnostics)
             }
             loop (index, _) in elements {
@@ -493,7 +492,7 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                 }
                 ast_over_expr_kind(tables, check.tables_own, binding.init) == .TupleLit && ast_over_expr_tuple_lit(tables, check.tables_own, binding.init).fields.len() != elements.len() -> {
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    items: ast_over_expr_tuple_lit(tables, check.tables_own, binding.init).fields.copy()
+                    items: ast_view_owned(ast_over_expr_tuple_lit(tables, check.tables_own, binding.init).fields)
                     sema_stmt_destructure_count(elements.len(), items.len(), true, true, pattern_span, ^check.diagnostics)
                 }
             }
@@ -660,7 +659,7 @@ sema_stmt_install_binding_loop_label: fn(ast_names: NameTable, tables: ASTTables
             call_value_view: ast_over_expr_call_value(tables, own, expr)
             callee: call_value_view.callee
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: call_value_view.args.copy()
+            args: ast_view_owned(call_value_view.args)
             span: call_value_view.span
             if args.len() == 0 {
                 if ast_over_expr_kind(tables, own, callee) == {
@@ -1053,7 +1052,7 @@ sema_stmt_range_conversion_head: fn(type_delta: ^[InternerDelta], tables: ASTTab
         if args.len() != 1 { return None }
         if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
             ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
-            name: ident_view.name.move()
+            name: ident_view.name
             named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, name)})
             facts: sema_expr_distinct_facts(^type_delta, named_id, program, environment, ^check) ?? return None
             if facts.range != None && sema_call_distinct_numeric_row(program.registration_graph.interner, type_delta, facts.base, sema_name_text(program, check.context, method)) != None {
@@ -1183,7 +1182,7 @@ sema_stmt_uninit_fill_write: fn(type_table: Interner, type_delta: ^[InternerDelt
         value: assign_view.value
         if op != None { return None }
         ^leaves: [Bool]{}
-        ast_visit_expr(tables, own, value, fn(expression: ExprNode) { sema_stmt_uninit_fill_note_exit(tables, own, ^leaves, ast_over_expr(tables, own, expression), index_mutable) })
+        ast_visit_expr(tables, own, value, fn(expression: ExprNode) { sema_stmt_uninit_fill_note_exit(tables, own, ^leaves, expression, index_mutable) })
         if leaves.len() > 0 { return None }
         if target == .Index(base, index, _, _) && ast_over_expr_kind(tables, own, base) == .Ident && ast_over_expr_kind(tables, own, index) == .Ident {
             root: ast_over_expr_ident(tables, own, base).name
@@ -1403,7 +1402,7 @@ sema_stmt_check_prepared_binding: fn(type_delta: ^[InternerDelta], tables: ASTTa
     init_span: ast_over_expr_span(tables, check.tables_own, binding.init)
     params: sema_comptime_generic_site_params(type_delta, program.registration_graph.interner, check.context, reflection_start)
     if params.len() > 0 {
-        read: sema_comptime_generic_site_read(^type_delta, program, environment, ^check, sema_name_text(program, check.context, binding.name), binding.init, init.ty, params, init_span, binding.name_span)
+        read: sema_comptime_generic_site_read(^type_delta, tables, program, environment, ^check, sema_name_text(program, check.context, binding.name), binding.init, init.ty, params, init_span, binding.name_span)
         symbol: sema_stmt_declare_site_local(type_delta, binding, init.ty, program, environment, ^check) ?? return None
         local: checked_symbol_local(sema_name_text(program, check.context, binding.name), binding.name_span, symbol.id, init.ty)
         return Val(TStmt.Let{local: local, let_ty: TLetTy.Inferred, init: read, span: Span{start: binding.name_span.start, end: init_span.end}})
@@ -1416,7 +1415,7 @@ sema_stmt_check_prepared_binding: fn(type_delta: ^[InternerDelta], tables: ASTTa
             return None
         }
         body_value: sema_comptime_body_value_find(check.context, environment.module_identity, sema_scope_function_owner_key(check.scopes), init_span, binding.name_span) ?? {
-            sema_comptime_body_capture_binding(^type_delta, program, environment, ^check, sema_name_text(program, check.context, binding.name), binding.init, init.ty, init_span, binding.name_span)
+            sema_comptime_body_capture_binding(^type_delta, tables, program, environment, ^check, sema_name_text(program, check.context, binding.name), binding.init, init.ty, init_span, binding.name_span)
             if !sema_stmt_declare_comptime_local(type_delta, binding, ty, None, program, environment, ^check) { return None }
             // The binding emits no run-time code before its value lands, as
             // after, so the body checks complete and its pass may land in it.

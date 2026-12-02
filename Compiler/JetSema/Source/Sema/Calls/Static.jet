@@ -2,65 +2,55 @@
 // The owner is a type name, never a runtime receiver; owner and method generic
 // arguments stay separate through inference and checked-tree construction.
 use jet_foundation.[
-    ast_over_name_is,
-    ast_over_name_text,
-    NameTable,
-    NAME_SELF,
+    ASTTables,
     AST_NODE_GENERATED,
-    BodyHandleOp,
-    TYPE_NAMES,
-    effect_vocabulary_list_view_count,
     AccessConvention,
+    BodyHandleOp,
     BuiltinStaticOwnerRule,
     BuiltinStaticRow,
     Call,
     CallArg,
+    DeclID,
     Diagnostic,
     EffectRowEntry,
-    Expr,
+    ExprNode,
     Func,
     FunctionDefaultRef,
     InternalTag,
+    Interner,
+    InternerDelta,
+    ModuleID,
+    NAME_SELF,
+    NameTable,
     NodeKind,
     ParamZone,
+    SemaNameCase,
     Span,
     Symbol,
-    DeclID,
     SymbolID,
     SymbolKind,
     TBuiltinOp,
-    TMethodRef,
     TGenericParam,
+    TMethodRef,
     TNumericOp,
     TPreludeArg,
     TStaticOwner,
+    TYPE_ID_FLOAT,
+    TYPE_ID_FLOAT32,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
+    TYPE_ID_U8,
+    TYPE_ID_UNIT,
+    TYPE_NAMES,
     TYPE_REFLECTION_TRAIT,
     TagMarker,
     Type,
+    TypeID,
+    TypeView,
     ViewSource,
     ViewSourcePath,
     ViewSourceProjection,
-    SemaNameCase,
-    sema_casing_canonical,
-    builtin_static_is_type_param,
-    builtin_static_numeric_row,
-    builtin_static_rows,
-    core_bare_source_module,
-    core_module_has_member,
-    core_module_has_type,
-    foundation_named_type,
-    jet_target_layout_atomic_scalar_type,
-    symbol_is_local,
-    slots_parts,
-    symbol_key_text,
-    type_identity_equal,
-    type_name,
-    ModuleID,
-    module_is_core,
-    module_is_none,
-    owned_trait_conversion,
-    ASTTables,
-    ExprNode,
     ast_add_expr_ident,
     ast_add_expr_method_call,
     ast_over_expr_call,
@@ -74,27 +64,37 @@ use jet_foundation.[
     ast_over_expr_span,
     ast_over_expr_str,
     ast_over_expr_type_value,
-    TYPE_ID_FLOAT,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TYPE_ID_STRING,
-    TYPE_ID_UNIT,
-    TypeID,
-    Interner,
-    InternerDelta,
-    TYPE_ID_FLOAT32,
+    ast_over_name_is,
+    ast_over_name_text,
+    builtin_static_is_type_param,
+    builtin_static_numeric_row,
+    builtin_static_rows,
+    core_bare_source_module,
+    core_module_has_member,
+    core_module_has_type,
+    effect_vocabulary_list_view_count,
+    foundation_named_type,
     interner,
+    jet_target_layout_atomic_scalar_type,
+    module_is_core,
+    module_is_none,
+    owned_trait_conversion,
+    sema_casing_canonical,
+    slots_parts,
+    symbol_is_local,
+    symbol_key_text,
+    type_identity_equal,
     type_is_none,
+    type_name,
     type_none,
+    type_or,
     type_syntax,
     type_view,
-    TYPE_ID_U8,
-    TypeView,
-    types_make,
     types_intern_syntax,
+    types_make,
     types_syntax,
     types_view,
-    type_or,
+    ast_view_owned,
 ]
 
 SemaStaticMethodTarget: struct {
@@ -1235,7 +1235,7 @@ sema_call_static_source_owner: fn(type_delta: ^[InternerDelta], tables: ASTTable
             alias: if ast_over_expr_kind(tables, check.tables_own, base) == {
                 .Ident -> {
                     ident_view_2: ast_over_expr_ident(tables, check.tables_own, base)
-                    name: ident_view_2.name.move()
+                    name: ident_view_2.name
                     name
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {
@@ -1496,7 +1496,7 @@ sema_call_static_reflect_function: fn(type_delta: ^[InternerDelta], tables: ASTT
     ^types: [TypeID]?{None}
     if args.len() == 1 && ast_over_expr_kind(tables, check.tables_own, args[0].expr) == .ListLit {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        elements: ast_over_expr_list_lit(tables, check.tables_own, args[0].expr).elements.copy()
+        elements: ast_view_owned(ast_over_expr_list_lit(tables, check.tables_own, args[0].expr).elements)
         listed: [loop element in elements {
             written: sema_call_type_written_as_value(^type_delta, tables, check.tables_own, element, environment, graph)
             if type_is_none(written) {
@@ -1533,7 +1533,7 @@ sema_call_static_reflect_is_types_arg: fn(ast_names: NameTable, tables: ASTTable
 // that type). None for any other value.
 sema_call_type_written_as_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, element: ExprNode, environment: SemaScopeEnvironment, graph: SemaRegistrationGraph) -> TypeID {
     // copy: the specialization owns its argument type; the call keeps its tree.
-    if ast_over_expr_kind(tables, own, element) == .TypeValue { return types_intern_syntax(graph.interner, ^type_delta, ast_over_expr_type_value(tables, own, element).ty.copy()) }
+    if ast_over_expr_kind(tables, own, element) == .TypeValue { return types_intern_syntax(graph.interner, ^type_delta, ast_over_expr_type_value(tables, own, element).ty) }
     if ast_over_expr_kind(tables, own, element) == .ListLit {
         list_lit_view: ast_over_expr_list_lit(tables, own, element)
         inner: list_lit_view.elements
@@ -2241,7 +2241,7 @@ sema_call_ui_shortcut_cmd_key: fn(ast_names: NameTable, tables: ASTTables, own: 
     written: sema_registration_cli_without_parens(tables, own, argument.expr)
     if ast_over_expr_kind(tables, own, written) == .Str {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        parts: ast_over_expr_str(tables, own, written).parts.copy()
+        parts: ast_view_owned(ast_over_expr_str(tables, own, written).parts)
         if parts.len() == 1 && parts[0] == .Lit(text) {
             if !labeled && ast_over_name_text(ast_names, own, text).trim() != "" { return }
             reason: if labeled { "the key must be positional" } else { "the key must not be empty" }

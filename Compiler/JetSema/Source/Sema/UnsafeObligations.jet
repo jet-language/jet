@@ -1,5 +1,5 @@
 // Read-only unsafe inspection over module rows.
-use jet_foundation.[Diagnostic, MARKER_UNSAFE, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty]
+use jet_foundation.[Diagnostic, MARKER_UNSAFE, Span, Call, CallArg, Field, Func, ImplDef, Item, Program, Type, GateSet, PolicyDeclaration, EffectivePolicy, PolicyKey, PolicyScope, PolicyValue, policy_resolve_with_gates, policy_default_gate_value, policy_gate_allows, policy_gate_forbidding, policy_scope_name, policy_value_display, type_nominal_heads_equal, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_compare_chain, ast_expr_copy, ast_expr_deref, ast_expr_enum_lit, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_if, ast_expr_index, ast_expr_int, ast_expr_kind, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_opt_field, ast_expr_or_fallback, ast_expr_paren, ast_expr_pattern_test, ast_expr_pipe, ast_expr_place, ast_expr_present, ast_expr_ptr_from_addr, ast_expr_range, ast_expr_raw_of, ast_expr_slice, ast_expr_spread, ast_expr_str, ast_expr_struct_lit, ast_expr_tainted, ast_expr_try, ast_expr_tuple_lit, ast_expr_typed_lit, ast_expr_unary, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_over_expr_call, ast_over_expr_kind, ast_over_stmt_expr, ast_over_stmt_kind, ast_lvalue, TypeID, Interner, InternerDelta, types_intern_syntax, types_view, NAME_SELF, NAME_UNSAFE_ASSERT_CALL, NameTable, ast_name_is, ast_name_text, name_empty, ast_view_owned]
 
 SemaGateModule: struct {
     source: String,
@@ -523,16 +523,21 @@ sema_unsafe_address_type: fn(type_table: Interner, type_delta: [InternerDelta], 
 // with the origin it came from.
 sema_unsafe_address_locals: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, body: [StmtNode], names: ^[String], origins: ^[Int]) {
     loop statement in body {
-        if statement == .Val(binding) {
+        if ast_stmt_kind(tables, statement) == .Val {
+            binding: ast_stmt_val(tables, statement).binding
             sema_unsafe_address_local(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, binding.name), binding.init, ^names, ^origins)
         }
-        if statement == .Assign(.Ident(name, _, _), _, _, value) {
-            sema_unsafe_address_local(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, name), value, ^names, ^origins)
+        if ast_stmt_kind(tables, statement) == .Assign {
+            av: ast_stmt_assign(tables, statement)
+            if ast_expr_kind(tables, av.place) == .Ident {
+                name: ast_expr_ident(tables, av.place).name
+                sema_unsafe_address_local(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, name), av.value, ^names, ^origins)
+            }
         }
         if ast_stmt_kind(tables, statement) == .Unsafe {
             unsafe_view: ast_stmt_unsafe(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: unsafe_view.body.copy()
+            nested: ast_view_owned(unsafe_view.body)
             sema_unsafe_address_locals(type_table, ^type_delta, ast_names, tables, nested, ^names, ^origins)
         }
         loop nested in sema_unsafe_nested_bodies(tables, statement) {
@@ -601,7 +606,7 @@ sema_unsafe_address_roots: fn(type_table: Interner, type_delta: ^[InternerDelta]
             method: method_call_view.method
             if ast_name_is(ast_names, method, "offset") || ast_name_text(ast_names, method) == "byte_offset" {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                sema_unsafe_pointer_roots(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, method_call_view.args.copy(), ^out)
+                sema_unsafe_pointer_roots(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ast_view_owned(method_call_view.args), ^out)
                 return
             }
             if ast_name_is(ast_names, method, "address_of") && sema_unsafe_mem_receiver(ast_names, tables, method_call_view.receiver) {
@@ -878,10 +883,10 @@ sema_unsafe_plain_walk: fn(type_table: Interner, type_delta: ^[InternerDelta], a
     loop statement in body {
         if ast_stmt_kind(tables, statement) == .Unsafe {
             unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit: unsafe_view.audit.move()
-            audit_expr: unsafe_view.audit_expr.move()
+            audit: unsafe_view.audit
+            audit_expr: unsafe_view.audit_expr
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: unsafe_view.body.copy()
+            nested: ast_view_owned(unsafe_view.body)
             span: unsafe_view.span
             sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
             skip
@@ -897,10 +902,10 @@ sema_unsafe_nested_gates: fn(type_table: Interner, type_delta: ^[InternerDelta],
     loop statement in body {
         if ast_stmt_kind(tables, statement) == .Unsafe {
             unsafe_view: ast_stmt_unsafe(tables, statement)
-            audit: unsafe_view.audit.move()
-            audit_expr: unsafe_view.audit_expr.move()
+            audit: unsafe_view.audit
+            audit_expr: unsafe_view.audit_expr
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            nested: unsafe_view.body.copy()
+            nested: ast_view_owned(unsafe_view.body)
             span: unsafe_view.span
             sema_unsafe_visit_gate(type_table, ^type_delta, ast_names, tables, span, span, false, (if audit != name_empty() { Val(ast_name_text(ast_names, audit)) } else { None }), audit_expr != None, nested, source, declarations, gates, ^result)
         } else {
@@ -1158,7 +1163,7 @@ sema_unsafe_expr_operations: fn(type_table: Interner, type_delta: ^[InternerDelt
         .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expression)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_unsafe_method_operation(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, method_call_view.method), method_call_view.receiver, method_call_view.args.copy(), method_call_view.method_span, ^out)
+            sema_unsafe_method_operation(type_table, ^type_delta, ast_names, tables, ast_name_text(ast_names, method_call_view.method), method_call_view.receiver, ast_view_owned(method_call_view.args), method_call_view.method_span, ^out)
             sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^out)
             loop argument in method_call_view.args { sema_unsafe_expr_operations(type_table, ^type_delta, ast_names, tables, argument.expr, ^out) }
         }
@@ -1309,45 +1314,45 @@ sema_unsafe_expr_operations: fn(type_table: Interner, type_delta: ^[InternerDelt
 sema_unsafe_nested_bodies: fn(tables: ASTTables, statement: StmtNode) -> [[StmtNode]] {
     if ast_stmt_kind(tables, statement) == {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .While -> [ast_stmt_while(tables, statement).body.copy()]
+        .While -> [ast_view_owned(ast_stmt_while(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .For -> [ast_stmt_for(tables, statement).body.copy()]
+        .For -> [ast_view_owned(ast_stmt_for(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> [ast_stmt_loop(tables, statement).body.copy()]
+        .Loop -> [ast_view_owned(ast_stmt_loop(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .CountedLoop -> [ast_stmt_counted_loop(tables, statement).body.copy()]
+        .CountedLoop -> [ast_view_owned(ast_stmt_counted_loop(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> [ast_stmt_impure(tables, statement).body.copy()]
+        .Impure -> [ast_view_owned(ast_stmt_impure(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> [ast_stmt_reactive(tables, statement).body.copy()]
+        .Reactive -> [ast_view_owned(ast_stmt_reactive(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> [ast_stmt_shield(tables, statement).body.copy()]
+        .Shield -> [ast_view_owned(ast_stmt_shield(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> [ast_stmt_defer(tables, statement).body.copy()]
+        .Defer -> [ast_view_owned(ast_stmt_defer(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> [ast_stmt_switched(tables, statement).body.copy()]
+        .Switched -> [ast_view_owned(ast_stmt_switched(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> [ast_stmt_region(tables, statement).body.copy()]
+        .Region -> [ast_view_owned(ast_stmt_region(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> [ast_stmt_policy(tables, statement).body.copy()]
+        .Policy -> [ast_view_owned(ast_stmt_policy(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> [ast_stmt_task_group(tables, statement).body.copy()]
+        .TaskGroup -> [ast_view_owned(ast_stmt_task_group(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> [ast_stmt_layout(tables, statement).body.copy()]
+        .Layout -> [ast_view_owned(ast_stmt_layout(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> [ast_stmt_authority_scope(tables, statement).body.copy()]
+        .AuthorityScope -> [ast_view_owned(ast_stmt_authority_scope(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> [ast_stmt_transact(tables, statement).body.copy()]
+        .Transact -> [ast_view_owned(ast_stmt_transact(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ContextBlock -> [ast_stmt_context_block(tables, statement).body.copy()]
+        .ContextBlock -> [ast_view_owned(ast_stmt_context_block(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> [ast_stmt_live(tables, statement).body.copy()]
+        .Live -> [ast_view_owned(ast_stmt_live(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> [ast_stmt_assume_det(tables, statement).body.copy()]
+        .AssumeDet -> [ast_view_owned(ast_stmt_assume_det(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> [ast_stmt_comptime_block(tables, statement).body.copy()]
+        .ComptimeBlock -> [ast_view_owned(ast_stmt_comptime_block(tables, statement).body)]
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> [ast_stmt_scope_member(tables, statement).body.copy()]
+        .ScopeMember -> [ast_view_owned(ast_stmt_scope_member(tables, statement).body)]
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             ^out: [[StmtNode]]{}
@@ -1367,7 +1372,7 @@ sema_unsafe_nested_bodies: fn(tables: ASTTables, statement: StmtNode) -> [[StmtN
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            ^out: [[StmtNode]]{comptime_if_view.then_body.copy()}
+            ^out: [[StmtNode]]{ast_view_owned(comptime_if_view.then_body)}
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             if comptime_if_view.else_body == .Val(body) { out.push(body.copy()) }
             out

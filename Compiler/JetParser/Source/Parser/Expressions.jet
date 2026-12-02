@@ -13,7 +13,6 @@ use {
         Diagnostic,
         DiagnosticFixApplicability,
         EnumLitArg,
-        Expr,
         ExprField,
         ExprMember,
         ExprPair,
@@ -121,7 +120,8 @@ use {
         NAME_IN_PLACE,
         NAME_NEW,
         NAME_REFLECT,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         STRING_PART_BYTE,
         STRING_PART_INTERPOLATION,
@@ -204,7 +204,7 @@ use {
 MAX_EXPRESSION_DEPTH: 256
 
 ParsedExpr: struct {
-    expr: Expr,
+    expr: ExprNode,
     span: Span,
 }
 
@@ -574,7 +574,7 @@ parser_parse_operators: fn(state: ^JetParserState, minimum: Int, depth: Int, all
 
         if parser_is_relational(operator) {
             ^ops: [BinOp]{parser_binary_operator(operator)}
-            ^operands: [Expr]{left.expr, right.expr}
+            ^operands: [ExprNode]{left.expr, right.expr}
             direction: parser_compare_direction(operator)
             ^end: right.span
             loop parser_is_relational(parser_current_kind(^state)) && parser_compare_direction(parser_current_kind(^state)) == direction {
@@ -944,7 +944,7 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
                 loop part in source_parts {
                     if part == {
                         .Lit(value) -> {
-                            if run.len() > 0 { parts.push(ByteTextPart.Bytes{values: run.move()}) }
+                            if run.len() > 0 { parts.push(ByteTextPart.Bytes{values: run.copy()}) }
                             run = [U8]{}
                             parts.push(ByteTextPart.Lit{text: value})
                         }
@@ -1017,7 +1017,7 @@ parser_parse_typed_literal_body: fn(state: ^JetParserState, head: Type?, start: 
             TypedLitBody.Entries{entries: entries.move()}
         }
         list_head || ((head == None || named_head) && parser_current_kind(^state) == TOKEN_COMMA) -> {
-            ^elements: [Expr]{first.expr.move()}
+            ^elements: [ExprNode]{first.expr.move()}
             loop parser_current_kind(^state) == TOKEN_COMMA {
                 parser_bump(^state)
                 if parser_current_kind(^state) == TOKEN_RBRACE { break }
@@ -1202,7 +1202,7 @@ parser_parse_shared_cell: fn(state: ^JetParserState, head: Type?, start: Span, d
     parser_shared_cell(^state, operand.expr, operand.span, owner_type_args, start, parser_cover(start, close.span))
 }
 
-parser_shared_cell: fn(state: ^JetParserState, operand: ^^ExprNode, operand_span: Span, owner_type_args: ^^[Type], head: Span, span: Span) -> ParsedExpr {
+parser_shared_cell: fn(state: ^JetParserState, operand: ExprNode, operand_span: Span, owner_type_args: ^^[Type], head: Span, span: Span) -> ParsedExpr {
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.shared_operand = true
     argument: CallArg{convention: AccessConvention.Move, expr: operand, span: operand_span, flags: flags, label: None, spread: false}
@@ -1629,7 +1629,7 @@ parser_parse_interpolation: fn(state: ^JetParserState, part: StringPart, depth: 
         }
         parser_bump(^nested)
     }
-    ^computed: [Expr]{}
+    ^computed: [ExprNode]{}
     format: parser_parse_string_format(^nested, depth + 1, ^computed)
     extra: parser_current(^nested)
     extra_found: parser_describe_token(nested, extra)
@@ -2082,7 +2082,7 @@ parser_report_member_spread_entry: fn(state: ^JetParserState) {
     }
 }
 
-parser_task_call: fn(state: ^JetParserState, head: Span, form: TaskForm, method_span: Span, argument: ^^ExprNode, argument_span: Span) -> ExprNode {
+parser_task_call: fn(state: ^JetParserState, head: Span, form: TaskForm, method_span: Span, argument: ExprNode, argument_span: Span) -> ExprNode {
     receiver_id: parser_node_id(^state)
     task_id: parser_node_id(^state)
     task_form_call(^state.ast[0], form, head, method_span, argument, argument_span, receiver_id, task_id)
@@ -2167,7 +2167,7 @@ parser_parse_task_take_names: fn(state: ^JetParserState) -> [NamedSpan] {
 parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, name: String, selector_span: Span, line_separated: Bool) -> ParsedExpr {
     open: parser_expect(^state, TOKEN_LBRACE, "after the task selector")
     ^named: [TupleField]{}
-    ^positional: [Expr]{}
+    ^positional: [ExprNode]{}
     ^saw_named: false
     ^saw_positional: false
     ^mixed: Span?{None}
@@ -2337,7 +2337,7 @@ parser_parse_collection: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
         close: parser_bump(^state)
         span: parser_cover(open.span, close.span)
         list_lit_id: parser_node_id(^state)
-        return ParsedExpr{expr: ast_add_expr_list_lit(^state.ast[0], [Expr]{}, span, list_lit_id), span: span}
+        return ParsedExpr{expr: ast_add_expr_list_lit(^state.ast[0], [ExprNode]{}, span, list_lit_id), span: span}
     }
     // The first element decides list or map; the retired `[:]` is an ordinary
     // missing-value error at the `:`. A lone loop is the list it collects:
@@ -2379,7 +2379,7 @@ parser_parse_collection: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
         map_lit_id_2: parser_node_id(^state)
         return ParsedExpr{expr: ast_add_expr_map_lit(^state.ast[0], entries, span, map_lit_id_2), span: span}
     }
-    ^values: [Expr]{first.expr}
+    ^values: [ExprNode]{first.expr}
     loop parser_current_kind(^state) == TOKEN_COMMA {
         parser_bump(^state)
         if parser_current_kind(^state) == TOKEN_RBRACKET { break }
@@ -2397,13 +2397,15 @@ parser_parse_collection: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
 }
 
 // A collecting loop's value spanned over the `[ … ]` it is written in.
-parser_collection_loop_spanned: fn(tables: ^ASTTables, expr: ^^ExprNode, span: Span) -> ExprNode {
+parser_collection_loop_spanned: fn(tables: ^ASTTables, expr: ExprNode, span: Span) -> ExprNode {
     if ast_expr_kind(tables, expr) == .CallValue {
         call_value_view: ast_expr_call_value(tables, expr)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        return ast_add_expr_call_value(^tables, call_value_view.callee.copy(), call_value_view.args.copy(), span, call_value_view.id)
+        callee: call_value_view.callee
+        args: ast_view_owned(call_value_view.args)
+        id: call_value_view.id
+        return ast_add_expr_call_value(^tables, callee, args, span, id)
     }
-    expr
+    expr.copy()
 }
 
 // Whether `expr` is a module's type (`crypto.Secret`) with `.member` next,
@@ -3004,7 +3006,7 @@ parser_in_place_window: fn(tables: ^ASTTables, parsed: ^^ParsedExpr) -> ParsedEx
     if ast_expr_kind(tables, parsed.expr) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, parsed.expr)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        receiver: method_call_view.receiver.copy()
+        receiver: method_call_view.receiver
         method: method_call_view.method
         owner_type_args: method_call_view.owner_type_args
         type_args: method_call_view.type_args
@@ -3059,14 +3061,14 @@ parser_receiver_mark: fn(state: ^JetParserState, expr: ExprNode, access: PlaceAc
     if ast_expr_kind(state.ast[0], expr) == .MethodCall {
         method_call_view: ast_expr_method_call(state.ast[0], expr)
         receiver: method_call_view.receiver.move()
-        method: method_call_view.method.move()
+        method: method_call_view.method
         method_span: method_call_view.method_span
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        owner_type_args: method_call_view.owner_type_args.copy()
+        owner_type_args: ast_view_owned(method_call_view.owner_type_args)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        type_args: method_call_view.type_args.copy()
+        type_args: ast_view_owned(method_call_view.type_args)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        args: method_call_view.args.copy()
+        args: ast_view_owned(method_call_view.args)
         id: method_call_view.id
         built: if {
             parser_mark_place(state.ast[0], receiver) -> {
@@ -3303,7 +3305,7 @@ parser_parse_or_fallback: fn(state: ^JetParserState, depth: Int, allow_struct_li
     token: parser_current(^state)
     if token.kind == TOKEN_RETURN {
         parser_bump(^state)
-        ^value: Expr?{None}
+        ^value: ExprNode?{None}
         if parser_starts_expression(parser_current_kind(^state)) {
             value = Val(parser_parse_expression_restricted(^state, 1, depth + 1, allow_struct_lit, stop_before_comparison).expr)
         }

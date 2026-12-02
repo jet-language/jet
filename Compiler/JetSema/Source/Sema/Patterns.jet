@@ -99,7 +99,8 @@ use {
         types_intern_syntax,
         types_syntax,
         types_view,
-    ]
+        ast_view_owned,
+]
     jet_parser.[parse_type_text]
 }
 
@@ -369,13 +370,13 @@ sema_pattern_union_instance_arm: fn(type_delta: ^[InternerDelta], members: [Type
     }]
     ^matches: [Int]{}
     if sema_pattern_arm_type_name(^type_delta, graph, caller, head) == .Val(named) {
-        instance: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: named, args: resolved})
+        instance: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: named, args: resolved.move()})
         shown: type_name(types_syntax(program.registration_graph.interner, type_delta, instance))
         loop (index, member) in members {
             if type_name(types_syntax(program.registration_graph.interner, type_delta, sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, member))) == shown { matches.push(index) }
         }
-        if matches.len() > 0 { return SemaUnionArm{indexes: matches, outside: type_none()} }
-        return SemaUnionArm{indexes: matches, outside: instance}
+        if matches.len() > 0 { return SemaUnionArm{indexes: matches.move(), outside: type_none()} }
+        return SemaUnionArm{indexes: matches.move(), outside: instance}
     }
     leaf: type_name(type_unqualified_nominals(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: head, args: resolved}))))
     loop (index, member) in members {
@@ -1738,18 +1739,16 @@ sema_pattern_tests_absence: fn(tables: ASTTables, own: ASTTables, pattern: Patte
 sema_pattern_normalize_contextual: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, own: ^ASTTables, context: ^SemaCheckContext, pattern: PatternNode, subject_ty: TypeID) -> PatternNode {
     if ast_over_pattern_kind(tables, own, pattern) == {
         .Or -> {
-            or_view: ast_over_pattern_or(tables, own, pattern)
-            alternatives: or_view.alternatives
-            span: or_view.span
+            alternatives: ast_view_owned(ast_over_pattern_or(tables, own, pattern).alternatives)
+            span: ast_over_pattern_or(tables, own, pattern).span
             normalized: [loop alternative in alternatives { sema_pattern_normalize_contextual(type_table, type_delta, ast_names, tables, ^own, ^context, alternative, subject_ty) }]
             return ast_add_pattern_or(^own, normalized, span)
         }
         .Variant -> {
-            variant_view: ast_over_pattern_variant(tables, own, pattern)
-            variant: variant_view.variant
-            slots: variant_view.bindings
-            leading_dot: variant_view.leading_dot
-            span: variant_view.span
+            variant: ast_over_pattern_variant(tables, own, pattern).variant
+            slots: ast_view_owned(ast_over_pattern_variant(tables, own, pattern).bindings)
+            leading_dot: ast_over_pattern_variant(tables, own, pattern).leading_dot
+            span: ast_over_pattern_variant(tables, own, pattern).span
             normalized_ty: sema_pattern_unwrap_tags(type_table, type_delta, subject_ty)
             // `T? E!` names its success states directly;
             // `.Val(x)` / `.None` test the carrier's `Ok` payload.
@@ -1928,44 +1927,37 @@ sema_pattern_validate_internal: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             SemaPatternValidation{shape: TPatternShape.Range{lo: lo, hi: hi, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: complete}
         }
         .Struct -> {
-            struct_view: ast_over_pattern_struct(tables, check.tables_own, pattern)
-            fields: struct_view.fields
-            rest: struct_view.rest
-            type_head: struct_view.type_name
+            fields: ast_view_owned(ast_over_pattern_struct(tables, check.tables_own, pattern).fields)
+            rest: ast_over_pattern_struct(tables, check.tables_own, pattern).rest
+            type_head: ast_over_pattern_struct(tables, check.tables_own, pattern).type_name
             sema_pattern_struct(^type_delta, tables, subject_ty, fields, rest, span, type_head, program, environment, ^check, mutable)
         }
         .List -> {
-            list_view: ast_over_pattern_list(tables, check.tables_own, pattern)
-            items: list_view.items
-            rest: list_view.rest
+            items: ast_view_owned(ast_over_pattern_list(tables, check.tables_own, pattern).items)
+            rest: ast_over_pattern_list(tables, check.tables_own, pattern).rest
             sema_pattern_list(^type_delta, tables, subject_ty, items, rest, span, program, environment, ^check)
         }
         .Map -> {
-            map_view: ast_over_pattern_map(tables, check.tables_own, pattern)
-            entries: map_view.entries
-            rest: map_view.rest
+            entries: ast_view_owned(ast_over_pattern_map(tables, check.tables_own, pattern).entries)
+            rest: ast_over_pattern_map(tables, check.tables_own, pattern).rest
             sema_pattern_map(^type_delta, tables, subject_ty, entries, rest, span, program, environment, ^check)
         }
         .StrMatch -> {
-            str_match_view: ast_over_pattern_str_match(tables, check.tables_own, pattern)
-            parts: str_match_view.parts
+            parts: ast_view_owned(ast_over_pattern_str_match(tables, check.tables_own, pattern).parts)
             sema_pattern_text(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, subject_ty, parts, span, ^check, mutable, true)
         }
         .BinMatch -> {
-            bin_match_view: ast_over_pattern_bin_match(tables, check.tables_own, pattern)
-            parts: bin_match_view.parts
+            parts: ast_view_owned(ast_over_pattern_bin_match(tables, check.tables_own, pattern).parts)
             sema_pattern_binary(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, subject_ty, parts, span, ^check, mutable, true)
         }
         .Variant -> {
-            variant_view: ast_over_pattern_variant(tables, check.tables_own, pattern)
-            variant: variant_view.variant
-            slots: variant_view.bindings
-            leading_dot: variant_view.leading_dot
+            variant: ast_over_pattern_variant(tables, check.tables_own, pattern).variant
+            slots: ast_view_owned(ast_over_pattern_variant(tables, check.tables_own, pattern).bindings)
+            leading_dot: ast_over_pattern_variant(tables, check.tables_own, pattern).leading_dot
             sema_pattern_validate_variant(^type_delta, tables, subject_ty, sema_name_text(program, check.context, variant), slots, leading_dot, span, span.start + (if leading_dot { 1 } else { 0 }), program, environment, ^check, mutable)
         }
         .Or -> {
-            or_view: ast_over_pattern_or(tables, check.tables_own, pattern)
-            alternatives: or_view.alternatives
+            alternatives: ast_view_owned(ast_over_pattern_or(tables, check.tables_own, pattern).alternatives)
             if alternatives.len() == 0 {
                 check.diagnostics.push(sema_error("E0317", span, "an or-pattern needs at least one alternative", "or-patterns compare one or more valid pattern shapes", "write a pattern before the `|`"))
                 return SemaPatternValidation{shape: TPatternShape.Or{alternatives: [TPatternShape]{}, span: span}, enum_type: None, bindings: [TPatternBindingFact]{}, complete: false}

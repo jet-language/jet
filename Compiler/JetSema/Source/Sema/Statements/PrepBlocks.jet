@@ -2,26 +2,24 @@
 // may not read, prep type tables and switches, setting switches, and the
 // arms of an OS dispatch.
 use jet_foundation.[
-    ast_over_name_text,
-    NameTable,
+    ASTTables,
     AST_NODE_GENERATED,
     BinOp,
-    Diagnostic,
-    Expr,
     BodyTree,
-    body_each_node_kind_child,
-    Span,
-    Stmt,
-    SwitchArm,
-    TComptimeValue,
-    TARGET_OS_ALL,
-    Type,
-    target_os_name,
-    type_name,
-    ASTTables,
+    Diagnostic,
     ExprNode,
+    InternerDelta,
+    NameTable,
     PatternNode,
+    Span,
     StmtNode,
+    SwitchArm,
+    TARGET_OS_ALL,
+    TComptimeValue,
+    TYPE_ID_BOOL,
+    Type,
+    TypeID,
+    TypeView,
     ast_add_expr_bool,
     ast_add_expr_if,
     ast_add_expr_unit,
@@ -35,16 +33,17 @@ use jet_foundation.[
     ast_over_expr_pattern_test,
     ast_over_expr_span,
     ast_over_expr_str,
+    ast_over_name_text,
     ast_over_pattern_kind,
     ast_over_pattern_or,
     ast_over_pattern_variant,
-    TYPE_ID_BOOL,
-    TypeID,
-    InternerDelta,
+    body_each_node_kind_child,
     interner,
+    target_os_name,
+    type_name,
     type_none,
-    TypeView,
     types_make,
+    ast_view_owned,
 ]
 
 // `#if` selects a branch while building. Its condition is compile-time
@@ -108,7 +107,7 @@ sema_stmt_check_prep_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
         }
         staged: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, sema_scope_function_owner_key(check.scopes), cond_span, span)
         if staged == .Val(body_value) { value = Val(body_value.value) } else {
-            ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "#if", cond, condition.ty, cond_span, span)
+            ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "#if", cond, condition.ty, cond_span, span)
             return false
         }
     }
@@ -140,12 +139,12 @@ sema_stmt_check_prep_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, con
 // parameters `params` (sema_stmt_check_prep_if): an ordinary `if` on the
 // value each instance gives the condition, so both arms are checked.
 sema_stmt_check_generic_prep_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
-    cond: Expr,
+    cond: ExprNode,
     ty: TypeID,
     params: [TypeID],
     cond_span: Span,
-    then_body: [Stmt],
-    else_body: [Stmt]?,
+    then_body: [StmtNode],
+    else_body: [StmtNode]?,
     span: Span,
     return_type: TypeID,
     program: SemaProgramTables,
@@ -158,12 +157,12 @@ sema_stmt_check_generic_prep_if: fn(type_delta: ^[InternerDelta], tables: ASTTab
         check.diagnostics.push(sema_runtime_only_build_time_diagnostic("This `#if` runs its condition", cond_span))
         return false
     }
-    value: sema_comptime_generic_site_read(^type_delta, program, environment, ^check, "#if", cond, ty, params, cond_span, span)
+    value: sema_comptime_generic_site_read(^type_delta, tables, program, environment, ^check, "#if", cond, ty, params, cond_span, span)
     condition: sema_expression_condition_checked(SemaCheckedCondition{condition: TIfCond.Plain{value: value}, value: value, bindings: [SemaConditionBinding]{}})
     if !sema_enter_source_nesting(^check, span) { return false }
     then_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
     else_unit: ast_add_expr_unit(^check.tables_own, span, AST_NODE_GENERATED)
-    checked: sema_stmt_check_unit_if_arms(^type_delta, tables, condition, None, type_none(), then_body, then_unit, else_body ?? [Stmt]{}, else_unit, span, return_type, program, environment, ^check, loop_depth)
+    checked: sema_stmt_check_unit_if_arms(^type_delta, tables, condition, None, type_none(), then_body, then_unit, else_body ?? [StmtNode]{}, else_unit, span, return_type, program, environment, ^check, loop_depth)
     if !checked.complete { return false }
     output.extend(checked.value)
     true
@@ -201,7 +200,7 @@ sema_stmt_check_comptime_block: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     checked_block: checked ?? return false
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return false }
     if sema_comptime_reads_pending_local(check, reference_start) { return false }
-    ^_: sema_comptime_body_capture(^type_delta, ^check.context, environment, program, check.scopes, "comptime block", block, checked_block.ty, span, span)
+    ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "comptime block", block, checked_block.ty, span, span)
     false
 }
 
@@ -341,7 +340,7 @@ sema_stmt_check_prep_switch: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         arm_selected: ast_add_expr_bool(^check.tables_own, selects[index], arm.span, AST_NODE_GENERATED)
         // copy: `arms` is a read parameter the caller keeps; the nested `#if` owns this arm's body
         node: ast_add_stmt_comptime_if(^check.tables_own, arm_selected, arm.span, arm.body.move(), tail, arm.span, None)
-        tail = Val([Stmt]{node})
+        tail = Val([StmtNode]{node})
     }
     first: arms[0]
     first_selected: ast_add_expr_bool(^check.tables_own, selects[0], first.span, AST_NODE_GENERATED)
@@ -371,7 +370,7 @@ sema_stmt_setting_arm_matches: fn(ast_names: NameTable, tables: ASTTables, own: 
                 }
                 .Char -> {
                     char_view: ast_over_expr_char(tables, own, right)
-                    text: char_view.value.move()
+                    text: char_view.value
                     if value == .Char(held) {
                         return Val((sema_checked_const_char(ast_over_name_text(ast_names, own, text)) ?? -1) == held)
                     }
@@ -379,7 +378,7 @@ sema_stmt_setting_arm_matches: fn(ast_names: NameTable, tables: ASTTables, own: 
                 .Str -> {
                     str_view: ast_over_expr_str(tables, own, right)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    parts: str_view.parts.copy()
+                    parts: ast_view_owned(str_view.parts)
                     if value == .String(held) {
                         if parts.len() == 0 { return Val(held == "") }
                         if parts.len() == 1 && parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text) == held) }
@@ -387,9 +386,9 @@ sema_stmt_setting_arm_matches: fn(ast_names: NameTable, tables: ASTTables, own: 
                 }
                 .EnumLit -> {
                     enum_lit_view: ast_over_expr_enum_lit(tables, own, right)
-                    variant: enum_lit_view.variant.move()
+                    variant: enum_lit_view.variant
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    args: enum_lit_view.args.copy()
+                    args: ast_view_owned(enum_lit_view.args)
                     if value == .Enum(_, held, _) {
                         if args.len() == 0 { return Val(ast_over_name_text(ast_names, own, variant) == held) }
                     }
@@ -444,7 +443,7 @@ sema_stmt_check_setting_switch: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         arm_matched: ast_add_expr_bool(^check.tables_own, matched[index], arm.span, AST_NODE_GENERATED)
         // copy: `arms` is a read parameter the caller keeps; the nested `#if` owns this arm's body
         node: ast_add_stmt_comptime_if(^check.tables_own, arm_matched, arm.span, arm.body.move(), tail, arm.span, None)
-        tail = Val([Stmt]{node})
+        tail = Val([StmtNode]{node})
     }
     first: arms[0]
     first_matched: ast_add_expr_bool(^check.tables_own, matched[0], first.span, AST_NODE_GENERATED)
@@ -480,13 +479,13 @@ sema_stmt_setting_arm_variant: fn(ast_names: NameTable, tables: ASTTables, own: 
         pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
         pattern: pattern_test_view.pattern
         // copy: the result owns its `variant`; the view it is read from is a borrowed node's.
-        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return Val(ast_over_name_text(ast_names, own, ast_over_pattern_variant(tables, own, pattern).variant.copy())) }
+        if ast_over_pattern_kind(tables, own, pattern) == .Variant { return Val(ast_over_name_text(ast_names, own, ast_over_pattern_variant(tables, own, pattern).variant)) }
     }
     if ast_over_expr_kind(tables, own, cond) == .Binary {
         binary_view: ast_over_expr_binary(tables, own, cond)
         right: binary_view.right
         // copy: the result owns its `variant`; the view it is read from is a borrowed node's.
-        if ast_over_expr_kind(tables, own, right) == .EnumLit { return Val(ast_over_name_text(ast_names, own, ast_over_expr_enum_lit(tables, own, right).variant.copy())) }
+        if ast_over_expr_kind(tables, own, right) == .EnumLit { return Val(ast_over_name_text(ast_names, own, ast_over_expr_enum_lit(tables, own, right).variant)) }
     }
     None
 }

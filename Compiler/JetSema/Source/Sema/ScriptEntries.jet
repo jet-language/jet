@@ -1,27 +1,28 @@
 // Program entries: the run and script entry sites a checked program declares
 // and the checks on a script entry function.
 use jet_foundation.[
-    ast_name_text,
-    NameTable,
-    NAME_RUN,
-    Diagnostic,
-    ast_binding,
-    ast_func,
     ConstDef,
-    SemaNameCase,
-    sema_casing_has_case,
-    module_is_core,
-    Item,
-    Program,
-    Span,
-    Stmt,
-    Type,
-    compiler_transfer_rows,
+    Diagnostic,
     ImportDecl,
-    import_walk_bindings,
     Interner,
     InternerDelta,
+    Item,
+    NAME_RUN,
+    NameTable,
+    Program,
+    SemaNameCase,
+    Span,
+    StmtNode,
+    Type,
     TypeView,
+    ast_add_stmt_val,
+    ast_binding,
+    ast_func,
+    ast_name_text,
+    compiler_transfer_rows,
+    import_walk_bindings,
+    module_is_core,
+    sema_casing_has_case,
     types_make,
     types_syntax,
 ]
@@ -58,7 +59,8 @@ sema_check_script_entries: fn(graph: SemaRegistrationGraph, diagnostics: ^[Diagn
         if graph.modules[index].module_identity == graph.entry_module_identity { entry = index }
         body: graph.modules[index].program.script_body
         if body.len() > 0 {
-            span: Span{start: sema_compiler_index_stmt_span(body[0]).start, end: sema_compiler_index_stmt_span(body[body.len() - 1]).end}
+            mod_tables: graph.modules[index].program.tables
+            span: Span{start: sema_compiler_index_stmt_span(mod_tables, mod_tables, body[0]).start, end: sema_compiler_index_stmt_span(mod_tables, mod_tables, body[body.len() - 1]).end}
             statements.push(SemaProgramEntrySite{row: index, span: span, kind: "top-level statements"})
         }
         // Another entry file of the package (a named entry or a `run.jet`
@@ -158,12 +160,12 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             }
         }
     }
-    ^statements: [Stmt]{}
-    compiler_transfer_rows<Stmt>(^statements, ^program.script_body)
+    ^statements: [StmtNode]{}
+    compiler_transfer_rows<StmtNode>(^statements, ^program.script_body)
     // Popped twice, the items come back in source order.
     ^reversed: [Item]{}
     loop program.items.len() > 0 { reversed.push(program.items.pop() ?? break) }
-    ^locals: [Stmt]{}
+    ^locals: [StmtNode]{}
     loop {
         item: reversed.pop() ?? break
         is_local_const: if item == .Const(definition) { sema_script_entry_local(type_table, ^type_delta, ast_names, definition) } else { false }
@@ -175,7 +177,7 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
                 binding.meta = definition.meta
                 binding.markers = definition.markers
                 program.entry_locals.push(ast_name_text(ast_names, definition.name))
-                locals.push(Stmt.Val{binding: binding})
+                locals.push(ast_add_stmt_val(^program.tables, binding))
             }
             skip
         }
@@ -183,15 +185,15 @@ sema_script_entry: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
     }
     // `statements` and `locals` are each in source order: take the later of
     // the two tails into `order`, which then pops in source order.
-    ^order: [Stmt]{}
+    ^order: [StmtNode]{}
     loop {
-        local_last: locals.len() > 0 && (statements.len() == 0 || sema_compiler_index_stmt_span(locals[locals.len() - 1]).start > sema_compiler_index_stmt_span(statements[statements.len() - 1]).start)
+        local_last: locals.len() > 0 && (statements.len() == 0 || sema_compiler_index_stmt_span(program.tables, program.tables, locals[locals.len() - 1]).start > sema_compiler_index_stmt_span(program.tables, program.tables, statements[statements.len() - 1]).start)
         // With both lists empty `statements` pops nothing, which ends it.
         taken: if local_last { locals.pop() } else { statements.pop() }
         order.push(taken ?? break)
     }
-    start: sema_compiler_index_stmt_span(order[order.len() - 1]).start
-    end: sema_compiler_index_stmt_span(order[0]).end
+    start: sema_compiler_index_stmt_span(program.tables, program.tables, order[order.len() - 1]).start
+    end: sema_compiler_index_stmt_span(program.tables, program.tables, order[0]).end
     ^entry: ast_func(NAME_RUN, Span{start: start, end: start}, Span{start: start, end: end})
     loop order.len() > 0 { entry.body.push(order.pop() ?? break) }
     program.items.push(Item.Func{value: entry})

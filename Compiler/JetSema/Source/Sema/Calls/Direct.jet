@@ -3,31 +3,31 @@
 // specialized SemaCallDirectTarget for imported, overloaded, or Core routes.
 use {
     jet_foundation.[
-        NAME_KW_NONE,
-        ast_name_text,
-        NameTable,
-        NAME_ERR,
-        NAME_RUN,
-        Name,
-        name_empty,
-        BodyHandleOp,
-        symbol_is_local,
-        symbol_is_none,
-        ast_call_close_end,
+        ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
         AST_NODE_GENERATED,
         AccessConvention,
         BinOp,
+        BodyHandleOp,
         Call,
         CallArg,
+        CopyFact,
         Diagnostic,
         EffectRowEntry,
-        Expr,
         ExprField,
+        ExprNode,
+        Func,
         FunctionDefaultRef,
+        Interner,
+        InternerDelta,
         Item,
+        NAME_ERR,
+        NAME_KW_NONE,
+        NAME_NEW,
+        NAME_RUN,
+        Name,
+        NameTable,
         Program,
-        Stmt,
-        CopyFact,
         Span,
         StrPart,
         SymbolID,
@@ -35,47 +35,9 @@ use {
         TFailureCarrier,
         TLetTy,
         TMethodRef,
-        TextEdit,
-        Type,
-        diagnostic_with_edit,
-        AST_EMPTY_CALL_ARG_FLAGS,
-        checked_generated_local,
-        core_input_method_module,
-        core_input_method_role,
-        symbol_none,
-        type_carrier_identity,
-        type_identity_equal,
-        type_name,
-        Func,
-        foundation_named_type,
-        module_is_core,
-        type_written_head,
-        ASTTables,
-        ExprNode,
-        ast_expr_if,
-        ast_expr_kind,
-        ast_expr_span,
-        ast_stmt_expr,
-        ast_stmt_kind,
-        ast_add_expr_absent,
-        ast_add_expr_call,
-        ast_add_expr_ident,
-        ast_add_expr_method_call,
-        ast_add_expr_present,
-        ast_add_expr_str,
-        ast_add_expr_struct_lit,
-        ast_add_stmt_expr,
-        ast_over_expr_binary,
-        ast_over_expr_enum_lit,
-        ast_over_expr_ident,
-        ast_over_expr_kind,
-        ast_over_expr_lambda,
-        ast_over_expr_list_lit,
-        ast_over_expr_map_lit,
-        ast_over_expr_span,
-        ast_over_expr_str,
         TYPE_ID_BOOL,
         TYPE_ID_FLOAT,
+        TYPE_ID_FLOAT32,
         TYPE_ID_I16,
         TYPE_ID_I32,
         TYPE_ID_I64,
@@ -87,24 +49,61 @@ use {
         TYPE_ID_U64,
         TYPE_ID_U8,
         TYPE_ID_UNIT,
+        TextEdit,
+        Type,
         TypeID,
-        Interner,
-        InternerDelta,
-        TYPE_ID_FLOAT32,
         TypeView,
+        ast_add_expr_absent,
+        ast_add_expr_call,
+        ast_add_expr_ident,
+        ast_add_expr_method_call,
+        ast_add_expr_present,
+        ast_add_expr_str,
+        ast_add_expr_struct_lit,
+        ast_add_stmt_expr,
+        ast_call_close_end,
+        ast_expr_if,
+        ast_expr_kind,
+        ast_expr_span,
+        ast_name_text,
+        ast_over_expr_binary,
+        ast_over_expr_enum_lit,
+        ast_over_expr_ident,
+        ast_over_expr_kind,
+        ast_over_expr_lambda,
+        ast_over_expr_list_lit,
+        ast_over_expr_map_lit,
+        ast_over_expr_span,
+        ast_over_expr_str,
+        ast_stmt_expr,
+        ast_stmt_kind,
+        checked_generated_local,
+        core_input_method_module,
+        core_input_method_role,
+        diagnostic_with_edit,
+        foundation_named_type,
         interner,
+        module_is_core,
+        name_empty,
+        name_intern,
+        symbol_is_local,
+        symbol_is_none,
+        symbol_none,
+        type_carrier_identity,
+        type_identity_equal,
         type_is_none,
+        type_name,
         type_none,
+        type_or,
         type_syntax,
         type_view,
-        types_make,
-        type_or,
+        type_written_head,
         types_intern_syntax,
+        types_make,
         types_syntax,
         types_view,
-        name_intern,
-        NAME_NEW,
-    ]
+        ast_view_owned,
+]
     jet_parser.[parser_service_import]
 }
 
@@ -936,7 +935,7 @@ sema_eval_entry_show: fn(ast_names: ^NameTable, program: ^Program) {
                 return
             }
             // copy: the binding owns its `expr`; the view it is read from is a borrowed node's.
-            value: ast_stmt_expr(program.tables, last).expr.copy()
+            value: ast_stmt_expr(program.tables, last).expr
             if sema_eval_entry_valueless(program.tables, value) {
                 return
             }
@@ -1575,9 +1574,9 @@ sema_call_default_err_constructor: fn(type_delta: ^[InternerDelta], tables: ASTT
     if call.args.len() < 1 || call.args.len() > 3 {
         check.diagnostics.push(sema_error("E0104", call.name_span, "`Err` takes a message and optional `code:` and `cause:`, got {call.args.len()} arguments", "the default error stores one message, one optional code, and one optional cause", "write `Err(\"message\")`, then add `code:` or `cause:` labels if needed"))
     }
-    ^message: Expr?{None}
-    ^code: Expr?{None}
-    ^cause: Expr?{None}
+    ^message: ExprNode?{None}
+    ^code: ExprNode?{None}
+    ^cause: ExprNode?{None}
     ^code_span: Span?{None}
     ^cause_span: Span?{None}
     loop index in 0..<call.args.len() {
@@ -2627,7 +2626,7 @@ sema_call_web_table_column_schema: fn(type_delta: ^[InternerDelta], tables: ASTT
     written: sema_registration_cli_without_parens(tables, check.tables_own, args[param].expr)
     if ast_over_expr_kind(tables, check.tables_own, written) == .Str {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        parts: ast_over_expr_str(tables, check.tables_own, written).parts.copy()
+        parts: ast_view_owned(ast_over_expr_str(tables, check.tables_own, written).parts)
         if parts.len() == 1 && parts[0] == .Lit(text) { column = Val(sema_name_text(program, check.context, text.copy())) }
     }
     column_name: column ?? return

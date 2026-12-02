@@ -1,67 +1,50 @@
-use jet_foundation.[types_syntax, interner, 
-    ast_over_name_text,
-    ast_name_text,
-    name_empty,
+use jet_foundation.[
+    ASTTables,
     AST_NODE_GENERATED,
     BinOp,
     CodeModule,
     Diagnostic,
     EnumLitArg,
-    Expr,
+    ExprNode,
+    Func,
     GenericModuleDef,
     GenericModuleParam,
     ImportedItem,
+    InternerDelta,
     Item,
     ModuleAliasDef,
     ModuleArg,
+    ModuleID,
     ModuleInstanceApplication,
     ModuleInstanceIdentity,
+    ModuleTable,
     NameTable,
     Program,
     Span,
     StrPart,
     SymbolKind,
     TestDef,
-    InternerDelta,
     Type,
-    types_intern_syntax,
-    type_identity_key,
-    type_name,
-    Func,
-    ModuleID,
-    ModuleTable,
-    module_text,
-    name_column,
-    name_column_get,
-    name_column_set,
-    name_column_table,
-    name_find,
-    name_index,
-    name_intern,
-    name_table_sized,
-    ASTTables,
-    ExprNode,
     ast_add_expr_bool,
     ast_add_expr_char,
     ast_add_expr_enum_lit,
+    ast_add_expr_ident,
     ast_add_expr_int,
     ast_add_expr_str,
-    ast_expr_enum_lit,
-    ast_expr_ident,
-    ast_expr_kind,
-    ast_tables,
-    ast_add_expr_ident,
     ast_copy_generic_module,
     ast_copy_item,
-    ast_program,
     ast_expr_binary,
     ast_expr_bool,
     ast_expr_char,
+    ast_expr_enum_lit,
     ast_expr_field,
+    ast_expr_ident,
     ast_expr_int,
+    ast_expr_kind,
     ast_expr_paren,
     ast_expr_str,
     ast_expr_unary,
+    ast_name_text,
     ast_over_expr_binary,
     ast_over_expr_enum_lit,
     ast_over_expr_field,
@@ -70,6 +53,25 @@ use jet_foundation.[types_syntax, interner,
     ast_over_expr_paren,
     ast_over_expr_str,
     ast_over_expr_unary,
+    ast_over_name_text,
+    ast_program,
+    ast_tables,
+    interner,
+    module_text,
+    name_column,
+    name_column_get,
+    name_column_set,
+    name_column_table,
+    name_empty,
+    name_find,
+    name_index,
+    name_intern,
+    name_table_sized,
+    type_identity_key,
+    type_name,
+    types_intern_syntax,
+    types_syntax,
+    ast_view_owned,
 ]
 
 // Generic module instantiation checks. `int_cache: cache<Int>(32)` names a
@@ -468,7 +470,7 @@ sema_genmod_value_type: fn(ast_names: NameTable, tables: ASTTables, own: ASTTabl
             }
             if ast_over_expr_kind(tables, own, base) == .Ident {
                 ident_view_2: ast_over_expr_ident(tables, own, base)
-                enum_name: ident_view_2.name.move()
+                enum_name: ident_view_2.name
                 if sema_genmod_enum_declared(enums, ast_over_name_text(ast_names, own, enum_name)) {
                     return Val(Type.Named{name: ast_over_name_text(ast_names, own, enum_name)})
                 }
@@ -534,7 +536,7 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, al
                     .Value(expression, _) -> {
                         if ast_expr_kind(tables, expression) == .Ident {
                             ident_view: ast_expr_ident(tables, expression)
-                            type_ident: ident_view.name.move()
+                            type_ident: ident_view.name
                             ty = Type.Named{name: sema_graph_name_text(graph, type_ident)}
                         } else {
                             sema_genmod_push(^check, sema_error("E0852", span, "type argument for `{name}` does not satisfy its module bound", "this slot resolves to a type parameter, but the argument is a value expression", "pass a type that satisfies the declared bound"))
@@ -994,7 +996,7 @@ SemaGenericModuleBinding: struct {
     type_names: [String],
     type_actuals: [Type],
     value_names: [String],
-    value_actuals: [Expr],
+    value_actuals: [ExprNode],
     // Each argument's identity text, in parameter order: the type identity
     // key of a type argument, the closed literal of a value argument.
     argument_keys: [String],
@@ -1119,7 +1121,7 @@ priv sema_genmod_resolve_test_name_item: fn(ast_names: ^NameTable, tables: ^ASTT
             if definition.name != name_empty() { return }
             expression: definition.name_expr ?? return
             folded: sema_genmod_fold(^ast_names, ^tables, expression, values, enums) ?? return
-            text: sema_genmod_text(ast_names, folded) ?? return
+            text: sema_genmod_text(ast_names, tables, folded) ?? return
             resolved_name: if definition.name_prefix != name_empty() { sema_genmod_value_name(ast_name_text(ast_names, definition.name_prefix), text) } else { text }
             definition.name = name_intern(^ast_names, resolved_name)
         }
@@ -1423,7 +1425,7 @@ sema_genmod_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
 sema_genmod_bind: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleAliasDef, source: SemaGenericModuleSource, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaGenericModuleBinding? {
     definition: source.definition
     if alias.args.len() != definition.params.len() { return None }
-    ^binding: SemaGenericModuleBinding{key: source.key, type_names: [String]{}, type_actuals: [Type]{}, value_names: [String]{}, value_actuals: [Expr]{}, argument_keys: [String]{}}
+    ^binding: SemaGenericModuleBinding{key: source.key, type_names: [String]{}, type_actuals: [Type]{}, value_names: [String]{}, value_actuals: [ExprNode]{}, argument_keys: [String]{}}
     loop (index, param) in definition.params {
         arg: alias.args[index]
         if param == {
@@ -1434,7 +1436,7 @@ sema_genmod_bind: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleAli
                     .Value(expression, _) -> {
                         if ast_expr_kind(tables, expression) == .Ident {
                             ident_view: ast_expr_ident(tables, expression)
-                            type_ident: ident_view.name.move()
+                            type_ident: ident_view.name
                             ty = Type.Named{name: ast_name_text(ast_names, type_ident)}
                         } else { return None }
                     }
@@ -1520,7 +1522,7 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
     }
     rewrite.values = source.source_values
     loop (index, name) in binding.value_names {
-        sema_inline_value_put(^rewrite.values, name, binding.value_actuals[index])
+        sema_inline_value_put(tables, ^rewrite.values, name, binding.value_actuals[index])
     }
     // A module argument (`billing<pricing>`) read as a value is that module,
     // so it passes as its Module record (ModuleMeta.jet).
@@ -1529,7 +1531,8 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
             if sema_genmod_names_module(actual) {
                 // copy: `ast_add_expr_ident` stores its own `actual`; the caller keeps it.
                 interned_name_1515_0: name_intern(^ast_names, actual)
-                sema_inline_value_put(^rewrite.values, name, ast_add_expr_ident(^tables, interned_name_1515_0, Span{start: 0, end: 0}, AST_NODE_GENERATED))
+                val_id_1533: ast_add_expr_ident(^tables, interned_name_1515_0, Span{start: 0, end: 0}, AST_NODE_GENERATED)
+                sema_inline_value_put(tables, ^rewrite.values, name, val_id_1533)
             }
         }
     }
@@ -1553,7 +1556,7 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
             if folded == .Val(_) {
                 literal: folded ?? value
                 if mapped.ty == None { mapped.ty = sema_genmod_literal_type(ast_names, tables, literal) }
-                sema_inline_value_put(^rewrite.values, ast_name_text(ast_names, definition.name), literal.copy())
+                sema_inline_value_put(tables, ^rewrite.values, ast_name_text(ast_names, definition.name), literal)
                 mapped.value = literal
             } else {
                 mapped.value = value
@@ -1732,7 +1735,7 @@ sema_genmod_rewrite_arg: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite: 
             // A bare type parameter parses as a value; it passes its type.
             if ast_expr_kind(tables, expression) == .Ident {
                 ident_view: ast_expr_ident(tables, expression)
-                name: ident_view.name.move()
+                name: ident_view.name
                 if sema_inline_type_of(rewrite.types, ast_name_text(ast_names, name)) == .Val(ty) {
                     return ModuleArg.Type{ty: ty, span: span}
                 }
@@ -1870,7 +1873,7 @@ sema_genmod_folded_consts: fn(ast_names: ^NameTable, tables: ^ASTTables, items: 
     loop item in items {
         if item == .Const(definition) {
             folded: sema_genmod_fold(^ast_names, ^tables, definition.value, values, enums) ?? skip
-            sema_inline_value_put(^values, ast_name_text(ast_names, definition.name), folded)
+            sema_inline_value_put(tables, ^values, ast_name_text(ast_names, definition.name), folded)
         }
     }
     values
@@ -1884,7 +1887,7 @@ sema_genmod_setting_literals: fn(ast_names: ^NameTable, tables: ^ASTTables, sett
     ^values: SemaInlineValues{}
     loop setting in settings {
         literal: sema_genmod_setting_literal(^ast_names, ^tables, setting, enums) ?? skip
-        sema_inline_value_put(^values, "#build.settings.{setting.name}", literal)
+        sema_inline_value_put(tables, ^values, "#build.settings.{setting.name}", literal)
     }
     values
 }
@@ -1960,15 +1963,13 @@ sema_genmod_setting_at: fn(tables: ^ASTTables, literal: ExprNode, span: Span) ->
         }
         // copy: `ast_add_expr_str` stores its own `parts`; the caller keeps it.
         .Str -> {
-            str_view: ast_expr_str(tables, literal)
-            parts: str_view.parts
+            parts: ast_view_owned(ast_expr_str(tables, literal).parts)
             ast_add_expr_str(^tables, parts.copy(), span, AST_NODE_GENERATED)
         }
         // copy: `ast_add_expr_enum_lit` stores its own `type_name` and `variant`; the caller keeps them.
         .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, literal)
-            type_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
+            type_name: ast_expr_enum_lit(tables, literal).type_name
+            variant: ast_expr_enum_lit(tables, literal).variant
             ast_add_expr_enum_lit(^tables, type_name.copy(), variant.copy(), None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
         }
         .StrMatchLit | .BinMatchLit | .Float | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> literal
@@ -1991,10 +1992,9 @@ sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: Expr
         // instances.
         .Bool | .Char -> Val(expression.copy())
         .Str -> {
-            str_view: ast_expr_str(tables, expression)
-            span: str_view.span
-            node: str_view.id
-            text: sema_genmod_text(ast_names, expression) ?? return None
+            span: ast_expr_str(tables, expression).span
+            node: ast_expr_str(tables, expression).id
+            text: sema_genmod_text(ast_names, tables, expression) ?? return None
             Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, text)}}, span, node))
         }
         .Paren -> {
@@ -2032,7 +2032,7 @@ sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: Expr
                     }
                     .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
                 }
-                .Complement -> if inner == .Int(number, _, _, _, node) { Val(ast_add_expr_int(^tables, 0 - number - 1, span, None, name_empty(), node)) } else { None }
+                .Complement -> if ast_expr_kind(tables, inner) == .Int { iv: ast_expr_int(tables, inner); Val(ast_add_expr_int(^tables, 0 - iv.value - 1, span, None, name_empty(), iv.id)) } else { None }
             }
         }
         // The Tier-0 operators a generic module's value argument folds: Int arithmetic and comparison,
@@ -2096,8 +2096,8 @@ sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: Expr
                 return Val(ast_add_expr_bool(^tables, if op == BinOp.Eq { same } else { !same }, span, AST_NODE_GENERATED))
             }
             if op != BinOp.Add { return None }
-            left_text: sema_genmod_text(ast_names, lhs) ?? return None
-            right_text: sema_genmod_text(ast_names, rhs) ?? return None
+            left_text: sema_genmod_text(ast_names, tables, lhs) ?? return None
+            right_text: sema_genmod_text(ast_names, tables, rhs) ?? return None
             Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, "{left_text}{right_text}")}}, span, AST_NODE_GENERATED))
         }
         .Field -> {
@@ -2112,7 +2112,7 @@ sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: Expr
             }
             if ast_expr_kind(tables, base) == .Ident {
                 ident_view_2: ast_expr_ident(tables, base)
-                enum_name: ident_view_2.name.move()
+                enum_name: ident_view_2.name
                 fieldless: sema_genmod_enum_fieldless(enums, ast_name_text(ast_names, enum_name))
                 if fieldless {
                     // copy: `ast_add_expr_enum_lit` stores its own `enum_name` and `member`; the caller keeps them.
@@ -2122,12 +2122,11 @@ sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: Expr
             None
         }
         .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(tables, expression)
-            enum_name: enum_lit_view.type_name
-            variant: enum_lit_view.variant
-            args: enum_lit_view.args
-            span: enum_lit_view.span
-            node: enum_lit_view.id
+            enum_name: ast_expr_enum_lit(tables, expression).type_name
+            variant: ast_expr_enum_lit(tables, expression).variant
+            args: ast_view_owned(ast_expr_enum_lit(tables, expression).args)
+            span: ast_expr_enum_lit(tables, expression).span
+            node: ast_expr_enum_lit(tables, expression).id
             fieldless: sema_genmod_enum_fieldless(enums, ast_name_text(ast_names, enum_name))
             if args.len() == 0 && fieldless {
                 // copy: `ast_add_expr_enum_lit` stores its own `enum_name` and `variant`; the caller keeps them.
@@ -2140,10 +2139,11 @@ sema_genmod_fold: fn(ast_names: ^NameTable, tables: ^ASTTables, expression: Expr
 }
 
 // The text of a literal string with no interpolation.
-sema_genmod_text: fn(ast_names: NameTable, value: ExprNode) -> String? {
-    if value == .Str(parts, _, _) {
+sema_genmod_text: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) == .Str {
+        str_view: ast_expr_str(tables, value)
         ^text: ""
-        loop part in parts {
+        loop part in str_view.parts {
             if part == {
                 .Lit(literal) -> text = "{text}{ast_name_text(ast_names, literal)}"
                 .Interp(_, _) | .Byte(_) -> return None
@@ -2186,7 +2186,7 @@ sema_genmod_literal_text: fn(ast_names: NameTable, tables: ASTTables, value: Exp
             text: char_view.value
             "Char:{ast_name_text(ast_names, text)}"
         }
-        .Str -> "String:{sema_genmod_text(ast_names, value) ?? ""}"
+        .Str -> "String:{sema_genmod_text(ast_names, tables, value) ?? ""}"
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, value)
             type_name: enum_lit_view.type_name

@@ -3,13 +3,6 @@
 // are snake_case. The category chosen at each declaration site fixes the case;
 // foreign declarations are exempt zones. Whose UI snapshots are the spec.
 use jet_foundation.[
-    ast_name_text,
-    NameTable,
-    NAME_ERR,
-    NAME_OK,
-    NAME_SELF,
-    Name,
-    name_empty,
     ASTTables,
     BinMatchPart,
     BindName,
@@ -17,14 +10,24 @@ use jet_foundation.[
     Binding,
     CallArg,
     Diagnostic,
+    ExprNode,
     Func,
+    Interner,
+    InternerDelta,
     Item,
+    NAME_ERR,
+    NAME_OK,
+    NAME_SELF,
+    Name,
+    NameTable,
     NamedSpan,
     Param,
     PatSlot,
+    PatternNode,
     Program,
+    SemaNameCase,
     Span,
-    Stmt,
+    StmtNode,
     StrMatchPart,
     SwitchArm,
     TextEdit,
@@ -33,17 +36,8 @@ use jet_foundation.[
     Type,
     TypeAliasDef,
     TypeParam,
+    TypeView,
     TypedLitBody,
-    SemaNameCase,
-    sema_casing_acronym_name,
-    sema_casing_canonical,
-    sema_casing_has_case,
-    type_name,
-    diagnostic_with_edit,
-    expr_binary_operands,
-    ExprNode,
-    PatternNode,
-    StmtNode,
     ast_expr_bin_match_lit,
     ast_expr_binary,
     ast_expr_call,
@@ -84,6 +78,8 @@ use jet_foundation.[
     ast_expr_tuple_lit,
     ast_expr_typed_lit,
     ast_expr_unary,
+    ast_lvalue,
+    ast_name_text,
     ast_pattern_bin_match,
     ast_pattern_err,
     ast_pattern_kind,
@@ -128,12 +124,16 @@ use jet_foundation.[
     ast_stmt_val,
     ast_stmt_while,
     ast_stmt_yield,
-    ast_lvalue,
-    Interner,
-    InternerDelta,
-    TypeView,
+    diagnostic_with_edit,
+    expr_binary_operands,
+    name_empty,
+    sema_casing_acronym_name,
+    sema_casing_canonical,
+    sema_casing_has_case,
+    type_name,
     types_make,
     types_syntax,
+    ast_view_owned,
 ]
 
 sema_casing_check: fn(name: String, span: Span, category: String, case: SemaNameCase, diagnostics: ^[Diagnostic]) {
@@ -547,17 +547,17 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
         if ast_stmt_kind(tables, statement) == {
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, statement)
-                value: expr_view.expr.move()
+                value: expr_view.expr
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
             .Yield -> {
                 yield_view: ast_stmt_yield(tables, statement)
-                value: yield_view.value.move()
+                value: yield_view.value
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
             .DeferClose -> {
                 defer_close_view: ast_stmt_defer_close(tables, statement)
-                value: defer_close_view.close.move()
+                value: defer_close_view.close
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
             .Val -> {
@@ -569,7 +569,7 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             .Assign -> {
                 assign_view: ast_stmt_assign(tables, statement)
                 target: ast_lvalue(tables, assign_view.place)
-                value: assign_view.value.move()
+                value: assign_view.value
                 if target == {
                     .Index(base, index, _, _) -> {
                         sema_casing_expr(type_table, ^type_delta, ast_names, tables, base, ^diagnostics)
@@ -582,15 +582,15 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             }
             .Return -> {
                 return_view: ast_stmt_return(tables, statement)
-                value: return_view.value.move()
+                value: return_view.value
                 if value == .Val(returned) { sema_casing_expr(type_table, ^type_delta, ast_names, tables, returned, ^diagnostics) }
             }
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
-                cond: while_view.cond.move()
+                cond: while_view.cond
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: while_view.body.copy()
-                label: while_view.label.move()
+                body: ast_view_owned(while_view.body)
+                label: while_view.label
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
                 sema_casing_loop_label(ast_names, label, ^diagnostics)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
@@ -598,20 +598,20 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: loop_view.body.copy()
-                label: loop_view.label.move()
+                body: ast_view_owned(loop_view.body)
+                label: loop_view.label
                 sema_casing_loop_label(ast_names, label, ^diagnostics)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
-                variable: for_view.var.move()
+                variable: for_view.var
                 variable_span: for_view.var_span
-                var2: for_view.var2.move()
-                kind: for_view.kind.move()
+                var2: for_view.var2
+                kind: for_view.kind
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
-                label: for_view.label.move()
+                body: ast_view_owned(for_view.body)
+                label: for_view.label
                 sema_casing_snake(ast_name_text(ast_names, variable), variable_span, "local", ^diagnostics)
                 if var2 == .Val(second) {
                     sema_casing_snake(ast_name_text(ast_names, second.name), second.span, "local", ^diagnostics)
@@ -632,72 +632,72 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
-                subject: switch_view.subject.move()
+                subject: switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, subject, ^diagnostics)
                 sema_casing_switch_arms(type_table, ^type_delta, ast_names, tables, arms, ^diagnostics)
                 if else_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
             }
             .ComptimeSwitch -> {
                 comptime_switch_view: ast_stmt_comptime_switch(tables, statement)
-                subject: comptime_switch_view.subject.move()
+                subject: comptime_switch_view.subject
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: comptime_switch_view.arms.copy()
-                else_body: comptime_switch_view.else_body.move()
+                arms: ast_view_owned(comptime_switch_view.arms)
+                else_body: comptime_switch_view.else_body
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, subject, ^diagnostics)
                 sema_casing_switch_arms(type_table, ^type_delta, ast_names, tables, arms, ^diagnostics)
                 if else_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
-                init: counted_loop_view.init.move()
-                cond: counted_loop_view.cond.move()
-                step: counted_loop_view.step.move()
+                init: counted_loop_view.init
+                cond: counted_loop_view.cond
+                step: counted_loop_view.step
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
-                label: counted_loop_view.label.move()
+                body: ast_view_owned(counted_loop_view.body)
+                label: counted_loop_view.label
                 sema_casing_binding(ast_names, init, ^diagnostics)
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, init.init, ^diagnostics)
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
-                if step == .Val(advance) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, [Stmt]{advance}, ^diagnostics) }
+                if step == .Val(advance) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, [StmtNode]{advance}, ^diagnostics) }
                 sema_casing_loop_label(ast_names, label, ^diagnostics)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Region -> {
                 region_view: ast_stmt_region(tables, statement)
-                name: region_view.name.move()
+                name: region_view.name
                 name_span: region_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: region_view.body.copy()
+                body: ast_view_owned(region_view.body)
                 sema_casing_snake(ast_name_text(ast_names, name), name_span, "local", ^diagnostics)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Layout -> {
                 layout_view: ast_stmt_layout(tables, statement)
-                name: layout_view.name.move()
+                name: layout_view.name
                 name_span: layout_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: layout_view.body.copy()
+                body: ast_view_owned(layout_view.body)
                 sema_casing_snake(ast_name_text(ast_names, name), name_span, "local", ^diagnostics)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .TaskGroup -> {
                 task_group_view: ast_stmt_task_group(tables, statement)
-                name: task_group_view.name.move()
+                name: task_group_view.name
                 name_span: task_group_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: task_group_view.body.copy()
+                body: ast_view_owned(task_group_view.body)
                 if name != name_empty() { sema_casing_snake(ast_name_text(ast_names, name), name_span, "local", ^diagnostics) }
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Transact -> {
                 transact_view: ast_stmt_transact(tables, statement)
-                name: transact_view.name.move()
+                name: transact_view.name
                 name_span: transact_view.name_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: transact_view.body.copy()
+                body: ast_view_owned(transact_view.body)
                 if name != name_empty() {
                     text: ast_name_text(ast_names, name)
                     if name_span == .Val(site) {
@@ -708,10 +708,10 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             }
             .ComptimeIf -> {
                 comptime_if_view: ast_stmt_comptime_if(tables, statement)
-                cond: comptime_if_view.cond.move()
+                cond: comptime_if_view.cond
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                then_body: comptime_if_view.then_body.copy()
-                else_body: comptime_if_view.else_body.move()
+                then_body: ast_view_owned(comptime_if_view.then_body)
+                else_body: comptime_if_view.else_body
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, cond, ^diagnostics)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, then_body, ^diagnostics)
                 if else_body == .Val(body) { sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics) }
@@ -719,18 +719,18 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             .ContextBlock -> {
                 context_block_view: ast_stmt_context_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                fields: context_block_view.fields.copy()
+                fields: ast_view_owned(context_block_view.fields)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: context_block_view.body.copy()
+                body: ast_view_owned(context_block_view.body)
                 loop field in fields { sema_casing_expr(type_table, ^type_delta, ast_names, tables, field.value, ^diagnostics) }
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .ScopeMember -> {
                 scope_member_view: ast_stmt_scope_member(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                args: scope_member_view.args.copy()
+                args: ast_view_owned(scope_member_view.args)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: scope_member_view.body.copy()
+                body: ast_view_owned(scope_member_view.body)
                 loop arg in args { sema_casing_expr(type_table, ^type_delta, ast_names, tables, arg, ^diagnostics) }
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
@@ -738,9 +738,9 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             // the scoped Authority handle.
             .AuthorityScope -> {
                 authority_scope_view: ast_stmt_authority_scope(tables, statement)
-                handle: authority_scope_view.binding.move()
+                handle: authority_scope_view.binding
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: authority_scope_view.body.copy()
+                body: ast_view_owned(authority_scope_view.body)
                 if handle == .Val(value) {
                     sema_casing_snake(ast_name_text(ast_names, value.name), value.span, "local", ^diagnostics)
                 }
@@ -749,71 +749,71 @@ sema_casing_stmts: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_na
             .Unsafe -> {
                 unsafe_view: ast_stmt_unsafe(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: unsafe_view.body.copy()
+                body: ast_view_owned(unsafe_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Impure -> {
                 impure_view: ast_stmt_impure(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: impure_view.body.copy()
+                body: ast_view_owned(impure_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .AssumeDet -> {
                 assume_det_view: ast_stmt_assume_det(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: assume_det_view.body.copy()
+                body: ast_view_owned(assume_det_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Reactive -> {
                 reactive_view: ast_stmt_reactive(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: reactive_view.body.copy()
+                body: ast_view_owned(reactive_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Shield -> {
                 shield_view: ast_stmt_shield(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: shield_view.body.copy()
+                body: ast_view_owned(shield_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Defer -> {
                 defer_view: ast_stmt_defer(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: defer_view.body.copy()
+                body: ast_view_owned(defer_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Live -> {
                 live_view: ast_stmt_live(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: live_view.body.copy()
+                body: ast_view_owned(live_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Switched -> {
                 switched_view: ast_stmt_switched(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: switched_view.body.copy()
+                body: ast_view_owned(switched_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .Policy -> {
                 policy_view: ast_stmt_policy(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: policy_view.body.copy()
+                body: ast_view_owned(policy_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .ComptimeBlock -> {
                 comptime_block_view: ast_stmt_comptime_block(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: comptime_block_view.body.copy()
+                body: ast_view_owned(comptime_block_view.body)
                 sema_casing_stmts(type_table, ^type_delta, ast_names, tables, body, ^diagnostics)
             }
             .BreakValue -> {
                 break_value_view: ast_stmt_break_value(tables, statement)
-                value: break_value_view.value.move()
+                value: break_value_view.value
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
             .BreakLabelValue -> {
                 break_label_value_view: ast_stmt_break_label_value(tables, statement)
-                value: break_label_value_view.value.move()
+                value: break_label_value_view.value
                 sema_casing_expr(type_table, ^type_delta, ast_names, tables, value, ^diagnostics)
             }
             .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
@@ -1241,7 +1241,7 @@ sema_casing_program: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_
         }
     }
     loop item in program.items {
-        if item == .Const(definition) && sema_grammar_declaring_binding(ast_names, program.imports, definition) {
+        if item == .Const(definition) && sema_grammar_declaring_binding(ast_names, program.tables, program.imports, definition) {
             sema_casing_pascal(ast_name_text(ast_names, definition.name), definition.name_span, "grammar", ^diagnostics)
             sema_casing_expr(type_table, ^type_delta, ast_names, program.tables, definition.value, ^diagnostics)
             skip

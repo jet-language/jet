@@ -5,7 +5,7 @@
 // per slot with `x` naming that slot. Calls in the declaring module are
 // renamed to their arity's function, and the arity functions replace the
 // declaration. A body of any other shape keeps the declaration for E1314.
-use jet_foundation.[AST_NODE_GENERATED, Func, Item, NameTable, Param, ParamZone, Program, Span, Stmt, Type, TypeParam, name_column, name_column_get, name_column_set, name_column_table, name_count, name_find, name_index, name_intern, name_table_sized, ASTTables, StmtNode, ast_expr_ident, ast_expr_kind, ast_stmt_for, ast_stmt_kind, ast_add_expr_ident, Interner, InternerDelta, TypeView, types_make, types_syntax, ast_name_text]
+use jet_foundation.[ASTTables, AST_NODE_GENERATED, Func, Interner, InternerDelta, Item, NameTable, Param, ParamZone, Program, Span, StmtNode, Type, TypeParam, TypeView, ast_add_expr_ident, ast_expr_ident, ast_expr_kind, ast_name_text, ast_stmt_for, ast_stmt_kind, name_column, name_column_get, name_column_set, name_column_table, name_count, name_find, name_index, name_intern, name_table_sized, types_make, types_syntax, ast_view_owned]
 
 // Expands `program`'s trait-bounded variadic functions in place; a program
 // without one is left untouched (not copied).
@@ -133,7 +133,7 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
             if sema_variadic_bound_direct_loop(ast_names, tables, statement, ast_name_text(ast_names, last.name)) {
                 if ast_stmt_kind(tables, statement) == .For {
                     for_view: ast_stmt_for(tables, statement)
-                    variable: for_view.var.move()
+                    variable: for_view.var
                     ^collides: false
                     loop index in 0..<(function.params.len() - 1) {
                         if function.params[index].name == variable { collides = true }
@@ -158,20 +158,21 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
         params.push(Param{convention: last.convention, root: false, name: interned_name_155_0, name_span: last.name_span, public_label: None, zone: ParamZone.PositionalOnly, ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: type_name})), ty_span: last.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
     }
     updated.params = params.move()
-    ^body: [Stmt]{}
+    ^body: [StmtNode]{}
     loop statement in function.body {
         if sema_variadic_bound_direct_loop(ast_names, tables, statement, ast_name_text(ast_names, last.name)) {
             if ast_stmt_kind(tables, statement) == .For {
                 for_view: ast_stmt_for(tables, statement)
-                variable: for_view.var.move()
+                variable: for_view.var
                 variable_span: for_view.var_span
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                loop_body: for_view.body.copy()
+                loop_body: ast_view_owned(for_view.body)
                 loop index in 0..<arity {
                     slot_name: if index == 0 && single_loop_var == .Val(loop_var) { loop_var } else { sema_variadic_bound_slot_name(ast_name_text(ast_names, last.name), index) }
                     ^slot: sema_inline_rewrite_empty()
                     interned_name_170_0: name_intern(^ast_names, slot_name)
-                    sema_inline_value_put(^slot.values, ast_name_text(ast_names, variable), ast_add_expr_ident(^tables, interned_name_170_0, variable_span, AST_NODE_GENERATED))
+                    vb_ident: ast_add_expr_ident(^tables, interned_name_170_0, variable_span, AST_NODE_GENERATED)
+                    sema_inline_value_put(tables, ^slot.values, ast_name_text(ast_names, variable), vb_ident)
                     loop unrolled in sema_inline_rewrite_stmts(^ast_names, ^tables, ^slot, loop_body) {
                         body.push(unrolled)
                     }

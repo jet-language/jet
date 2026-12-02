@@ -100,6 +100,7 @@ use jet_foundation.[
     interner_merge_delta,
     type_is_none,
     types_view,
+    ast_expr_equal,
 ]
 
 // The rows of one module result that its function checks fill, moved out so
@@ -370,10 +371,65 @@ sema_local_splice_release: fn(aside: ^^SemaLocalSpliceAside, threads: CompilerTh
 // sema_local_splice_holds compares itself. Rows compare by value, in
 // place: formatting both sides of every owner module's rows to compare
 // their texts cost seconds on the compiler's own pass.
+sema_dsl_evaluation_equal: fn(left: SemaDSLEvaluation, right: SemaDSLEvaluation) -> Bool {
+    left.module_identity == right.module_identity &&
+        left.key == right.key &&
+        left.type_name == right.type_name &&
+        left.source_file == right.source_file &&
+        ast_expr_equal(left.source_tables, left.source_expression, right.source_tables, right.source_expression) &&
+        left.expression == right.expression &&
+        left.ty == right.ty &&
+        left.reachable_function_keys == right.reachable_function_keys &&
+        left.dependencies == right.dependencies &&
+        left.span == right.span &&
+        left.code == right.code &&
+        left.what == right.what &&
+        left.fix == right.fix
+}
+
+sema_comptime_request_equal: fn(left: SemaComptimeRequest, right: SemaComptimeRequest) -> Bool {
+    if left.callee_key != right.callee_key || left.module_identity != right.module_identity || left.args != right.args || left.span != right.span {
+        return false
+    }
+    if left.dsl == {
+        .None -> right.dsl == None
+        .Val(ld) -> if right.dsl == .Val(rd) { sema_dsl_evaluation_equal(ld, rd) } else { false }
+    }
+}
+
+sema_comptime_requests_equal: fn(left: [SemaComptimeRequest], right: [SemaComptimeRequest]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop i in 0..<left.len() {
+        if !sema_comptime_request_equal(left[i], right[i]) { return false }
+    }
+    true
+}
+
+sema_comptime_body_source_equal: fn(left: SemaComptimeBodySource, right: SemaComptimeBodySource) -> Bool {
+    left.module_identity == right.module_identity &&
+        left.function_key == right.function_key &&
+        left.site_owner == right.site_owner &&
+        left.source_file == right.source_file &&
+        left.key == right.key &&
+        left.destination_key == right.destination_key &&
+        left.name == right.name &&
+        ast_expr_equal(left.tables, left.expression, right.tables, right.expression) &&
+        left.expected_type == right.expected_type &&
+        left.span == right.span &&
+        left.site_span == right.site_span &&
+        left.prepared == right.prepared &&
+        left.impure == right.impure &&
+        left.runtime_locals == right.runtime_locals &&
+        left.local_value == right.local_value &&
+        left.local_binding == right.local_binding &&
+        left.rule == right.rule &&
+        left.rule_held == right.rule_held
+}
+
 sema_module_body_rows_difference: fn(old: SemaModuleBodyRows, new: SemaModuleBodyRows) -> String? {
     if old.call_facts != new.call_facts { return Val("rows_calls") }
     if old.name_references != new.name_references { return Val("rows_names") }
-    if old.comptime_requests != new.comptime_requests { return Val("rows_requests") }
+    if !sema_comptime_requests_equal(old.comptime_requests, new.comptime_requests) { return Val("rows_requests") }
     if old.compute_facts != new.compute_facts { return Val("rows_compute") }
     if old.exact_int_reachable != new.exact_int_reachable { return Val("rows_exact") }
     if old.copy_events != new.copy_events { return Val("rows_copies") }
@@ -494,7 +550,7 @@ sema_local_splice_same_unlanded: fn(sources: [SemaComptimeBodySource], kept: [Se
     ^at: 0
     loop source in sources {
         if sema_comptime_key_set_has(landed, source.module_identity, source.key) { skip }
-        if at >= kept.len() || source != kept[at] { return false }
+        if at >= kept.len() || !sema_comptime_body_source_equal(source, kept[at]) { return false }
         at += 1
     }
     at == kept.len()

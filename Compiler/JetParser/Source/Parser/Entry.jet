@@ -1,6 +1,7 @@
 // Public parser entry points preserve lexer diagnostics and original byte spans.
 use {
     jet_foundation.[
+        ASTTables,
         NAME_PROBE,
         NAME_CORE_MEM,
         ast_name_text,
@@ -11,7 +12,7 @@ use {
         DebugTraceSite,
         Diagnostic,
         ElseArmSpan,
-        Expr,
+        ExprNode,
         FencedStatement,
         ImportDecl,
         Item,
@@ -27,11 +28,19 @@ use {
         Program,
         RuleSite,
         Span,
-        Stmt,
+        StmtNode,
         Type,
         UserPolicyDecl,
         WebBucket,
+        ast_copy_applied_rule,
+        ast_copy_item,
+        ast_copy_stmt,
+        ast_copy_user_policy_decl,
+        ast_expr_kind,
+        ast_expr_span,
+        ast_expr_typed_lit,
         ast_program,
+        ast_tables,
         compiler_threads_admit,
         compiler_threads_joined,
         compiler_threads_taken,
@@ -50,11 +59,6 @@ use {
         target_os_gates,
         target_os_named,
         type_name,
-        ASTTables,
-        ExprNode,
-        ast_expr_span,
-        ast_expr_kind,
-        ast_expr_typed_lit,
         NAME_FILE,
         ast_program_remap_names,
         name_table_slice_texts,
@@ -140,9 +144,10 @@ use {
 
 // The parsed expression and diagnostics of one Jet hole inside a DSL literal.
 ParsedDSLHole: struct {
-    expr: Expr?,
+    expr: ExprNode?,
     diagnostics: [Diagnostic],
     names: NameTable{name_table_compilation()},
+    tables: ASTTables{ast_tables()},
 }
 
 parse_source: fn(source: [U8]) -> ParseResult {
@@ -187,7 +192,8 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
         return ParsedDSLHole{expr: None, diagnostics: state.diagnostics}
     }
     final_tables: state.tables.pop() ?? token_tables()
-    ParsedDSLHole{expr: Val(parsed.expr), diagnostics: [Diagnostic]{}, names: final_tables.names.move()}
+    final_ast: state.ast.pop() ?? ast_tables()
+    ParsedDSLHole{expr: Val(parsed.expr), diagnostics: [Diagnostic]{}, names: final_tables.names.move(), tables: final_ast}
 }
 
 // Re-parses a non-DSL `Type{ ... }` body that fell back to `TypedLitBody.DSL`
@@ -545,7 +551,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     program.fenced_statements = prepared.fenced_statements
     program.used_import_names = parser_used_import_names(state.tokens, state.tables[0], program.imports, program.items)
     // After the names an import reads: a re-export spells its target.
-    program.items = parser_reexport_declarations(^state.tables[0], state.ast[0], program.items.move(), ^program.imports)
+    program.items = parser_reexport_declarations(^state.tables[0], program.tables, program.items.move(), ^program.imports)
     if join_effects { parser_join_effect_impls_with_tables(^state.tables[0], ^program, ^state.diagnostics) }
     program.debug_sites = parser_debug_trace_sites(state.tokens, state.tables[0], source)
     program.tables.call_closes = parser_call_closes(state.tokens, state.tables[0])
@@ -1276,6 +1282,7 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     ^total_debug: 0
     ^file_cap: ModuleCap?{None}
     ^any_reexport: false
+    ^first_tables: ASTTables?{None}
     loop parsed.len() > 0 {
         ^output: compiler_threads_taken(^parsed)
         loop diagnostic in output.diagnostics {
@@ -1292,12 +1299,17 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         total_blocks += output.block_spans.len()
         total_elses += output.else_arms.len()
         total_debug += output.debug_sites.len()
+        if outputs.len() == 0 {
+            first_tables = Val(output.program.tables.move())
+            output.program.tables = ast_tables()
+        }
         outputs.push(output.move())
     }
     if failed {
         return ParserChunksOutcome{ok: false, fences: false, result: parser_chunks_unjoined(fenced_statements.move())}
     }
     ^program: ast_program()
+    if first_tables == .Val(tables) { program.tables = tables.move() }
     program.file_cap = file_cap.move()
     program.has_scope_member = false
     if total_imports > 0 { program.imports.try_reserve(total_imports) !! () }
@@ -1328,16 +1340,35 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     loop index in 0..<outputs.len() {
         if outputs[index].has_scope_member { program.has_scope_member = true }
         compiler_transfer_rows<ImportDecl>(^program.imports, ^outputs[index].program.imports)
-        compiler_transfer_rows<Item>(^program.items, ^outputs[index].program.items)
-        compiler_transfer_rows<Stmt>(^program.script_body, ^outputs[index].program.script_body)
+        if index == 0 {
+            compiler_transfer_rows<Item>(^program.items, ^outputs[index].program.items)
+            compiler_transfer_rows<StmtNode>(^program.script_body, ^outputs[index].program.script_body)
+            compiler_transfer_rows<UserPolicyDecl>(^program.user_policy_declarations, ^outputs[index].program.user_policy_declarations)
+            compiler_transfer_rows<AppliedRuleApplication>(^program.rule_facts, ^outputs[index].program.rule_facts)
+            compiler_transfer_rows<AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
+        } else {
+            chunk_ast: outputs[index].program.tables
+            loop item in outputs[index].program.items {
+                program.items.push(ast_copy_item(chunk_ast, chunk_ast, item, ^program.tables))
+            }
+            loop stmt in outputs[index].program.script_body {
+                program.script_body.push(ast_copy_stmt(chunk_ast, chunk_ast, stmt, ^program.tables))
+            }
+            loop decl in outputs[index].program.user_policy_declarations {
+                program.user_policy_declarations.push(ast_copy_user_policy_decl(chunk_ast, chunk_ast, decl, ^program.tables))
+            }
+            loop rule in outputs[index].program.rule_facts {
+                program.rule_facts.push(ast_copy_applied_rule(chunk_ast, chunk_ast, rule, ^program.tables))
+            }
+            loop rule in outputs[index].statement_rules {
+                statement_rules.push(ast_copy_applied_rule(chunk_ast, chunk_ast, rule, ^program.tables))
+            }
+        }
         compiler_transfer_rows<PolicyDeclaration>(^program.policy_declarations, ^outputs[index].program.policy_declarations)
-        compiler_transfer_rows<UserPolicyDecl>(^program.user_policy_declarations, ^outputs[index].program.user_policy_declarations)
-        compiler_transfer_rows<AppliedRuleApplication>(^program.rule_facts, ^outputs[index].program.rule_facts)
         compiler_transfer_rows<Diagnostic>(^diagnostics, ^outputs[index].diagnostics)
         compiler_transfer_rows<Span>(^block_spans, ^outputs[index].block_spans)
         compiler_transfer_rows<ElseArmSpan>(^else_arms, ^outputs[index].else_arms)
         compiler_transfer_rows<PolicyDeclaration>(^block_policy_declarations, ^outputs[index].block_policy_declarations)
-        compiler_transfer_rows<AppliedRuleApplication>(^statement_rules, ^outputs[index].statement_rules)
         compiler_transfer_rows<DebugTraceSite>(^debug_sites, ^outputs[index].debug_sites)
         compiler_transfer_rows<CallClose>(^call_closes, ^outputs[index].call_closes)
     }
@@ -2005,6 +2036,7 @@ parser_parse_program: fn(state: ^JetParserState) -> Program {
             parser_bump(^state)
         }
     }
+    program.tables = state.ast.pop() ?? ast_tables()
     program
 }
 
@@ -2270,7 +2302,7 @@ parser_apply_file_marker: fn(state: ^JetParserState, program: ^Program, marker: 
             }
             values: parser_bind_marker_arguments(^state, marker, [String]{"page"}, 1) ?? return
             page: values[0] ?? return
-            program.html_path = parser_html_page_path(state.tables[0], program.tables, page)
+            program.html_path = parser_html_page_path(state.tables[0], state.ast[0], page)
         }
         else -> {}
     }
@@ -2299,7 +2331,7 @@ parser_html_page_path: fn(tok_tables: TokenTables, tables: ASTTables, page: Expr
 parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: Marker, single: Bool, heads_module: Bool) {
     values: parser_bind_marker_arguments(^state, marker, [String]{"target"}, 1) ?? return
     target: values[0] ?? return
-    name: parser_marker_target_path(state.tables[0], program.tables, target) ?? {
+    name: parser_marker_target_path(state.tables[0], state.ast[0], target) ?? {
         parser_marker_shape_error(^state, marker)
         return
     }
@@ -2308,7 +2340,8 @@ parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: 
     if kept.len() == 2 && kept[0] == "OS" {
         os: kept[1]
         if target_os_named(os) == None {
-            parser_add_error(^state, ast_expr_span(program.tables, target), "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
+            target_span: ast_expr_span(state.ast[0], target)
+            parser_add_error(^state, target_span, "`#Target(OS.{os})` is not a known OS", "OS targets are {target_os_gates()}", "write `#Target(OS.Linux)` or another OS of the list")
             return
         }
         if {
@@ -2342,7 +2375,8 @@ parser_apply_file_target: fn(state: ^JetParserState, program: ^Program, marker: 
         else -> WebBucket?{None}
     }
     if bucket == None {
-        parser_add_error(^state, ast_expr_span(program.tables, target), "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
+        target_span: ast_expr_span(state.ast[0], target)
+        parser_add_error(^state, target_span, "`#Target({name})` is not a known web partition", "web targets are `Wasm` (compute), `JS` (DOM/view), `Web` (default CLI backend), or `OS.Linux`/`OS.MacOS`/`OS.Windows` (native platform gating)", "write `#Target(Wasm)`, `#Target(JS)`, `#Target(Web)`, or `#Target(OS.{{Linux|MacOS|Windows}})`")
         return
     }
     if program.web_target_ceiling != None {

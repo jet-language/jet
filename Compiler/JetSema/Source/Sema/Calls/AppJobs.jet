@@ -10,34 +10,32 @@
 // and `run` decodes the arguments and calls the method on a copy of the
 // service, replying `{"err":...}` when the method failed.
 use jet_foundation.[
-    name_empty,
-    NameTable,
-    NAME_SELF,
+    ASTTables,
     AST_NODE_GENERATED,
     CallArg,
     Diagnostic,
-    Expr,
+    ExprNode,
     Func,
+    InternerDelta,
     ModuleID,
+    NAME_SELF,
+    NameTable,
     OrFallback,
     Span,
-    Stmt,
-    Type,
-    ast_binding,
-    owned_trait_codec_names,
-    module_text,
-    ExprNode,
     StmtNode,
-    ASTTables,
+    TYPE_ID_UNIT,
+    Type,
+    TypeID,
     ast_add_expr_copy,
     ast_add_expr_ident,
     ast_add_expr_int,
+    ast_add_expr_list_lit,
     ast_add_expr_method_call,
     ast_add_expr_ok,
     ast_add_expr_or_fallback,
     ast_add_stmt_expr,
     ast_add_stmt_val,
-    ast_add_expr_list_lit,
+    ast_binding,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_lambda,
@@ -45,16 +43,17 @@ use jet_foundation.[
     ast_over_expr_span,
     ast_over_stmt_expr,
     ast_over_stmt_kind,
-    TYPE_ID_UNIT,
-    TypeID,
-    InternerDelta,
     interner,
+    module_text,
+    name_empty,
+    owned_trait_codec_names,
     type_is_none,
-    types_intern_syntax,
     type_none,
-    types_syntax,
     type_or,
+    types_intern_syntax,
+    types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 // The app marker of a job method.
@@ -71,11 +70,11 @@ SemaAppJob: struct {
     wire: String,
     // The `retries:` the job's marker writes; None takes the default, at
     // the marker (`marker_span`).
-    retries: Expr?,
+    retries: ExprNode?,
     marker_span: Span,
     receiver_span: Span,
     receiver_id: Int,
-    encoded: [Expr],
+    encoded: [ExprNode],
 }
 
 // `alias.enqueue(args)`, where `alias` names `app` and the import is
@@ -176,7 +175,7 @@ sema_app_enqueue_params: fn(type_delta: ^[InternerDelta], signature: TypeID, pro
 
 // `value`, written at `span`, checked as `param_type` and passed as a
 // parameter of the AppEnqueue filler.
-sema_app_enqueue_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ^^ExprNode, param_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
+sema_app_enqueue_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, param_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TCallArg? {
     checked: sema_check_expression(^type_delta, tables, value, param_type, program, environment, ^check) ?? return None
     Val(sema_call_http_static_tree_arg(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, checked, sema_http_mount_arg(value, span)))
 }
@@ -187,7 +186,7 @@ sema_app_enqueue_arg: fn(type_delta: ^[InternerDelta], tables: ASTTables, value:
 // Ok(args.__ran(value))`. A method error that doesn't encode replies
 // `__failed`, a bare failure.
 sema_app_job_statements: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, context: ^SemaCheckContext, args_name: String, service_name: String, method: Func, method_module: ModuleID, span: Span, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment) -> [StmtNode] {
-    ^statements: [Stmt]{}
+    ^statements: [StmtNode]{}
     reads: [loop index in 1..<method.params.len() {
         local_name: "{args_name}_{index}"
         ty_id: types_intern_syntax(graph.interner, ^type_delta, method.params[index].ty)
@@ -265,13 +264,12 @@ sema_app_job_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: St
 // arguments on `self`, in a method of a service.
 sema_app_job_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: String, call: ExprNode, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaAppJob? {
     if ast_over_expr_kind(tables, check.tables_own, call) == .MethodCall {
-        method_call_view: ast_over_expr_method_call(tables, check.tables_own, call)
-        receiver: method_call_view.receiver
-        method: method_call_view.method
-        method_span: method_call_view.method_span
-        owner_type_args: method_call_view.owner_type_args
-        type_args: method_call_view.type_args
-        args: method_call_view.args
+        receiver: ast_over_expr_method_call(tables, check.tables_own, call).receiver
+        method: ast_over_expr_method_call(tables, check.tables_own, call).method
+        method_span: ast_over_expr_method_call(tables, check.tables_own, call).method_span
+        owner_type_args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, call).owner_type_args)
+        type_args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, call).type_args)
+        args: ast_view_owned(ast_over_expr_method_call(tables, check.tables_own, call).args)
         if owner_type_args.len() != 0 || type_args.len() != 0 {
             return sema_app_job_not_one("its call has type arguments", method_span, ^check.diagnostics)
         }
@@ -280,7 +278,7 @@ sema_app_job_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, alias: 
         ^receiver_id: AST_NODE_GENERATED
         if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
             ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
-            written: ident_view.name.move()
+            written: ident_view.name
             at: ident_view.span
             id: ident_view.id
             on_self = written == NAME_SELF
@@ -342,7 +340,7 @@ sema_app_job_endpoint: fn(type_delta: ^[InternerDelta], alias: String, service: 
         }
     }
     arg_member: sema_live_role_member(graph, "LiveArg", method_span, ^check.diagnostics) ?? return None
-    ^encoded: [Expr]{}
+    ^encoded: [ExprNode]{}
     loop index in 1..<declaration.params.len() {
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declaration.params[index].ty)
         param: sema_type_resolve_declared(^type_delta, graph, ty_id, service_module)

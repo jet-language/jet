@@ -71,7 +71,8 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     race: ast_expr_method_call(tables, binding.init)
     assert(race.method == parser_test_task_name(TaskForm.Race))
     if ast_expr_kind(tables, race.args[0].expr) != .ListLit { panic("expected task.race branch list") }
-    branches: ast_expr_list_lit(tables, race.args[0].expr).elements
+    branches_view: ast_expr_list_lit(tables, race.args[0].expr)
+    branches: branches_view.elements
     assert(branches.len() == 2)
     first: entry02_spawned_body(tables, branches[0])
     assert(if first == .Expr(inner) && ast_expr_kind(tables, inner) == .MethodCall { ast_expr_method_call(tables, inner).method == parser_test_task_name(TaskForm.All) } else { false })
@@ -81,14 +82,19 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 
 #Test("task_timeout_parses_as_duration_method") {
     p: entry02_program("run: fn() {{\n                wait: 500ms\n                task.timeout(wait)\n            }}\n")
+    tables: p.tables
     f: entry02_func(p, "run")
     ^found: false
     loop stmt in f.body {
-        if stmt == .Expr(.MethodCall(_, method, _, _, _, args, _)) {
-            assert(method == parser_test_task_name(TaskForm.Timeout))
-            assert(args.len() == 1)
-            found = true
-            break
+        if ast_stmt_kind(tables, stmt) == .Expr {
+            expr: ast_stmt_expr(tables, stmt).expr
+            if ast_expr_kind(tables, expr) == .MethodCall {
+                call: ast_expr_method_call(tables, expr)
+                assert(call.method == parser_test_task_name(TaskForm.Timeout))
+                assert(call.args.len() == 1)
+                found = true
+                break
+            }
         }
     }
     assert(found)
@@ -594,7 +600,8 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     ^shapes: [String]{}
     loop statement in function.body {
         if ast_stmt_kind(tables, statement) == .Expr && ast_expr_kind(tables, ast_stmt_expr(tables, statement).expr) == .Str {
-            parts: ast_expr_str(tables, ast_stmt_expr(tables, statement).expr).parts
+            str_view: ast_expr_str(tables, ast_stmt_expr(tables, statement).expr)
+            parts: str_view.parts
             loop part in parts {
                 if part == {
                     .Lit(_) | .Byte(_) -> {}

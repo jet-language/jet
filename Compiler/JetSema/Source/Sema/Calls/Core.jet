@@ -4,7 +4,7 @@
 // source exports; a native row's call is checked against its Core
 // declaration, the typed contract call construction consumes.
 use jet_foundation.[
-    Name,
+    ASTTables,
     AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
@@ -16,12 +16,14 @@ use jet_foundation.[
     CallLabel,
     CoreCallRecord,
     CoreUnbuiltRow,
-    core_unbuilt_call,
-    core_unbuilt_method,
     Diagnostic,
     EffectRowEntry,
-    Expr,
+    ExprNode,
     FunctionDefaultRef,
+    Interner,
+    InternerDelta,
+    ModuleID,
+    Name,
     NodeKind,
     ParamZone,
     SharedLifetime,
@@ -32,28 +34,20 @@ use jet_foundation.[
     TFailureCarrier,
     TGenericParam,
     TNumericOp,
+    TYPE_ID_BOOL,
+    TYPE_ID_FLOAT,
+    TYPE_ID_FLOAT32,
+    TYPE_ID_I64,
+    TYPE_ID_INT,
+    TYPE_ID_NEVER,
+    TYPE_ID_STRING,
     TextEdit,
     TupleField,
     Type,
+    TypeID,
+    TypeIDTupleField,
     TypeTupleField,
-    core_call_accepts_arity,
-    core_call_source_member,
-    core_call_source_function,
-    core_call_source_role,
-    core_module_export,
-    core_source_owns_type,
-    diagnostic_with_edit,
-    type_name,
-    shared_lifetime_core_member,
-    ModuleID,
-    module_find,
-    module_is_core,
-    module_text,
-    sema_casing_pascal_words,
-    foundation_byte_text,
-    type_written_head,
-    ExprNode,
-    ASTTables,
+    TypeView,
     ast_add_expr_field,
     ast_add_expr_ident,
     ast_add_expr_list_lit,
@@ -63,26 +57,31 @@ use jet_foundation.[
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_span,
-    TYPE_ID_BOOL,
-    TYPE_ID_FLOAT,
-    TYPE_ID_I64,
-    TYPE_ID_INT,
-    TYPE_ID_NEVER,
-    TypeID,
-    Interner,
-    InternerDelta,
-    TYPE_ID_FLOAT32,
+    core_call_accepts_arity,
+    core_call_source_function,
+    core_call_source_member,
+    core_call_source_role,
+    core_module_export,
+    core_source_owns_type,
+    core_unbuilt_call,
+    core_unbuilt_method,
+    diagnostic_with_edit,
+    foundation_byte_text,
     interner,
+    module_find,
+    module_is_core,
+    module_text,
+    sema_casing_pascal_words,
+    shared_lifetime_core_member,
     type_is_none,
+    type_name,
     type_none,
     type_or,
     type_syntax,
     type_view,
-    TYPE_ID_STRING,
-    TypeIDTupleField,
-    TypeView,
-    types_make,
+    type_written_head,
     types_intern_syntax,
+    types_make,
     types_syntax,
     types_view,
 ]
@@ -1725,14 +1724,14 @@ sema_data_db_names_row_type: fn(type_table: Interner, type_delta: ^[InternerDelt
 // its shared name) of every non-skipped stored field of the record `target`
 // whose column differs from its key, as a list literal.
 sema_data_db_names: fn(type_delta: ^[InternerDelta], target: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, span: Span) -> ExprNode {
-    ^rows: [Expr]{}
+    ^rows: [ExprNode]{}
     definition: sema_http_route_find_struct(^type_delta, program, environment, check, target, environment.module_identity) ?? return ast_add_expr_list_lit(^check.tables_own, rows, span, AST_NODE_GENERATED)
     // The field markers belong to the AST tables of the module declaring `target`.
     graph: program.registration_graph
     declaring: sema_type_resolve_nominal_row(^type_delta, graph, target, environment.module_identity) ?? return ast_add_expr_list_lit(^check.tables_own, rows, span, AST_NODE_GENERATED)
     tables: graph.modules[declaring.module_index].program.tables
     loop field in definition.fields {
-        if field.computed != None || sema_serde_items_skips(program.registration_graph.interner.names, field) || sema_checked_marker(program.registration_graph.interner.names, field.serde_markers, "skip") != None {
+        if field.computed != None || sema_serde_items_skips(program.registration_graph.interner.names, tables, field) || sema_checked_marker(program.registration_graph.interner.names, field.serde_markers, "skip") != None {
             skip
         }
         names: sema_checked_field_shape_names(program.registration_graph.interner.names, tables, tables, definition, field)
@@ -1787,7 +1786,7 @@ sema_data_args_decode: fn(type_delta: ^[InternerDelta], tables: ASTTables, args:
         check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}` is not a `#CLI` struct", "`args.decode<T>` decodes the process arguments through the command-line shape of a `#CLI` struct", "mark the struct `#CLI`"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
-    ^receiver: Expr?{None}
+    ^receiver: ExprNode?{None}
     if types_view(program.registration_graph.interner, type_delta, type_args[0]) == .Named(name) {
         parts: name.split(".").to_list()
         loop part in parts.move() {

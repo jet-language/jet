@@ -156,7 +156,9 @@ use {
         ast_stmt_while,
         ast_stmt_yield,
         ast_lvalue,
-    ]
+        ast_list_owned,
+        ast_view_owned,
+]
     jet_parser.[parse_source]
     jet_sema.[
         SemaNamePaths,
@@ -1666,22 +1668,20 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_scalar("value", value, ^db, ^ctx, modules)
         }
         .While -> {
-            while_view: ast_stmt_while(ctx.tables, stmt)
-            cond: while_view.cond
-            body: while_view.body
-            label: while_view.label
+            cond: ast_stmt_while(ctx.tables, stmt).cond
+            body: ast_view_owned(ast_stmt_while(ctx.tables, stmt).body)
+            label: ast_stmt_while(ctx.tables, stmt).label
             semindex_label_def(label, ^db, ctx)
             semindex_scalar("condition", cond, ^db, ^ctx, modules)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .For -> {
-            for_view: ast_stmt_for(ctx.tables, stmt)
-            var: for_view.var
-            var_span: for_view.var_span
-            var2: for_view.var2
-            kind: for_view.kind
-            body: for_view.body
-            label: for_view.label
+            var: ast_stmt_for(ctx.tables, stmt).var
+            var_span: ast_stmt_for(ctx.tables, stmt).var_span
+            var2: ast_stmt_for(ctx.tables, stmt).var2
+            kind: ast_stmt_for(ctx.tables, stmt).kind
+            body: ast_view_owned(ast_stmt_for(ctx.tables, stmt).body)
+            label: ast_stmt_for(ctx.tables, stmt).label
             semindex_label_def(label, ^db, ctx)
             semindex_local_def(ast_name_text(ctx.ast_names, var), var_span, "local", false, None, ^db, ctx)
             if var2 == .Val(second) {
@@ -1701,30 +1701,27 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Switch -> {
-            switch_view: ast_stmt_switch(ctx.tables, stmt)
-            subject: switch_view.subject
-            arms: switch_view.arms
-            else_body: switch_view.else_body
+            subject: ast_stmt_switch(ctx.tables, stmt).subject
+            arms: ast_view_owned(ast_stmt_switch(ctx.tables, stmt).arms)
+            else_body: ast_list_owned(ast_stmt_switch(ctx.tables, stmt).else_body)
             semindex_scalar("subject", subject, ^db, ^ctx, modules)
             semindex_arms(arms, ^db, ^ctx, modules)
             if else_body == .Val(body) { semindex_body("else_body", body, ^db, ^ctx, modules) }
         }
         .ComptimeSwitch -> {
-            comptime_switch_view: ast_stmt_comptime_switch(ctx.tables, stmt)
-            subject: comptime_switch_view.subject
-            arms: comptime_switch_view.arms
-            else_body: comptime_switch_view.else_body
+            subject: ast_stmt_comptime_switch(ctx.tables, stmt).subject
+            arms: ast_view_owned(ast_stmt_comptime_switch(ctx.tables, stmt).arms)
+            else_body: ast_list_owned(ast_stmt_comptime_switch(ctx.tables, stmt).else_body)
             semindex_scalar("subject", subject, ^db, ^ctx, modules)
             semindex_arms(arms, ^db, ^ctx, modules)
             if else_body == .Val(body) { semindex_body("else_body", body, ^db, ^ctx, modules) }
         }
         .CountedLoop -> {
-            counted_loop_view: ast_stmt_counted_loop(ctx.tables, stmt)
-            init: counted_loop_view.init
-            cond: counted_loop_view.cond
-            step: counted_loop_view.step
-            body: counted_loop_view.body
-            label: counted_loop_view.label
+            init: ast_stmt_counted_loop(ctx.tables, stmt).init
+            cond: ast_stmt_counted_loop(ctx.tables, stmt).cond
+            step: ast_stmt_counted_loop(ctx.tables, stmt).step
+            body: ast_view_owned(ast_stmt_counted_loop(ctx.tables, stmt).body)
+            label: ast_stmt_counted_loop(ctx.tables, stmt).label
             semindex_label_def(label, ^db, ctx)
             semindex_local_def(ast_name_text(ctx.ast_names, init.name), init.name_span, "local", true, None, ^db, ctx)
             semindex_scalar("init", init.init, ^db, ^ctx, modules)
@@ -1737,78 +1734,64 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Unsafe -> {
-            unsafe_view: ast_stmt_unsafe(ctx.tables, stmt)
-            audit: unsafe_view.audit
-            body: unsafe_view.body
-            span: unsafe_view.span
+            audit: ast_stmt_unsafe(ctx.tables, stmt).audit
+            body: ast_view_owned(ast_stmt_unsafe(ctx.tables, stmt).body)
+            span: ast_stmt_unsafe(ctx.tables, stmt).span
             db.bypasses.push(SemBypass{kind: "unsafe_region", site: semindex_active_scope(ctx), detail: ast_name_text(ctx.ast_names, audit), module_path: ctx.module_path, span: span})
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Loop -> {
-            loop_view: ast_stmt_loop(ctx.tables, stmt)
-            body: loop_view.body
-            label: loop_view.label
+            body: ast_view_owned(ast_stmt_loop(ctx.tables, stmt).body)
+            label: ast_stmt_loop(ctx.tables, stmt).label
             semindex_label_def(label, ^db, ctx)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Impure -> {
-            impure_view: ast_stmt_impure(ctx.tables, stmt)
-            body: impure_view.body
+            body: ast_view_owned(ast_stmt_impure(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Reactive -> {
-            reactive_view: ast_stmt_reactive(ctx.tables, stmt)
-            body: reactive_view.body
+            body: ast_view_owned(ast_stmt_reactive(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Shield -> {
-            shield_view: ast_stmt_shield(ctx.tables, stmt)
-            body: shield_view.body
+            body: ast_view_owned(ast_stmt_shield(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Defer -> {
-            defer_view: ast_stmt_defer(ctx.tables, stmt)
-            body: defer_view.body
+            body: ast_view_owned(ast_stmt_defer(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Switched -> {
-            switched_view: ast_stmt_switched(ctx.tables, stmt)
-            body: switched_view.body
+            body: ast_view_owned(ast_stmt_switched(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Region -> {
-            region_view: ast_stmt_region(ctx.tables, stmt)
-            body: region_view.body
+            body: ast_view_owned(ast_stmt_region(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Policy -> {
-            policy_view: ast_stmt_policy(ctx.tables, stmt)
-            body: policy_view.body
+            body: ast_view_owned(ast_stmt_policy(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .TaskGroup -> {
-            task_group_view: ast_stmt_task_group(ctx.tables, stmt)
-            body: task_group_view.body
+            body: ast_view_owned(ast_stmt_task_group(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Layout -> {
-            layout_view: ast_stmt_layout(ctx.tables, stmt)
-            body: layout_view.body
+            body: ast_view_owned(ast_stmt_layout(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .AuthorityScope -> {
-            authority_scope_view: ast_stmt_authority_scope(ctx.tables, stmt)
-            body: authority_scope_view.body
+            body: ast_view_owned(ast_stmt_authority_scope(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Transact -> {
-            transact_view: ast_stmt_transact(ctx.tables, stmt)
-            body: transact_view.body
+            body: ast_view_owned(ast_stmt_transact(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .AssumeDet -> {
-            assume_det_view: ast_stmt_assume_det(ctx.tables, stmt)
-            body: assume_det_view.body
+            body: ast_view_owned(ast_stmt_assume_det(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Break | .Continue -> {}
@@ -1825,35 +1808,30 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_label_ref(ast_name_text(ctx.ast_names, name), span, ^db, ctx)
         }
         .ComptimeBlock -> {
-            comptime_block_view: ast_stmt_comptime_block(ctx.tables, stmt)
-            body: comptime_block_view.body
+            body: ast_view_owned(ast_stmt_comptime_block(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .ComptimeIf -> {
-            comptime_if_view: ast_stmt_comptime_if(ctx.tables, stmt)
-            cond: comptime_if_view.cond
-            then_body: comptime_if_view.then_body
-            else_body: comptime_if_view.else_body
+            cond: ast_stmt_comptime_if(ctx.tables, stmt).cond
+            then_body: ast_view_owned(ast_stmt_comptime_if(ctx.tables, stmt).then_body)
+            else_body: ast_list_owned(ast_stmt_comptime_if(ctx.tables, stmt).else_body)
             semindex_scalar("condition", cond, ^db, ^ctx, modules)
             semindex_body("then_body", then_body, ^db, ^ctx, modules)
             if else_body == .Val(body) { semindex_body("else_body", body, ^db, ^ctx, modules) }
         }
         .ContextBlock -> {
-            context_block_view: ast_stmt_context_block(ctx.tables, stmt)
-            fields: context_block_view.fields
-            body: context_block_view.body
+            fields: ast_view_owned(ast_stmt_context_block(ctx.tables, stmt).fields)
+            body: ast_view_owned(ast_stmt_context_block(ctx.tables, stmt).body)
             values: [loop field in fields { field.value }]
             semindex_list("fields", values, ^db, ^ctx, modules)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .Live -> {
-            live_view: ast_stmt_live(ctx.tables, stmt)
-            body: live_view.body
+            body: ast_view_owned(ast_stmt_live(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
         .ScopeMember -> {
-            scope_member_view: ast_stmt_scope_member(ctx.tables, stmt)
-            body: scope_member_view.body
+            body: ast_view_owned(ast_stmt_scope_member(ctx.tables, stmt).body)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
     }
@@ -1980,7 +1958,7 @@ semindex_method_call: fn(receiver: ExprNode, method: String, method_span: Span, 
         if args.len() > 0 {
             if ast_expr_kind(ctx.tables, args[0].expr) == .Str {
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                parts: ast_expr_str(ctx.tables, args[0].expr).parts.copy()
+                parts: ast_view_owned(ast_expr_str(ctx.tables, args[0].expr).parts)
                 if parts.len() == 1 {
                     if parts[0] == .Lit(text) { reason = ast_name_text(ctx.ast_names, text) }
                 }
@@ -2002,9 +1980,8 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_scalar("address", addr, ^db, ^ctx, modules)
         }
         .Pipe -> {
-            pipe_view: ast_expr_pipe(ctx.tables, expr)
-            head: pipe_view.head
-            steps: pipe_view.steps
+            head: ast_expr_pipe(ctx.tables, expr).head
+            steps: ast_view_owned(ast_expr_pipe(ctx.tables, expr).steps)
             semindex_scalar("head", head, ^db, ^ctx, modules)
             values: [loop step in steps { step.value }]
             semindex_list("steps", values, ^db, ^ctx, modules)
@@ -2025,19 +2002,17 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_args(call.args, ^db, ^ctx, modules)
         }
         .MethodCall -> {
-            method_call_view: ast_expr_method_call(ctx.tables, expr)
-            receiver: method_call_view.receiver
-            method: method_call_view.method
-            method_span: method_call_view.method_span
-            args: method_call_view.args
+            receiver: ast_expr_method_call(ctx.tables, expr).receiver
+            method: ast_expr_method_call(ctx.tables, expr).method
+            method_span: ast_expr_method_call(ctx.tables, expr).method_span
+            args: ast_view_owned(ast_expr_method_call(ctx.tables, expr).args)
             semindex_method_call(receiver, ast_name_text(ctx.ast_names, method), method_span, args, ^db, ^ctx, modules)
         }
         .OptMethodCall -> {
-            opt_method_call_view: ast_expr_opt_method_call(ctx.tables, expr)
-            receiver: opt_method_call_view.receiver
-            method: opt_method_call_view.method
-            method_span: opt_method_call_view.method_span
-            args: opt_method_call_view.args
+            receiver: ast_expr_opt_method_call(ctx.tables, expr).receiver
+            method: ast_expr_opt_method_call(ctx.tables, expr).method
+            method_span: ast_expr_opt_method_call(ctx.tables, expr).method_span
+            args: ast_view_owned(ast_expr_opt_method_call(ctx.tables, expr).args)
             semindex_method_call(receiver, ast_name_text(ctx.ast_names, method), method_span, args, ^db, ^ctx, modules)
         }
         .Field -> {
@@ -2064,8 +2039,7 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_scalar("rhs", right, ^db, ^ctx, modules)
         }
         .CompareChain -> {
-            compare_chain_view: ast_expr_compare_chain(ctx.tables, expr)
-            operands: compare_chain_view.operands
+            operands: ast_view_owned(ast_expr_compare_chain(ctx.tables, expr).operands)
             semindex_list("operands", operands, ^db, ^ctx, modules)
         }
         .Unary -> {
@@ -2120,8 +2094,7 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_scalar("end", end, ^db, ^ctx, modules)
         }
         .Str -> {
-            str_view: ast_expr_str(ctx.tables, expr)
-            parts: str_view.parts
+            parts: ast_view_owned(ast_expr_str(ctx.tables, expr).parts)
             saved: semindex_slot_enter(^db, ^ctx, "interpolations", "list")
             loop part in parts {
                 if part == .Interp(inner, _) { semindex_expr(inner, ^db, ^ctx, modules) }
@@ -2129,13 +2102,11 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_slot_leave(^ctx, saved)
         }
         .ListLit -> {
-            list_lit_view: ast_expr_list_lit(ctx.tables, expr)
-            elements: list_lit_view.elements
+            elements: ast_view_owned(ast_expr_list_lit(ctx.tables, expr).elements)
             semindex_list("items", elements, ^db, ^ctx, modules)
         }
         .MemberSpread -> {
-            member_spread_view: ast_expr_member_spread(ctx.tables, expr)
-            base: member_spread_view.base
+            base: ast_expr_member_spread(ctx.tables, expr).base
             semindex_scalar("base", base, ^db, ^ctx, modules)
         }
         .Spread -> {
@@ -2144,22 +2115,19 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_scalar("value", value, ^db, ^ctx, modules)
         }
         .MapLit -> {
-            map_lit_view: ast_expr_map_lit(ctx.tables, expr)
-            entries: map_lit_view.entries
+            entries: ast_view_owned(ast_expr_map_lit(ctx.tables, expr).entries)
             keys: [loop entry in entries { entry.key }]
             values: [loop entry in entries { entry.value }]
             semindex_list("keys", keys, ^db, ^ctx, modules)
             semindex_list("values", values, ^db, ^ctx, modules)
         }
         .TupleLit -> {
-            tuple_lit_view: ast_expr_tuple_lit(ctx.tables, expr)
-            fields: tuple_lit_view.fields
+            fields: ast_view_owned(ast_expr_tuple_lit(ctx.tables, expr).fields)
             values: [loop field in fields { field.value }]
             semindex_list("fields", values, ^db, ^ctx, modules)
         }
         .StructLit -> {
-            struct_lit_view: ast_expr_struct_lit(ctx.tables, expr)
-            fields: struct_lit_view.fields
+            fields: ast_view_owned(ast_expr_struct_lit(ctx.tables, expr).fields)
             values: [loop field in fields { field.value }]
             semindex_list("fields", values, ^db, ^ctx, modules)
         }
@@ -2199,10 +2167,9 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             semindex_list("body", values, ^db, ^ctx, modules)
         }
         .EnumLit -> {
-            enum_lit_view: ast_expr_enum_lit(ctx.tables, expr)
-            variant: enum_lit_view.variant
-            variant_span: enum_lit_view.variant_span
-            args: enum_lit_view.args
+            variant: ast_expr_enum_lit(ctx.tables, expr).variant
+            variant_span: ast_expr_enum_lit(ctx.tables, expr).variant_span
+            args: ast_view_owned(ast_expr_enum_lit(ctx.tables, expr).args)
             if variant_span == .Val(name_span) { semindex_resolved_ref(ast_name_text(ctx.ast_names, variant), name_span, ^db, ctx) }
             values: [loop argument in args { if argument == {
                 .Positional(value) -> value
@@ -2285,19 +2252,17 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             }
         }
         .CallValue -> {
-            call_value_view: ast_expr_call_value(ctx.tables, expr)
-            callee: call_value_view.callee
-            args: call_value_view.args
+            callee: ast_expr_call_value(ctx.tables, expr).callee
+            args: ast_view_owned(ast_expr_call_value(ctx.tables, expr).args)
             semindex_scalar("callee", callee, ^db, ^ctx, modules)
             semindex_args(args, ^db, ^ctx, modules)
         }
         .If -> {
-            if_view: ast_expr_if(ctx.tables, expr)
-            cond: if_view.cond
-            then_body: if_view.then_body
-            then_value: if_view.then_value
-            else_body: if_view.else_body
-            else_value: if_view.else_value
+            cond: ast_expr_if(ctx.tables, expr).cond
+            then_body: ast_view_owned(ast_expr_if(ctx.tables, expr).then_body)
+            then_value: ast_expr_if(ctx.tables, expr).then_value
+            else_body: ast_view_owned(ast_expr_if(ctx.tables, expr).else_body)
+            else_value: ast_expr_if(ctx.tables, expr).else_value
             semindex_scalar("condition", cond, ^db, ^ctx, modules)
             semindex_block_body("then_body", then_body, ^db, ^ctx, modules)
             semindex_scalar("then_value", then_value, ^db, ^ctx, modules)

@@ -1,6 +1,8 @@
 // Statement blocks, bindings, assignments, and control flow.
 use {
     jet_foundation.[
+        ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
         NAME_PANIC,
         NAME_UNINIT,
         NAME_CLOSE,
@@ -19,7 +21,7 @@ use {
         CallArg,
         CallLabel,
         Diagnostic,
-        Expr,
+        ExprNode,
         ForKind,
         INTERNAL_TABLE_SUBJECT,
         MARKER_FX,
@@ -33,7 +35,7 @@ use {
         PlaceAccess,
         RuleSite,
         Span,
-        Stmt,
+        StmtNode,
         StrPart,
         SwitchArm,
         TaskGroupArgs,
@@ -42,45 +44,6 @@ use {
         Type,
         TypedLitBody,
         UnOp,
-        ast_binding,
-        AST_EMPTY_CALL_ARG_FLAGS,
-        diagnostic_from_registry,
-        diagnostic_with_edit,
-        marker_registered,
-        pattern_binding_names,
-        ASTTables,
-        ExprNode,
-        StmtNode,
-        ast_expr_binary,
-        ast_expr_bool,
-        ast_expr_call,
-        ast_expr_call_value,
-        ast_expr_field,
-        ast_expr_ident,
-        ast_expr_index,
-        ast_expr_kind,
-        ast_expr_method_call,
-        ast_expr_opt_field,
-        ast_expr_or_fallback,
-        ast_expr_paren,
-        ast_expr_pattern_test,
-        ast_expr_range,
-        ast_expr_span,
-        ast_expr_str,
-        ast_expr_typed_lit,
-        ast_expr_unary,
-        ast_stmt_break_label,
-        ast_stmt_break_label_value,
-        ast_stmt_counted_loop,
-        ast_stmt_expr,
-        ast_stmt_for,
-        ast_stmt_kind,
-        ast_stmt_loop,
-        ast_stmt_switch,
-        ast_stmt_while,
-        ast_expr_lambda,
-        ast_add_stmt_val,
-        ast_stmt_val,
         ast_add_expr_binary,
         ast_add_expr_bool,
         ast_add_expr_call,
@@ -125,17 +88,53 @@ use {
         ast_add_stmt_task_group,
         ast_add_stmt_transact,
         ast_add_stmt_unsafe,
+        ast_add_stmt_val,
         ast_add_stmt_while,
+        ast_binding,
+        ast_expr_binary,
+        ast_expr_bool,
+        ast_expr_call,
+        ast_expr_call_value,
+        ast_expr_field,
+        ast_expr_ident,
+        ast_expr_index,
+        ast_expr_kind,
+        ast_expr_lambda,
+        ast_expr_method_call,
+        ast_expr_opt_field,
+        ast_expr_or_fallback,
+        ast_expr_paren,
+        ast_expr_pattern_test,
+        ast_expr_range,
+        ast_expr_span,
+        ast_expr_str,
+        ast_expr_typed_lit,
+        ast_expr_unary,
+        ast_list_owned,
         ast_over_expr_bool,
         ast_over_expr_kind,
-        ast_list_owned,
+        ast_stmt_break_label,
+        ast_stmt_break_label_value,
+        ast_stmt_counted_loop,
+        ast_stmt_expr,
+        ast_stmt_for,
+        ast_stmt_kind,
+        ast_stmt_loop,
+        ast_stmt_switch,
+        ast_stmt_val,
+        ast_stmt_while,
+        diagnostic_from_registry,
+        diagnostic_with_edit,
+        marker_registered,
+        pattern_binding_names,
         NAME_JET_ERROR,
         NAME_SELF,
         name_empty,
         NAME_SELECT_AFTER_FIELD,
         NAME_UNSAFE_ASSERT_CALL,
         Name,
-    ]
+        ast_view_owned,
+]
     jet_lexer.[
         TOKEN_AMP_EQ,
         TOKEN_AMP_TILDE_EQ,
@@ -432,9 +431,9 @@ parser_loop_body_can_break_inner: fn(tables: ASTTables, statements: [StmtNode], 
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
+                arms: ast_view_owned(switch_view.arms)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                else_body: switch_view.else_body.copy()
+                else_body: ast_list_owned(switch_view.else_body)
                 found_in_arms: loop arm in arms {
                     if parser_loop_body_can_break_inner(tables, arm.body, nested_labels, allow_unlabeled) {
                         break true
@@ -448,33 +447,33 @@ parser_loop_body_can_break_inner: fn(tables: ASTTables, statements: [StmtNode], 
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: loop_view.body.copy()
+                body: ast_view_owned(loop_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: loop_view.label.copy()
+                label: loop_view.label
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .While -> {
                 while_view: ast_stmt_while(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: while_view.body.copy()
+                body: ast_view_owned(while_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: while_view.label.copy()
+                label: while_view.label
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: for_view.body.copy()
+                body: ast_view_owned(for_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: for_view.label.copy()
+                label: for_view.label
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, stmt)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                body: counted_loop_view.body.copy()
+                body: ast_view_owned(counted_loop_view.body)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                label: counted_loop_view.label.copy()
+                label: counted_loop_view.label
                 parser_loop_body_can_break_inner(tables, body, parser_loop_labels_with_current(nested_labels, label), false)
             }
             .Expr | .Val | .Assign | .Return | .Continue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
@@ -500,7 +499,7 @@ parser_parse_callable_body: fn(state: ^JetParserState, value_tail: Bool, one_fie
     if parser_brace_record_value_at(^state, 0, one_field_record) {
         open: parser_current(^state).span
         record: parser_parse_typed_literal_body(^state, None, open, 1)
-        return ParsedBlock{span: record.span, statements: [Stmt]{ast_add_stmt_expr(^state.ast[0], record.expr.move())}, tail: None}
+        return ParsedBlock{span: record.span, statements: [StmtNode]{ast_add_stmt_expr(^state.ast[0], record.expr.move())}, tail: None}
     }
     saved_tail_depth: state.callable_tail_depth
     saved_tail_value: state.callable_tail_value
@@ -523,7 +522,7 @@ parser_parse_body_block: fn(state: ^JetParserState, value_tail: Bool) -> ParsedB
 parser_parse_body_lines: fn(state: ^JetParserState, value_tail: Bool) -> ParsedBlock {
     open_index: state.position
     open: parser_expect(^state, TOKEN_LBRACE, "`{{` to begin the block")
-    ^statements: [Stmt]{}
+    ^statements: [StmtNode]{}
     parser_skip_semicolons(^state)
     // I47: a block never closed before the end of the file ends at the next
     // top-level declaration, so that declaration and its own errors still
@@ -684,7 +683,7 @@ parser_parse_value_block: fn(state: ^JetParserState, depth: Int, prepared_value:
     if parser_brace_record_value_at(^state, 0, false) {
         open: parser_current(^state).span
         record: parser_parse_typed_literal_body(^state, None, open, depth + 1)
-        return ParsedBlock{span: record.span, statements: [Stmt]{}, tail: Val(record.expr)}
+        return ParsedBlock{span: record.span, statements: [StmtNode]{}, tail: Val(record.expr)}
     }
     // A prepared value's lines are read as a callable body (#18).
     saved_tail_depth: state.callable_tail_depth
@@ -701,8 +700,8 @@ parser_parse_value_block: fn(state: ^JetParserState, depth: Int, prepared_value:
 
 parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value: Bool) -> ParsedBlock {
     open: parser_expect(^state, TOKEN_LBRACE, "`{{` to begin the value block")
-    ^statements: [Stmt]{}
-    ^tail: Expr?{None}
+    ^statements: [StmtNode]{}
+    ^tail: ExprNode?{None}
     // S6-R: nested block statements leave a zero-width terminator before the
     // next value-block item; authored semicolons stay visible to diagnostics.
     parser_skip_synthetic_semicolons(^state)
@@ -721,7 +720,7 @@ parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value:
                 state.position -= 1
             }
             unit_id: parser_node_id(^state)
-            return ParsedBlock{span: Span{start: open.span.start, end: binding.span.start}, statements: [Stmt]{}, tail: Val(ast_add_expr_unit(^state.ast[0], open.span, unit_id))}
+            return ParsedBlock{span: Span{start: open.span.start, end: binding.span.start}, statements: [StmtNode]{}, tail: Val(ast_add_expr_unit(^state.ast[0], open.span, unit_id))}
         }
         if {
             // A prepared value reads its lines as a callable body (#18): a
@@ -1002,7 +1001,7 @@ parser_task_marker_group_ahead: fn(state: ^JetParserState, offset: Int) -> Bool 
 parser_parse_scope_member: fn(state: ^JetParserState) -> StmtNode {
     dot: parser_bump(^state)
     name: parser_expect_name(^state, "for the scope-member name")
-    ^args: [Expr]{}
+    ^args: [ExprNode]{}
     ^args_span: Span?{None}
     if parser_current_kind(^state) == TOKEN_LPAREN {
         open: parser_bump(^state)
@@ -1131,7 +1130,7 @@ parser_parse_if_statement: fn(state: ^JetParserState) -> StmtNode {
     body: parser_parse_if_body(^state, ^parts, cond_span)
     then_end: state.position
     ^arms: [SwitchArm]{SwitchArm{cond: condition.expr, body: body.move(), span: ast_expr_span(state.ast[0], condition.expr)}}
-    ^else_body: [Stmt]?{None}
+    ^else_body: [StmtNode]?{None}
     chained: parser_current_kind(^state) == TOKEN_KW_ELSE && parser_kind_at(^state, 1) == TOKEN_KW_IF
     else_body = parser_parse_if_else_chain(^state, ^arms, ^parts)
     // L0507: a chained branch, or a braced one whose first body runs over
@@ -1182,7 +1181,7 @@ parser_parse_if_body: fn(state: ^JetParserState, parts: ^[ParserBranchPart], con
     }
     if token.kind == TOKEN_COLON && parser_report_colon_block(^state, "if", token) {
         parts.push(ParserBranchPart{is_else: false, cond: cond, body: token.span})
-        return [Stmt]{}
+        return [StmtNode]{}
     }
     if token.kind != TOKEN_LBRACE && token.kind != TOKEN_SEMI {
         parser_teach_control_braces(^state, "if", token.span)
@@ -1224,13 +1223,13 @@ parser_parse_adjacent_effect_body: fn(state: ^JetParserState) -> [StmtNode] {
     token: parser_current(^state)
     if token.kind == TOKEN_KW_IF {
         parser_add_fatal_code(^state, "E0329", token.span, "a nested one-line `if` needs braces", "an adjacent body owns one non-`if` statement, so direct nesting is ambiguous", "wrap the nested `if` in `{{ ... }}`")
-        return [Stmt]{}
+        return [StmtNode]{}
     }
     state.adjacent_if_body_depth += 1
     statement: parser_parse_statement(^state)
     state.adjacent_if_body_depth -= 1
     parser_check_arm_semicolon(^state)
-    [Stmt]{statement}
+    [StmtNode]{statement}
 }
 
 // E0448: a retired `->` body (E0450) holds one statement, so a `;` right
@@ -1381,7 +1380,7 @@ parser_offsets_cross_line: fn(state: JetParserState, start: Int, end: Int) -> Bo
 // `if { Bool -> body … [else -> body] }` statement guards.
 parser_parse_if_guard_arms: fn(state: ^JetParserState, start: Span) -> StmtNode {
     ^arms: [SwitchArm]{}
-    ^else_body: [Stmt]?{None}
+    ^else_body: [StmtNode]?{None}
     loop {
         parser_skip_semicolons(^state)
         token: parser_current(^state)
@@ -1428,7 +1427,7 @@ parser_parse_if_guard_arms: fn(state: ^JetParserState, start: Span) -> StmtNode 
 // hole is refused (E0441) and read as the comparison table it stands for;
 // any other header is a guard table, its arms read against the hole marker
 // so that each arm atom becomes the header filled with it.
-parser_parse_if_hole_table: fn(state: ^JetParserState, header: ^^ExprNode, cond: Span, start: Span) -> StmtNode {
+parser_parse_if_hole_table: fn(state: ^JetParserState, header: ExprNode, cond: Span, start: Span) -> StmtNode {
     parser_dispatch_hole_check_header(^state, header, cond)
     compared: parser_dispatch_hole_comparison(state.ast[0], header)
     if compared == .Val(table) { return parser_parse_if_arms(^state, table.subject, start, table.op) }
@@ -1441,12 +1440,12 @@ parser_parse_if_hole_table: fn(state: ^JetParserState, header: ^^ExprNode, cond:
     if ast_stmt_kind(state.ast[0], parsed) == .Switch {
         switch_view: ast_stmt_switch(state.ast[0], parsed)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        arms: switch_view.arms.copy()
-        else_body: switch_view.else_body.move()
+        arms: ast_view_owned(switch_view.arms)
+        else_body: ast_list_owned(switch_view.else_body)
         span: switch_view.span
         bool_id: parser_node_id(^state)
         switch_subject: ast_add_expr_bool(^state.ast[0], true, start, bool_id)
-        return ast_add_stmt_switch(^state.ast[0], switch_subject, arms, ast_list_owned(else_body), span)
+        return ast_add_stmt_switch(^state.ast[0], switch_subject, arms, else_body, span)
     }
     parsed
 }
@@ -1488,13 +1487,13 @@ parser_parse_guard_arm_body: fn(state: ^JetParserState) -> [StmtNode] {
     // `if` leaves the owner of a following arm ambiguous.
     if token.kind == TOKEN_KW_IF && parser_kind_at(^state, 1) != TOKEN_LBRACE {
         parser_add_fatal_code(^state, "E0329", token.span, "a nested guard body needs braces", "a braceless guard owns exactly one non-`if` statement, so direct nesting would be ambiguous", "wrap the nested `if` in `{{ ... }}`")
-        return [Stmt]{}
+        return [StmtNode]{}
     }
     // A one-statement arm body may end before the table's `else` arm.
     state.adjacent_if_body_depth += 1
     statement: parser_parse_table_arm_statement(^state)
     state.adjacent_if_body_depth -= 1
-    [Stmt]{statement}
+    [StmtNode]{statement}
 }
 
 // Q2: a dispatch arm body is a braced block or one braceless statement; a
@@ -1506,7 +1505,7 @@ parser_parse_arm_body: fn(state: ^JetParserState) -> [StmtNode] {
     state.arm_body_depth += 1
     statement: parser_parse_table_arm_statement(^state)
     state.arm_body_depth -= 1
-    [Stmt]{statement}
+    [StmtNode]{statement}
 }
 
 // A braceless arm statement may end at the `,` before the next compact arm.
@@ -1584,7 +1583,7 @@ parser_parse_if_arms: fn(state: ^JetParserState, subject: ExprNode, start: Span,
         }
     }
     ^arms: [SwitchArm]{}
-    ^else_body: [Stmt]?{None}
+    ^else_body: [StmtNode]?{None}
     open_end: parser_previous_end(state)
     ^last_arm_end: open_end
     loop {
@@ -1821,31 +1820,31 @@ parser_parse_loop_effect_body: fn(state: ^JetParserState) -> ParsedBlock {
         nested: parser_current(^state)
         if nested.kind == TOKEN_KW_IF || nested.kind == TOKEN_KW_LOOP || (nested.kind == TOKEN_IDENT && parser_kind_at(^state, 1) == TOKEN_COLON && parser_kind_at(^state, 2) == TOKEN_KW_LOOP) {
             parser_add_fatal_code(^state, "E0329", nested.span, "a nested one-line control body needs braces", "an adjacent loop body owns one simple statement", "wrap the nested control statement in `{{ ... }}`")
-            return ParsedBlock{span: arrow.span, statements: [Stmt]{}, tail: None}
+            return ParsedBlock{span: arrow.span, statements: [StmtNode]{}, tail: None}
         }
         block: parser_arrow_body_is_block(^state)
         statement: parser_parse_statement(^state)
         parser_check_arm_semicolon(^state)
         end: parser_lookahead(^state, -1).span
         parser_report_arrow_body(^state, "loop", arrow.span, nested.span.start, parser_code_end_before(state, state.position), block, -1, -1)
-        return ParsedBlock{span: parser_cover(arrow.span, end), statements: [Stmt]{statement}, tail: None}
+        return ParsedBlock{span: parser_cover(arrow.span, end), statements: [StmtNode]{statement}, tail: None}
     }
     if token.kind == TOKEN_LBRACE { return parser_parse_block(^state) }
     if token.kind == TOKEN_SEMI || token.kind == TOKEN_EOF {
         parser_add_fatal_code(^state, "E0003", token.span, "this loop has no body", "a loop header must be followed by a braced block", "add a body written as `{{ ... }}`")
-        return ParsedBlock{span: token.span, statements: [Stmt]{}, tail: None}
+        return ParsedBlock{span: token.span, statements: [StmtNode]{}, tail: None}
     }
     if token.kind == TOKEN_KW_IF || token.kind == TOKEN_KW_LOOP {
         parser_add_fatal_code(^state, "E0329", token.span, "a nested one-line control body needs braces", "an adjacent loop body owns one simple statement", "wrap the nested control statement in `{{ ... }}`")
-        return ParsedBlock{span: token.span, statements: [Stmt]{}, tail: None}
+        return ParsedBlock{span: token.span, statements: [StmtNode]{}, tail: None}
     }
     if token.kind == TOKEN_COLON && parser_report_colon_block(^state, "loop", token) {
-        return ParsedBlock{span: token.span, statements: [Stmt]{}, tail: None}
+        return ParsedBlock{span: token.span, statements: [StmtNode]{}, tail: None}
     }
     parser_teach_control_braces(^state, "loop", token.span)
     statement: parser_parse_statement(^state)
     end: parser_lookahead(^state, -1).span
-    ParsedBlock{span: parser_cover(token.span, end), statements: [Stmt]{statement}, tail: None}
+    ParsedBlock{span: parser_cover(token.span, end), statements: [StmtNode]{statement}, tail: None}
 }
 
 parser_loop_body_start: fn(state: ^JetParserState) -> Bool {
@@ -2098,7 +2097,7 @@ parser_named_loop_is_value: fn(state: ^JetParserState) -> Bool {
 
 parser_parse_return_statement: fn(state: ^JetParserState) -> StmtNode {
     start: parser_bump(^state)
-    ^value: Expr?{None}
+    ^value: ExprNode?{None}
     ^end: start.span
     if !parser_at_statement_end(^state) {
         parsed: parser_parse_expression(^state, 1, 0)
@@ -2197,25 +2196,25 @@ parser_parse_prep_if: fn(state: ^JetParserState) -> StmtNode {
         if ast_stmt_kind(state.ast[0], dispatch) == .Switch {
             switch_view: ast_stmt_switch(state.ast[0], dispatch)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            dispatch_subject: switch_view.subject.copy()
+            dispatch_subject: switch_view.subject
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            arms: switch_view.arms.copy()
-            else_body: switch_view.else_body.move()
-            return ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, ast_list_owned(else_body), span)
+            arms: ast_view_owned(switch_view.arms)
+            else_body: ast_list_owned(switch_view.else_body)
+            return ast_add_stmt_comptime_switch(^state.ast[0], dispatch_subject, arms, else_body, span)
         }
         return dispatch
     }
     parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
     condition: parser_parse_expression_no_struct_lit(^state, 1)
     then_block: parser_parse_block(^state)
-    ^else_body: [Stmt]?{None}
+    ^else_body: [StmtNode]?{None}
     ^end: then_block.span
     if parser_current_kind(^state) == TOKEN_KW_ELSE {
         parser_bump(^state)
         if {
             parser_prep_verb_ahead(^state, 0, TOKEN_KW_IF) -> {
                 chained: parser_parse_prep_if(^state)
-                else_body = Val([Stmt]{chained})
+                else_body = Val([StmtNode]{chained})
                 end = parser_lookahead(^state, -1).span
             }
             else -> {
@@ -2236,7 +2235,7 @@ parser_parse_prep_loop: fn(state: ^JetParserState) -> StmtNode {
     body: parser_parse_loop_after_keyword(^state, keyword.span, None)
     end: parser_lookahead(^state, -1).span
     comptime_block_is_template_loop: state.derive_template_depth > 0
-    ast_add_stmt_comptime_block(^state.ast[0], [Stmt]{body}, comptime_block_is_template_loop, parser_cover(start.span, end))
+    ast_add_stmt_comptime_block(^state.ast[0], [StmtNode]{body}, comptime_block_is_template_loop, parser_cover(start.span, end))
 }
 
 // `^name:` at `offset`: the write mark touching a name, then its binding
@@ -2542,8 +2541,8 @@ parser_layout_elements: fn(tables: ASTTables, expr: ExprNode) -> [ExprNode]? {
         if !layout { return None }
         if body == {
             .Elements(elements) -> return Val(elements.copy())
-            .Value(element) -> return Val([Expr]{element.copy()})
-            .Empty -> return Val([Expr]{})
+            .Value(element) -> return Val([ExprNode]{element.copy()})
+            .Empty -> return Val([ExprNode]{})
             .Fields(_) | .Entries(_) | .ByteText(_) -> return None
         }
     }
@@ -2637,13 +2636,13 @@ parser_desugar_layout_expr: fn(state: ^JetParserState, layout_name: String, e: E
         .MethodCall -> {
             method_call_view: ast_expr_method_call(state.ast[0], e)
             receiver: method_call_view.receiver
-            method: method_call_view.method.move()
+            method: method_call_view.method
             method_span: method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            owner_type_args: method_call_view.owner_type_args.copy()
+            owner_type_args: ast_view_owned(method_call_view.owner_type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: method_call_view.type_args.copy()
-            args: method_call_view.args
+            type_args: ast_view_owned(method_call_view.type_args)
+            args: ast_view_owned(method_call_view.args)
             node: method_call_view.id
             method_call_receiver: parser_desugar_layout_expr(^state, layout_name, receiver)
             method_call_args: parser_desugar_layout_args(^state, layout_name, args)
@@ -2708,7 +2707,7 @@ parser_parse_defer_statement: fn(state: ^JetParserState) -> StmtNode {
             return ast_add_stmt_defer_close(^state.ast[0], expr_view.expr.move(), span)
         }
     }
-    ast_add_stmt_defer(^state.ast[0], [Stmt]{statement}, span)
+    ast_add_stmt_defer(^state.ast[0], [StmtNode]{statement}, span)
 }
 
 // The closed resource when `statements` is the one line `close(resource)`.
@@ -2959,7 +2958,7 @@ parser_refutable_test_binding: fn(tables: ASTTables, expr: ExprNode) -> Binding?
             subject: pattern_test_view.subject.move()
             pattern: pattern_test_view.pattern.move()
             pattern_span: pattern_test_view.span
-            names: pattern_binding_names(pattern)
+            names: pattern_binding_names(tables, pattern)
             if names.len() == 0 { return None }
             ^binding: ast_binding(name_empty(), pattern_span, false, subject, None)
             binding.pattern = Val(BindPattern.Refutable{pattern: pattern, fallback: fallback, names: names.move(), span: span})
@@ -3008,15 +3007,15 @@ parser_assignment_binop: fn(kind: Int) -> BinOp? {
 // place reached through one `c.get(k)?.` step is a field place over the Get
 // index of `c` at `k`; one reached through any other last `link?.` step is a
 // field place over the Link index of `link`.
-parser_assignment_place: fn(state: ^JetParserState, expr: ^^ExprNode, fallback_span: Span, operator: Token) -> ExprNode {
+parser_assignment_place: fn(state: ^JetParserState, expr: ExprNode, fallback_span: Span, operator: Token) -> ExprNode {
     bad_span: ast_expr_span(state.ast[0], expr)
     if parser_is_get_place(state.ast[0], expr) {
         place: parser_get_place(^state.ast[0], expr)
-        return parser_assignment_place(^state, ^^place, fallback_span, operator)
+        return parser_assignment_place(^state, place, fallback_span, operator)
     }
     if parser_is_link_place(state.ast[0], expr) {
         place: parser_link_place(^state, expr)
-        return parser_assignment_place(^state, ^^place, fallback_span, operator)
+        return parser_assignment_place(^state, place, fallback_span, operator)
     }
     if ast_expr_kind(state.ast[0], expr) == {
         .Paren -> {
@@ -3024,7 +3023,7 @@ parser_assignment_place: fn(state: ^JetParserState, expr: ^^ExprNode, fallback_s
             inner: paren_view.value.move()
             return parser_assignment_place(^state, inner, fallback_span, operator)
         }
-        .Ident | .Field | .Index -> return expr
+        .Ident | .Field | .Index -> return expr.copy()
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     if {
@@ -3060,11 +3059,11 @@ parser_is_get_place: fn(tables: ASTTables, expr: ExprNode) -> Bool {
             method_call_view: ast_expr_method_call(tables, base)
             method: method_call_view.method.move()
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            owner_type_args: method_call_view.owner_type_args.copy()
+            owner_type_args: ast_view_owned(method_call_view.owner_type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            type_args: method_call_view.type_args.copy()
+            type_args: ast_view_owned(method_call_view.type_args)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: method_call_view.args.copy()
+            args: ast_view_owned(method_call_view.args)
             return method == NAME_GET && owner_type_args.len() == 0 && type_args.len() == 0 && args.len() == 1 && args[0].convention == AccessConvention.Read && args[0].label == None && !args[0].spread
         }
     }
@@ -3104,7 +3103,7 @@ parser_get_place: fn(tables: ^ASTTables, expr: ExprNode) -> ExprNode {
             receiver: method_call_view.receiver.move()
             method_span: method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            args: method_call_view.args.copy()
+            args: ast_view_owned(method_call_view.args)
             call_id: method_call_view.id
             key_span: Span{start: method_span.start, end: member_span.start - 2}
             // copy: the key is an argument of the call's view; the new Expr.Index owns this one.
@@ -3139,7 +3138,7 @@ parser_is_link_place: fn(tables: ASTTables, expr: ExprNode) -> Bool {
 // The chain `parser_is_link_place` accepts, its last `link?.member` step
 // made the field `member` of the Link index of `link`, spanned at the `?`.
 // The steps before it stay optional reads.
-parser_link_place: fn(state: ^JetParserState, expr: ^^ExprNode) -> ExprNode {
+parser_link_place: fn(state: ^JetParserState, expr: ExprNode) -> ExprNode {
     if ast_expr_kind(state.ast[0], expr) == .Field {
         field_view: ast_expr_field(state.ast[0], expr)
         base: field_view.base.move()
@@ -3172,7 +3171,7 @@ parser_link_place: fn(state: ^JetParserState, expr: ^^ExprNode) -> ExprNode {
         link: ast_add_expr_index(^state.ast[0], base, unit_node, mark_span, IndexKind.Link, index_id)
         return ast_add_expr_field(^state.ast[0], link, member, member_span, id)
     }
-    expr
+    expr.copy()
 }
 
 // S6-R: a statement ends at its line terminator, or before a closing `}` or
@@ -3364,7 +3363,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
             switched_span: Span{start: hash.span.start, end: parser_previous_end(state)}
             // copy: the application row and the Switched statement each keep the marker.
             state.statement_rules.push(AppliedRuleApplication{marker: marker.copy(), target: Val(switched_span), site: Val(RuleSite.Statement)})
-            return ast_add_stmt_switched(^state.ast[0], marker, [Stmt]{statement}, switched_span)
+            return ast_add_stmt_switched(^state.ast[0], marker, [StmtNode]{statement}, switched_span)
         }
     }
     // A name the registry doesn't know, written before an ordinary statement,
@@ -3381,12 +3380,12 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     if value_tail { state.callable_tail_depth = state.block_depth + 1 }
     // A block marker followed by another marker governs that marked
     // statement as its one-line body: `#A #B { … }` is `#A { #B { … } }`.
-    ^body: ParsedBlock{span: hash.span, statements: [Stmt]{}, tail: None}
+    ^body: ParsedBlock{span: hash.span, statements: [StmtNode]{}, tail: None}
     if {
         parser_current_kind(^state) == TOKEN_HASH -> {
             inner_start: parser_current(^state).span
             inner: parser_parse_statement(^state)
-            body = ParsedBlock{span: Span{start: inner_start.start, end: parser_previous_end(state)}, statements: [Stmt]{inner}, tail: None}
+            body = ParsedBlock{span: Span{start: inner_start.start, end: parser_previous_end(state)}, statements: [StmtNode]{inner}, tail: None}
         }
         else -> body = parser_parse_body_block(^state, value_tail)
     }
@@ -3408,7 +3407,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
     if parser_name_text(state, marker.name) == {
         "Unsafe" -> {
             ^reason: name_empty()
-            ^audit_expr: Expr?{None}
+            ^audit_expr: ExprNode?{None}
             if args.len() > 0 {
                 audit_expr = Val(args[0].expr)
                 reason = parser_expr_literal_string(state.ast[0], args[0].expr)
@@ -3420,7 +3419,7 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         }
         "Impure" -> {
             ^reason: name_empty()
-            ^reason_expr: Expr?{None}
+            ^reason_expr: ExprNode?{None}
             if args.len() > 0 {
                 reason_expr = Val(args[0].expr)
                 reason = parser_expr_literal_string(state.ast[0], args[0].expr)

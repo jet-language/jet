@@ -123,6 +123,7 @@ use jet_foundation.[
     type_is_none,
     types_syntax,
     types_view,
+    ast_view_owned,
 ]
 
 // What a local's computed initializer became: the value's expression, or
@@ -156,7 +157,7 @@ sema_comptime_local_value: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     source_span: ast_over_expr_span(tables, check.tables_own, expression)
     staged: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, sema_scope_function_owner_key(check.scopes), source_span, name_span) ?? {
-        sema_comptime_body_capture_local(^type_delta, program, environment, ^check, name, expression, init.ty, source_span, name_span)
+        sema_comptime_body_capture_local(^type_delta, tables, program, environment, ^check, name, expression, init.ty, source_span, name_span)
         return none
     }
     why: sema_comptime_local_value_reason(staged.value)
@@ -600,7 +601,7 @@ sema_comptime_local_value_ahead_sources: fn(type_delta: ^[InternerDelta], graph:
         return sources
     }
     loop function in source_module.functions {
-        if function.declaration.is_comptime || function.declaration.is_unsafe || function.declaration.compiler_generated || function.declaration.definition_module != "" || function.declaration.type_params.len() > 0 || sema_function_runtime_policy(graph.interner.names, function.declaration.markers) != None {
+        if function.declaration.is_comptime || function.declaration.is_unsafe || function.declaration.compiler_generated || function.declaration.definition_module != "" || function.declaration.type_params.len() > 0 || sema_function_runtime_policy(graph.interner.names, source_module.program.tables, function.declaration.markers) != None {
             skip
         }
         function_key: symbol_table_key(graph.symbols, function.symbol.id)
@@ -631,32 +632,32 @@ sema_comptime_local_value_ahead_declares: fn(ast_names: NameTable, tables: ASTTa
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: while_view.body.copy()
+                inner: ast_view_owned(while_view.body)
                 if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: loop_view.body.copy()
+                inner: ast_view_owned(loop_view.body)
                 if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: for_view.body.copy()
+                inner: ast_view_owned(for_view.body)
                 if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: counted_loop_view.body.copy()
+                inner: ast_view_owned(counted_loop_view.body)
                 if sema_comptime_local_value_ahead_declares(ast_names, tables, inner, name) { return true }
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
                 loop arm in arms {
                     if sema_comptime_local_value_ahead_declares(ast_names, tables, arm.body, name) { return true }
                 }
@@ -666,13 +667,13 @@ sema_comptime_local_value_ahead_declares: fn(ast_names: NameTable, tables: ASTTa
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, statement)
-                value: expr_view.expr.move()
+                value: expr_view.expr
                 if ast_expr_kind(tables, value) == .If {
                     if_view: ast_expr_if(tables, value)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    then_body: if_view.then_body.copy()
+                    then_body: ast_view_owned(if_view.then_body)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    else_body: if_view.else_body.copy()
+                    else_body: ast_view_owned(if_view.else_body)
                     if sema_comptime_local_value_ahead_declares(ast_names, tables, then_body, name) || sema_comptime_local_value_ahead_declares(ast_names, tables, else_body, name) {
                         return true
                     }
@@ -720,32 +721,32 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
             .While -> {
                 while_view: ast_stmt_while(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: while_view.body.copy()
+                inner: ast_view_owned(while_view.body)
                 sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .Loop -> {
                 loop_view: ast_stmt_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: loop_view.body.copy()
+                inner: ast_view_owned(loop_view.body)
                 sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .For -> {
                 for_view: ast_stmt_for(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: for_view.body.copy()
+                inner: ast_view_owned(for_view.body)
                 sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                inner: counted_loop_view.body.copy()
+                inner: ast_view_owned(counted_loop_view.body)
                 sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, inner)
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, statement)
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                arms: switch_view.arms.copy()
-                else_body: switch_view.else_body.move()
+                arms: ast_view_owned(switch_view.arms)
+                else_body: switch_view.else_body
                 loop arm in arms {
                     sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, arm.body)
                 }
@@ -755,13 +756,13 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, statement)
-                value: expr_view.expr.move()
+                value: expr_view.expr
                 if ast_expr_kind(tables, value) == .If {
                     if_view: ast_expr_if(tables, value)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    then_body: if_view.then_body.copy()
+                    then_body: ast_view_owned(if_view.then_body)
                     // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    else_body: if_view.else_body.copy()
+                    else_body: ast_view_owned(if_view.else_body)
                     sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, then_body)
                     sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, else_body)
                 }

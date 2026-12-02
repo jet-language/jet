@@ -12,7 +12,6 @@ use {
         CallArg,
         Call,
         Diagnostic,
-        Expr,
         Func,
         Item,
         MARKER_ON,
@@ -181,7 +180,8 @@ use {
         types_view,
         name_table_compilation,
         NAME_WELL_KNOWN_COUNT,
-    ]
+        ast_view_owned,
+]
     jet_parser.[parser_marker_spells_service_import, parser_service_import]
 }
 
@@ -391,7 +391,7 @@ sema_marker_rules_companion: fn(ast_names: NameTable, tables: ASTTables, declara
     value: sema_marker_rules_metadata_expr(ast_names, declaration, "$companion") ?? return Val(SemaMarkerRulesCompanion{site: None})
     if ast_expr_kind(tables, value) == .ListLit {
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        values: ast_expr_list_lit(tables, value).elements.copy()
+        values: ast_view_owned(ast_expr_list_lit(tables, value).elements)
         if values.len() != 2 { return None }
         companion_name: sema_marker_rules_expr_name(ast_names, tables, values[0]) ?? return None
         site: sema_marker_rules_site_value(ast_names, tables, values[1]) ?? return None
@@ -1135,7 +1135,7 @@ sema_marker_rules_unknown_variant_error: fn(ast_names: NameTable, tables: ASTTab
     sema_error("E0930", Span{start: start, end: marker.span.end}, "`#{ast_over_name_text(ast_names, own, marker.name)}` has no `{menu.name}` called `{written}`", "`{menu.name}` is a closed menu: {choices}", "pick one of {choices}")
 }
 
-priv sema_marker_rules_check_menu_element: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, menu: TAppliedRuleArgumentMenu, menu_type: String, element: Expr, check: ^SemaBodyCheck) -> Bool {
+priv sema_marker_rules_check_menu_element: fn(ast_names: NameTable, tables: ASTTables, marker: Marker, menu: TAppliedRuleArgumentMenu, menu_type: String, element: ExprNode, check: ^SemaBodyCheck) -> Bool {
     path: sema_marker_rules_effect_path(ast_names, tables, check.tables_own, element, menu_type) ?? return true
     candidate: sema_marker_rules_menu_candidate(path, menu)
     if candidate != "" && !menu.variants.contains(candidate) {
@@ -1187,7 +1187,7 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
                         if ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit {
                             list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, argument)
                             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                            items: list_lit_view.elements.copy()
+                            items: ast_view_owned(list_lit_view.elements)
                             loop element in items {
                                 if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, element, ^check) { return false }
                             }
@@ -1321,7 +1321,7 @@ sema_marker_rules_check_rule_signatures: fn(type_delta: ^[InternerDelta], tables
 sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: Func, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     ^valid: true
     loop marker in func.markers {
-        bound: if sema_name_text(program, check.context, marker.name) == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
+        bound: if sema_name_text(program, check.context, marker.name) == MARKER_ON && marker.declaration_module == None { sema_marker_rules_check_stage_hook(program.registration_graph.interner.names, tables, func, marker, ^check.diagnostics) } else { sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check) }
         if !bound { valid = false }
     }
     valid
@@ -1329,8 +1329,8 @@ sema_marker_rules_check_function_markers: fn(type_delta: ^[InternerDelta], table
 
 // A function's `#On` names a moment of COMPILER_EVENTS, or a stage of
 // TOOL_STAGES and the marker whose blocks it reads (E0930).
-sema_marker_rules_check_stage_hook: fn(ast_names: NameTable, func: Func, marker: Marker, diagnostics: ^[Diagnostic]) -> Bool {
-    hook: stage_hook(ast_names, marker) ?? {
+sema_marker_rules_check_stage_hook: fn(ast_names: NameTable, tables: ASTTables, func: Func, marker: Marker, diagnostics: ^[Diagnostic]) -> Bool {
+    hook: stage_hook(ast_names, tables, marker) ?? {
         diagnostics.push(sema_error("E0930", marker.span, "`#On` on a function names a moment, or a tool stage and a marker", "a function hooks a compiler or build moment with `#On(moment)` and joins a tool stage with `#On(stage, Marker)`", "write a moment, such as `#On(compiler.settled)`, or a tool stage and the marker whose blocks the function reads, such as `#On(fmt.block, SQL)`"))
         return false
     }
@@ -2128,12 +2128,12 @@ sema_marker_rules_allow_checks: fn(ast_names: NameTable, tables: ASTTables, mark
         if argument == .Expr(expr) {
             if ast_expr_kind(tables, expr) == .Field {
                 field_view: ast_expr_field(tables, expr)
-                base: field_view.base.move()
-                member: field_view.member.move()
+                base: field_view.base
+                member: field_view.member
                 span: field_view.span
                 if ast_expr_kind(tables, base) == .Ident {
                     ident_view: ast_expr_ident(tables, base)
-                    package: ident_view.name.move()
+                    package: ident_view.name
                     package_span: ident_view.span
                     if package == NAME_JET {
                         unknown: sema_error("E0107", package_span, "nothing named `jet` exists here", "Jet's own diagnostics are named `Jet.Name`, so an `#Allow` names Jet's lint `Jet.{ast_name_text(ast_names, member)}`", "write `Jet.{ast_name_text(ast_names, member)}`")
@@ -2429,7 +2429,7 @@ sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[Intern
             while_view: ast_stmt_while(tables, statement)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, while_view.cond, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, while_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(while_view.body), ^scan)
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
@@ -2445,72 +2445,72 @@ sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[Intern
                 }
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, for_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(for_view.body), ^scan)
         }
         .Switch -> {
             switch_view: ast_stmt_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_switch(type_table, ^type_delta, ast_names, tables, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), ^scan)
+            sema_inline_always_scan_switch(type_table, ^type_delta, ast_names, tables, switch_view.subject, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), ^scan)
         }
         .ComptimeSwitch -> {
             switch_view: ast_stmt_comptime_switch(tables, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_switch(type_table, ^type_delta, ast_names, tables, switch_view.subject, switch_view.arms.copy(), ast_list_owned(switch_view.else_body), ^scan)
+            sema_inline_always_scan_switch(type_table, ^type_delta, ast_names, tables, switch_view.subject, ast_view_owned(switch_view.arms), ast_list_owned(switch_view.else_body), ^scan)
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Loop -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_loop(tables, statement).body.copy(), ^scan)
+        .Loop -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_loop(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Reactive -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_reactive(tables, statement).body.copy(), ^scan)
+        .Reactive -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_reactive(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Shield -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_shield(tables, statement).body.copy(), ^scan)
+        .Shield -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_shield(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_defer(tables, statement).body.copy(), ^scan)
+        .Defer -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_defer(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Live -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_live(tables, statement).body.copy(), ^scan)
+        .Live -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_live(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Switched -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_switched(tables, statement).body.copy(), ^scan)
+        .Switched -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_switched(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Policy -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_policy(tables, statement).body.copy(), ^scan)
+        .Policy -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_policy(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Region -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_region(tables, statement).body.copy(), ^scan)
+        .Region -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_region(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Layout -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_layout(tables, statement).body.copy(), ^scan)
+        .Layout -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_layout(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Unsafe -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_unsafe(tables, statement).body.copy(), ^scan)
+        .Unsafe -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_unsafe(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Impure -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_impure(tables, statement).body.copy(), ^scan)
+        .Impure -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_impure(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AssumeDet -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_assume_det(tables, statement).body.copy(), ^scan)
+        .AssumeDet -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_assume_det(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_task_group(tables, statement).body.copy(), ^scan)
+        .TaskGroup -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_task_group(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_comptime_block(tables, statement).body.copy(), ^scan)
+        .ComptimeBlock -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_comptime_block(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Transact -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_transact(tables, statement).body.copy(), ^scan)
+        .Transact -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_transact(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_authority_scope(tables, statement).body.copy(), ^scan)
+        .AuthorityScope -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_authority_scope(tables, statement).body), ^scan)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_stmt_scope_member(tables, statement).body.copy(), ^scan)
+        .ScopeMember -> sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(ast_stmt_scope_member(tables, statement).body), ^scan)
         .CountedLoop -> {
             counted_view: ast_stmt_counted_loop(tables, statement)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, counted_view.init.init, ^scan)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, counted_view.cond, ^scan)
             if counted_view.step == .Val(inner) { sema_inline_always_scan_statement(type_table, ^type_delta, ast_names, tables, inner, ^scan) }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, counted_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(counted_view.body), ^scan)
         }
         .ComptimeIf -> {
             comptime_if_view: ast_stmt_comptime_if(tables, statement)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, comptime_if_view.cond, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, comptime_if_view.then_body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(comptime_if_view.then_body), ^scan)
             if comptime_if_view.else_body == .Val(body) { sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, body, ^scan) }
         }
         .ContextBlock -> {
             context_view: ast_stmt_context_block(tables, statement)
             loop field in context_view.fields { sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, field.value, ^scan) }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, context_view.body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(context_view.body), ^scan)
         }
         .Break | .Continue | .BreakLabel | .ContinueLabel -> {}
     }
@@ -2551,7 +2551,7 @@ sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDel
             }
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, method_call_view.args.copy(), ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, ast_view_owned(method_call_view.args), ^scan)
         }
         .OptMethodCall -> {
             method_call_view: ast_expr_opt_method_call(tables, expression)
@@ -2560,13 +2560,13 @@ sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDel
             }
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, method_call_view.receiver, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, method_call_view.args.copy(), ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, ast_view_owned(method_call_view.args), ^scan)
         }
         .CallValue -> {
             call_value_view: ast_expr_call_value(tables, expression)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, call_value_view.callee, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, call_value_view.args.copy(), ^scan)
+            sema_inline_always_scan_args(type_table, ^type_delta, ast_names, tables, ast_view_owned(call_value_view.args), ^scan)
         }
         .Str -> {
             str_view: ast_expr_str(tables, expression)
@@ -2659,10 +2659,10 @@ sema_inline_always_scan_expr: fn(type_table: Interner, type_delta: ^[InternerDel
             if_view: ast_expr_if(tables, expression)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, if_view.cond, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, if_view.then_body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(if_view.then_body), ^scan)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, if_view.then_value, ^scan)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, if_view.else_body.copy(), ^scan)
+            sema_inline_always_scan_body(type_table, ^type_delta, ast_names, tables, ast_view_owned(if_view.else_body), ^scan)
             sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, if_view.else_value, ^scan)
         }
         .StructLit -> {
