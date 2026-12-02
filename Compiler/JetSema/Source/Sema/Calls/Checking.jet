@@ -960,9 +960,10 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         binder_start: check.context.name_references.len()
         // A default written in another module checks in its declaring module's
         // names (sema_default_owner_scope), as a fresh value of its own. A
-        // `#run` default's staged value is computed in the calling body, so
-        // it checks there, as a `#run` `#Pre` clause does.
-        owner_scope: if is_default && !run_default { sema_call_default_owner_scope(tables, binding.sources[index], parameter, args[index].expr, program, environment, check) } else { None }
+        // `#run` default declared in another module checks and stages in its
+        // declaring module while binding its earlier parameters to this call's
+        // argument facts.
+        owner_scope: if is_default { sema_call_default_owner_scope(tables, binding.sources[index], parameter, args[index].expr, program, environment, check) } else { None }
         default_in_owner: owner_scope != None
         // A taken argument out of pinned storage is the move E0219, reported
         // before checking the argument reads it beside the pin (E0220). A
@@ -1030,7 +1031,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         checked_argument: if {
             run_default -> {
             arg_exp_id: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
-            sema_call_run_default(^type_delta, tables, args[index], values, slots, binder_keys, args, binding, arg_exp_id, program, environment, ^check, span)
+            sema_call_run_default(^type_delta, tables, owner_scope, args[index], values, slots, ^binder_keys, args, binding, arg_exp_id, program, environment, ^check, span)
         }
             default_in_owner -> {
                 arg_exp_id2: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
@@ -1720,31 +1721,107 @@ sema_call_binder_refs_read: fn(ids: [SymbolID], start: Int, context: SemaCheckCo
 // (E0640). The one staged-value evaluator computes the default once per
 // call: the first check stages it, the checked default stands in until the
 // value lands, and the check after reads the value.
-sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: CallArg, values: [TExpr], slots: [Int], binder_keys: [SymbolID], args: [CallArg], binding: SemaCallBinding, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
-    owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? return sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check)
+sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner_scope: ^^SemaDefaultOwnerScope?, argument: CallArg, values: [TExpr], slots: [Int], binder_keys: ^[SymbolID], args: [CallArg], binding: SemaCallBinding, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
+    owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
+        if owner_scope.move() == .Val(scope) {
+            return sema_call_check_owner_default(^type_delta, tables, Val(scope), argument, expected, SemaCallParam{label: "", name: "", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Read, ty: expected, variadic: false}, None, false, program, environment, ^check, call_span, ^binder_keys)
+        }
+        return sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check)
+    }
+    ^prepared_slots: [Int]{}
+    ^prepared_values: [TComptimeValue]{}
+    ^prepared_sources: [SemaRuleFunctionSource?]{}
     loop (ref_index, reference) in argument.flags.binder_refs {
-        if ref_index >= binder_keys.len() { break }
         loop value_index in 0..<values.len() {
             if slots[value_index] != reference.slot { skip }
-            known: sema_expr_comptime_value(values[value_index], check.context) ?? sema_fact_constant_path_value(values[value_index], check.context) ?? sema_call_run_default_function(^type_delta, tables, values[value_index].ty, reference.slot, args, binding, program, environment, ^check) ?? break
-            loop binding_index in 0..<check.scopes.bindings.len() {
-                if check.scopes.bindings[binding_index].symbol.id == binder_keys[ref_index] {
-                    sema_scope_note_binding_edit(^check.scopes, binding_index)
-                    check.scopes.bindings[binding_index].prepared = Val(known)
-                }
+            ^known_opt: sema_expr_comptime_value(values[value_index], check.context)
+            if known_opt == None { known_opt = sema_fact_constant_path_value(values[value_index], check.context) }
+            if known_opt == .Val(known) {
+                prepared_slots.push(ref_index)
+                prepared_values.push(known)
+                prepared_sources.push(None)
+                break
+            }
+            if sema_call_run_default_function(^type_delta, tables, values[value_index].ty, reference.slot, args, binding, program, environment, ^check) == .Val(fn_info) {
+                prepared_slots.push(ref_index)
+                prepared_values.push(fn_info.info)
+                prepared_sources.push(Val(fn_info.source))
+                break
             }
             break
         }
     }
+    sema_call_run_default_finish(^type_delta, tables, owner_scope, argument.expr, argument.flags.binder_refs, argument.flags.binder_site ?? call_span.start, ^binder_keys, prepared_slots, prepared_values, prepared_sources, expected, owner_key, program, environment, ^check, call_span)
+}
+
+// Shared evaluation/staging core for `#run` parameter defaults: works both in
+// the caller's module (`owner_scope == None`) and in a declaring module
+// (`owner_scope == Val(...)`), recording `function_source` for any reflected
+// function parameter so `recorded`/`returns` land before evaluation.
+sema_call_run_default_finish: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner_scope: ^^SemaDefaultOwnerScope?, default_expr: ExprNode, binder_refs: [BinderRef], binder_site: Int, binder_keys: ^[SymbolID], prepared_slots: [Int], prepared_values: ^^[TComptimeValue], prepared_sources: ^^[SemaRuleFunctionSource?], expected: TypeID, owner_key: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
+    ^values_taken: prepared_values.move()
+    ^sources_taken: prepared_sources.move()
+    values_taken.reverse()
+    sources_taken.reverse()
+    if owner_scope.move() == .Val(scope_owned) {
+        ^scope: scope_owned
+        if binder_refs.len() > 0 {
+            binder_keys = sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, binder_refs, binder_site, environment, program, ^scope.scopes, ^scope.state, ^check.context, default_expr)
+        }
+        loop ref_index in prepared_slots {
+            known: values_taken.pop() ?? break
+            fn_source: sources_taken.pop() ?? None
+            if ref_index < binder_keys.len() {
+                sema_call_bind_run_default_slot(^scope.scopes, binder_keys[ref_index], known, fn_source)
+            }
+        }
+        ^owner_diagnostics: [Diagnostic]{}
+        sema_body_check_swap_state(^check, ^scope.state)
+        sema_body_check_swap_scopes(^check, ^scope.scopes)
+        sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+        fact_start: check.context.call_facts.len()
+        check.scopes.comptime_execution_depth += 1
+        checked: sema_check_expression(^type_delta, tables, default_expr, expected, program, scope.environment, ^check)
+        check.scopes.comptime_execution_depth -= 1
+        refused: checked == None || sema_stmt_comptime_site_refused(program, scope.environment, ^check, fact_start)
+        source_span: ast_over_expr_span(tables, check.tables_own, default_expr)
+        ^landed: SemaComptimeBodyValue?{None}
+        if !refused {
+            if checked == .Val(typed) {
+                landed = sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, owner_key, source_span, call_span)
+                if landed == None {
+                    sema_comptime_body_capture_eval(^type_delta, program.registration_graph.interner, tables, check.tables_own, ^check.context, environment, scope.environment, check.scopes, owner_key, "default", default_expr, typed.ty, source_span, call_span)
+                }
+            }
+        }
+        sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+        sema_body_check_swap_scopes(^check, ^scope.scopes)
+        sema_body_check_swap_state(^check, ^scope.state)
+        loop diagnostic in owner_diagnostics {
+            check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, call_span))
+        }
+        if refused { return None }
+        typed: checked ?? return None
+        found: landed ?? return Val(typed)
+        value: sema_fact_prepared_expr(type_delta, found.value, found.ty, call_span, environment, program, ^check.context) ?? return None
+        return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
+    }
+    loop ref_index in prepared_slots {
+        known: values_taken.pop() ?? break
+        fn_source: sources_taken.pop() ?? None
+        if ref_index < binder_keys.len() {
+            sema_call_bind_run_default_slot(^check.scopes, binder_keys[ref_index], known, fn_source)
+        }
+    }
     fact_start: check.context.call_facts.len()
     check.scopes.comptime_execution_depth += 1
-    checked: sema_check_expression(^type_delta, tables, argument.expr, expected, program, environment, ^check)
+    checked: sema_check_expression(^type_delta, tables, default_expr, expected, program, environment, ^check)
     check.scopes.comptime_execution_depth -= 1
     typed: checked ?? return None
     if sema_stmt_comptime_site_refused(program, environment, ^check, fact_start) { return None }
-    source_span: ast_over_expr_span(tables, check.tables_own, argument.expr)
+    source_span: ast_over_expr_span(tables, check.tables_own, default_expr)
     landed: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, owner_key, source_span, call_span) ?? {
-        ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "default", argument.expr, typed.ty, source_span, call_span)
+        ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "default", default_expr, typed.ty, source_span, call_span)
         // The checked default stands in until the value lands; nothing lowers it.
         return Val(typed)
     }
@@ -1752,16 +1829,43 @@ sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, argum
     sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
+sema_call_bind_run_default_slot: fn(scopes: ^SemaScopeTable, key: SymbolID, known: ^^TComptimeValue, fn_source: ^^SemaRuleFunctionSource?) {
+    loop binding_index in 0..<scopes.bindings.len() {
+        if scopes.bindings[binding_index].symbol.id == key {
+            sema_scope_note_binding_edit(^scopes, binding_index)
+            scopes.bindings[binding_index].prepared = Val(known.move())
+            scopes.bindings[binding_index].function_source = fn_source.move()
+            return
+        }
+    }
+}
+
+// Evaluates or stages a `#run` parameter default directly for a lowered call
+// (such as `HTTPRouter.__route` / `App.__http_route*`) with explicit earlier
+// parameter facts.
+sema_call_run_default_direct: fn(type_delta: ^[InternerDelta], tables: ASTTables, reference: FunctionDefaultRef, default_expr: ExprNode, binder_refs: [BinderRef], prepared_slots: [Int], prepared_values: ^^[TComptimeValue], prepared_sources: ^^[SemaRuleFunctionSource?], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, call_span: Span) -> TExpr? {
+    owner_module: sema_call_default_ref_module(program, reference)
+    owner_scope: if owner_module == .Val(module_id) { sema_default_owner_scope(tables, program, environment, check, module_id, default_expr) } else { None }
+    default_in_owner: owner_scope != None
+    ^binder_keys: if binder_refs.len() > 0 && !default_in_owner { sema_call_enter_binder_refs(^type_delta, tables, check.tables_own, binder_refs, call_span.start, environment, program, ^check.scopes, ^check.state, ^check.context, default_expr) } else { [SymbolID]{} }
+    owner_key: sema_expr_runtime_body_owner(program, environment, check) ?? {
+        if binder_refs.len() > 0 && !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
+        return sema_check_expression(^type_delta, tables, default_expr, expected, program, environment, ^check)
+    }
+    result: sema_call_run_default_finish(^type_delta, tables, owner_scope, default_expr, binder_refs, call_span.start, ^binder_keys, prepared_slots, prepared_values, prepared_sources, expected, owner_key, program, environment, ^check, call_span)
+    if binder_refs.len() > 0 && !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
+    result
+}
+
 // The FunctionInfo of the function the argument bound to `slot`, of the
 // function type `ty`, names or writes (sema_rule_function_of). None for an
 // argument of another type, or one that is neither a declared function nor a
 // lambda.
-sema_call_run_default_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, slot: Int, args: [CallArg], binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TComptimeValue? {
+sema_call_run_default_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, ty: TypeID, slot: Int, args: [CallArg], binding: SemaCallBinding, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
     if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _) {
         loop index in 0..<args.len() {
             if sema_call_bound_slot(binding, binding.sources[index], args[index]) != slot { skip }
-            function: sema_rule_function_of(^type_delta, tables, args[index].expr, ty, args[index].span, program, environment, ^check) ?? return None
-            return Val(function.info)
+            return sema_rule_function_of(^type_delta, tables, args[index].expr, ty, args[index].span, program, environment, ^check)
         }
     }
     None

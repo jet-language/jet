@@ -3,9 +3,10 @@
 // calls (such as multiple routes sharing one handler) is evaluated once and
 // its landed value fans out to every matching call site.
 use jet_foundation.[
-    ast_name_text,
+    ast_over_name_text,
     ModuleID,
     NameTable,
+    TComptimeValue,
     TypedLitBody,
     compiler_take_rows,
     module_index,
@@ -117,13 +118,13 @@ sema_run_default_collect_idents: fn(type_table: Interner, type_delta: ^[Interner
         .Ident -> {
             ident_view: ast_expr_ident(tables, expression)
             name: ident_view.name
-            sema_run_default_add_name(^names, ast_name_text(ast_names, name))
+            sema_run_default_add_name(^names, ast_over_name_text(ast_names, tables, name))
             true
         }
         .Call -> {
             call_view: ast_expr_call(tables, expression)
             call: call_view.call
-            sema_run_default_add_name(^names, ast_name_text(ast_names, call.name))
+            sema_run_default_add_name(^names, ast_over_name_text(ast_names, tables, call.name))
             ^ok: true
             loop argument in call.args {
                 if !sema_run_default_collect_idents(type_table, ^type_delta, ast_names, tables, argument.expr, ^names) { ok = false }
@@ -412,12 +413,67 @@ sema_run_default_collect_typed_lit: fn(type_table: Interner, type_delta: ^[Inter
 sema_run_default_expr_key: fn(graph: SemaRegistrationGraph, source: SemaComptimeBodySource) -> String {
     loop mod in graph.modules {
         if mod.source_file == source.source_file {
-            if sema_stmt_source_text(mod.source.bytes(), source.span) == .Val(text) {
+            if sema_stmt_source_text(mod.source_bytes, source.span) == .Val(text) {
                 return "text:{text.trim()}"
             }
         }
     }
     "span:{source.source_file}:{source.span.start}:{source.span.end}"
+}
+
+// Fill `recorded` and `returns` on any `FunctionInfo` prepared local of a
+// `#run` default from the checked modules, and populate `__schemas` for route
+// contract defaults from the handler's reflected types before deduplication.
+sema_run_default_prepare_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source: ^SemaComptimeBodySource, modules: [SemaGraphModuleResult]) {
+    if source.name != "default" || source.rule != None { return }
+    ^handler_idx: -1
+    ^handler_module: source.module_identity
+    ^schemas_idx: -1
+    loop index in 0..<source.prepared.len() {
+        ^has_fn_source: false
+        if source.prepared[index].function_source == .Val(fn_source) {
+            has_fn_source = true
+            if handler_idx < 0 {
+                handler_idx = index
+                if sema_registration_callable_row(graph, fn_source.key) == .Val(row) {
+                    mod_idx: if row == {
+                        .Function(m, _) | .Foreign(m, _) -> m
+                        .NominalMethod(m, _, _) | .ImplMethod(m, _, _) -> m
+                    }
+                    handler_module = graph.modules[mod_idx].module_identity
+                }
+            }
+        }
+        if has_fn_source {
+            sema_run_default_fill_local(^source.prepared[index], modules)
+        }
+        if source.prepared[index].name == "__schemas" && source.prepared[index].value == .String("") {
+            schemas_idx = index
+        }
+    }
+    if handler_idx >= 0 && schemas_idx >= 0 {
+        schemas_json: sema_http_route_handler_schemas(^type_delta, graph, handler_module, source.prepared[handler_idx].value)
+        source.prepared[schemas_idx].value = TComptimeValue.String{value: schemas_json}
+    }
+}
+
+sema_run_default_fill_local: fn(local: ^SemaComptimePreparedLocal, modules: [SemaGraphModuleResult]) {
+    ^found: SemaRecordedLists?{None}
+    if local.function_source == .Val(fn_source) {
+        loop checked in modules {
+            lists: sema_recorded_lists(checked.recorded_calls, fn_source)
+            if lists.recorded.len() > 0 {
+                found = Val(lists.move())
+                break
+            }
+        }
+    }
+    if found.move() == .Val(lists) {
+        if local.value.in_place() == .Struct(_, fields) {
+            sema_recorded_field_put(^fields, "recorded", lists.recorded.move())
+            sema_recorded_field_put(^fields, "returns", lists.returns.move())
+        }
+    }
 }
 
 // Deduplication key for a pure `#run` parameter default site, or None when the
@@ -426,9 +482,10 @@ sema_run_default_cache_key: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     if source.name != "default" || source.rule != None || source.impure || source.local_value || source.local_binding {
         return None
     }
-    // `source.expression` was copied into `source.tables` at capture time.
+    eval_mod: if source.eval_module == .Val(m) { ModuleID{id: m.id} } else { source.module_identity }
+    declaring_module: sema_registration_module_index(graph, eval_mod) ?? return None
     ^referenced: [String]{}
-    exact: sema_run_default_collect_idents(graph.interner, ^type_delta, graph.interner.names, source.tables, source.expression, ^referenced)
+    exact: if source.tables.expr_tag.len() > 0 { sema_run_default_collect_idents(graph.interner, ^type_delta, graph.interner.names, source.tables, source.expression, ^referenced) } else { sema_run_default_collect_idents(graph.interner, ^type_delta, graph.interner.names, graph.modules[declaring_module].program.tables, source.expression, ^referenced) }
     if {
         exact -> {
             loop runtime_name in source.runtime_locals {
@@ -444,7 +501,7 @@ sema_run_default_cache_key: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     }
     bound.sort()
     expr_key: sema_run_default_expr_key(graph, source)
-    Val("{module_index(source.module_identity)}\n{expr_key}\n{source.expected_type:Debug}\n{bound.join("\n")}")
+    Val("{module_index(eval_mod)}\n{expr_key}\n{source.expected_type:Debug}\n{bound.join("\n")}")
 }
 
 // Record `source` for body-comptime staging: always registers `(module, key)`
@@ -480,10 +537,50 @@ sema_run_default_dedup_add: fn(type_delta: ^[InternerDelta],
             body_sources.push(item)
             return
         }
+        if source.eval_module == .Val(eval_mod) && eval_mod != source.module_identity {
+            primary_key: "{eval_mod.id}.{source.destination_key}"
+            sema_run_default_cache_set(^batch_primaries, cache_key, SemaRunDefaultPrimary{
+                module_identity: eval_mod,
+                key: "{primary_key}",
+            })
+            aliases.push(SemaRunDefaultAlias{
+                primary_module: eval_mod,
+                primary_key: "{primary_key}",
+                module_identity: source.module_identity,
+                key: "{source.key}",
+                destination_key: "{source.destination_key}",
+                place: sema_comptime_body_source_place(source),
+            })
+            ^run_item: sema_comptime_body_item_source(source)
+            run_item.module_identity = eval_mod
+            run_item.key = primary_key
+            run_item.place = None
+            body_sources.push(item)
+            run_sources.push(run_item)
+            return
+        }
         sema_run_default_cache_set(^batch_primaries, cache_key, SemaRunDefaultPrimary{
             module_identity: source.module_identity,
             key: "{source.key}",
         })
+    }
+    if source.eval_module == .Val(eval_mod) && eval_mod != source.module_identity {
+        primary_key: "{eval_mod.id}.{source.destination_key}"
+        aliases.push(SemaRunDefaultAlias{
+            primary_module: eval_mod,
+            primary_key: "{primary_key}",
+            module_identity: source.module_identity,
+            key: "{source.key}",
+            destination_key: "{source.destination_key}",
+            place: sema_comptime_body_source_place(source),
+        })
+        ^run_item: sema_comptime_body_item_source(source)
+        run_item.module_identity = eval_mod
+        run_item.key = primary_key
+        run_item.place = None
+        body_sources.push(item)
+        run_sources.push(run_item)
+        return
     }
     body_sources.push(item)
     run_sources.push(sema_comptime_body_item_source(source))

@@ -5,7 +5,7 @@ use {
     dedup_files: core.files
     dedup_process: core.process
     dedup_sys: core.sys
-    jet_cli.[jet_cli_driver_request, jet_cli_native_session_at]
+    jet_cli.[jet_cli_core_sources, jet_cli_driver_request, jet_cli_native_session_at]
     jet_driver.[
         JetDriverAuthorizedSourceFile,
         JetDriverAuthorizedSourceRoot,
@@ -13,12 +13,10 @@ use {
         JetDriverCompileMode,
         JetDriverCompileRequest,
         JetDriverCoreSource,
-        jet_driver_core_text,
         jet_driver_has_errors,
         jet_driver_lowering_inputs,
-        jet_driver_runtime_interface_sources,
     ]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CompilerTraceSink]
+    jet_foundation.[CompilerTraceSink]
     jet_sema.[SchemaSnapshots]
 }
 
@@ -80,15 +78,13 @@ priv run_default_request: fn(path: String, source: String) -> JetDriverCompileRe
         entry_root_identity: "run-default-dedup-root",
         entry_path: "/run-default-dedup/main.jet",
     }
-    ^core_rows: [JetDriverCoreSource]{}
-    loop row in CORE_SOURCE_OWNED_ROWS {
-        if row.module_name == "core.db" { skip }
-        text: dedup_files.read(row.path) !! ""
-        if text != "" {
-            core_rows.push(JetDriverCoreSource{module_name: row.module_name, alias: row.alias, path: row.path, owner: row.owner, owned_members: row.owned_members, runtime: row.runtime, text: jet_driver_core_text(text)})
+    core_rows: if jet_cli_core_sources(".") == {
+        .Loaded(rows) -> rows
+        .Missing(what, _) -> {
+            assert(false, "cannot load Core sources: {what}")
+            [JetDriverCoreSource]{}
         }
     }
-    core_rows.extend(jet_driver_runtime_interface_sources())
     ^request: jet_cli_driver_request(snapshot, core_rows, Val(1), JetDriverCompileMode.Program)
     request.schema_snapshots = Val(SchemaSnapshots{})
     native: jet_cli_native_session_at(run_default_runtime_dir())
@@ -128,3 +124,43 @@ RUN_DEFAULT_REFUSED_SOURCE: "described: fn(info: FunctionInfo) -> String {{\n   
     assert(saw_e0642, "expected E0642 when writing a forged `#run` default argument")
     dedup_files.remove(path).drop("cleanup trace file")
 }
+
+HTTP_ROUTE_REUSED_HANDLER_SOURCE: "use {{\n    http: core.http\n    server: core.http.server\n}}\n\nshow: fn(id: Int) -> HTTPResponse HTTPError! {{\n    Ok(server.response(200, \"item {{id}}\"))\n}}\n\nhealth: fn() -> HTTPResponse HTTPError! {{\n    Ok(server.response(200, \"ok\"))\n}}\n\nrun: fn() {{\n    router: http.router()\n    router.get(\"/items/:id\", show)\n    router.get(\"/v1/items/:id\", show)\n    router.get(\"/v2/items/:id\", show)\n    router.get(\"/health\", health)\n}}\n"
+
+#Test("http_route_reused_handler_contract_computed_once") {
+    path: dedup_files.join(dedup_sys.temp_dir(), "jet-http-route-dedup-{dedup_process.current_pid()}.trace")
+    if dedup_files.write(path, "") == .Err(write_err) { assert(false, "cannot start trace: {write_err}") }
+    request: run_default_request(path, HTTP_ROUTE_REUSED_HANDLER_SOURCE)
+    front: jet_driver_lowering_inputs(request, None)!
+    trace: dedup_files.read(path) !! ""
+    problems: [loop diagnostic in front.compile.diagnostics { "{diagnostic.code} {diagnostic.what}" }]
+    assert(front.compile.complete && front.compile.internal_problem == None && !jet_driver_has_errors(front.compile.diagnostics) && front.inputs != None, "http route reused-handler program failed: {front.compile.internal_problem:Debug} {problems:Debug}")
+    // 4 routes (`show` x3 + `health` x1) splice 4 route contract `#run`
+    // defaults (`default` x4), while deduplicating `show` runs only 2 (`show`
+    // once + `health` once).
+    ^run_defaults: 0
+    ^splice_defaults: 0
+    ^run_items: 0
+    ^splice_items: 0
+    loop line in trace.split("\n") {
+        if line.starts_with("> comptime.body.run ") {
+            loop part in line.split(", ") {
+                if part == "default" { run_defaults += 1 }
+            }
+        }
+        if line.starts_with("> comptime.body.splice ") {
+            loop part in line.split(", ") {
+                if part == "default" { splice_defaults += 1 }
+            }
+        }
+        if line.starts_with("< comptime.body.run items=") {
+            if Int.parse(line.slice("< comptime.body.run items=".len(), line.len())) == .Ok(n) { run_items += n }
+        }
+        if line.starts_with("< comptime.body.splice items=") {
+            if Int.parse(line.slice("< comptime.body.splice items=".len(), line.len())) == .Ok(n) { splice_items += n }
+        }
+    }
+    assert(run_defaults == 2 && splice_defaults == 4 && splice_items - run_items == 2, "expected 4 route defaults spliced from 2 evaluations (run_defaults={run_defaults}, splice_defaults={splice_defaults}, run_items={run_items}, splice_items={splice_items}):\n{trace}")
+    dedup_files.remove(path).drop("cleanup trace file")
+}
+

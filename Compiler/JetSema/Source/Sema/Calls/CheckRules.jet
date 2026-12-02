@@ -57,6 +57,7 @@ use {
         name_column_table,
         name_index,
         name_intern,
+        symbol_find,
         typed_lit_body_as_dsl,
         ASTTables,
         ExprNode,
@@ -713,6 +714,9 @@ SemaRuleFunction: struct {
 // (sema_rule_lambda_function). None for any other argument, a local that
 // shadows the function or the alias included.
 sema_rule_function_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
+    if ast_over_expr_kind(tables, check.tables_own, expression) == .Paren {
+        return sema_rule_function_of(^type_delta, tables, ast_over_expr_paren(tables, check.tables_own, expression).value, ty, span, program, environment, ^check)
+    }
     if ast_over_expr_kind(tables, check.tables_own, expression) == .Lambda { return sema_rule_lambda_function(^type_delta, tables, ast_over_expr_lambda(tables, check.tables_own, expression).lambda, ty, program, environment, ^check) }
     graph: program.registration_graph
     ^resolved: Symbol?{None}
@@ -752,11 +756,39 @@ sema_rule_module_alias: fn(alias: String, check: SemaBodyCheck) -> Bool {
 // ones a return path of its own body returns.
 sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaRuleFunction? {
     graph: program.registration_graph
+    if lambda.meta.http_route_source == .Val(source_key) {
+        if symbol_find(graph.symbols, source_key) == .Val(source_id) {
+            if sema_registration_callable_row_of(graph, source_id) == .Val(.NominalMethod(method_mod_idx, nom_idx, meth_idx)) {
+                method_mod: graph.modules[method_mod_idx]
+                registered_method: method_mod.nominals[nom_idx].methods[meth_idx]
+                mounted_identity: "{method_mod.module_name}.{method_mod.nominals[nom_idx].symbol.name}.{registered_method.symbol.name}"
+                ^mounted_info: sema_comptime_reflection_function_info(graph, ^type_delta, method_mod_idx, registered_method.declaration, "{method_mod.module_name}", mounted_identity, "{method_mod.package_identity}", method_mod, [TComptimeValue]{}, [SemaInferenceBinding]{})
+                if mounted_info.in_place() == .Struct(_, fields) {
+                    loop idx in 0..<fields.len() {
+                        if fields[idx].name == "signature" {
+                            if fields[idx].value.in_place() == .Struct(_, sfields) {
+                                loop sidx in 0..<sfields.len() {
+                                    if sfields[sidx].name == "params" {
+                                        if sfields[sidx].value.in_place() == .List(params) && params.len() > 0 {
+                                            params.reverse()
+                                            ^_: params.pop()
+                                            params.reverse()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return Val(SemaRuleFunction{info: sema_fact_declared_value(mounted_info.move()), source: SemaRuleFunctionSource{key: "{source_key}", within: None, returned: [Int]{}}})
+            }
+        }
+    }
     module_index: sema_registration_module_index(graph, environment.module_identity) ?? return None
     registered_module: graph.modules[module_index]
     ^probed: [Type]{}
     ^result: lambda.result
-    if types_view(program.registration_graph.interner, type_delta, ty) == .Fn(params, ret, _, _, _, _) {
+    if !type_is_none(ty) && types_view(program.registration_graph.interner, type_delta, ty) == .Fn(params, ret, _, _, _, _) {
         probed = [loop each_type in params { types_syntax(program.registration_graph.interner, type_delta, each_type) }]
         if result == None { result = if type_is_none(ret) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, ret)) } }
     }

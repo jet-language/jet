@@ -374,15 +374,16 @@ HTTPMux: struct {
     }
 }
 
-// A route whose pattern was checked while building: its contract is the one
-// the compiler wrote complete. `at` is the place of the registering call, so
-// a refused route names its line.
+// A route whose pattern was checked while building: its handler contract
+// gets the route's method, pattern, path parameters, and provenance here.
+// `at` is the place of the registering call, so a refused route names its line.
 priv route_add: fn(mux: HTTPMux, method: String, pattern: String, handler: HTTPHandler, contract: String, at: SourceLocation) {
     parsed: route_parse(pattern)
     if parsed.problem != "" {
         route_stop("E2805", "Invalid HTTP route `{pattern}`: {parsed.problem}.", at)
     }
-    mux_register(mux, method, pattern, parsed.segments, handler, contract, at)
+    checked: if contract == "" { "" } else { route_contract(method, pattern, parsed.segments, contract, at) }
+    mux_register(mux, method, pattern, parsed.segments, handler, checked, at)
 }
 
 // A route whose pattern is a run-time value: its contract (`"pattern":""`)
@@ -1678,13 +1679,132 @@ priv route_openapi_path: fn(segments: [HTTPSegment]) -> String {
 }
 
 // A registration's checked contract, completed and checked once
-// (jet_http_mux_register): a dynamic pattern's contract (`"pattern":""`) gets
-// its path inputs from the pattern registered, and a run-time custom method's
-// (`"method":""`) gets that method.
+// (jet_http_mux_register): a handler contract (`"pattern":""` or `"method":""`)
+// gets the route's method, pattern, path inputs, and provenance here.
 priv route_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String, at: SourceLocation) -> String {
-    completed: if contract.contains("\"pattern\":\"\"") || contract.contains("\"method\":\"\"") { route_complete_contract(method, pattern, segments, contract) } else { contract }
+    completed: if contract.contains("\"pattern\":\"\"") || contract.contains("\"method\":\"\"") { route_complete_contract(method, pattern, segments, contract, at) } else { contract }
     route_require_contract(method, pattern, completed, at)
     completed
+}
+
+// Builds a handler-only OpenAPI route contract from `info` (`handler.reflect()`)
+// and `schemas` (JSON object mapping struct TypeId identities to object schemas).
+// Used as the `#run` default of route registration so a handler reused across
+// many routes computes its contract once; each registration then fills in its
+// method, pattern, path parameters, and provenance via `route_complete_contract`.
+priv __route_handler_contract: fn(info: FunctionInfo, schemas: String) -> String {
+    ^schema_entries: [{key: String, value: Dyn}]{}
+    if schemas != "" {
+        if json_codec.parse(schemas) == .Ok(.Object(members)) {
+            schema_entries = members
+        }
+    }
+    ^params: [String]{}
+    loop param in info.signature.params {
+        if param.name == "self" || param.type.name == "HTTPRequest" || param.type.identity == "core.http.HTTPRequest" { skip }
+        schema: route_type_schema(param.type, schema_entries) ?? return ""
+        required: if param.type.kind == .Option { false } else { true }
+        name_json: json_codec.dump(Dyn.Text(param.name.copy())) !! "\"\""
+        params.push("{{\"name\":{name_json},\"in\":\"query\",\"required\":{required},\"catch_all\":false,\"schema\":{schema}}}")
+    }
+    ^request_body: "null"
+    loop made in info.recorded {
+        if made.name.text == "json" && made.type_args.len() > 0 {
+            if made.receiver == .Val(rec) {
+                if rec.type.name == "HTTPRequest" || rec.type.identity == "core.http.HTTPRequest" {
+                    schema: route_type_schema(made.type_args[0], schema_entries) ?? return ""
+                    request_body = "{{\"required\":true,\"content_type\":\"application/json\",\"schema\":{schema}}}"
+                    break
+                }
+            }
+        }
+    }
+    ^responses: [String]{}
+    loop made in info.returns {
+        if made.receiver != None { skip }
+        if made.args.len() != 2 { skip }
+        status: if made.args[0].value == .Val(.Int(code)) { code } else { skip }
+        if status < 100 || status > 599 { skip }
+        if made.callee == "fn:core.http.server.response" {
+            responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{{\"type\":\"string\"}},\"content_type\":null}}")
+        } else if made.callee == "fn:core.http.server.json" {
+            body_ty: if made.type_args.len() > 0 { made.type_args[0] } else { made.args[1].type }
+            schema: route_type_schema(body_ty, schema_entries) ?? skip
+            responses.push("{{\"status\":{status},\"description\":\"HTTP response\",\"schema\":{schema},\"content_type\":\"application/json\"}}")
+        }
+    }
+    "{{\"method\":\"\",\"pattern\":\"\",\"path\":\"\",\"operation_id\":\"\",\"summary\":null,\"parameters\":[{params.join(",")}],\"request_body\":{request_body},\"responses\":[{responses.join(",")}],\"security\":[],\"provenance\":\"\"}}"
+}
+
+priv route_binding_type: fn(ty: TypeId, name: String) -> TypeId? {
+    loop binding in ty.generic_bindings {
+        if binding.name == name { return Val(binding.type) }
+    }
+    None
+}
+
+priv route_type_schema: fn(ty: TypeId, schemas: [{key: String, value: Dyn}]) -> String? {
+    if ty.kind == {
+        .Builtin -> {
+            if ty.name == "Any" || ty.name == "JSON" { return Val("{{}}") }
+            if ty.name == "Null" || ty.name == "Unit" { return Val("{{\"type\":\"null\"}}") }
+            if ty.name == "Bool" { return Val("{{\"type\":\"boolean\"}}") }
+            if ty.name == "String" || ty.name == "Char" { return Val("{{\"type\":\"string\"}}") }
+            None
+        }
+        .Number(_, is_float) -> {
+            if is_float { Val("{{\"type\":\"number\",\"format\":\"double\"}}") } else { Val("{{\"type\":\"integer\",\"format\":\"int64\"}}") }
+        }
+        .List | .FixedList -> {
+            elem: route_binding_type(ty, "element") ?? return None
+            inner: route_type_schema(elem, schemas) ?? return None
+            Val("{{\"type\":\"array\",\"items\":{inner}}}")
+        }
+        .Option -> {
+            elem: route_binding_type(ty, "inner") ?? return None
+            inner: route_type_schema(elem, schemas) ?? return None
+            Val("{{\"anyOf\":[{inner},{{\"type\":\"null\"}}]}}")
+        }
+        .Result -> {
+            ok: route_binding_type(ty, "ok") ?? return None
+            route_type_schema(ok, schemas)
+        }
+        .Shared -> {
+            inner: route_binding_type(ty, "inner") ?? return None
+            route_type_schema(inner, schemas)
+        }
+        .Distinct | .Range | .Quantity -> {
+            base: route_binding_type(ty, "base") ?? return None
+            route_type_schema(base, schemas)
+        }
+        .Map -> Val("{{\"type\":\"object\",\"properties\":{{}},\"additionalProperties\":true}}")
+        .Tuple -> {
+            ^properties: [String]{}
+            ^required: [String]{}
+            loop binding in ty.generic_bindings {
+                field_schema: route_type_schema(binding.type, schemas) ?? return None
+                key_json: json_codec.dump(Dyn.Text(binding.name.copy())) !! "\"\""
+                properties.push("{key_json}:{field_schema}")
+                required.push(key_json)
+            }
+            Val("{{\"type\":\"object\",\"properties\":{{{properties.join(",")}}},\"additionalProperties\":false,\"required\":[{required.join(",")}]}}")
+        }
+        .Union -> {
+            if ty.generic_bindings.len() == 0 { return None }
+            ^members: [String]{}
+            loop binding in ty.generic_bindings {
+                members.push(route_type_schema(binding.type, schemas) ?? return None)
+            }
+            Val("{{\"oneOf\":[{members.join(",")}]}}")
+        }
+        .Struct -> {
+            if ty.name == "Any" || ty.name == "JSON" { return Val("{{}}") }
+            found: contract_member(schemas, ty.identity) ?? return None
+            dumped: json_codec.dump(found) !! return None
+            Val(dumped)
+        }
+        .Enum | .Trait | .Function | .TraitObject -> None
+    }
 }
 
 priv contract_member: fn(fields: [{key: String, value: Dyn}], name: String) -> Dyn? {
@@ -1716,7 +1836,7 @@ priv contract_set: fn(fields: [{key: String, value: Dyn}], name: String, value: 
     out
 }
 
-priv route_complete_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String) -> String {
+priv route_complete_contract: fn(method: String, pattern: String, segments: [HTTPSegment], contract: String, at: SourceLocation) -> String {
     parsed: json_codec.parse(contract) !! panic("invalid checked HTTP route descriptor")
     ^fields: if parsed == {
         .Object(members) -> members
@@ -1775,6 +1895,7 @@ priv route_complete_contract: fn(method: String, pattern: String, segments: [HTT
     fields = contract_set(fields, "pattern", Dyn.Text(pattern.copy()))
     fields = contract_set(fields, "path", Dyn.Text(route_openapi_path(segments)))
     fields = contract_set(fields, "operation_id", Dyn.Text(""))
+    fields = contract_set(fields, "provenance", Dyn.Text("{at.file}:{at.line}"))
     json_codec.dump(Dyn.Object(fields)) !! panic("checked HTTP route descriptor does not render: {err.reason}")
 }
 

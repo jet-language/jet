@@ -350,7 +350,7 @@ HTTPRequest: struct {
     }
 
     /// The body decoded from JSON (1 MiB bound); the first read takes the body.
-    json: fn<Target: Decode>(self) -> Target HTTPError! {
+    #Recorded json: fn<Target: Decode>(self) -> Target HTTPError! {
         _: take_body(self.__cell, None) !! return Err(err)
         text: body_text_of(body_held_within(self.body, C_MAX_BODY_BYTES) !! return Err(err)) !! return Err(err)
         json_codec.decode<Target>(text) !! return Err(.InvalidFraming)
@@ -821,11 +821,22 @@ HTTPRouter: struct {
     __state: Shared<HTTPRouterState>,
 
     // `router.get(pattern, handler)` and its sibling verbs land here with the
-    // route's checked contract (sema sema_call_try_http_router). The route
+    // route's checked contract. Kept alongside `__route_checked` for seed
+    // bootstrap compatibility.
+    __route: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -[Net]> {
+        state: self.__state
+        index: router_handler_count(self.__state)
+        routes.route_add(self.__mux, method, pattern, routes.__handler(fn(request: HTTPRequest) { router_call(state, index, request)! }), contract, at)
+        ^guard: self.__state.guard_edit()
+        guard.value.handlers.push(HTTPRouterHandler{call: handler.move()})
+    }
+
+    // `router.get(pattern, handler)` and its sibling verbs land here with the
+    // handler's checked contract computed by its `#run` default. The route
     // registers in the router's route table, so duplicates, matching and
     // `web.openapi` are the table's; the handler keeps its `Net`-only type.
     // `at` is the registering call's place, handed on to the table.
-    __route: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net]> HTTPResponse HTTPError!, contract: String, at: SourceLocation{#caller}) -[Net]> {
+    __route_checked: fn(self, method: String, pattern: String, handler: ^^fn(HTTPRequest) -[Net]> HTTPResponse HTTPError!, __schemas: String, contract: String{#run routes.__route_handler_contract(handler.reflect(), __schemas)}, at: SourceLocation{#caller}) -[Net]> {
         state: self.__state
         index: router_handler_count(self.__state)
         routes.route_add(self.__mux, method, pattern, routes.__handler(fn(request: HTTPRequest) { router_call(state, index, request)! }), contract, at)

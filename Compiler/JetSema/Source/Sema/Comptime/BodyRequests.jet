@@ -578,6 +578,7 @@ sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[Inte
     owner: site.site_owner ?? site.function_key
     SemaComptimeBodySource{
         module_identity: site.module_identity,
+        eval_module: if site.eval_module == .Val(m) { Val(ModuleID{id: m.id}) } else { None },
         function_key: "{site.function_key}",
         site_owner: Val("{owner}#{identity}"),
         source_file: "{site.source_file}",
@@ -595,6 +596,56 @@ sema_comptime_generic_site_instance: fn(type_table: Interner, type_delta: ^[Inte
         local_value: false,
         local_binding: false,
     }
+}
+
+// Captures a `#run` parameter default declared in `eval_environment`'s module
+// for a call inside `environment`'s body `function_key`: its prepared and
+// runtime locals come from `eval_scopes`, while its landing module and place
+// stay the caller's.
+sema_comptime_body_capture_eval: fn(
+    type_delta: ^[InternerDelta],
+    type_table: Interner,
+    tables: ASTTables,
+    own: ASTTables,
+    context: ^SemaCheckContext,
+    environment: SemaScopeEnvironment,
+    eval_environment: SemaScopeEnvironment,
+    eval_scopes: SemaScopeTable,
+    function_key: String,
+    name: String,
+    expression: ExprNode,
+    expected_type: TypeID,
+    source_span: Span,
+    site_span: Span,
+) {
+    if sema_comptime_body_source_row(context, environment.module_identity, function_key, source_span, site_span) != None {
+        return
+    }
+    destination_key: sema_comptime_body_destination_key(function_key, source_span, site_span)
+    key: "{environment.module_identity.id}.{destination_key}"
+    prepared: sema_comptime_body_prepared_locals(type_table, ^type_delta, eval_environment, eval_scopes)
+    ^expr_tables: ast_tables()
+    copied_expr: ast_copy_expr(tables, own, expression, ^expr_tables)
+    source: SemaComptimeBodySource{
+        module_identity: environment.module_identity,
+        eval_module: Val(eval_environment.module_identity),
+        function_key: "{function_key}",
+        source_file: sema_source_file_at(eval_environment.source_segments, eval_environment.source_file, eval_environment.source_origin, source_span),
+        key: key,
+        destination_key: destination_key,
+        name: "{name}",
+        expression: copied_expr,
+        tables: expr_tables,
+        expected_type: expected_type,
+        span: source_span,
+        site_span: site_span,
+        prepared: prepared,
+        impure: sema_scope_inside_impure(eval_scopes),
+        runtime_locals: sema_comptime_body_runtime_locals(eval_scopes),
+        local_value: false,
+        local_binding: false,
+    }
+    sema_comptime_body_source_append(^context, source.move())
 }
 
 sema_comptime_body_capture_site: fn(type_delta: ^[InternerDelta], type_table: Interner,
@@ -655,7 +706,7 @@ sema_comptime_body_prepared_locals: fn(type_table: Interner, type_delta: ^[Inter
         if sema_scope_resolve_index(scopes, binding.symbol.name) != .Val(index) { skip }
         value: binding.prepared ?? skip
         ty: binding.symbol.ty ?? skip
-        SemaComptimePreparedLocal{name: binding.symbol.name, ty: types_intern_syntax(type_table, ^type_delta, ty), value: value, span: binding.symbol.span}
+        SemaComptimePreparedLocal{name: binding.symbol.name, ty: types_intern_syntax(type_table, ^type_delta, ty), value: value, span: binding.symbol.span, function_source: binding.function_source.move()}
     }]
     prepared
 }
