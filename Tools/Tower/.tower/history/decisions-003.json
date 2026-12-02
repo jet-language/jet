@@ -96467,6 +96467,185 @@
       "outcome": "B",
       "ratifiedAt": "2026-11-26",
       "retiredAt": "2026-12-01T06:44:28.459Z"
+    },
+    {
+      "id": "D-CLI-OPTVALUE-SPLIT1",
+      "cardId": "c0v29n8b",
+      "group": "cli",
+      "title": "With space-separated flag values, every jet flag is a switch or a value flag, and each on-off setting gets a --no- form",
+      "situation": "A CLI switch stands alone, while a value flag takes a following word. Jet's table labels six names optional-value, although some handlers already require values and other scopes are not implemented. The owner chose separate switch and value spellings and removal of small=false. We recommend that split, but removing false also needs a way to override a saved true setting for one invocation.",
+      "gist": "Once flag values follow a space, should each bare-or-valued flag split into a switch and a named value flag?",
+      "lesson": "Planned work makes jet flags take their value as the next word, `--log warn`, and refuse `--log=warn`. Then a flag that works bare or with a value is ambiguous: in `jet run --watch app`, is `app` the value or the program? The owner chose to split such flags, and to drop `--small=false`. This ballot completes that rule.",
+      "explainer": "A switch is a bare flag like `--small`. A value flag takes the next word, like `--trace-detail phases`. An optional-value flag can be bare or take a value. Saved settings are remembered flags, kept in the package or the user's settings file. Environment variables can also set some flags.",
+      "story": "Lee saved `run.small: true` in their settings, but needs one full-size build today. Writing `--no-small` on that `jet run` turns it off for that run only.\n\nAda runs `jet dev`, which watches files by default. `--no-watch` runs it once. `--trace` streams progress to the screen, and `--trace-file` followed by a file name writes it there instead.",
+      "inWild": "git pairs on-off options as `--color` and `--no-color`, and `--verify` and `--no-verify`.\ngit allows an optional value only attached with `=`, as in `--color[=<when>]`.\nPython's argparse offers `BooleanOptionalAction`, which generates the `--no-` form.",
+      "detail": "Planned. Card 7058 criterion 2, open, makes `--flag value` the one value syntax for every jet command, with a crisp refusal and hint for `--flag=value`. An optional value cannot survive that: in `jet run --watch app.jet` the file could be the value. So the owner, on 2026-11-27, chose to split each optional-value flag and drop `--small=false`. The names and the `--no-` rule below are this ballot's proposal.\n\nReceipts, today. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), `jet run --small=false` and `--keep-going=off` both run the program. `--no-small` and `--no-keep-going` are Jet.UnknownFlag. `--trace-detail phases` is Jet.InvalidCommandInput, `needs a value`: the compiler controls take only `=VALUE`.\n\nTwo syntaxes today. The package host already takes the next word: `jet add` with `--path`, `--git`, `--tag`, `--branch` or `--rev`, `vendor --vendor-dir`, and `fetch --lock` (Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet:27, 96-116). Saved settings write long values as `--flag=value` (Compiler/JetCLI/Source/CLI/CommandSettings.jet:176-181). Criterion 2 makes the next-word form the only one.\n\nThe shapes today. A flag is a Switch, Bool, Value, Optional or Repeated (Compiler/JetFoundation/Source/Registry/CLICommands.jet:24-38). Bool takes `=false` for build options and test switches (CLICommands.jet:965-979), and `=off`, `=true` or `=false` for compiler controls (Compiler/JetCLI/Source/CLI/Controls.jet:63-72, 202-207).\n\nThe seven optional-value flags. `--deep-checks` (CLICommands.jet:1015), `--version` (1039), `--lock` (1070), `--watch` (1113), `--export` (1210), `--browser` (1267), and the `--trace` control (Compiler/JetFoundation/Source/Registry/CLIControls.jet:37). `db` and `package` are not ported yet (CLICommands.jet:756-758).\n\nA gap in saved settings. For an optional-value flag, a saved false writes no words (CommandSettings.jet:195-202). So a saved `dev.watch: false` cannot stop `jet dev` from watching, which it does by default (Compiler/JetCLI/Source/CLI/Front.jet:2250-2268); a dev run with that setting kept watching. Layers today run default, user settings, package settings, the environment variable, then the typed flag (CLIControls.jet:5-8).\n\nA, the rule. Every flag is a switch, a value flag taking the next word, or a repeated value flag. An on-off setting is a switch paired with `--no-NAME`; `=false`, `=off` and `=true` go. Its saved key is the positive name, and a saved false writes `--no-NAME`. A value flag takes the next word even if it starts with a dash.\n\nA, one setting per group. A switch, its `--no-` form and its value flags are one setting. The highest layer that names any of them sets the whole group, as a list already replaces rather than merges (CommandSettings.jet:310-311). So a typed `--trace` traces to the screen even with a saved trace file. A typed `--no-trace` beats a saved or environment trace file.\n\nA, conflicts in one layer. The command line, each settings file and the environment are each one layer. Within a layer, every group refuses its off form together with its on form or any of its value flags. So `--no-browser --browser-engines E`, and `JET_TRACE=false` with `JET_TRACE_FILE` set, are refused. So is `--deep-checks`, meaning every scope, with a scoped `--deep-checks-in`.\n\nA, refusals and values. Each refusal names both words and says to keep one. A value flag alone turns its switch on. Environment variables keep their true and false values; only command-line words change shape.\n\nA, the seven splits. `--deep-checks` keeps every check; repeated `--deep-checks-in tree` picks scopes. `--watch` and `--no-watch`. `--trace` and `--no-trace`, with `--trace-file PATH`. `--export`, with the existing `--export-preset P`. Test `--browser`, with repeated `--browser-engines E`; db `--browser` stays a switch. `--version` is only the global switch; package and new take `--bundle-version V` and `--migration-version V`.\n\nA, lock and the environment. `fetch --lock app.jet` keeps its words: `--lock` becomes a switch and the script an ordinary operand, still required. db's lock policy becomes `--lock-policy P`. The trace control splits into `trace`, read from a new `JET_TRACE`, and `trace_file`, keeping `JET_TRACE_FILE`. Unported forms stay marked unported in help.\n\nA, the existing `--no-` flags. `--no-sign`, `--no-prepare` and `--no-capture` become the off halves of `--sign`, `--prepare` and `--capture`, which are on by default. So a saved off can be undone for one run. `--color` is a value flag, so `--no-color` and db's `--force-color` retire to `--color never` and `--color always`. Where the NO_COLOR variable is read today, it still is.\n\nA, saved settings. Keys legal today keep working where their meaning is unchanged: `run.small` true and false, and `dev.watch: false`, which now works. Keys whose value moved are refused, each naming its replacement. A text trace becomes `trace_file`, `test.browser` with engines becomes a `browser_engines` list, `watch: off` becomes `watch: false`. `registry.publish.no_sign: true` becomes `registry.publish.sign: false` (CommandSettings.jet:80-82).\n\nA, restrictions kept. A flag marked as an operand cannot be saved today (CommandSettings.jet:221-228), which covers `--deep-checks` and `--version`. Their new flags keep that mark, so `deep_checks`, `deep_checks_in` and the version flags stay refused in settings. Flags of unported commands stay unported.\n\nA, the cutover. D-CLI-ALIAS1=A ratified a retired-flag table, not yet built, whose entries get E2102 naming the kept spelling, with no alias period. Each old spelling here joins it: `--small=false`, `--watch=off`, `--trace=log.txt`, `--no-color` and the rest. Help and completion show each pair as one row, `--[no-]small`.\n\nA, tests. Goldens cover saved true and false for each pair, defaults such as `jet dev` watching, and an environment value under a typed `--no-` flag. They also cover each refused combination in each layer, a missing value, every moved saved key, and each retired spelling's E2102.\n\nB keeps one name per setting and makes every value required, space-separated: `--watch off`, `--deep-checks all`, `--small false`. It needs no new names, but drops every bare shortcut and keeps the false spelling the owner chose to drop.\n\nC keeps optional values, but only attached with `=`, as git does, while other values follow a space. Booleans unify on `=off`, and a saved false writes `=off`, which closes the gap above. It changes the least, but gives jet two value syntaxes, which criterion 2 rules out.\n\nSources. git: https://git-scm.com/docs/gitcli and https://git-scm.com/docs/git-commit (`--no-verify`). argparse: https://docs.python.org/3/library/argparse.html#argparse.BooleanOptionalAction.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Switches and value flags, with --no- pairs",
+          "detail": "Each mixed flag splits into a switch and a named value flag taking the next word. Every on-off setting is a switch with a `--no-` form that turns it off for one run. `=false` and `=off` go away.",
+          "technical": "Retire Bool and Optional. Add `--no-` pairs, the seven value flags, and the trace split with `JET_TRACE`. A group is one setting across layers; conflicts within a layer are refused. Old spellings get E2102.",
+          "code": "jet run app.jet --no-small                # proposed\njet dev app.jet --no-watch                # proposed\njet build app.jet --trace-file t.log      # proposed\njet test --deep-checks-in tree            # proposed"
+        },
+        {
+          "key": "B",
+          "name": "Always require a value",
+          "detail": "Every non-switch flag takes a value as the next word, on-off settings included. One name per setting, but no bare shortcuts.",
+          "technical": "Retire Optional; Bool takes `true` or `false` as its next word. Saved settings write the value form.",
+          "code": "jet dev app.jet --watch off\njet run app.jet --small false\njet test --deep-checks all"
+        },
+        {
+          "key": "C",
+          "name": "Keep optional values, attached",
+          "detail": "Mixed flags stay, with an optional value attached by `=` as git does; other values follow a space. On-off settings use `=off`.",
+          "technical": "Optional stays, attached only; Bool's `=false` becomes `=off`; a saved false writes `=off`.",
+          "code": "jet dev app.jet --watch=off\njet run app.jet --small=off\njet build app.jet --trace=t.log"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "git",
+          "note": "On-off options have `--no-` forms; an optional value must be attached with `=`. https://git-scm.com/docs/gitcli",
+          "code": "git log --no-color\ngit diff --color=always"
+        },
+        {
+          "lang": "Python",
+          "note": "argparse's BooleanOptionalAction adds the `--no-` form for an on-off option. https://docs.python.org/3/library/argparse.html#argparse.BooleanOptionalAction",
+          "code": "p.add_argument('--small', action=argparse.BooleanOptionalAction)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A follows the owner's split and the planned space-separated values, so no flag is ambiguous. The `--no-` form replaces `=false`, overrides a saved true for one run, and fixes the saved-false gap.",
+        "gains": [
+          "Every flag has one shape, in help, settings and completion.",
+          "A saved true can be turned off for one run."
+        ],
+        "losses": [
+          {
+            "loss": "Old spellings in scripts and some saved keys stop working.",
+            "mitigation": "Each gets E2102 naming the exact replacement; unchanged saved keys keep working."
+          },
+          {
+            "loss": "On-off settings gain a second name each.",
+            "mitigation": "Help and completion show each pair as one row, `--[no-]small`, as git and argparse do."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B drops every bare shortcut and keeps the false spelling the owner chose to drop."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps the mixed flags the owner chose to split, and a second value syntax the planned work rules out."
+          }
+        ],
+        "tradeoff": "More flag names, each with one shape, and a one-run off for every on-off setting."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Once flag values follow a space, should each bare-or-valued flag split into a switch and a named value flag?",
+        "lesson": "Planned work makes flag values follow a space, `--log warn`. Then a flag that works bare or with a value is ambiguous: in `jet run --watch app`, is `app` the value or the program? The owner chose to split such flags and drop `--small=false`.",
+        "trio": {
+          "current": {
+            "note": "Today one flag is bare, off, or a value.",
+            "code": "jet dev app.jet --watch=off\njet run app.jet --small=false\njet build app.jet --trace=t.log"
+          },
+          "wild": {
+            "lang": "git",
+            "note": "git pairs on-off options with a `--no-` form.",
+            "code": "git log --no-color"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Switches and value flags, with --no- pairs",
+            "gist": "Split mixed flags; every on-off setting gets `--no-`.",
+            "gains": [
+              "One shape per flag.",
+              "A saved true can be turned off once."
+            ],
+            "losses": [
+              "Old spellings retire, with exact fixes."
+            ],
+            "proposed": {
+              "code": "jet run app.jet --no-small\njet build app.jet --trace-file t.log"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Always require a value",
+            "gist": "Every non-switch flag takes a value.",
+            "gains": [
+              "One name per setting."
+            ],
+            "losses": [
+              "No bare shortcuts; keeps `false`."
+            ],
+            "proposed": {
+              "code": "jet dev app.jet --watch off"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep optional values, attached",
+            "gist": "Mixed flags stay with `=`; on-off uses `=off`.",
+            "gains": [
+              "Fewest changes."
+            ],
+            "losses": [
+              "Two value syntaxes; not the owner's split."
+            ],
+            "proposed": {
+              "code": "jet run app.jet --small=off"
+            }
+          }
+        ],
+        "recommendation": {
+          "why": "A follows the owner's split and the planned space values, and lets `--no-` turn off a saved true.",
+          "gains": [
+            "One shape per flag; one-run off."
+          ],
+          "losses": [
+            {
+              "loss": "Old spellings stop working.",
+              "mitigation": "E2102 names each exact replacement."
+            },
+            {
+              "loss": "On-off settings gain a second name.",
+              "mitigation": "Help shows each pair as `--[no-]small`."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B drops bare shortcuts and keeps `false`."
+            },
+            {
+              "key": "C",
+              "reason": "C keeps mixed flags and a second value syntax."
+            }
+          ],
+          "tradeoff": "More names, one shape each.",
+          "rec": "A"
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T01:57:55.758Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-02T16:56:56.397Z"
     }
   ]
 }
