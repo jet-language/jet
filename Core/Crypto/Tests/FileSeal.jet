@@ -1,0 +1,129 @@
+// Core crypto file_seal, file_open, and migrate_v1 contract tests:
+// bounded streaming (> 1 MiB chunk limit), no overwrite of existing destinations,
+// FileCryptoError! return type and borrowed X25519SecretKey identity, and
+// unprivileged Linux O_TMPFILE publication through /proc/self/fd/N.
+use {
+    crypto: core.crypto
+    expert: core.crypto.expert
+    files: core.files
+    sealed: core.files.sealed
+}
+
+priv is_seal_ok: fn(result: crypto.FileCryptoError!) -> Bool {
+    if result == {
+        .Ok(_) -> true
+        .Err(_) -> false
+    }
+}
+
+priv is_destination_exists: fn(result: crypto.FileCryptoError!) -> Bool {
+    if result == {
+        .Err(.DestinationExists) -> true
+        .Ok(_) | .Err(_) -> false
+    }
+}
+
+#Test("file_seal streams larger than buffer limit and refuses overwrite without touching existing destination") {
+    identity: crypto.X25519SecretKey.from_bytes([U8]{0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a}) !! panic("identity")
+    recipient: identity.public_key()
+    dir: files.temp_dir("jet-file-seal-stream") !! panic("temp dir")
+    source: Path.from("{dir.path}/large.bin")
+    dest: Path.from("{dir.path}/large.jetc")
+    opened: Path.from("{dir.path}/opened.bin")
+
+    // Exceed the 1 MiB JETC v2 chunk buffer limit (2 * 1 MiB + 4321 bytes).
+    ^plain: [U8]{}
+    loop i in 0..<(2 * 1048576 + 4321) { plain.push(U8{i %% 251}) }
+    files.write_bytes(source, plain) !! panic("write large source")
+
+    sealed.seal([recipient], source: source, destination: dest) !! panic("seal large")
+    first_sealed: files.read_bytes(dest) !! panic("read first sealed")
+    assert(first_sealed.len() > plain.len())
+
+    // Second seal onto the existing destination must fail with DestinationExists
+    // and leave the existing bytes untouched.
+    assert(is_destination_exists(sealed.seal([recipient], source: source, destination: dest)))
+    after_denied: files.read_bytes(dest) !! panic("read unchanged dest")
+    assert_eq(after_denied, first_sealed)
+
+    // Opening streams all chunks back to exact original bytes.
+    sealed.open(identity, source: dest, destination: opened) !! panic("open large")
+    recovered: files.read_bytes(opened) !! panic("read recovered")
+    assert_eq(recovered, plain)
+
+    // migrate_v1 also refuses to overwrite an existing destination and migrates
+    // a real JETC v1 envelope cleanly to a fresh v2 destination.
+    v1_key: [U8]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}
+    v1_nonce: [U8]{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
+    v1_path: Path.from("{dir.path}/legacy.v1")
+    v2_path: Path.from("{dir.path}/migrated.jetc")
+    v2_opened: Path.from("{dir.path}/migrated.bin")
+    v1_plain: [U8]{10, 20, 30, 40, 50}
+    ^v1_bytes: [U8]{U8{74}, U8{69}, U8{84}, U8{67}, U8{1}, U8{2}}
+    loop b in v1_nonce { v1_bytes.push(b) }
+    #Unsafe("crypto expert: construct a legacy JETC v1 envelope for migration test") {
+        v1_cipher: expert.aes256gcm_seal(v1_key, v1_nonce, v1_plain, [U8]{}) !! panic("aes256gcm_seal")
+        loop b in v1_cipher { v1_bytes.push(b) }
+    }
+    files.write_bytes(v1_path, v1_bytes) !! panic("write v1")
+
+    ^migrate_exists: false
+    ^migrated: false
+    #Unsafe("crypto expert: exercise audited migrate_v1 no-overwrite and v1->v2 migration") {
+        migrate_exists = if sealed.migrate_v1(v1_key, v1_path, [recipient], dest) == {
+            .Err(.DestinationExists) -> true
+            .Ok(_) | .Err(_) -> false
+        }
+        migrated = sealed.migrate_v1(v1_key, v1_path, [recipient], v2_path) !! panic("migrate_v1")
+    }
+    assert(migrate_exists)
+    assert_eq(files.read_bytes(dest) !! panic("dest still unchanged"), first_sealed)
+    assert(migrated)
+    sealed.open(identity, source: v2_path, destination: v2_opened) !! panic("open migrated")
+    assert_eq(files.read_bytes(v2_opened) !! panic("read migrated"), v1_plain)
+}
+
+#Test("file_seal_signature returns FileCryptoError and file_open borrows X25519SecretKey") {
+    identity: crypto.X25519SecretKey.from_bytes([U8]{0x5d, 0xab, 0x08, 0x7e, 0x62, 0x4a, 0x8a, 0x4b, 0x79, 0xe1, 0x7f, 0x8b, 0x83, 0x80, 0x0e, 0xe6, 0x6f, 0x3b, 0xb1, 0x29, 0x26, 0x18, 0xb6, 0xfd, 0x1c, 0x2f, 0x8b, 0x27, 0xff, 0x88, 0xe0, 0xeb}) !! panic("identity")
+    recipient: identity.public_key()
+    dir: files.temp_dir("jet-file-seal-sig") !! panic("temp dir")
+    source: Path.from("{dir.path}/plain.txt")
+    sealed_path: Path.from("{dir.path}/plain.jetc")
+    out1: Path.from("{dir.path}/out1.txt")
+    out2: Path.from("{dir.path}/out2.txt")
+    files.write_bytes(source, "signature-check".bytes()) !! panic("write source")
+
+    // Compile-time & runtime proof that seal returns FileCryptoError! (not Bool).
+    assert(is_seal_ok(sealed.seal([recipient], source: source, destination: sealed_path)))
+    assert(is_destination_exists(sealed.seal([recipient], source: source, destination: sealed_path)))
+
+    // open borrows X25519SecretKey (not moved): reuse `identity` across multiple calls.
+    sealed.open(identity, source: sealed_path, destination: out1) !! panic("first open")
+    sealed.open(identity, source: sealed_path, destination: out2) !! panic("second open")
+    assert_eq(identity.public_key().bytes, recipient.bytes)
+    assert_eq(files.read_bytes(out1) !! panic("read out1"), "signature-check".bytes())
+    assert_eq(files.read_bytes(out2) !! panic("read out2"), "signature-check".bytes())
+}
+
+#Test("file_seal_unprivileged_publish publishes O_TMPFILE via proc self fd linkat") {
+    identity: crypto.X25519SecretKey.from_bytes([U8]{0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a}) !! panic("identity")
+    recipient: identity.public_key()
+    dir: files.temp_dir("jet-file-seal-unpriv") !! panic("temp dir")
+    source: Path.from("{dir.path}/secret.bin")
+    published: Path.from("{dir.path}/secret.jetc")
+    opened: Path.from("{dir.path}/opened.bin")
+    payload: "unprivileged-proc-self-fd-publish".bytes()
+    files.write_bytes(source, payload) !! panic("write source")
+
+    // Seal exercises jet_crypto_jetc_tmpfile + jet_crypto_jetc_link
+    // (linkat(AT_FDCWD, "/proc/self/fd/<fd>", parent, name, AT_SYMLINK_FOLLOW)).
+    sealed.seal([recipient], source: source, destination: published) !! panic("unprivileged seal publish failed")
+    assert(files.exists(published))
+
+    // Re-publishing to the same path must fail with DestinationExists (EEXIST).
+    assert(is_destination_exists(sealed.seal([recipient], source: source, destination: published)))
+
+    // Opening also publishes through the same linkat path and recovers exact plaintext.
+    sealed.open(identity, source: published, destination: opened) !! panic("unprivileged open publish failed")
+    assert_eq(files.read_bytes(opened) !! panic("read opened"), payload)
+}

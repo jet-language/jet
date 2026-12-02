@@ -1,5 +1,8 @@
-// core.crypto's raw JETC descriptor leaves, (Linux x86-64 targets: O_DIRECTORY
-// 1<<16, O_NOFOLLOW 1<<17, O_CLOEXEC 1<<19, O_TMPFILE (1<<22)|O_DIRECTORY).
+// core.crypto's raw JETC descriptor leaves (Linux x86-64 target, asm-generic
+// fcntl.h: O_DIRECTORY=0x10000/65536, O_NOFOLLOW=0x20000/131072,
+// O_CLOEXEC=0x80000/524288, O_TMPFILE=0x410000/4259840; AT_FDCWD=-100,
+// AT_SYMLINK_FOLLOW=0x400/1024. Note: Linux aarch64/arm uses O_DIRECTORY=0x4000,
+// O_NOFOLLOW=0x8000, O_TMPFILE=0x404000 alongside its own syscall numbers).
 // Source owns the descriptors, file format, faults and publication; each leaf
 // is one host step. A failure is value -1 with the raw OS code, or EIO (5) when
 // std's error carries none (its CString refusal of a NUL path); the leaves' own
@@ -20,6 +23,10 @@ JETC_O_NOFOLLOW: I64{131072}
 JETC_O_DIRECTORY: I64{65536}
 
 JETC_O_TMPFILE: I64{4259840}
+
+JETC_AT_FDCWD: I64{-100}
+
+JETC_AT_SYMLINK_FOLLOW: I64{1024}
 
 jetc_raw_new: fn(value: I64, errno: I64) -> I64 {
     result: jet_rt_alloc(JETC_RAW_BYTES, I64{8})
@@ -178,7 +185,8 @@ jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
     jetc_result(status)
 }
 
-// linkat(fd, "", parent, destination, AT_EMPTY_PATH) publishes an O_TMPFILE.
+// linkat(AT_FDCWD, "/proc/self/fd/<fd>", parent, destination, AT_SYMLINK_FOLLOW)
+// publishes an O_TMPFILE without requiring CAP_DAC_READ_SEARCH (Linux < 6.10).
 #Export(c) jet_crypto_jetc_link: fn(fd: I64, parent: I64, destination: I64) -> I64 {
     native_fd: jet_int_owned_to_i64(fd)
     native_parent: jet_int_owned_to_i64(parent)
@@ -189,12 +197,25 @@ jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
     if walk_has_nul(rt_text_data(destination), rt_text_len(destination)) {
         return jetc_raw_new(I64{-1}, I64{22})
     }
-    empty: jet_rt_alloc(I64{1}, I64{1})
-    rt_text_put(empty, I64{0})
+    scratch: jet_rt_alloc(I64{64}, I64{8})
+    prefix: rt_static_text("/proc/self/fd/")
+    prefix_len: rt_text_len(prefix)
+    rt_text_bytes_copy(scratch, rt_text_data(prefix), prefix_len)
+    ^number: native_fd
+    ^end: I64{64}
+    loop {
+        end -= I64{1}
+        rt_text_put(wrapping(scratch + end), I64{48} + number % I64{10})
+        number = number /% I64{10}
+        if (number == I64{0}) { break }
+    }
+    count: I64{64} - end
+    rt_text_bytes_copy(wrapping(scratch + prefix_len), wrapping(scratch + end), count)
+    rt_text_put(wrapping(wrapping(scratch + prefix_len) + count), I64{0})
     c_destination: fd_c_path(destination)
-    status: host_call5(I64{265}, native_fd, empty, native_parent, c_destination, I64{4096})
+    status: host_call5(I64{265}, JETC_AT_FDCWD, scratch, native_parent, c_destination, JETC_AT_SYMLINK_FOLLOW)
     fd_c_path_drop(c_destination, destination)
-    jet_rt_free(empty, I64{1}, I64{1})
+    jet_rt_free(scratch, I64{64}, I64{8})
     jetc_result(status)
 }
 
