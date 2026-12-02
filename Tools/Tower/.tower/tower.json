@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7082,
-    "rev": 115996,
+    "rev": 115997,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -23513,7 +23513,7 @@
       "parentId": "c0xiig3k",
       "needsAcceptance": false,
       "created": "2026-10-29T12:53:34.043Z",
-      "updated": "2026-11-26T01:44:57.760Z",
+      "updated": "2026-12-02T03:45:42.717Z",
       "updatedBy": "Orchestrator",
       "criteriaLastN": 3
     },
@@ -119969,6 +119969,187 @@
       "created": "2026-12-01T16:39:33.740Z",
       "outcome": "A",
       "ratifiedAt": "2026-12-01"
+    },
+    {
+      "id": "D-CORE-VERSIONED1",
+      "cardId": "c07hz2zg",
+      "group": "architecture",
+      "title": "Treat signed Core bundles as an implicit, lockable package in the dependency graph",
+      "situation": "Jet's standard library, called Core, provides everyday tools like files, text, and networking, and ships as a signed bundle matching one compiler kernel number. Today the compiler hides Core outside the dependency graph, so project manifests cannot pin a patched Core bundle and lockfiles never record which Core version shipped. Teams need reproducible Core pinning and clear audit trails without adding manifest lines for ordinary scripts. This ballot chooses whether Core joins the dependency graph as an implicit package or uses a separate manifest field, recommending Option A.",
+      "gist": "Should signed Core bundles join the dependency graph as an implicit package or use a separate manifest field?",
+      "lesson": "Core ships as a signed standard-library bundle tied to one compiler kernel number so library fixes can land without a new compiler. A dependency graph tracks every package a build uses, with one Core version per program build. Whichever option wins, only release-signed Core bundles receive built-in native access, and moving private runtime namespaces remains owed.",
+      "explainer": "Every Jet program uses Core for basics like files, strings, and networking. Today the compiler injects Core privately behind the scenes, so lockfiles and inspection reports omit its version. Both options below keep zero boilerplate for normal projects while letting a root project pin a release-signed Core bundle in the lockfile. Option A makes Core an implicit node in the package graph, while Option B uses a separate top-level field.",
+      "story": "Nadia runs a production service that hits a bug in Core's HTTP parser. A patched signed Core bundle is already published for her compiler's kernel number, but her project manifest cannot pin it. Her lockfile also fails to record which Core version went into last week's release.",
+      "inWild": "// Kotlin injects kotlin-stdlib implicitly and lets builds pin it:\n// https://kotlinlang.org/docs/gradle-configure-project.html\ndependencies { implementation(\"org.jetbrains.kotlin:kotlin-stdlib:2.1.0\") }\n// Go pins toolchain outside dependencies in go.mod:\n// https://go.dev/doc/toolchain\ntoolchain go1.23.4",
+      "detail": "This ballot settles the package-graph and versioning half of Finding F15 (`Docs/Audits/2026-10-29-language-is-a-library-census.md:56`, ballot B15) for card `#6145`. The private `core.<area>.runtime` namespace half of F15 (`E1001`) stays assigned to `D-CORE-HELPERS1` and `D-EXTEND-ARCH1` per card `#6145 c2`.\n\nSettled rulings preserved by both options. `D-CORE-BOUNDARY1=A` (2026-10-05) established that Core ships as its own signed bundle tied to one kernel number, with no version ranges or shims. `D-BUILD-PREBUILT1=D` places release-signed runtime and Core objects under the `jet-release` writer root in the store. `D-LOCKFILE1=A` places `jet.lock` at the project root.\n\nExplicit `D-RT-NATIVE-CAP1=A` reading for post-compiler bundles. `D-RT-NATIVE-CAP1=A` restricts native access to an owner-ratified registry entry naming \"a bundled source unit\" or an exact outside hash. Core currently holds privileges F01 through F16 (F14 audited at `MarkerGroups.jet:222`, `Terminators.jet:558-560`, `Loader.jet`; live at `CoreUnits.jet:52`). To reconcile `D-CORE-BOUNDARY1=A` with `D-RT-NATIVE-CAP1=A`, this ballot defines \"a bundled source unit\" as a `jet-release`-signed Core bundle with a matching kernel number. Unsigned or local-path overrides remain refused.\n\nLive code state on dev (`156b8da6c76`). `Core/package.jet:1-19` declares `name: \"core\"`, `version: \"0.0.1\"`, `edition: \"2026\"`, `layers`, and `policy.memory`. However, `Identity.jet:227,258,351,784` feeds Core via `core_sources`, and `CoreUnits.jet:41,43,51,163` loads it with `root_index: -1` and `\"<corelib>\"`. `CoreLibrary.jet:1-19` builds Core's `.o`, `.exports`, `.facts`, `.seal`, `.bodies`, `.threads`, and `.interface` artifacts.\n\nPrebuilt speed and I9 across every tier. Each release-signed Core bundle carries its own signed prebuilt O2 artifacts in the Hangar store under the `jet-release` writer root (`D-BUILD-PREBUILT1=D`), keeping cold builds fast. Under `D-CORE-BOUNDARY1=A`, the compiler binary links its own pinned Core copy. Under `D-EXEC1=A` (amended by `D-CORE-BOUNDARY1=A`), `D-CORE-CHECK1=A`, and `Compiler/JetEval/Source/IR/Native.jet`, user `#run` code runs in the isolated comptime child against the selected bundle.\n\nCross-compilation and web parity. When cross-compiling without a host `.o`, the comptime child compiles needed bodies from the verified bundle's signed sources. Web builds (`jet build --target web`) read the selected signed bundle's Core source and interface through the web lowering path. Every tier (O0, O1, O2, comptime, and web) executes one exact Core bundle.\n\nManifest, store routing, and inline scripts. `deps` is parsed at `PackageParse.jet:230-231` and converted at `Convert.jet:12-26`; reserved empty blocks `dev_deps`, `patch`, and `workspace` stay untouched at `:273-278`. Under Option A, the reserved `core` key inside `deps` routes to the `jet-release` writer root instead of `DepSpec.Registry`. This stays distinct from Jetpack's `ProviderKind.Core` (`profile@core`) and `PublicationRegistryTier.Core` (`Docs/Spec/registry-tiers.md:10-12`).\n\nInline scripts. Option A adds a new rule at `Docs/Spec/spec.md:8519` forbidding inline `use core#1.2.1` in scripts. Scripts lock the toolchain's default signed Core bundle in `stats.jet.lock`.\n\nI8 trade-off. Option A puts Core in the dependency graph and `jet.lock`, at the honest I8 cost that `core` in `deps` carries special rules (implicit, root-only, signed, kernel-matched, non-transitive).\n\nResearch evidence. Kotlin injects `kotlin-stdlib` implicitly while letting builds pin it (`https://kotlinlang.org/docs/gradle-configure-project.html`, `https://kotlinlang.org/docs/compatibility-modes.html`), matching Option A. Go's `toolchain go1.x.y` (`https://go.dev/doc/toolchain`) and Rust's `rust-toolchain.toml` (`https://rust-lang.github.io/rustup/overrides.html`) match Option B. GHC split `base` from `ghc-internal` (`https://gitlab.haskell.org/ghc/ghc/-/wikis/split-base`), and Rust ships `core` with `rustc` (`https://doc.rust-lang.org/core/`).",
+      "options": [
+        {
+          "key": "A",
+          "name": "Implicit signed package in deps and graph",
+          "detail": "Every build implicitly includes the toolchain's default release-signed `core` bundle as a real node in the package graph, `jet.lock`, and `jet inspect structure`. Normal projects write zero manifest lines. A root manifest may pin another `jet-release`-signed `core` bundle matching the compiler's kernel number using `deps: { core: \"1.2.1\" }`, while transitive dependencies cannot override `core`.",
+          "technical": "Replaces `root_index: -1` and `<corelib>` side-channel loading (`CoreUnits.jet:41-52`) with an implicit `core` package node in `jet.lock` and `jet inspect structure`. Root `package.jet` `deps: { core: \"<exact-ver>\" }` (`PackageParse.jet:230-231`, `Convert.jet:12-26`) bypasses `DepSpec.Registry` and fetches a signed bundle from the `jet-release` writer root in the store (`D-BUILD-PREBUILT1=D`).\n\nDefines \"bundled source unit\" (`D-RT-NATIVE-CAP1=A`) as a `jet-release`-signed bundle matching the kernel number. Refuses transitive `core` entries, ranges, and unsigned overrides. Adds a new rule at `spec.md:8519` forbidding inline `use core#ver` in scripts.",
+          "code": "// Normal project: zero lines needed; core is locked automatically.\n// Root project manifest pinning a release-signed Core bundle:\ndeps: {\n    core: \"1.2.1\"\n}\n// jet.lock and `jet inspect structure` record core 1.2.1 and digest."
+        },
+        {
+          "key": "B",
+          "name": "Separate top-level core field outside deps",
+          "detail": "Keep `core` outside `deps` and the package dependency graph, and add an optional top-level root manifest field `core: \"1.2.1\"` (like Go's `toolchain` directive in `go.mod`). Normal projects still write zero manifest lines; the selected release-signed bundle and digest are recorded in `jet.lock` and shown by `jet inspect`.",
+          "technical": "Adds an optional root-only `core` manifest key in `PackageParse.jet` instead of overloading `deps` with special Core rules. `core` stays outside the package graph (`CoreUnits.jet:41-52` keeps `<corelib>` loading from the `jet-release` store root) while `jet.lock` gains a separate top-level `core` section beside `packages`.\n\nPreserves `D-CORE-BOUNDARY1=A`, `D-RT-NATIVE-CAP1=A`, prebuilt artifacts, and comptime/web I9 parity with zero special cases inside `deps`, while keeping Core outside unified dependency graphs.",
+          "code": "// Normal project: zero lines needed; root manifest may pin:\ncore: \"1.2.1\"\ndeps: {\n    httpkit: \"0.4.0\"\n}\n// jet.lock records core in a separate header section."
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Kotlin",
+          "note": "Kotlin's build plugins inject `kotlin-stdlib` implicitly while letting builds pin a compatible version checked against compiler metadata (`-api-version`). Closest match to Option A. Sources: https://kotlinlang.org/docs/gradle-configure-project.html and https://kotlinlang.org/docs/compatibility-modes.html.",
+          "code": "dependencies {\n    implementation(\"org.jetbrains.kotlin:kotlin-stdlib:2.1.0\")\n}"
+        },
+        {
+          "lang": "Go",
+          "note": "Go pins toolchain versions with a dedicated `toolchain go1.x.y` directive in `go.mod` outside `require` dependencies. Closest match to Option B. Source: https://go.dev/doc/toolchain.",
+          "code": "go 1.23\ntoolchain go1.23.4"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust ships `core` and `std` directly with `rustc` (`https://doc.rust-lang.org/core/`) and pins toolchains outside `Cargo.toml` via `rust-toolchain.toml` (`https://rust-lang.github.io/rustup/overrides.html`).",
+          "code": "[toolchain]\nchannel = \"1.84.0\""
+        },
+        {
+          "lang": "Haskell (GHC)",
+          "note": "GHC coupled `base` tightly to compiler releases, causing ecosystem upper-bound churn; GHC is splitting compiler internals into `ghc-internal` so `base` can version independently. Source: https://gitlab.haskell.org/ghc/ghc/-/wikis/split-base.",
+          "code": "build-depends: base >= 4.19 && < 4.21"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A puts Core cleanly in the unified dependency graph, `jet.lock`, and `jet inspect structure` under `deps` while preserving signed prebuilt speed and native safety via the `jet-release` store root.",
+        "gains": [
+          "Core appears directly in the package graph and jet.lock.",
+          "Signed overrides keep prebuilt speed and native safety."
+        ],
+        "losses": [
+          {
+            "loss": "A core entry inside deps carries special rules (implicit, root-only, signed, kernel-matched).",
+            "mitigation": "The special rules stay confined to the reserved core key and are checked at manifest load with clear errors."
+          },
+          {
+            "loss": "Unsigned Core forks cannot override via deps.",
+            "mitigation": "Keeps native access safe; compiler developers still test local Core through toolchain builds."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Adds a second version-pinning field beside deps and leaves Core outside the unified package graph."
+          }
+        ],
+        "tradeoff": "Special rules on the reserved core key in deps in exchange for a unified dependency graph."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Claude (Opus 5.5 High). Fresh agent: agy-opus55-v4-D-CORE-VERSIONED1. Verdict: PASS on 2026-12-01 against dev 156b8da6c76 and live Tower."
+      },
+      "checkInstructions": "Verify live citations on dev (`156b8da6c76`): `Core/package.jet:1-19`, `Identity.jet:227,258,351,784`, `Loader/CoreUnits.jet:41,43,51,52,163`, and `CLI/CoreLibrary.jet:1-19`.\n\nAlso check `PackageParse.jet:230-231,273-278`, `Convert.jet:12-26`, `Docs/Spec/registry-tiers.md:10-12`, `Docs/Spec/spec.md:8519`, and `Docs/Audits/2026-10-29-language-is-a-library-census.md:56`. Verify ratified `D-CORE-BOUNDARY1=A`, `D-RT-NATIVE-CAP1=A`, `D-BUILD-PREBUILT1=D`, `D-LOCKFILE1=A`, `D-EXEC1=A`, and `D-CORE-CHECK1=A`.\n\nAfter ratification, prove on O0, O1, O2, comptime, and web: implicit `core` appears in `jet.lock` and `jet inspect structure`. Prove root `deps: { core: \"<ver>\" }` resolves via `jet-release` store artifacts and runs `#run` against that bundle. Prove unsigned, local-path, kernel-mismatched, transitive, and inline `use core#ver` pins are refused.",
+      "surface": {
+        "gist": "Should signed Core bundles join the dependency graph as an implicit package or use a separate manifest field?",
+        "lesson": "Core ships as a signed standard-library bundle tied to one compiler kernel number so library fixes can land without a new compiler. A dependency graph tracks every package a build uses, with one Core version per build. Whichever option wins, only release-signed Core bundles receive built-in native access, and moving private runtime namespaces stays owed.",
+        "trio": {
+          "current": {
+            "note": "Core hides outside the dependency graph; manifests cannot pin a Core version.",
+            "code": "// package.jet cannot pin core; jet.lock omits core.\nuse files: core.files\nrun: fn() { print(files.exists(\"README.md\")) }"
+          },
+          "wild": {
+            "lang": "Kotlin",
+            "note": "Kotlin injects kotlin-stdlib implicitly; see https://kotlinlang.org/docs/gradle-configure-project.html.",
+            "code": "dependencies {\n    implementation(\"org.jetbrains.kotlin:kotlin-stdlib:2.1.0\")\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Implicit signed package in deps",
+            "gist": "List Core in the graph and lockfile; root manifests pin signed bundles in deps.",
+            "gains": [
+              "One unified package graph and lockfile.",
+              "Signed bundles keep prebuilt fast builds."
+            ],
+            "losses": [
+              "Core key in deps has special root-only rules.",
+              "Unsigned Core forks cannot override via deps."
+            ],
+            "proposed": {
+              "code": "// Normal apps write nothing; root apps may pin:\ndeps: {\n    core: \"1.2.1\"\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Separate top-level core field",
+            "gist": "Add an optional root core field outside deps and record it in a lockfile header.",
+            "gains": [
+              "Keeps deps free of Core-specific special rules.",
+              "Zero boilerplate for normal projects."
+            ],
+            "losses": [
+              "Adds a second pinning field beside deps.",
+              "Leaves Core outside the package dependency graph."
+            ],
+            "proposed": {
+              "code": "// Normal apps write nothing; root apps may pin:\ncore: \"1.2.1\"\ndeps: {\n    httpkit: \"0.4.0\"\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Puts Core in the unified package graph and lockfile under deps. Keeps prebuilt speed and native safety via the jet-release store root.",
+          "gains": [
+            "Core appears directly in the graph and lockfile.",
+            "Signed overrides keep prebuilt speed and safety."
+          ],
+          "losses": [
+            {
+              "loss": "Core key in deps carries special root-only rules.",
+              "mitigation": "Special rules stay confined to the reserved core key and fail clearly at manifest load."
+            },
+            {
+              "loss": "Unsigned Core forks cannot override via deps.",
+              "mitigation": "Keeps native access safe; compiler developers test local Core through toolchain builds."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Adds a second pinning field beside deps and keeps Core outside the package graph."
+            }
+          ],
+          "tradeoff": "Special rules on the core key in deps for a unified dependency graph."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Overriding Core in a project manifest could have skipped prebuilt compilation and slowed cold builds.",
+          "attempts": [
+            "Attempt 1: compile overridden Core from source on every build. Rejected because it regresses cold build speed.",
+            "Attempt 2: allow local uncached Core builds in deps. Rejected under D-RT-NATIVE-CAP1=A and I1."
+          ],
+          "resolution": "Eliminated: every release-signed Core bundle ships its own prebuilt O2 `.o`, `.exports`, `.facts`, `.seal`, `.bodies`, `.threads`, and `.interface` artifacts under the `jet-release` writer root in the Hangar store."
+        },
+        {
+          "loss": "Unsigned Core forks cannot override `core` through `deps`.",
+          "attempts": [
+            "Attempt 1: allow unsigned local path overrides for `core` in `package.jet`. Rejected because it violates D-RT-NATIVE-CAP1=A and grants Core privileges (F07, F08, F14) by manifest name.",
+            "Attempt 2: strip all Core privileges from a local override. Rejected because Core cannot compile without its built-in native seams until F01-F16 finish."
+          ],
+          "resolution": "Mitigated: release-signed bundles preserve native safety for users, while compiler developers test local Core through toolchain builds."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Claude Opus 5.5 (High) [agy-opus55-v4]",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-02T03:45:42.717Z"
     }
   ],
   "questions": [
@@ -122207,6 +122388,13 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-02T03:45:42.717Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-CORE-VERSIONED1",
+      "note": "Treat signed Core bundles as an implicit, lockable package in the dependency graph"
+    },
     {
       "at": "2026-12-02T03:09:42.517Z",
       "by": "Orchestrator",
