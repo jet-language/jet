@@ -71,48 +71,48 @@ LogLevel: enum {
     Fatal,
 }
 
-debug: fn(message: String, at: SourceLocation{#caller}) -[Log]> {
+debug: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Debug, message, [LogField]{}, at.module)
 }
 
-info: fn(message: String, at: SourceLocation{#caller}) -[Log]> {
+info: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Info, message, [LogField]{}, at.module)
 }
 
-warn: fn(message: String, at: SourceLocation{#caller}) -[Log]> {
+warn: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Warn, message, [LogField]{}, at.module)
 }
 
-error: fn(message: String, at: SourceLocation{#caller}) -[Log]> {
+error: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Error, message, [LogField]{}, at.module)
 }
 
 /// Emit a message at a caller-selected level.
-log: fn(level: LogLevel, message: String, at: SourceLocation{#caller}) -[Log]> {
+log: fn(level: LogLevel, message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(level, message, [LogField]{}, at.module)
 }
 
-critical: fn(message: String, at: SourceLocation{#caller}) -[Log]> {
+critical: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Critical, message, [LogField]{}, at.module)
 }
 
-fatal: fn(message: String, at: SourceLocation{#caller}) -[Log]> {
+fatal: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Fatal, message, [LogField]{}, at.module)
 }
 
-debug_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+debug_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Debug, message, fields, at.module)
 }
 
-info_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+info_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Info, message, fields, at.module)
 }
 
-warn_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+warn_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Warn, message, fields, at.module)
 }
 
-error_fields: fn(message: String, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
+error_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Error, message, fields, at.module)
 }
 
@@ -400,7 +400,7 @@ priv internal: module {
         rank >= threshold(path)
     }
 
-    emit: fn(level: LogLevel, message: String, fields: [LogField], path: String) -[Log]> {
+    emit: fn(level: LogLevel, message: String?, fields: [LogField], path: String) -[Log]> {
         // `fatal` always ends the process with exit 1 (ledger #1474); the host
         // applies the level filter to the record and still exits, so a disabled
         // or filtered logger must not skip the call.
@@ -410,8 +410,13 @@ priv internal: module {
         ^tagged: [LogField]{LogField{key: "module", value: path, kind: "string", redacted: false}}
         loop item in normalize_fields(fields) { tagged.push(item) }
         // The runtime keeps sink selection, sampling, timestamps and
-        // telemetry fan-out.
-        rt.record_emit(level_name(level), message, tagged)
+        // telemetry fan-out. Prefixing the fixed level name with `-` encodes
+        // an absent message payload (`None`) cleanly without colliding with
+        // any user message string (including explicit `""`).
+        if message == {
+            .Val(text) -> rt.record_emit(level_name(level), text, tagged)
+            .None -> rt.record_emit("-{level_name(level)}", "", tagged)
+        }
         if level == .Fatal {
             flush()
             rt.process_exit(1)
@@ -689,7 +694,7 @@ priv split_csv: fn(text: String) -> [String] {
 /// A structured log event shared by formatters and handlers.
 LogRecord: struct {
     level: LogLevel,
-    message: String,
+    message: String?,
     fields: [LogField],
 }
 
@@ -705,7 +710,7 @@ Handler: struct {
     mode: String,
 }
 
-record: fn(level: LogLevel, message: String, fields: [LogField]) -> LogRecord {
+record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
     LogRecord{level: level, message: message, fields: normalize_fields(fields)}
 }
 
@@ -741,7 +746,10 @@ handle: fn(target: Handler, event: LogRecord, at: SourceLocation{#caller}) -[Log
 }
 
 priv render_text: fn(event: LogRecord) -> String {
-    ^line: if event.message == "" { level_name(event.level) } else { "{level_name(event.level)}: {event.message}" }
+    ^line: if event.message == {
+        .None -> level_name(event.level)
+        .Val(text) -> "{level_name(event.level)}: {text}"
+    }
     loop raw in event.fields {
         item: normalize_field(raw)
         line = "{line} {item.key}={item.value}"
@@ -750,10 +758,9 @@ priv render_text: fn(event: LogRecord) -> String {
 }
 
 priv render_json: fn(event: LogRecord) -> String {
-    ^line: if event.message == "" {
-        "{{\"level\":\"{level_name(event.level)}\""
-    } else {
-        "{{\"level\":\"{level_name(event.level)}\",\"msg\":\"{escape(event.message)}\""
+    ^line: if event.message == {
+        .None -> "{{\"level\":\"{level_name(event.level)}\""
+        .Val(text) -> "{{\"level\":\"{level_name(event.level)}\",\"body\":\"{escape(text)}\""
     }
     loop raw in event.fields {
         item: normalize_field(raw)
@@ -1091,8 +1098,10 @@ priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok
     assert(views.otlp_view.contains("\"key\":\"token\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"cookie\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"secret_hdr\",\"value\":{{\"stringValue\":\"[redacted]\"}}"))
 }
 
-priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_num_json: String, zero_num_json: String} {
-    no_msg: record(.Warn, "", [LogField]{int("code", 404)})
+priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty_msg_text: String, empty_msg_json: String, default_text: String, default_json: String, bad_num_json: String, zero_num_json: String} {
+    no_msg: record(.Warn, None, [LogField]{int("code", 404)})
+    empty_msg: record(.Warn, "", [LogField]{int("code", 404)})
+    default_rec: LogRecord{level: .Debug, message: None, fields: [LogField]{}}
     bad_num: record(.Info, "check", [LogField]{
         LogField{key: "n", value: "NaN", kind: "float", redacted: false},
         LogField{key: "i1", value: "01", kind: "int", redacted: false},
@@ -1110,16 +1119,34 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_n
     {
         no_msg_text: format(formatter("text"), no_msg),
         no_msg_json: format(formatter("json"), no_msg),
+        empty_msg_text: format(formatter("text"), empty_msg),
+        empty_msg_json: format(formatter("json"), empty_msg),
+        default_text: format(formatter("text"), default_rec),
+        default_json: format(formatter("json"), default_rec),
         bad_num_json: format(formatter("json"), bad_num),
         zero_num_json: format(formatter("json"), zero_num),
     }
 }
 
-#Test("absent payloads stay absent rather than empty across text, JSON, and OTLP views") {
+#Test("absent payloads stay absent while explicit empty messages emit empty body across text, JSON, and OTLP views") {
     views: test_absent_views()
     assert_eq(views.no_msg_text, "warn code=404")
     assert_eq(views.no_msg_json, "{{\"level\":\"warn\",\"code\":404}}")
+    assert(!views.no_msg_json.contains("\"body\""))
     assert(!views.no_msg_json.contains("\"msg\""))
+
+    assert_eq(views.empty_msg_text, "warn:  code=404")
+    assert_eq(views.empty_msg_json, "{{\"level\":\"warn\",\"body\":\"\",\"code\":404}}")
+    assert(!views.empty_msg_json.contains("\"msg\""))
+
+    assert_eq(views.default_text, "debug")
+    assert_eq(views.default_json, "{{\"level\":\"debug\"}}")
+
+    // Record transforms preserve None vs Val("") without conflating them.
+    kept_none: clear(group(add(record(.Info, None, [LogField]{}), int("k", 1)), "p"))
+    kept_empty: clear(group(add(record(.Info, "", [LogField]{}), int("k", 1)), "p"))
+    assert_eq(format(formatter("json"), kept_none), "{{\"level\":\"info\"}}")
+    assert_eq(format(formatter("json"), kept_empty), "{{\"level\":\"info\",\"body\":\"\"}}")
 
     bare_span: otlp_traces_json("svc", [TraceSpan]{
         TraceSpan{
@@ -1141,9 +1168,10 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_n
     assert(!bare_span.contains("\"message\""))
     assert(bare_span.contains("\"status\":{{\"code\":2}}"))
 
-    // Malformed scalar kinds including leading zeros quote cleanly as JSON strings.
-    assert_eq(views.bad_num_json, "{{\"level\":\"info\",\"msg\":\"check\",\"n\":\"NaN\",\"i1\":\"01\",\"i2\":\"-01\",\"f1\":\"00.5\",\"f2\":\"01.5\"}}")
-    assert_eq(views.zero_num_json, "{{\"level\":\"info\",\"msg\":\"zeros\",\"z0\":0,\"zm\":-0,\"zf\":0.5,\"zmf\":-0.5,\"ze\":0e2}}")
+    // Malformed scalar kinds including leading zeros quote cleanly as JSON strings,
+    // and JSON formatter emits canonical "body" matching the sink schema.
+    assert_eq(views.bad_num_json, "{{\"level\":\"info\",\"body\":\"check\",\"n\":\"NaN\",\"i1\":\"01\",\"i2\":\"-01\",\"f1\":\"00.5\",\"f2\":\"01.5\"}}")
+    assert_eq(views.zero_num_json, "{{\"level\":\"info\",\"body\":\"zeros\",\"z0\":0,\"zm\":-0,\"zf\":0.5,\"zmf\":-0.5,\"ze\":0e2}}")
 }
 
 #Test("trace id normalization rejects trailing control bytes and internal whitespace") {
