@@ -341,30 +341,49 @@ fault: fn(status: Int) -> String {
     }
 }
 
-/// RFC 1951 inflate of `data` into the empty `out` with an explicit ceiling
-/// `max_output_bytes` in `1..=C_MAX_OUTPUT`, checked before every output byte
-/// across stored, fixed, and dynamic blocks.
-inflate_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
-    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT { return C_INFLATE_LIMIT }
-    ^r: BitReader{data: data, i: 0, bit: 0, bad: false}
+InflateStep: struct {
+    status: Int,
+    next_pos: Int,
+}
+
+/// RFC 1951 inflate of one deflate stream starting at `start` in `data` into
+/// `out` with an explicit ceiling `max_output_bytes` in `1..=C_MAX_OUTPUT`,
+/// checked before every output byte across stored, fixed, and dynamic blocks.
+/// Returns the status and the byte offset immediately after the final block.
+inflate_into_at: fn(data: [U8], start: Int, out: ^[U8], max_output_bytes: Int) -> InflateStep {
+    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT {
+        return InflateStep{status: C_INFLATE_LIMIT, next_pos: start}
+    }
+    if start < 0 || start > data.len() {
+        return InflateStep{status: C_INFLATE_MALFORMED, next_pos: start}
+    }
+    ^r: BitReader{data: data, i: start, bit: 0, bad: false}
     ^finished: false
     loop {
-        if r.i >= r.data.len() && r.bit == 0 { return C_INFLATE_MALFORMED }
+        if r.i >= r.data.len() && r.bit == 0 {
+            return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+        }
         bfinal: r.get_bits_lsb(1)
         btype: r.get_bits_lsb(2)
-        if r.bad { return C_INFLATE_MALFORMED }
+        if r.bad { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
         if {
             btype == 0 -> {
                 r.align_byte()
-                if r.i + 4 > r.data.len() { return C_INFLATE_MALFORMED }
+                if r.i + 4 > r.data.len() {
+                    return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+                }
                 lo: r.take_u8()
                 hi: r.take_u8()
                 ln: (u8_int(lo)) | (u8_int(hi) << 8)
                 nlo: r.take_u8()
                 nhi: r.take_u8()
                 nlen: (u8_int(nlo)) | (u8_int(nhi) << 8)
-                if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() { return C_INFLATE_MALFORMED }
-                if ln > max_output_bytes - out.len() { return C_INFLATE_LIMIT }
+                if ((ln) ~ nlen) != 65535 || r.i + ln > r.data.len() {
+                    return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+                }
+                if ln > max_output_bytes - out.len() {
+                    return InflateStep{status: C_INFLATE_LIMIT, next_pos: r.i}
+                }
                 ^k: 0
                 loop k < ln {
                     byte: r.take_u8()
@@ -374,27 +393,38 @@ inflate_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
             }
             btype == 1 -> {
                 status: inflate_fixed(^r, ^out, max_output_bytes)
-                if status != C_INFLATE_OK { return status }
+                if status != C_INFLATE_OK { return InflateStep{status: status, next_pos: r.i} }
             }
             btype == 2 -> {
                 status: inflate_dynamic(^r, ^out, max_output_bytes)
-                if status != C_INFLATE_OK { return status }
+                if status != C_INFLATE_OK { return InflateStep{status: status, next_pos: r.i} }
             }
-            else -> { return C_INFLATE_UNSUPPORTED }
+            else -> { return InflateStep{status: C_INFLATE_UNSUPPORTED, next_pos: r.i} }
         }
-        if r.bad { return C_INFLATE_MALFORMED }
+        if r.bad { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
         if bfinal != 0 {
             finished = true
             break
         }
     }
-    if !finished { return C_INFLATE_MALFORMED }
+    if !finished { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
     if r.bit != 0 {
-        if r.i >= r.data.len() { return C_INFLATE_MALFORMED }
-        if (u8_int(r.data[r.i]) >> r.bit) != 0 { return C_INFLATE_MALFORMED }
+        if r.i >= r.data.len() { return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i} }
+        if (u8_int(r.data[r.i]) >> r.bit) != 0 {
+            return InflateStep{status: C_INFLATE_MALFORMED, next_pos: r.i}
+        }
         r.i += 1
     }
-    if r.i != r.data.len() { return C_INFLATE_MALFORMED }
+    InflateStep{status: C_INFLATE_OK, next_pos: r.i}
+}
+
+/// RFC 1951 inflate of `data` into the empty `out` with an explicit ceiling
+/// `max_output_bytes` in `1..=C_MAX_OUTPUT`, checked before every output byte
+/// across stored, fixed, and dynamic blocks.
+inflate_into_bounded: fn(data: [U8], out: ^[U8], max_output_bytes: Int) -> Int {
+    step: inflate_into_at(data, 0, ^out, max_output_bytes)
+    if step.status != C_INFLATE_OK { return step.status }
+    if step.next_pos != data.len() { return C_INFLATE_MALFORMED }
     C_INFLATE_OK
 }
 
@@ -820,4 +850,528 @@ inflate_dynamic: fn(r: ^BitReader, out: ^[U8], max_output_bytes: Int) -> Int {
             }
         }
     }
+}
+
+// ── Deflate encoder (RFC 1951: LZ77 + Dynamic/Fixed/Stored Huffman) ──
+
+C_DEF_BLOCK: 65535
+
+C_DEF_WINDOW: 32768
+
+C_DEF_HASH_SIZE: 32768
+
+C_DEF_CHAIN: 24
+
+C_CL_ORDER_ENC: [Int]{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+
+DefBitWriter: struct {
+    acc: Int,
+    count: Int,
+
+    put: fn(^self, out: ^[U8], value: Int, n: Int) {
+        self.acc |= value << self.count
+        self.count += n
+        loop self.count >= 8 {
+            out.push(wrapping(U8{self.acc}))
+            self.acc = self.acc >> 8
+            self.count -= 8
+        }
+    }
+
+    align_byte: fn(^self, out: ^[U8]) {
+        if self.count > 0 {
+            out.push(wrapping(U8{self.acc}))
+            self.acc = 0
+            self.count = 0
+        }
+    }
+}
+
+def_reverse_bits: fn(code: Int, bits: Int) -> Int {
+    ^v: code
+    ^out: 0
+    loop _ in 0..<bits {
+        out = (out << 1) | (v & 1)
+        v = v >> 1
+    }
+    out
+}
+
+def_hash3: fn(data: [U8], pos: Int) -> Int {
+    v: (u8_int(data[pos]) << 16) | (u8_int(data[pos + 1]) << 8) | u8_int(data[pos + 2])
+    ((v * 2654435761) >> 17) & (C_DEF_HASH_SIZE - 1)
+}
+
+def_len_code: fn(length: Int) -> Int {
+    if length >= 258 { return 28 }
+    ^code: 27
+    loop C_LEN_BASE[code] > length { code -= 1 }
+    code
+}
+
+def_dist_code: fn(dist: Int) -> Int {
+    ^lo: 0
+    ^hi: 29
+    loop lo < hi {
+        mid: (lo + hi + 1) /% 2
+        if C_DIST_BASE[mid] <= dist { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
+def_fixed_lit_len: fn(sym: Int) -> Int {
+    if sym <= 143 { return 8 }
+    if sym <= 255 { return 9 }
+    if sym <= 279 { return 7 }
+    8
+}
+
+def_fixed_lit_code: fn(sym: Int) -> Int {
+    if sym <= 143 { return def_reverse_bits(48 + sym, 8) }
+    if sym <= 255 { return def_reverse_bits(400 + (sym - 144), 9) }
+    if sym <= 279 { return def_reverse_bits(sym - 256, 7) }
+    def_reverse_bits(192 + (sym - 280), 8)
+}
+
+// Builds canonical Huffman bit lengths bounded by `max_bits` (15 or 7).
+// When `must_complete` is true (required for code-length trees), ensures the
+// resulting tree has exact Kraft sum == 1 << max_bits.
+def_build_huff_lengths: fn(freqs: [Int], max_bits: Int, must_complete: Bool) -> [Int] {
+    n: freqs.len()
+    ^lens: [Int]{}
+    loop _ in 0..<n { lens.push(0) }
+    ^active: [Int]{}
+    loop s in 0..<n {
+        if freqs[s] > 0 { active.push(s) }
+    }
+    if active.len() == 0 {
+        if must_complete && n >= 2 {
+            lens[0] = 1
+            lens[1] = 1
+        }
+        return lens
+    }
+    if active.len() == 1 {
+        s0: active[0]
+        lens[s0] = 1
+        if must_complete && n >= 2 {
+            other: if s0 == 0 { 1 } else { 0 }
+            lens[other] = 1
+        }
+        return lens
+    }
+    ^weight: [Int]{}
+    ^left: [Int]{}
+    ^right: [Int]{}
+    ^sym: [Int]{}
+    ^alive: [Bool]{}
+    loop s in active {
+        weight.push(freqs[s])
+        left.push(-1)
+        right.push(-1)
+        sym.push(s)
+        alive.push(true)
+    }
+    merges: active.len() - 1
+    loop _ in 0..<merges {
+        ^a: -1
+        ^b: -1
+        loop i in 0..<weight.len() {
+            if !alive[i] { skip }
+            if a < 0 || weight[i] < weight[a] {
+                b = a
+                a = i
+            } else if b < 0 || weight[i] < weight[b] {
+                b = i
+            }
+        }
+        alive[a] = false
+        alive[b] = false
+        weight.push(weight[a] + weight[b])
+        left.push(a)
+        right.push(b)
+        sym.push(-1)
+        alive.push(true)
+    }
+    total: weight.len()
+    ^depth: [Int]{}
+    loop _ in 0..<total { depth.push(0) }
+    ^idx: total - 1
+    loop idx >= 0 {
+        if left[idx] >= 0 {
+            d: depth[idx] + 1
+            depth[left[idx]] = d
+            depth[right[idx]] = d
+        }
+        idx -= 1
+    }
+    ^max_d: 0
+    loop i in 0..<active.len() {
+        d: depth[i]
+        lens[sym[i]] = d
+        if d > max_d { max_d = d }
+    }
+    if max_d <= max_bits { return lens }
+    // Clamp depths > max_bits and restore exact Kraft sum == 1 << max_bits.
+    target: 1 << max_bits
+    ^kraft: 0
+    loop s in active {
+        if lens[s] > max_bits { lens[s] = max_bits }
+        kraft += 1 << (max_bits - lens[s])
+    }
+    loop kraft > target {
+        ^pick: -1
+        loop s in active {
+            if lens[s] < max_bits {
+                if pick < 0 || lens[s] > lens[pick] || (lens[s] == lens[pick] && freqs[s] < freqs[pick]) {
+                    pick = s
+                }
+            }
+        }
+        if pick < 0 { break }
+        lens[pick] = lens[pick] + 1
+        kraft -= 1 << (max_bits - lens[pick])
+    }
+    loop kraft < target {
+        ^pick: -1
+        loop s in active {
+            if lens[s] > 1 {
+                add: 1 << (max_bits - lens[s])
+                if kraft + add <= target {
+                    if pick < 0 || freqs[s] > freqs[pick] { pick = s }
+                }
+            }
+        }
+        if pick < 0 { break }
+        add: 1 << (max_bits - lens[pick])
+        lens[pick] = lens[pick] - 1
+        kraft += add
+    }
+    lens
+}
+
+DefMatch: struct {
+    length: Int,
+    dist: Int,
+}
+
+def_find_match: fn(data: [U8], pos: Int, end: Int, head: Int, prev: [Int]) -> DefMatch {
+    max_len: if end - pos < 258 { end - pos } else { 258 }
+    if max_len < 3 { return DefMatch{length: 0, dist: 0} }
+    ^best_len: 2
+    ^best_dist: 0
+    ^cand: head
+    ^steps: 0
+    b0: data[pos]
+    b1: data[pos + 1]
+    b2: data[pos + 2]
+    loop cand >= 0 && steps < C_DEF_CHAIN {
+        dist: pos - cand
+        if dist <= 0 || dist > C_DEF_WINDOW { break }
+        if data[cand + best_len] == data[pos + best_len] && data[cand] == b0 && data[cand + 1] == b1 && data[cand + 2] == b2 {
+            ^ln: 3
+            loop ln < max_len && data[cand + ln] == data[pos + ln] { ln += 1 }
+            if ln > best_len {
+                best_len = ln
+                best_dist = dist
+                if best_len >= max_len { break }
+            }
+        }
+        nxt: prev[cand & (C_DEF_WINDOW - 1)]
+        if nxt >= cand { break }
+        cand = nxt
+        steps += 1
+    }
+    if best_len < 3 { return DefMatch{length: 0, dist: 0} }
+    DefMatch{length: best_len, dist: best_dist}
+}
+
+def_insert_pos: fn(data: [U8], pos: Int, end: Int, heads: ^[Int], prev: ^[Int]) -> Int {
+    if pos + 3 > end { return -1 }
+    h: def_hash3(data, pos)
+    old: heads[h]
+    prev[pos & (C_DEF_WINDOW - 1)] = old
+    heads[h] = pos
+    old
+}
+
+def_write_stored: fn(bw: ^DefBitWriter, out: ^[U8], data: [U8], start: Int, end: Int, bfinal: Int) {
+    bw.put(^out, bfinal, 1)
+    bw.put(^out, 0, 2)
+    bw.align_byte(^out)
+    n: end - start
+    out.push(wrapping(U8{n}))
+    out.push(wrapping(U8{n >> 8}))
+    inv: 65535 - n
+    out.push(wrapping(U8{inv}))
+    out.push(wrapping(U8{inv >> 8}))
+    loop k in start..<end { out.push(data[k]) }
+}
+
+def_write_fixed: fn(bw: ^DefBitWriter, out: ^[U8], tok_val: [Int], tok_dist: [Int], bfinal: Int) {
+    bw.put(^out, bfinal, 1)
+    bw.put(^out, 1, 2)
+    loop i in 0..<tok_val.len() {
+        v: tok_val[i]
+        if v < 256 {
+            bw.put(^out, def_fixed_lit_code(v), def_fixed_lit_len(v))
+        } else {
+            length: v - 256
+            lidx: def_len_code(length)
+            lsym: 257 + lidx
+            bw.put(^out, def_fixed_lit_code(lsym), def_fixed_lit_len(lsym))
+            if C_LEN_EXTRA[lidx] > 0 {
+                bw.put(^out, length - C_LEN_BASE[lidx], C_LEN_EXTRA[lidx])
+            }
+            dist: tok_dist[i]
+            dcode: def_dist_code(dist)
+            bw.put(^out, def_reverse_bits(dcode, 5), 5)
+            if C_DIST_EXTRA[dcode] > 0 {
+                bw.put(^out, dist - C_DIST_BASE[dcode], C_DIST_EXTRA[dcode])
+            }
+        }
+    }
+    bw.put(^out, def_fixed_lit_code(256), def_fixed_lit_len(256))
+}
+
+def_rle_trees: fn(all_lens: [Int], rle_sym: ^[Int], rle_ext: ^[Int], cl_freq: ^[Int]) {
+    n: all_lens.len()
+    ^i: 0
+    loop i < n {
+        v: all_lens[i]
+        ^run: 1
+        loop i + run < n && all_lens[i + run] == v { run += 1 }
+        if v == 0 {
+            ^rem: run
+            loop rem > 0 {
+                if rem >= 11 {
+                    take: if rem > 138 { 138 } else { rem }
+                    rle_sym.push(18)
+                    rle_ext.push(take - 11)
+                    cl_freq[18] = cl_freq[18] + 1
+                    rem -= take
+                } else if rem >= 3 {
+                    rle_sym.push(17)
+                    rle_ext.push(rem - 3)
+                    cl_freq[17] = cl_freq[17] + 1
+                    rem = 0
+                } else {
+                    loop _ in 0..<rem {
+                        rle_sym.push(0)
+                        rle_ext.push(0)
+                        cl_freq[0] = cl_freq[0] + 1
+                    }
+                    rem = 0
+                }
+            }
+        } else {
+            rle_sym.push(v)
+            rle_ext.push(0)
+            cl_freq[v] = cl_freq[v] + 1
+            ^rem: run - 1
+            loop rem > 0 {
+                if rem >= 3 {
+                    take: if rem > 6 { 6 } else { rem }
+                    rle_sym.push(16)
+                    rle_ext.push(take - 3)
+                    cl_freq[16] = cl_freq[16] + 1
+                    rem -= take
+                } else {
+                    loop _ in 0..<rem {
+                        rle_sym.push(v)
+                        rle_ext.push(0)
+                        cl_freq[v] = cl_freq[v] + 1
+                    }
+                    rem = 0
+                }
+            }
+        }
+        i += run
+    }
+}
+
+/// RFC 1951 deflate of `data` into `out` using a 32 KiB LZ77 hash chain with
+/// lazy matching and optimal Dynamic Huffman / Fixed Huffman / Stored block
+/// selection.
+deflate_into: fn(data: [U8], out: ^[U8]) -> Int {
+    if data.len() > C_MAX_OUTPUT { return C_INFLATE_UNSUPPORTED }
+    if data.len() == 0 {
+        // Final empty fixed-Huffman block (bfinal=1, btype=1, EOB=0000000).
+        out.push(U8{3})
+        out.push(U8{0})
+        return C_INFLATE_OK
+    }
+    ^heads: [Int]{}
+    loop _ in 0..<C_DEF_HASH_SIZE { heads.push(-1) }
+    ^prev: [Int]{}
+    loop _ in 0..<C_DEF_WINDOW { prev.push(-1) }
+    ^bw: DefBitWriter{acc: 0, count: 0}
+    ^block_start: 0
+    loop block_start < data.len() {
+        block_end: if block_start + C_DEF_BLOCK < data.len() { block_start + C_DEF_BLOCK } else { data.len() }
+        bfinal: if block_end >= data.len() { 1 } else { 0 }
+
+        // 1. LZ77 tokenization for this block with 1-byte lazy matching.
+        ^tok_val: [Int]{}
+        ^tok_dist: [Int]{}
+        ^lit_freq: [Int]{}
+        loop _ in 0..<286 { lit_freq.push(0) }
+        ^dist_freq: [Int]{}
+        loop _ in 0..<30 { dist_freq.push(0) }
+        lit_freq[256] = 1
+        ^fixed_bits: 3 + 7
+
+        ^pos: block_start
+        loop pos < block_end {
+            head: def_insert_pos(data, pos, block_end, ^heads, ^prev)
+            m: if head >= 0 { def_find_match(data, pos, block_end, head, prev) } else { DefMatch{length: 0, dist: 0} }
+            if m.length >= 3 {
+                // Lazy match check at pos + 1 when current match is modest.
+                ^use_lazy: false
+                if m.length < 32 && pos + 4 <= block_end {
+                    next_head: heads[def_hash3(data, pos + 1)]
+                    m2: if next_head >= 0 { def_find_match(data, pos + 1, block_end, next_head, prev) } else { DefMatch{length: 0, dist: 0} }
+                    if m2.length > m.length + 1 { use_lazy = true }
+                }
+                if use_lazy {
+                    lit: u8_int(data[pos])
+                    tok_val.push(lit)
+                    tok_dist.push(0)
+                    lit_freq[lit] = lit_freq[lit] + 1
+                    fixed_bits += def_fixed_lit_len(lit)
+                    pos += 1
+                } else {
+                    lidx: def_len_code(m.length)
+                    lsym: 257 + lidx
+                    dcode: def_dist_code(m.dist)
+                    tok_val.push(256 + m.length)
+                    tok_dist.push(m.dist)
+                    lit_freq[lsym] = lit_freq[lsym] + 1
+                    dist_freq[dcode] = dist_freq[dcode] + 1
+                    fixed_bits += def_fixed_lit_len(lsym) + C_LEN_EXTRA[lidx] + 5 + C_DIST_EXTRA[dcode]
+                    ^k: 1
+                    loop k < m.length {
+                        _: def_insert_pos(data, pos + k, block_end, ^heads, ^prev)
+                        k += 1
+                    }
+                    pos += m.length
+                }
+            } else {
+                lit: u8_int(data[pos])
+                tok_val.push(lit)
+                tok_dist.push(0)
+                lit_freq[lit] = lit_freq[lit] + 1
+                fixed_bits += def_fixed_lit_len(lit)
+                pos += 1
+            }
+        }
+
+        // 2. Build dynamic Huffman trees and compute exact bit cost.
+        lit_lens: def_build_huff_lengths(lit_freq, 15, false)
+        ^dist_lens: def_build_huff_lengths(dist_freq, 15, false)
+        ^has_dist: false
+        loop dl in dist_lens {
+            if dl > 0 { has_dist = true }
+        }
+        if !has_dist { dist_lens[0] = 1 }
+
+        ^hlit: 286
+        loop hlit > 257 && lit_lens[hlit - 1] == 0 { hlit -= 1 }
+        ^hdist: 30
+        loop hdist > 1 && dist_lens[hdist - 1] == 0 { hdist -= 1 }
+
+        ^all_lens: [Int]{}
+        loop i in 0..<hlit { all_lens.push(lit_lens[i]) }
+        loop i in 0..<hdist { all_lens.push(dist_lens[i]) }
+        ^rle_sym: [Int]{}
+        ^rle_ext: [Int]{}
+        ^cl_freq: [Int]{}
+        loop _ in 0..<19 { cl_freq.push(0) }
+        def_rle_trees(all_lens, ^rle_sym, ^rle_ext, ^cl_freq)
+        cl_lens: def_build_huff_lengths(cl_freq, 7, true)
+        ^hclen: 19
+        loop hclen > 4 && cl_lens[C_CL_ORDER_ENC[hclen - 1]] == 0 { hclen -= 1 }
+
+        ^dyn_bits: 3 + 5 + 5 + 4 + hclen * 3
+        loop i in 0..<rle_sym.len() {
+            s: rle_sym[i]
+            dyn_bits += cl_lens[s]
+            if s == 16 { dyn_bits += 2 } else if s == 17 { dyn_bits += 3 } else if s == 18 { dyn_bits += 7 }
+        }
+        loop s in 0..<286 {
+            if lit_freq[s] > 0 {
+                dyn_bits += lit_freq[s] * lit_lens[s]
+                if s >= 257 { dyn_bits += lit_freq[s] * C_LEN_EXTRA[s - 257] }
+            }
+        }
+        loop d in 0..<30 {
+            if dist_freq[d] > 0 {
+                dyn_bits += dist_freq[d] * (dist_lens[d] + C_DIST_EXTRA[d])
+            }
+        }
+
+        // Stored block bit cost including byte alignment padding.
+        pad_bits: (8 - ((bw.count + 3) % 8)) % 8
+        stored_bits: 3 + pad_bits + 32 + (block_end - block_start) * 8
+
+        if stored_bits <= fixed_bits && stored_bits <= dyn_bits {
+            def_write_stored(^bw, ^out, data, block_start, block_end, bfinal)
+        } else if fixed_bits <= dyn_bits {
+            def_write_fixed(^bw, ^out, tok_val, tok_dist, bfinal)
+        } else {
+            // Emit dynamic Huffman block.
+            cl_codes_msb: huff_codes(cl_lens)
+            lit_codes_msb: huff_codes(lit_lens)
+            dist_codes_msb: huff_codes(dist_lens)
+            ^cl_codes: [Int]{}
+            loop s in 0..<19 {
+                cl_codes.push(if cl_lens[s] > 0 { def_reverse_bits(cl_codes_msb[s], cl_lens[s]) } else { 0 })
+            }
+            ^lit_codes: [Int]{}
+            loop s in 0..<286 {
+                lit_codes.push(if lit_lens[s] > 0 { def_reverse_bits(lit_codes_msb[s], lit_lens[s]) } else { 0 })
+            }
+            ^dist_codes: [Int]{}
+            loop d in 0..<30 {
+                dist_codes.push(if dist_lens[d] > 0 { def_reverse_bits(dist_codes_msb[d], dist_lens[d]) } else { 0 })
+            }
+            bw.put(^out, bfinal, 1)
+            bw.put(^out, 2, 2)
+            bw.put(^out, hlit - 257, 5)
+            bw.put(^out, hdist - 1, 5)
+            bw.put(^out, hclen - 4, 4)
+            loop i in 0..<hclen {
+                bw.put(^out, cl_lens[C_CL_ORDER_ENC[i]], 3)
+            }
+            loop i in 0..<rle_sym.len() {
+                s: rle_sym[i]
+                bw.put(^out, cl_codes[s], cl_lens[s])
+                if s == 16 { bw.put(^out, rle_ext[i], 2) } else if s == 17 { bw.put(^out, rle_ext[i], 3) } else if s == 18 { bw.put(^out, rle_ext[i], 7) }
+            }
+            loop i in 0..<tok_val.len() {
+                v: tok_val[i]
+                if v < 256 {
+                    bw.put(^out, lit_codes[v], lit_lens[v])
+                } else {
+                    length: v - 256
+                    lidx: def_len_code(length)
+                    lsym: 257 + lidx
+                    bw.put(^out, lit_codes[lsym], lit_lens[lsym])
+                    if C_LEN_EXTRA[lidx] > 0 {
+                        bw.put(^out, length - C_LEN_BASE[lidx], C_LEN_EXTRA[lidx])
+                    }
+                    dist: tok_dist[i]
+                    dcode: def_dist_code(dist)
+                    bw.put(^out, dist_codes[dcode], dist_lens[dcode])
+                    if C_DIST_EXTRA[dcode] > 0 {
+                        bw.put(^out, dist - C_DIST_BASE[dcode], C_DIST_EXTRA[dcode])
+                    }
+                }
+            }
+            bw.put(^out, lit_codes[256], lit_lens[256])
+        }
+        block_start = block_end
+    }
+    bw.align_byte(^out)
+    C_INFLATE_OK
 }

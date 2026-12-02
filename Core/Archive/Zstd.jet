@@ -109,10 +109,12 @@ compress: fn(data: [U8]) -> [U8] ZstdFileError! {
     }
     tables: zenc()!
     ^heads: zfill(C_HASH_SIZE, -1)
+    ^prev: zfill(C_BLOCK_MAX, -1)
+    ^rep: [Int]{1, 4, 8}
     ^i: 0
     loop i < n {
         stop: zmin(n, i + C_BLOCK_MAX)
-        zenc_block(data, i, stop, stop == n, ^heads, tables, ^out)
+        zenc_block(data, i, stop, stop == n, ^heads, ^prev, ^rep, tables, ^out)
         i = stop
     }
     Ok(out)
@@ -123,6 +125,8 @@ compress: fn(data: [U8]) -> [U8] ZstdFileError! {
 priv C_HASH_SIZE: 65536
 
 priv C_MATCH_MIN: 4
+
+priv C_CHAIN_DEPTH: 48
 
 // The predefined sequence tables and, per table, the state that leads to each
 // next state for each symbol: `prev[symbol * size + next]`. A symbol's
@@ -156,6 +160,13 @@ priv zfse_prev: fn(table: ZFse, symbols: Int) -> [Int] {
         loop state in from..<from + (1 << table.bits[i]) { prev[row + state] = i }
     }
     prev
+}
+
+priv zfse_state_with_bits: fn(table: ZFse, sym: Int) -> Int {
+    loop i in 0..<table.symbols.len() {
+        if table.symbols[i] == sym && table.bits[i] >= 1 { return i }
+    }
+    -1
 }
 
 // A forward bit writer whose output a backward stream (`zback`) reads in
@@ -192,9 +203,52 @@ priv zhash4: fn(data: [U8], at: Int) -> Int {
     ((read_u32le(data, at) * 506832829) >> 45) & C_HASH_SIZE - 1
 }
 
+priv ZEncMatch: struct {
+    length: Int,
+    dist: Int,
+}
+
+priv zenc_insert: fn(data: [U8], pos: Int, end: Int, heads: ^[Int], prev: ^[Int]) -> Int {
+    if pos + C_MATCH_MIN > end { return -1 }
+    h: zhash4(data, pos)
+    old: heads[h]
+    prev[pos & (C_BLOCK_MAX - 1)] = old
+    heads[h] = pos
+    old
+}
+
+priv zenc_find_match: fn(data: [U8], pos: Int, end: Int, head: Int, prev: [Int]) -> ZEncMatch {
+    max_len: end - pos
+    if max_len < C_MATCH_MIN { return ZEncMatch{length: 0, dist: 0} }
+    target: read_u32le(data, pos)
+    ^best_len: C_MATCH_MIN - 1
+    ^best_dist: 0
+    ^cand: head
+    ^steps: 0
+    loop cand >= 0 && steps < C_CHAIN_DEPTH {
+        dist: pos - cand
+        if dist <= 0 || dist > C_BLOCK_MAX { break }
+        if data[cand + best_len] == data[pos + best_len] && read_u32le(data, cand) == target {
+            ^ln: C_MATCH_MIN
+            loop ln < max_len && data[cand + ln] == data[pos + ln] { ln += 1 }
+            if ln > best_len {
+                best_len = ln
+                best_dist = dist
+                if best_len >= max_len { break }
+            }
+        }
+        nxt: prev[cand & (C_BLOCK_MAX - 1)]
+        if nxt >= cand { break }
+        cand = nxt
+        steps += 1
+    }
+    if best_len < C_MATCH_MIN { return ZEncMatch{length: 0, dist: 0} }
+    ZEncMatch{length: best_len, dist: best_dist}
+}
+
 // One block of `data[start..<end]` onto `out`: RLE when it repeats one byte,
 // else compressed when that is smaller than the bytes, else raw.
-priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int], tables: ZEnc, out: ^[U8]) {
+priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int], prev: ^[Int], rep: ^[Int], tables: ZEnc, out: ^[U8]) {
     size: end - start
     flag: if last { 1 } else { 0 }
     ^run: size > 1
@@ -208,8 +262,12 @@ priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int],
         out.push(data[start])
         return
     }
-    body: zenc_compressed(data, start, end, ^heads, tables)
+    ^rep_try: [Int]{rep[0], rep[1], rep[2]}
+    body: zenc_compressed(data, start, end, ^heads, ^prev, ^rep_try, tables)
     if body.len() < size {
+        rep[0] = rep_try[0]
+        rep[1] = rep_try[1]
+        rep[2] = rep_try[2]
         zenc_header(^out, body.len(), 2, flag)
         loop byte in body { out.push(byte) }
         return
@@ -218,12 +276,429 @@ priv zenc_block: fn(data: [U8], start: Int, end: Int, last: Bool, heads: ^[Int],
     loop at in start..<end { out.push(data[at]) }
 }
 
-// A compressed block's content (RFC 8878 3.1.1.3): the literals raw, then
-// greedy matches of at least 4 bytes found through `heads` (the latest
-// position of each 4-byte hash, across the frame), coded as sequences with
-// the predefined tables. Every offset is coded as a new offset, never a
-// repeat.
-priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables: ZEnc) -> [U8] {
+// Encode a match offset using RFC 8878 repeat offsets (`rep[0..3]`).
+priv zenc_offset_code: fn(ll: Int, dist: Int, rep: ^[Int]) -> Int {
+    if ll > 0 {
+        if dist == rep[0] { return 1 }
+        if dist == rep[1] {
+            r0: rep[0]
+            rep[0] = dist
+            rep[1] = r0
+            return 2
+        }
+        if dist == rep[2] {
+            r0: rep[0]
+            r1: rep[1]
+            rep[0] = dist
+            rep[1] = r0
+            rep[2] = r1
+            return 3
+        }
+    } else {
+        if dist == rep[1] {
+            r0: rep[0]
+            rep[0] = dist
+            rep[1] = r0
+            return 1
+        }
+        if dist == rep[2] {
+            r0: rep[0]
+            r1: rep[1]
+            rep[0] = dist
+            rep[1] = r0
+            rep[2] = r1
+            return 2
+        }
+        if rep[0] > 1 && dist == rep[0] - 1 {
+            r0: rep[0]
+            r1: rep[1]
+            rep[0] = dist
+            rep[1] = r0
+            rep[2] = r1
+            return 3
+        }
+    }
+    r0: rep[0]
+    r1: rep[1]
+    rep[0] = dist
+    rep[1] = r0
+    rep[2] = r1
+    dist + 3
+}
+
+// Build 11-bit-limited canonical Huffman lengths for literals (RFC 8878 4.2.1).
+priv zenc_huff_lengths: fn(freqs: [Int], max_bits: Int) -> [Int] {
+    n: freqs.len()
+    ^lens: zfill(n, 0)
+    ^active: [Int]{}
+    loop s in 0..<n {
+        if freqs[s] > 0 { active.push(s) }
+    }
+    if active.len() < 2 { return lens }
+    ^weight: [Int]{}
+    ^left: [Int]{}
+    ^right: [Int]{}
+    ^sym: [Int]{}
+    ^alive: [Bool]{}
+    loop s in active {
+        weight.push(freqs[s])
+        left.push(-1)
+        right.push(-1)
+        sym.push(s)
+        alive.push(true)
+    }
+    merges: active.len() - 1
+    loop _ in 0..<merges {
+        ^a: -1
+        ^b: -1
+        loop i in 0..<weight.len() {
+            if !alive[i] { skip }
+            if a < 0 || weight[i] < weight[a] {
+                b = a
+                a = i
+            } else if b < 0 || weight[i] < weight[b] {
+                b = i
+            }
+        }
+        alive[a] = false
+        alive[b] = false
+        weight.push(weight[a] + weight[b])
+        left.push(a)
+        right.push(b)
+        sym.push(-1)
+        alive.push(true)
+    }
+    total: weight.len()
+    ^depth: zfill(total, 0)
+    ^idx: total - 1
+    loop idx >= 0 {
+        if left[idx] >= 0 {
+            d: depth[idx] + 1
+            depth[left[idx]] = d
+            depth[right[idx]] = d
+        }
+        idx -= 1
+    }
+    ^max_d: 0
+    loop i in 0..<active.len() {
+        d: depth[i]
+        lens[sym[i]] = d
+        if d > max_d { max_d = d }
+    }
+    if max_d <= max_bits { return lens }
+    target: 1 << max_bits
+    ^kraft: 0
+    loop s in active {
+        if lens[s] > max_bits { lens[s] = max_bits }
+        kraft += 1 << (max_bits - lens[s])
+    }
+    loop kraft > target {
+        ^pick: -1
+        loop s in active {
+            if lens[s] < max_bits {
+                if pick < 0 || lens[s] > lens[pick] || (lens[s] == lens[pick] && freqs[s] < freqs[pick]) {
+                    pick = s
+                }
+            }
+        }
+        if pick < 0 { break }
+        lens[pick] = lens[pick] + 1
+        kraft -= 1 << (max_bits - lens[pick])
+    }
+    loop kraft < target {
+        ^pick: -1
+        loop s in active {
+            if lens[s] > 1 {
+                add: 1 << (max_bits - lens[s])
+                if kraft + add <= target {
+                    if pick < 0 || freqs[s] > freqs[pick] { pick = s }
+                }
+            }
+        }
+        if pick < 0 { break }
+        add: 1 << (max_bits - lens[pick])
+        lens[pick] = lens[pick] - 1
+        kraft += add
+    }
+    lens
+}
+
+priv zenc_huff_stream: fn(literals: [U8], start: Int, end: Int, codes: [Int], lens: [Int]) -> [U8] {
+    ^out: [U8]{}
+    ^bits: ZBits{acc: 0, count: 0}
+    ^j: end - 1
+    loop j >= start {
+        sym: u8_int(literals[j])
+        bits.put(^out, codes[sym], lens[sym])
+        j -= 1
+    }
+    bits.close(^out)
+    out
+}
+
+// Normalize `freqs[0..=max_sym]` into `norm` summing to `1 << log` with
+// `norm[s] >= 1` for every symbol with `freqs[s] > 0`. Returns empty if not
+// feasible.
+priv zenc_fse_norm: fn(freqs: [Int], max_sym: Int, total: Int, log: Int) -> [Int] {
+    size: 1 << log
+    ^norm: zfill(max_sym + 1, 0)
+    ^sum: 0
+    ^best: -1
+    loop s in 0..<max_sym + 1 {
+        if freqs[s] > 0 {
+            ^v: (freqs[s] * size + (total /% 2)) /% total
+            if v < 1 { v = 1 }
+            if v >= size { v = size - 1 }
+            norm[s] = v
+            sum += v
+            if best < 0 || freqs[s] > freqs[best] { best = s }
+        }
+    }
+    if best < 0 { return [Int]{} }
+    loop sum > size {
+        ^pick: -1
+        loop s in 0..<max_sym + 1 {
+            if norm[s] > 1 && (pick < 0 || norm[s] > norm[pick]) { pick = s }
+        }
+        if pick < 0 { return [Int]{} }
+        norm[pick] = norm[pick] - 1
+        sum -= 1
+    }
+    loop sum < size {
+        norm[best] = norm[best] + 1
+        sum += 1
+    }
+    norm
+}
+
+// Write an FSE table description header (RFC 8878 4.1.1) for `norm[0..=max_sym]`.
+priv zenc_fse_header: fn(norm: [Int], max_sym: Int, log: Int) -> [U8] {
+    ^hdr: [U8]{}
+    ^hbits: ZBits{acc: 0, count: 0}
+    hbits.put(^hdr, log - 5, 4)
+    ^remaining: 1 << log
+    ^s: 0
+    loop remaining > 0 && s <= max_sym {
+        width: zhigh(remaining + 1) + 1
+        low_mask: (1 << (width - 1)) - 1
+        threshold: (1 << width) - 1 - (remaining + 1)
+        val: norm[s] + 1
+        if val < threshold {
+            hbits.put(^hdr, val, width - 1)
+        } else if val <= low_mask {
+            hbits.put(^hdr, val, width)
+        } else {
+            hbits.put(^hdr, val + threshold, width)
+        }
+        remaining -= norm[s]
+        if norm[s] == 0 {
+            ^zrun: 0
+            loop s + 1 + zrun <= max_sym && norm[s + 1 + zrun] == 0 { zrun += 1 }
+            s += zrun
+            ^zrem: zrun
+            loop zrem >= 3 {
+                hbits.put(^hdr, 3, 2)
+                zrem -= 3
+            }
+            hbits.put(^hdr, zrem, 2)
+        }
+        s += 1
+    }
+    if hbits.count > 0 { hdr.push(wrapping(U8{hbits.acc})) }
+    hdr
+}
+
+// Encode Huffman weights (each 0..11, count <= 255) using RFC 8878 4.2.1.2
+// 2-state FSE compression. Returns empty if not possible or size >= 128.
+priv zenc_fse_weights: fn(weights: [Int]) -> [U8] {
+    n: weights.len()
+    if n < 2 || n > 255 { return [U8]{} }
+    ^wfreq: zfill(12, 0)
+    ^active: 0
+    ^max_w: 0
+    loop w in weights {
+        if w < 0 || w > 11 { return [U8]{} }
+        if wfreq[w] == 0 { active += 1 }
+        wfreq[w] = wfreq[w] + 1
+        if w > max_w { max_w = w }
+    }
+    // Need >= 2 distinct weight symbols so every symbol has a state with bits >= 1.
+    if active < 2 { return [U8]{} }
+    log: 6
+    size: 64
+    norm: zenc_fse_norm(wfreq, max_w, n, log)
+    if norm.len() == 0 { return [U8]{} }
+    table: zfse_build(norm, log, 0) !! return [U8]{}
+    prev: zfse_prev(table, max_w + 1)
+    hdr: zenc_fse_header(norm, max_w, log)
+
+    // Write 2-state interleaved backward FSE bitstream. The penultimate symbol's
+    // state must consume >= 1 bit so the decoder terminates on offset < 0.
+    ^stream: [U8]{}
+    ^sbits: ZBits{acc: 0, count: 0}
+    ^one: 0
+    ^two: 0
+    if n % 2 == 0 {
+        one = zfse_state_with_bits(table, weights[n - 2])
+        two = prev[weights[n - 1] * size]
+    } else {
+        two = zfse_state_with_bits(table, weights[n - 2])
+        one = prev[weights[n - 1] * size]
+    }
+    if one < 0 || two < 0 { return [U8]{} }
+    ^idx: n - 3
+    loop idx >= 0 {
+        if idx % 2 == 0 {
+            nxt: one
+            one = prev[weights[idx] * size + nxt]
+            sbits.put(^stream, nxt - table.base[one], table.bits[one])
+        } else {
+            nxt: two
+            two = prev[weights[idx] * size + nxt]
+            sbits.put(^stream, nxt - table.base[two], table.bits[two])
+        }
+        idx -= 1
+    }
+    sbits.put(^stream, two, log)
+    sbits.put(^stream, one, log)
+    sbits.close(^stream)
+
+    total: hdr.len() + stream.len()
+    if total == 0 || total >= 128 { return [U8]{} }
+    ^out: [U8]{wrapping(U8{total})}
+    loop b in hdr { out.push(b) }
+    loop b in stream { out.push(b) }
+    out
+}
+
+// Emit Huffman-compressed literals (RFC 8878 3.1.1.3.1 & 4.2.1) when smaller
+// than raw literals, else fall back to raw literals.
+priv zenc_write_literals: fn(body: ^[U8], literals: [U8]) {
+    regen: literals.len()
+    raw_hdr: if regen < 32 { 1 } else if regen < 4096 { 2 } else { 3 }
+    if regen >= 64 {
+        ^freqs: zfill(256, 0)
+        ^last_sym: -1
+        loop b in literals {
+            s: u8_int(b)
+            freqs[s] = freqs[s] + 1
+            if s > last_sym { last_sym = s }
+        }
+        if last_sym >= 1 {
+            lens: zenc_huff_lengths(freqs, 11)
+            ^max_len: 0
+            loop s in 0..<last_sym + 1 {
+                if lens[s] > max_len { max_len = lens[s] }
+            }
+            if max_len >= 1 && max_len <= 11 {
+                ^rank_count: zfill(max_len + 1, 0)
+                loop s in 0..<last_sym + 1 {
+                    if lens[s] > 0 { rank_count[lens[s]] = rank_count[lens[s]] + 1 }
+                }
+                ^rank: zfill(max_len + 1, 0)
+                ^w: max_len
+                loop w >= 1 {
+                    rank[w - 1] = rank[w] + rank_count[w] * (1 << (max_len - w))
+                    w -= 1
+                }
+                if rank[0] == (1 << max_len) {
+                    ^codes: zfill(last_sym + 1, 0)
+                    loop s in 0..<last_sym + 1 {
+                        ln: lens[s]
+                        if ln > 0 {
+                            codes[s] = rank[ln] >> (max_len - ln)
+                            rank[ln] = rank[ln] + (1 << (max_len - ln))
+                        }
+                    }
+                    ^weights: [Int]{}
+                    loop wi in 0..<last_sym {
+                        weights.push(if lens[wi] > 0 { max_len + 1 - lens[wi] } else { 0 })
+                    }
+                    // Build best weight header: FSE-compressed (supports all 256 symbols) or direct 4-bit (<= 128 weights).
+                    ^tree: zenc_fse_weights(weights)
+                    if last_sym <= 128 {
+                        direct_len: 1 + ((last_sym + 1) >> 1)
+                        if tree.len() == 0 || direct_len < tree.len() {
+                            ^direct: [U8]{wrapping(U8{127 + last_sym})}
+                            ^wi: 0
+                            loop wi < last_sym {
+                                w0: weights[wi]
+                                w1: if wi + 1 < last_sym { weights[wi + 1] } else { 0 }
+                                direct.push(wrapping(U8{(w0 << 4) | w1}))
+                                wi += 2
+                            }
+                            tree = direct
+                        }
+                    }
+                    if tree.len() == 0 {
+                        zenc_literals(^body, regen)
+                        loop byte in literals { body.push(byte) }
+                        return
+                    }
+                    // 1-stream when regen < 1024, else 4-stream.
+                    if regen < 1024 {
+                        s0: zenc_huff_stream(literals, 0, regen, codes, lens)
+                        comp: tree.len() + s0.len()
+                        if comp < 1024 && 3 + comp < raw_hdr + regen {
+                            hdr: 2 | (regen << 4) | (comp << 14)
+                            body.push(wrapping(U8{hdr}))
+                            body.push(wrapping(U8{hdr >> 8}))
+                            body.push(wrapping(U8{hdr >> 16}))
+                            loop b in tree { body.push(b) }
+                            loop b in s0 { body.push(b) }
+                            return
+                        }
+                    } else {
+                        q: (regen + 3) /% 4
+                        s0: zenc_huff_stream(literals, 0, q, codes, lens)
+                        s1: zenc_huff_stream(literals, q, 2 * q, codes, lens)
+                        s2: zenc_huff_stream(literals, 2 * q, 3 * q, codes, lens)
+                        s3: zenc_huff_stream(literals, 3 * q, regen, codes, lens)
+                        if s0.len() < 65536 && s1.len() < 65536 && s2.len() < 65536 {
+                            comp: tree.len() + 6 + s0.len() + s1.len() + s2.len() + s3.len()
+                            hdr_bytes: if regen < 16384 && comp < 16384 { 4 } else { 5 }
+                            if hdr_bytes + comp < raw_hdr + regen {
+                                if hdr_bytes == 4 {
+                                    hdr: 2 | (2 << 2) | (regen << 4) | (comp << 18)
+                                    body.push(wrapping(U8{hdr}))
+                                    body.push(wrapping(U8{hdr >> 8}))
+                                    body.push(wrapping(U8{hdr >> 16}))
+                                    body.push(wrapping(U8{hdr >> 24}))
+                                } else {
+                                    hdr: 2 | (3 << 2) | (regen << 4) | (comp << 22)
+                                    body.push(wrapping(U8{hdr}))
+                                    body.push(wrapping(U8{hdr >> 8}))
+                                    body.push(wrapping(U8{hdr >> 16}))
+                                    body.push(wrapping(U8{hdr >> 24}))
+                                    body.push(wrapping(U8{hdr >> 32}))
+                                }
+                                loop b in tree { body.push(b) }
+                                body.push(wrapping(U8{s0.len()}))
+                                body.push(wrapping(U8{s0.len() >> 8}))
+                                body.push(wrapping(U8{s1.len()}))
+                                body.push(wrapping(U8{s1.len() >> 8}))
+                                body.push(wrapping(U8{s2.len()}))
+                                body.push(wrapping(U8{s2.len() >> 8}))
+                                loop b in s0 { body.push(b) }
+                                loop b in s1 { body.push(b) }
+                                loop b in s2 { body.push(b) }
+                                loop b in s3 { body.push(b) }
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    zenc_literals(^body, regen)
+    loop byte in literals { body.push(byte) }
+}
+
+// A compressed block's content (RFC 8878 3.1.1.3): Huffman-compressed or raw
+// literals, then hash-chain lazy matches of at least 4 bytes with repeat
+// offsets coded as sequences under the predefined tables.
+priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], prev: ^[Int], rep: ^[Int], tables: ZEnc) -> [U8] {
     ^literals: [U8]{}
     ^lengths: [Int]{}
     ^matches: [Int]{}
@@ -231,28 +706,34 @@ priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables
     ^anchor: start
     ^p: start
     loop p + C_MATCH_MIN <= end {
-        hash: zhash4(data, p)
-        candidate: heads[hash]
-        heads[hash] = p
-        if candidate < 0 || read_u32le(data, candidate) != read_u32le(data, p) {
+        head: zenc_insert(data, p, end, ^heads, ^prev)
+        m: if head >= 0 { zenc_find_match(data, p, end, head, prev) } else { ZEncMatch{length: 0, dist: 0} }
+        if m.length < C_MATCH_MIN {
             p += 1
             skip
         }
-        ^length: C_MATCH_MIN
-        loop p + length < end && data[candidate + length] == data[p + length] { length += 1 }
+        // Lazy match at p + 1 when current match is modest.
+        if m.length < 32 && p + 1 + C_MATCH_MIN <= end {
+            next_head: heads[zhash4(data, p + 1)]
+            m2: if next_head >= 0 { zenc_find_match(data, p + 1, end, next_head, prev) } else { ZEncMatch{length: 0, dist: 0} }
+            if m2.length > m.length + 1 {
+                p += 1
+                skip
+            }
+        }
         loop at in anchor..<p { literals.push(data[at]) }
-        lengths.push(p - anchor)
-        matches.push(length)
-        offsets.push(p - candidate + 3)
-        indexed: zmin(p + length, end - C_MATCH_MIN + 1)
-        loop q in p + 1..<indexed { heads[zhash4(data, q)] = q }
-        p += length
+        ll: p - anchor
+        lengths.push(ll)
+        matches.push(m.length)
+        offsets.push(zenc_offset_code(ll, m.dist, ^rep))
+        indexed: zmin(p + m.length, end - C_MATCH_MIN + 1)
+        loop q in p + 1..<indexed { _: zenc_insert(data, q, end, ^heads, ^prev) }
+        p += m.length
         anchor = p
     }
     loop at in anchor..<end { literals.push(data[at]) }
     ^body: [U8]{}
-    zenc_literals(^body, literals.len())
-    loop byte in literals { body.push(byte) }
+    zenc_write_literals(^body, literals)
     count: lengths.len()
     if count < 128 { body.push(wrapping(U8{count})) } else if count < 32512 {
         body.push(wrapping(U8{(count >> 8) + 128}))
@@ -263,11 +744,104 @@ priv zenc_compressed: fn(data: [U8], start: Int, end: Int, heads: ^[Int], tables
         body.push(wrapping(U8{(count - 32512) >> 8}))
     }
     if count == 0 { return body }
-    // Symbol_Compression_Modes: predefined literal length, offset and match
-    // length tables.
-    body.push(U8{0})
-    zenc_sequences(^body, lengths, matches, offsets, tables)
+    ^ll_codes: [Int]{}
+    ^of_codes: [Int]{}
+    ^ml_codes: [Int]{}
+    loop i in 0..<count {
+        ll_codes.push(zll_code(lengths[i]))
+        of_codes.push(zhigh(offsets[i]))
+        ml_codes.push(zml_code(matches[i]))
+    }
+    ll_def: ZSeqTable{mode: 0, hdr: [U8]{}, table: tables.ll, prev: tables.ll_prev}
+    of_def: ZSeqTable{mode: 0, hdr: [U8]{}, table: tables.of, prev: tables.of_prev}
+    ml_def: ZSeqTable{mode: 0, hdr: [U8]{}, table: tables.ml, prev: tables.ml_prev}
+    def_out: zenc_sequences_pack(lengths, matches, offsets, ll_codes, of_codes, ml_codes, ll_def, of_def, ml_def)
+    ll_opt: zenc_pick_seq_table(ll_codes, 35, 6, 8)
+    of_opt: zenc_pick_seq_table(of_codes, 31, 5, 7)
+    ml_opt: zenc_pick_seq_table(ml_codes, 52, 6, 8)
+    if ll_opt.mode != 0 || of_opt.mode != 0 || ml_opt.mode != 0 {
+        opt_out: zenc_sequences_pack(
+            lengths,
+            matches,
+            offsets,
+            ll_codes,
+            of_codes,
+            ml_codes,
+            if ll_opt.mode != 0 { ll_opt } else { ll_def },
+            if of_opt.mode != 0 { of_opt } else { of_def },
+            if ml_opt.mode != 0 { ml_opt } else { ml_def },
+        )
+        if opt_out.len() < def_out.len() {
+            loop b in opt_out { body.push(b) }
+            return body
+        }
+    }
+    loop b in def_out { body.push(b) }
     body
+}
+
+priv ZSeqTable: struct {
+    mode: Int,
+    hdr: [U8],
+    table: ZFse,
+    prev: [Int],
+}
+
+priv zenc_seq_fallback: fn() -> ZSeqTable {
+    ZSeqTable{mode: 0, hdr: [U8]{}, table: zfse_none(), prev: [Int]{}}
+}
+
+priv zenc_pick_seq_table: fn(codes: [Int], max_limit: Int, pref_log: Int, max_log: Int) -> ZSeqTable {
+    ^freqs: zfill(max_limit + 1, 0)
+    ^active: 0
+    ^max_sym: 0
+    ^only_sym: 0
+    loop c in codes {
+        if freqs[c] == 0 {
+            active += 1
+            only_sym = c
+        }
+        freqs[c] = freqs[c] + 1
+        if c > max_sym { max_sym = c }
+    }
+    if active == 1 {
+        return ZSeqTable{
+            mode: 1,
+            hdr: [U8]{wrapping(U8{only_sym})},
+            table: ZFse{log: 0, symbols: [Int]{only_sym}, base: [Int]{0}, bits: [Int]{0}, size: 1},
+            prev: zfill(max_limit + 1, 0),
+        }
+    }
+    if codes.len() < 32 { return zenc_seq_fallback() }
+    ^log: pref_log
+    if codes.len() >= 1024 && log < max_log { log += 1 }
+    loop log < max_log && (1 << log) < active { log += 1 }
+    if (1 << log) < active { return zenc_seq_fallback() }
+    norm: zenc_fse_norm(freqs, max_sym, codes.len(), log)
+    if norm.len() == 0 { return zenc_seq_fallback() }
+    table: zfse_build(norm, log, 0) !! return zenc_seq_fallback()
+    prev: zfse_prev(table, max_sym + 1)
+    hdr: zenc_fse_header(norm, max_sym, log)
+    ZSeqTable{mode: 2, hdr: hdr, table: table, prev: prev}
+}
+
+priv zenc_sequences_pack: fn(
+    lengths: [Int],
+    matches: [Int],
+    offsets: [Int],
+    ll_codes: [Int],
+    of_codes: [Int],
+    ml_codes: [Int],
+    ll: ZSeqTable,
+    of: ZSeqTable,
+    ml: ZSeqTable,
+) -> [U8] {
+    ^out: [U8]{wrapping(U8{(ll.mode << 6) | (of.mode << 4) | (ml.mode << 2)})}
+    loop b in ll.hdr { out.push(b) }
+    loop b in of.hdr { out.push(b) }
+    loop b in ml.hdr { out.push(b) }
+    zenc_sequences(^out, lengths, matches, offsets, ll_codes, of_codes, ml_codes, ll, of, ml)
+    out
 }
 
 // The raw literals section header (RFC 8878 3.1.1.3.1.1).
@@ -286,39 +860,53 @@ priv zenc_literals: fn(out: ^[U8], size: Int) {
 // first: the decoder reads the initial states, then per sequence the offset,
 // match and literal extra bits, then the literal, match and offset state
 // updates, so each sequence writes those in the reverse order.
-priv zenc_sequences: fn(out: ^[U8], lengths: [Int], matches: [Int], offsets: [Int], tables: ZEnc) {
+priv zenc_sequences: fn(
+    out: ^[U8],
+    lengths: [Int],
+    matches: [Int],
+    offsets: [Int],
+    ll_codes: [Int],
+    of_codes: [Int],
+    ml_codes: [Int],
+    ll: ZSeqTable,
+    of: ZSeqTable,
+    ml: ZSeqTable,
+) {
+    ll_size: 1 << ll.table.log
+    of_size: 1 << of.table.log
+    ml_size: 1 << ml.table.log
     ^bits: ZBits{acc: 0, count: 0}
     ^ll_state: 0
     ^of_state: 0
     ^ml_state: 0
     ^i: lengths.len() - 1
     loop i >= 0 {
-        ll_code: zll_code(lengths[i])
-        ml_code: zml_code(matches[i])
-        of_code: zhigh(offsets[i])
+        ll_code: ll_codes[i]
+        ml_code: ml_codes[i]
+        of_code: of_codes[i]
         if i + 1 == lengths.len() {
-            ll_state = tables.ll_prev[ll_code * 64]
-            of_state = tables.of_prev[of_code * 32]
-            ml_state = tables.ml_prev[ml_code * 64]
+            ll_state = ll.prev[ll_code * ll_size]
+            of_state = of.prev[of_code * of_size]
+            ml_state = ml.prev[ml_code * ml_size]
         } else {
             ll_next: ll_state
             of_next: of_state
             ml_next: ml_state
-            ll_state = tables.ll_prev[ll_code * 64 + ll_next]
-            of_state = tables.of_prev[of_code * 32 + of_next]
-            ml_state = tables.ml_prev[ml_code * 64 + ml_next]
-            bits.put(^out, of_next - tables.of.base[of_state], tables.of.bits[of_state])
-            bits.put(^out, ml_next - tables.ml.base[ml_state], tables.ml.bits[ml_state])
-            bits.put(^out, ll_next - tables.ll.base[ll_state], tables.ll.bits[ll_state])
+            ll_state = ll.prev[ll_code * ll_size + ll_next]
+            of_state = of.prev[of_code * of_size + of_next]
+            ml_state = ml.prev[ml_code * ml_size + ml_next]
+            bits.put(^out, of_next - of.table.base[of_state], of.table.bits[of_state])
+            bits.put(^out, ml_next - ml.table.base[ml_state], ml.table.bits[ml_state])
+            bits.put(^out, ll_next - ll.table.base[ll_state], ll.table.bits[ll_state])
         }
         bits.put(^out, lengths[i] - C_LL_BASE[ll_code], C_LL_BITS[ll_code])
         bits.put(^out, matches[i] - C_ML_BASE[ml_code], C_ML_BITS[ml_code])
         bits.put(^out, offsets[i] - (1 << of_code), of_code)
         i -= 1
     }
-    bits.put(^out, ml_state, 6)
-    bits.put(^out, of_state, 5)
-    bits.put(^out, ll_state, 6)
+    bits.put(^out, ml_state, ml.table.log)
+    bits.put(^out, of_state, of.table.log)
+    bits.put(^out, ll_state, ll.table.log)
     bits.close(^out)
 }
 

@@ -124,7 +124,10 @@ inspect: fn(data: [U8], limits: Limits) -> ImageInfo ImageError! {
             color: if frame.ids.len() == 1 { ImageColor.Gray } else { ImageColor.RGB }
             Ok(ImageInfo{width: frame.width, height: frame.height, format: .JPEG, color: color})
         }
-        .GIF -> Err(.Unsupported)
+        .GIF -> {
+            header: gif_header(data, limits) !! return Err(err)
+            Ok(ImageInfo{width: header.width, height: header.height, format: .GIF, color: .Indexed})
+        }
     }
 }
 
@@ -134,13 +137,16 @@ decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
     if format == {
         .PNG -> {
             header: png_header(data, limits) !! return Err(err)
-            png_decode(data, header)
+            Ok(png_decode(data, header)!)
         }
         .JPEG -> {
             frame: jpeg_frame(data, limits) !! return Err(err)
-            jpeg_decode(data, frame, limits)
+            Ok(jpeg_decode(data, frame, limits)!)
         }
-        .GIF -> Err(.Unsupported)
+        .GIF -> {
+            header: gif_header(data, limits) !! return Err(err)
+            Ok(gif_decode(data, header)!)
+        }
     }
 }
 
@@ -149,7 +155,7 @@ decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
 // bytes written against the output budget. An image whose pixels are not
 // `width * height * 4` bytes is `Malformed`.
 encode: fn(image: Image, format: ImageFormat, limits: Limits) -> [U8] ImageError! {
-    encode_quality(image, format, C_JPEG_QUALITY, limits)!
+    Ok(encode_quality(image, format, C_JPEG_QUALITY, limits)!)
 }
 
 // `encode`, with JPEG at `quality` on libjpeg's 1..100 scale; PNG is lossless
@@ -165,8 +171,8 @@ priv encode_quality: fn(image: Image, format: ImageFormat, quality: Int, limits:
     if image.pixels.len() != image.width * image.height * 4 { return Err(.Malformed) }
     if quality < 1 || quality > 100 { return Err(.Unsupported) }
     if format == {
-        .PNG -> png_encode(image, limits)
-        .JPEG -> jpeg_encode(image, quality, limits)
+        .PNG -> Ok(png_encode(image, limits)!)
+        .JPEG -> Ok(jpeg_encode(image, quality, limits)!)
         .GIF -> Err(.Unsupported)
     }
 }
@@ -239,6 +245,227 @@ priv read_format: fn(data: [U8], limits: Limits) -> ImageFormat ImageError! {
 // `limits`.
 priv too_large: fn(width: Int, height: Int, limits: Limits) -> Bool {
     width > limits.max_pixels /% height || width * height > limits.max_output_bytes /% 4
+}
+
+priv le16: fn(data: [U8], at: Int) -> Int {
+    byte_at(data, at) + (byte_at(data, at + 1) << 8)
+}
+
+priv GIFHeader: struct {
+    width: Int,
+    height: Int,
+    gct_offset: Int,
+    gct_entries: Int,
+    body_offset: Int,
+}
+
+// Reads and checks a GIF87a/GIF89a Logical Screen Descriptor against `limits`.
+// A bare 6-byte signature without a screen descriptor remains `Unsupported`;
+// truncated or invalid headers are `Malformed`, and dimensions above `limits`
+// are `TooLarge`.
+priv gif_header: fn(data: [U8], limits: Limits) -> GIFHeader ImageError! {
+    valid_sig: starts_with_bytes(data, [Int]{71, 73, 70, 56, 55, 97}) || starts_with_bytes(data, [Int]{71, 73, 70, 56, 57, 97})
+    if !valid_sig { return Err(.Malformed) }
+    if data.len() == 6 { return Err(.Unsupported) }
+    if data.len() < 13 { return Err(.Malformed) }
+    width: le16(data, 6)
+    height: le16(data, 8)
+    if width < 1 || height < 1 { return Err(.Malformed) }
+    if too_large(width, height, limits) { return Err(.TooLarge) }
+    packed: byte_at(data, 10)
+    has_gct: (packed & 0x80) != 0
+    gct_entries: if has_gct { 1 << ((packed & 7) + 1) } else { 0 }
+    body_offset: 13 + gct_entries * 3
+    if body_offset > data.len() { return Err(.Malformed) }
+    Ok(GIFHeader{width: width, height: height, gct_offset: 13, gct_entries: gct_entries, body_offset: body_offset})
+}
+
+// Bounded GIF variable-width LZW decoder. Rejects streams that would emit more
+// than `max_pixels` palette indexes with `ImageError.Limit`.
+priv gif_lzw: fn(lzw: [U8], min_code_size: Int, max_pixels: Int) -> [Int] ImageError! {
+    clear: 1 << min_code_size
+    eoi: clear + 1
+    ^prefix: [Int]{}
+    ^suffix: [Int]{}
+    ^first: [Int]{}
+    loop i in 0..<4096 {
+        prefix.push(-1)
+        suffix.push(if i < clear { i } else { 0 })
+        first.push(if i < clear { i } else { 0 })
+    }
+    ^code_size: min_code_size + 1
+    ^next_code: eoi + 1
+    ^prev_code: -1
+    ^byte_pos: 0
+    ^bit_buf: 0
+    ^bit_count: 0
+    ^out: [Int]{}
+    loop {
+        loop bit_count < code_size {
+            if byte_pos >= lzw.len() { return Err(.Malformed) }
+            bit_buf |= byte_at(lzw, byte_pos) << bit_count
+            byte_pos += 1
+            bit_count += 8
+        }
+        code: bit_buf & ((1 << code_size) - 1)
+        bit_buf = bit_buf >> code_size
+        bit_count -= code_size
+        if code == clear {
+            code_size = min_code_size + 1
+            next_code = eoi + 1
+            prev_code = -1
+            skip
+        }
+        if code == eoi { break }
+        if prev_code < 0 {
+            if code >= clear { return Err(.Malformed) }
+            if out.len() >= max_pixels { return Err(.Limit) }
+            out.push(code)
+            prev_code = code
+            skip
+        }
+        ^entry: code
+        ^extra: -1
+        if code == next_code {
+            entry = prev_code
+            extra = first[prev_code]
+        } else if code > next_code || code >= 4096 {
+            return Err(.Malformed)
+        }
+        ^stack: [Int]{}
+        ^cur: entry
+        loop cur >= 0 {
+            if stack.len() >= 4096 { return Err(.Malformed) }
+            stack.push(suffix[cur])
+            cur = prefix[cur]
+        }
+        if stack.len() == 0 { return Err(.Malformed) }
+        lead: stack[stack.len() - 1]
+        emit_len: stack.len() + (if extra >= 0 { 1 } else { 0 })
+        if out.len() + emit_len > max_pixels { return Err(.Limit) }
+        ^si: stack.len() - 1
+        loop si >= 0 {
+            out.push(stack[si])
+            si -= 1
+        }
+        if extra >= 0 { out.push(extra) }
+        if next_code < 4096 {
+            prefix[next_code] = prev_code
+            suffix[next_code] = lead
+            first[next_code] = first[prev_code]
+            next_code += 1
+            if next_code == (1 << code_size) && code_size < 12 { code_size += 1 }
+        }
+        prev_code = code
+    }
+    if out.len() != max_pixels { return Err(.Malformed) }
+    Ok(out)
+}
+
+// Decodes the first image frame of a GIF87a/GIF89a whose screen descriptor
+// has already passed `gif_header`.
+priv gif_decode: fn(data: [U8], header: GIFHeader) -> Image ImageError! {
+    ^p: header.body_offset
+    ^has_trans: false
+    ^trans_index: 0
+    loop p < data.len() {
+        intro: byte_at(data, p)
+        p += 1
+        if intro == 0x21 {
+            if p >= data.len() { return Err(.Malformed) }
+            label: byte_at(data, p)
+            p += 1
+            if label == 0xF9 {
+                if p + 6 > data.len() || byte_at(data, p) != 4 || byte_at(data, p + 5) != 0 {
+                    return Err(.Malformed)
+                }
+                has_trans = (byte_at(data, p + 1) & 1) != 0
+                trans_index = byte_at(data, p + 4)
+                p += 6
+            } else {
+                loop {
+                    if p >= data.len() { return Err(.Malformed) }
+                    sz: byte_at(data, p)
+                    p += 1
+                    if sz == 0 { break }
+                    if p + sz > data.len() { return Err(.Malformed) }
+                    p += sz
+                }
+            }
+            skip
+        }
+        if intro == 0x2C {
+            if p + 9 > data.len() { return Err(.Malformed) }
+            left: le16(data, p)
+            top: le16(data, p + 2)
+            iw: le16(data, p + 4)
+            ih: le16(data, p + 6)
+            ipacked: byte_at(data, p + 8)
+            p += 9
+            if iw < 1 || ih < 1 || left + iw > header.width || top + ih > header.height {
+                return Err(.Malformed)
+            }
+            interlaced: (ipacked & 0x40) != 0
+            ^pal_offset: header.gct_offset
+            ^pal_entries: header.gct_entries
+            if (ipacked & 0x80) != 0 {
+                pal_entries = 1 << ((ipacked & 7) + 1)
+                pal_offset = p
+                if p + pal_entries * 3 > data.len() { return Err(.Malformed) }
+                p += pal_entries * 3
+            }
+            if pal_entries == 0 { return Err(.Malformed) }
+            if p >= data.len() { return Err(.Malformed) }
+            min_code_size: byte_at(data, p)
+            p += 1
+            if min_code_size < 2 || min_code_size > 8 { return Err(.Malformed) }
+            ^lzw: [U8]{}
+            loop {
+                if p >= data.len() { return Err(.Malformed) }
+                sz: byte_at(data, p)
+                p += 1
+                if sz == 0 { break }
+                if p + sz > data.len() { return Err(.Malformed) }
+                loop k in p..<p + sz { lzw.push(data[k]) }
+                p += sz
+            }
+            indices: gif_lzw(lzw, min_code_size, iw * ih)!
+            ^pixels: [U8]{}
+            total_bytes: header.width * header.height * 4
+            loop _ in 0..<total_bytes { pixels.push(U8{0}) }
+            ^row_map: [Int]{}
+            if interlaced {
+                starts: [Int]{0, 4, 2, 1}
+                steps: [Int]{8, 8, 4, 2}
+                loop pass in 0..<4 {
+                    ^ry: starts[pass]
+                    loop ry < ih {
+                        row_map.push(ry)
+                        ry += steps[pass]
+                    }
+                }
+            } else {
+                loop ry in 0..<ih { row_map.push(ry) }
+            }
+            loop row in 0..<ih {
+                dst_y: top + row_map[row]
+                loop col in 0..<iw {
+                    idx: indices[row * iw + col]
+                    if idx < 0 || idx >= pal_entries { return Err(.Malformed) }
+                    if has_trans && idx == trans_index { skip }
+                    dst: (dst_y * header.width + (left + col)) * 4
+                    src: pal_offset + idx * 3
+                    pixels[dst] = data[src]
+                    pixels[dst + 1] = data[src + 1]
+                    pixels[dst + 2] = data[src + 2]
+                    pixels[dst + 3] = U8{255}
+                }
+            }
+            return Ok(Image{width: header.width, height: header.height, pixels: pixels})
+        }
+        return Err(.Malformed)
+    }
+    Err(.Malformed)
 }
 
 // Reads and checks the IHDR, the first chunk: a PNG's size against
@@ -1922,6 +2149,45 @@ priv decode_error: fn(data: [U8], limits: Limits) -> ImageError {
     loop _ in 0..<64 { bomb_scan.push(U8{0}) }
     png_over: png_bytes(1, 1, 8, 6, 0, [U8]{}, [U8]{}, bomb_scan)
     assert(decode_error(png_over, Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 4096}) == .Limit)
+}
+
+priv inspect_error: fn(data: [U8], limits: Limits) -> ImageError {
+    _: inspect(data, limits) !! return err
+    ImageError.Unsupported
+}
+
+#Test("GIF inspect, decode, limits, and LZW overrun are typed") {
+    gif_2x2: [U8]{
+        71, 73, 70, 56, 57, 97,
+        2, 0, 2, 0, 0x81, 0, 0,
+        255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0,
+        2, 3, 0x44, 0x34, 0x05, 0, 0x3B,
+    }
+    info: inspect(gif_2x2, C_TEST_LIMITS) !! ImageInfo{width: 0, height: 0, format: .PNG, color: .Gray}
+    assert(info.width == 2 && info.height == 2 && info.format == .GIF && info.color == .Indexed)
+    img: decode(gif_2x2, C_TEST_LIMITS) !! Image{width: 0, height: 0, pixels: [U8]{}}
+    assert(img.width == 2 && img.height == 2 && img.pixels.len() == 16)
+    assert(img.pixels[0] == U8{255} && img.pixels[1] == U8{0} && img.pixels[2] == U8{0} && img.pixels[3] == U8{255})
+    assert(img.pixels[4] == U8{0} && img.pixels[5] == U8{255} && img.pixels[6] == U8{0} && img.pixels[7] == U8{255})
+    assert(img.pixels[8] == U8{0} && img.pixels[9] == U8{0} && img.pixels[10] == U8{255} && img.pixels[11] == U8{255})
+    assert(img.pixels[12] == U8{255} && img.pixels[13] == U8{255} && img.pixels[14] == U8{0} && img.pixels[15] == U8{255})
+    // Oversized GIF dimensions reject with TooLarge in both inspect and decode.
+    gif_huge: [U8]{71, 73, 70, 56, 57, 97, 0xE8, 0x03, 0xE8, 0x03, 0, 0, 0}
+    assert(decode_error(gif_huge, C_TEST_LIMITS) == .TooLarge)
+    assert(inspect_error(gif_huge, C_TEST_LIMITS) == .TooLarge)
+    // Zero-dimension and truncated GIFs are Malformed.
+    assert(decode_error([U8]{71, 73, 70, 56, 57, 97, 0, 0, 2, 0, 0, 0, 0}, C_TEST_LIMITS) == .Malformed)
+    assert(decode_error([U8]{71, 73, 70, 56, 57, 97, 1, 0, 1}, C_TEST_LIMITS) == .Malformed)
+    // GIF whose LZW stream emits more pixels than its image descriptor is Limit.
+    gif_lzw_bomb: [U8]{
+        71, 73, 70, 56, 57, 97,
+        1, 0, 1, 0, 0x81, 0, 0,
+        255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0,
+        0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0,
+        2, 3, 0x44, 0x34, 0x05, 0, 0x3B,
+    }
+    assert(decode_error(gif_lzw_bomb, C_TEST_LIMITS) == .Limit)
 }
 
 priv C_TEST_JPEG_LIMITS: Limits{max_input_bytes: 8192, max_pixels: 256, max_output_bytes: 1024}

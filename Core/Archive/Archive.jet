@@ -79,36 +79,14 @@ priv zlib_error: fn(status: Int) -> ArchiveError {
     }
 }
 
-/// RFC 1951 deflate. Stored blocks keep the codec small while remaining
-/// interoperable with every conforming inflater. Input above the 64 MiB
-/// codec budget is `ArchiveError.Unsupported`, never an empty buffer.
+/// RFC 1951 deflate (LZ77 with dynamic/fixed Huffman or stored fallback per
+/// block). Input above the 64 MiB codec budget is `ArchiveError.Unsupported`,
+/// never an empty buffer.
 deflate: fn(data: [U8]) -> [U8] ArchiveError! {
     if data.len() > C_MAX_OUTPUT { return Err(ArchiveError.Unsupported) }
     ^out: [U8]{}
-    ^i: 0
-    if data.len() == 0 {
-        out.push(U8{1})
-        out.push(U8{0})
-        out.push(U8{0})
-        out.push(U8{255})
-        out.push(U8{255})
-        return Ok(out)
-    }
-    loop i < data.len() {
-        left: data.len() - i
-        ^n: left
-        if n > 65535 { n = 65535 }
-        ^last: 0
-        if i + n >= data.len() { last = 1 }
-        out.push(wrapping(U8{last}))
-        out.push(wrapping(U8{n}))
-        out.push(wrapping(U8{n >> 8}))
-        inv: 65535 - n
-        out.push(wrapping(U8{inv}))
-        out.push(wrapping(U8{inv >> 8}))
-        loop k in 0..<n { out.push(data[i + k]) }
-        i += n
-    }
+    status: zlib.deflate_into(data, ^out)
+    if status != zlib.C_INFLATE_OK { return Err(zlib_error(status)) }
     Ok(out)
 }
 

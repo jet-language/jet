@@ -1,11 +1,13 @@
 use {
     core: core
     core.archive.[ArchiveError, crc32]
+    zlib: __core_encoding_zlib
 }
 
 // core.archive.gzip — RFC 1952 gzip members as whole-buffer codecs.
 //
-// Header + deflate payload + CRC-32 + ISIZE. Uses `core.archive` deflate/crc32.
+// Header + deflate payload + CRC-32 + ISIZE. Uses `core.archive` deflate/crc32
+// and the shared zlib inflater for single- and multi-member streams.
 #Error
 GzipFileError: enum {
     Read,
@@ -58,74 +60,88 @@ compress: fn(data: [U8]) -> [U8] GzipFileError! {
     Ok(out)
 }
 
-/// Decode one RFC 1952 member. Malformed headers, deflate, trailers, and
-/// checksums return a typed `GzipFileError`; valid empty members return `Ok([])`.
+/// Decode one or more concatenated RFC 1952 gzip members. Malformed headers,
+/// deflate payloads, truncated trailers, and per-member CRC-32 or ISIZE
+/// mismatches return a typed `GzipFileError`; valid empty members return `Ok([])`.
 decompress: fn(data: [U8]) -> [U8] GzipFileError! {
     if data.len() < 18 { return Err(GzipFileError.Malformed) }
-    if data[0] != (U8{31}) || data[1] != (U8{139}) || data[2] != (U8{8}) {
-        return Err(GzipFileError.Malformed)
-    }
-    flags: u8_int(data[3])
-    if ((flags) & 224) != 0 { return Err(GzipFileError.Malformed) }
-    trailer: data.len() - 8
-    ^i: 10
-    if ((flags) & 4) != 0 {
-        if i + 2 > trailer { return Err(GzipFileError.Malformed) }
-        xlen: (u8_int(data[i])) | (u8_int(data[i + 1]) << 8)
-        i += 2
-        if i + xlen > trailer { return Err(GzipFileError.Malformed) }
-        i += xlen
-    }
-    if ((flags) & 8) != 0 {
-        ^terminated: false
-        loop i < trailer {
-            if data[i] == (U8{0}) {
-                i += 1
-                terminated = true
-                break
-            }
-            i += 1
-        }
-        if !terminated { return Err(GzipFileError.Malformed) }
-    }
-    if ((flags) & 16) != 0 {
-        ^terminated: false
-        loop i < trailer {
-            if data[i] == (U8{0}) {
-                i += 1
-                terminated = true
-                break
-            }
-            i += 1
-        }
-        if !terminated { return Err(GzipFileError.Malformed) }
-    }
-    if ((flags) & 2) != 0 {
-        if i + 2 > trailer { return Err(GzipFileError.Malformed) }
-        header_crc: read_u16le(data, i)
-        if ((crc32(slice_u8(data, 0, i))) & 65535) != header_crc {
-            return Err(GzipFileError.Checksum)
-        }
-        i += 2
-    }
-    if i > trailer { return Err(GzipFileError.Malformed) }
-    // ISIZE is only the size modulo 2^32, so it cannot bound memory. The
-    // inflater enforces the 64 MiB decoded-output cap itself; the trailer is
-    // checked after decoding, so a truncated member reports `Malformed`.
-    ^payload: [U8]{}
-    loop k in i..<trailer { payload.push(data[k]) }
-    body: if core.archive.inflate(payload) == {
-        .Ok(value) -> value
-        .Err(error) -> {
-            if error == ArchiveError.Unsupported { return Err(GzipFileError.Unsupported) }
+    ^out: [U8]{}
+    ^pos: 0
+    loop pos < data.len() {
+        member_start: pos
+        if pos + 18 > data.len() { return Err(GzipFileError.Malformed) }
+        if data[pos] != (U8{31}) || data[pos + 1] != (U8{139}) || data[pos + 2] != (U8{8}) {
             return Err(GzipFileError.Malformed)
         }
+        flags: u8_int(data[pos + 3])
+        if ((flags) & 224) != 0 { return Err(GzipFileError.Malformed) }
+        limit_end: data.len() - 8
+        ^i: pos + 10
+        if ((flags) & 4) != 0 {
+            if i + 2 > limit_end { return Err(GzipFileError.Malformed) }
+            xlen: (u8_int(data[i])) | (u8_int(data[i + 1]) << 8)
+            i += 2
+            if i + xlen > limit_end { return Err(GzipFileError.Malformed) }
+            i += xlen
+        }
+        if ((flags) & 8) != 0 {
+            ^terminated: false
+            loop i < limit_end {
+                if data[i] == (U8{0}) {
+                    i += 1
+                    terminated = true
+                    break
+                }
+                i += 1
+            }
+            if !terminated { return Err(GzipFileError.Malformed) }
+        }
+        if ((flags) & 16) != 0 {
+            ^terminated: false
+            loop i < limit_end {
+                if data[i] == (U8{0}) {
+                    i += 1
+                    terminated = true
+                    break
+                }
+                i += 1
+            }
+            if !terminated { return Err(GzipFileError.Malformed) }
+        }
+        if ((flags) & 2) != 0 {
+            if i + 2 > limit_end { return Err(GzipFileError.Malformed) }
+            header_crc: read_u16le(data, i)
+            if ((crc32(slice_u8(data, member_start, i))) & 65535) != header_crc {
+                return Err(GzipFileError.Checksum)
+            }
+            i += 2
+        }
+        if i > limit_end { return Err(GzipFileError.Malformed) }
+        // ISIZE is only the size modulo 2^32, so it cannot bound memory. The
+        // shared inflater enforces the remaining 64 MiB decoded-output budget;
+        // each member's CRC-32 and ISIZE trailer are checked right after its
+        // final deflate block.
+        remaining: 67108864 - out.len()
+        bound: if remaining > 0 { remaining } else { 1 }
+        ^member_out: [U8]{}
+        step: zlib.inflate_into_at(data, i, ^member_out, bound)
+        if step.status != zlib.C_INFLATE_OK {
+            if step.status == zlib.C_INFLATE_UNSUPPORTED || step.status == zlib.C_INFLATE_LIMIT {
+                return Err(GzipFileError.Unsupported)
+            }
+            return Err(GzipFileError.Malformed)
+        }
+        if member_out.len() > remaining { return Err(GzipFileError.Unsupported) }
+        trailer: step.next_pos
+        if trailer + 8 > data.len() { return Err(GzipFileError.Malformed) }
+        if crc32(member_out) != read_u32le(data, trailer) { return Err(GzipFileError.Checksum) }
+        if ((member_out.len()) & 4294967295) != read_u32le(data, trailer + 4) {
+            return Err(GzipFileError.Checksum)
+        }
+        loop b in member_out { out.push(b) }
+        pos = trailer + 8
     }
-    if crc32(body) != read_u32le(data, trailer) { return Err(GzipFileError.Checksum) }
-    if ((body.len()) & 4294967295) != read_u32le(data, trailer + 4) {
-        return Err(GzipFileError.Checksum)
-    }
-    Ok(body)
+    Ok(out)
 }
 
 is_gzip: fn(data: [U8]) -> Bool {
