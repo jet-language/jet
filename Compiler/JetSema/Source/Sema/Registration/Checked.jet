@@ -127,11 +127,13 @@ use {
         owned_trait_keyed_by_argument,
         owned_trait_literal,
         owned_trait_structural_names,
+        NAME_TIME,
+        owned_trait_codec_names,
         target_os_parse,
         symbol_kind_name,
         type_identity_equal,
         type_name,
-        unit_family_distinct_defs,
+        unit_family_type_name,
         access_sigil,
         CModule,
         type_written_head,
@@ -201,36 +203,52 @@ sema_checked_standard_unit_defs: fn(ast_names: NameTable, module_row: SemaRegist
     if family.resolved_owner != Val("core.units") {
         return
     }
-    ^tmp_uf_names: ast_names.copy()
-    loop definition in unit_family_distinct_defs(^tmp_uf_names, family) {
-        derives: [loop named in definition.derives { named.name }]
-        rows.push(
-            TTypeDef{
-                module_identity: module_row.module_identity,
-                key: sema_checked_module_key(module_name, ast_name_text(tmp_uf_names, definition.name)),
-                name: ast_name_text(tmp_uf_names, definition.name),
-                span: definition.name_span,
-                public: definition.is_pub,
-                package_public: definition.is_package_pub,
-                generic_params: [TGenericParam]{},
-                boxed_edges: [String]{},
-                derives: [loop _n in derives { ast_name_text(tmp_uf_names, _n) }],
-                auto_derive_default: false,
-                auto_printable: false,
-                published_schema: false,
-                single_use: false,
-                must_use: false,
-                layout: None,
-                c_layout_tag: None,
-                enum_layout: None,
-                layout_alignment: None,
-                serde: [TSerdeAttribute]{},
-                cli_bindings: [TCLIBinding]{},
-                ownership: TDeclarationOwnership.Owned,
-                compiler_builtin: None,
-                kind: TTypeDefKind.Distinct{base: TYPE_ID_FLOAT, range: None},
-            },
-        )
+    if family.family == NAME_TIME { return }
+    ^affine: false
+    if family.base != None {
+        loop member in family.members {
+            if member.offset.numerator != 0 { affine = true }
+        }
+    }
+    has_dimension: family.resolved_dimension != None
+    codec_names: if has_dimension { owned_trait_codec_names() } else { [String]{} }
+    loop member in family.members {
+        base_name: unit_family_type_name(ast_name_text(ast_names, member.name))
+        names: if affine { [String]{"{base_name}Point", "{base_name}Delta"} } else { [String]{base_name} }
+        loop (index, name) in names {
+            point: affine && index == 0
+            ^derives: [String]{if point { "Comparable" } else { "Numeric" }}
+            if has_dimension {
+                loop codec in codec_names { derives.push(codec) }
+            }
+            rows.push(
+                TTypeDef{
+                    module_identity: module_row.module_identity,
+                    key: sema_checked_module_key(module_name, name),
+                    name: name,
+                    span: member.name_span,
+                    public: family.is_pub,
+                    package_public: family.is_package_pub,
+                    generic_params: [TGenericParam]{},
+                    boxed_edges: [String]{},
+                    derives: derives,
+                    auto_derive_default: false,
+                    auto_printable: false,
+                    published_schema: false,
+                    single_use: false,
+                    must_use: false,
+                    layout: None,
+                    c_layout_tag: None,
+                    enum_layout: None,
+                    layout_alignment: None,
+                    serde: [TSerdeAttribute]{},
+                    cli_bindings: [TCLIBinding]{},
+                    ownership: TDeclarationOwnership.Owned,
+                    compiler_builtin: None,
+                    kind: TTypeDefKind.Distinct{base: TYPE_ID_FLOAT, range: None},
+                },
+            )
+        }
     }
 }
 

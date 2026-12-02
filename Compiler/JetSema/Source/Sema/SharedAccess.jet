@@ -457,9 +457,11 @@ sema_shared_access_payload: fn(ast_names: NameTable, own: ^ASTTables, context: ^
 
 sema_shared_access_callback: fn(ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, body: LambdaBody, span: Span, name: String) -> ExprNode {
     lambda_meta: ast_empty_lambda_meta()
+    param_name: sema_check_intern_name(ast_names, ^context, name)
+    sema_sync_own_names_from_context(^own, context)
     lambda: Lambda{
         take_names: [NamedSpan]{},
-        params: [LambdaParam]{LambdaParam{name: sema_check_intern_name(ast_names, ^context, name), name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read}},
+        params: [LambdaParam]{LambdaParam{name: param_name, name_span: span, ty: None, ty_span: None, convention: AccessConvention.Read}},
         effects: None,
         body: body,
         span: span,
@@ -473,7 +475,9 @@ sema_shared_access_call: fn(ast_names: NameTable, own: ^ASTTables, context: ^Sem
     ^flags: AST_EMPTY_CALL_ARG_FLAGS
     flags.shared_access_desugar = true
     argument: CallArg{convention: AccessConvention.Read, expr: callback, span: span, flags: flags, label: None, spread: false}
-    ast_add_expr_method_call(^own, handle, sema_check_intern_name(ast_names, ^context, method), span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
+    method_name: sema_check_intern_name(ast_names, ^context, method)
+    sema_sync_own_names_from_context(^own, context)
+    ast_add_expr_method_call(^own, handle, method_name, span, [Type]{}, [Type]{}, [CallArg]{argument}, AST_NODE_GENERATED)
 }
 
 // `handle.field` -> the internal locked-read callback. The caller supplies the
@@ -485,7 +489,9 @@ sema_shared_access_desugar_field_read: fn(type_table: Interner, type_delta: [Int
     // copy: the callback names its payload parameter `name` too
     payload: sema_shared_access_payload(ast_names, ^own, ^context, span, name.copy())
     // copy: `handle` and `field` are read parameters the caller keeps when it reads no shared cell
-    projection: ast_add_expr_field(^own, payload, sema_check_intern_name(ast_names, ^context, field), span, AST_NODE_GENERATED)
+    field_name: sema_check_intern_name(ast_names, ^context, field)
+    sema_sync_own_names_from_context(^own, context)
+    projection: ast_add_expr_field(^own, payload, field_name, span, AST_NODE_GENERATED)
     Val(sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "read", LambdaBody.Expr{value: projection}, span, name))
 }
 
@@ -664,8 +670,10 @@ sema_shared_access_desugar_place_write: fn(ast_names: NameTable, own: ^ASTTables
 sema_shared_access_desugar_place_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, handle: ExprNode, place: ExprNode, place_span: Span, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], span: Span, name: String) -> ExprNode {
     // copy: the cell, its place and the call's parts are read parameters the caller keeps
     receiver: ast_add_expr_place(^own, place.copy(), PlaceAccess.Write, place_span, AST_NODE_GENERATED)
+    method_name: sema_check_intern_name(ast_names, ^context, method)
+    sema_sync_own_names_from_context(^own, context)
     // copy: `ast_add_expr_method_call` stores its own `method`; the caller keeps `method`; `ast_add_expr_method_call` stores its own `owner_type_args`; the caller keeps `owner_type_args`; `ast_add_expr_method_call` stores its own `type_args`; the caller keeps `type_args`; `ast_add_expr_method_call` stores its own `args`; the caller keeps `args`.
-    call: ast_add_expr_method_call(^own, receiver, sema_check_intern_name(ast_names, ^context, method), method_span, [loop each_type in owner_type_args.copy() { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args.copy() { types_syntax(type_table, type_delta, each_type) }], args.copy(), AST_NODE_GENERATED)
+    call: ast_add_expr_method_call(^own, receiver, method_name, method_span, [loop each_type in owner_type_args.copy() { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args.copy() { types_syntax(type_table, type_delta, each_type) }], args.copy(), AST_NODE_GENERATED)
     sema_shared_access_call(ast_names, ^own, ^context, handle.copy(), "edit", LambdaBody.Expr{value: call}, span, name)
 }
 
@@ -889,7 +897,9 @@ sema_shared_access_place_call_bound: fn(type_delta: ^[InternerDelta], tables: AS
 }
 
 sema_shared_access_bound_call: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, own: ^ASTTables, context: ^SemaCheckContext, receiver: ExprNode, method: ^^String, method_span: Span, owner_type_args: ^^[TypeID], type_args: ^^[TypeID], args: ^^[CallArg], node: Int) -> StmtNode {
-    call: ast_add_expr_method_call(^own, receiver, sema_check_intern_name(ast_names, ^context, method), method_span, [loop each_type in owner_type_args { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, node)
+    method_name: sema_check_intern_name(ast_names, ^context, method)
+    sema_sync_own_names_from_context(^own, context)
+    call: ast_add_expr_method_call(^own, receiver, method_name, method_span, [loop each_type in owner_type_args { types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args { types_syntax(type_table, type_delta, each_type) }], args, node)
     ast_add_stmt_expr(^own, call)
 }
 

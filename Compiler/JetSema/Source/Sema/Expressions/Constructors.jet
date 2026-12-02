@@ -107,7 +107,9 @@ use {
         ast_over_name_text,
         ast_copy_expr,
         ast_tables,
+        ast_tables_over,
         ast_tables_remap_names,
+        ast_tables_swap,
         atomic_carrier_named,
         boundary_head_owner_module,
         checked_generated_local,
@@ -645,32 +647,39 @@ sema_expression_struct_field_inferred: fn(type_delta: ^[InternerDelta], tables: 
 // that module's names (sema_default_owner_scope); a problem it reports there is
 // anchored at this literal.
 sema_expression_struct_field_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, field: Field, default_value: ExprNode, literal_span: Span, owner: Symbol, names: [String], args: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStructFieldValue? {
-    ^copied_default: default_value
+    // Snapshot: a lone snapshot program checks its own struct field defaults directly in `tables`.
     if program.registration_graph.mode != .Snapshot {
-        graph: program.registration_graph
-        if sema_registration_module_index(graph, owner.module_identity) == .Val(owner_row) {
-            copied_default = ast_copy_expr(graph.modules[owner_row].program.tables, graph.modules[owner_row].program.tables, default_value, ^check.tables_own)
+        if sema_registration_module_index(program.registration_graph, owner.module_identity) == .Val(owner_row) {
+            owner_tables: program.registration_graph.modules[owner_row].program.tables
+            ^owner_own: ast_tables_over(owner_tables)
+            sema_sync_own_names_from_context(^owner_own, check.context)
+            ast_tables_swap(^check.tables_own, ^owner_own)
+            owner_scope: sema_default_owner_scope(owner_tables, program, environment, check, owner.module_identity, default_value)
+            ^checked: TStructFieldValue?{None}
+            if owner_scope.move() == .Val(scope_val) {
+                ^scope: scope_val
+                // The default checks in the owner module's environment on this record,
+                // keeping its context, tail store, and overlay tables while swapping in
+                // the owner scope's state, table, and a scratch findings list.
+                ^owner_diagnostics: [Diagnostic]{}
+                sema_body_check_swap_state(^check, ^scope.state)
+                sema_body_check_swap_scopes(^check, ^scope.scopes)
+                sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+                checked = sema_expression_struct_field_value(^type_delta, owner_tables, field, default_value, field.name_span, false, owner, names, args, program, scope.environment, ^check)
+                sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
+                sema_body_check_swap_scopes(^check, ^scope.scopes)
+                sema_body_check_swap_state(^check, ^scope.state)
+                loop diagnostic in owner_diagnostics {
+                    check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, literal_span))
+                }
+            } else {
+                checked = sema_expression_struct_field_value(^type_delta, owner_tables, field, default_value, field.name_span, false, owner, names, args, program, environment, ^check)
+            }
+            ast_tables_swap(^check.tables_own, ^owner_own)
+            return checked
         }
     }
-    owner_scope: sema_default_owner_scope(tables, program, environment, check, owner.module_identity, copied_default)
-    ^scope: owner_scope.move() ?? {
-        return sema_expression_struct_field_value(^type_delta, tables, field, copied_default, field.name_span, false, owner, names, args, program, environment, ^check)
-    }
-    // The default checks in the owner module's environment on this record,
-    // keeping its context, tail store, and overlay tables while swapping in
-    // the owner scope's state, table, and a scratch findings list.
-    ^owner_diagnostics: [Diagnostic]{}
-    sema_body_check_swap_state(^check, ^scope.state)
-    sema_body_check_swap_scopes(^check, ^scope.scopes)
-    sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
-    checked: sema_expression_struct_field_value(^type_delta, tables, field, copied_default, field.name_span, false, owner, names, args, program, scope.environment, ^check)
-    sema_body_check_swap_diagnostics(^check, ^owner_diagnostics)
-    sema_body_check_swap_scopes(^check, ^scope.scopes)
-    sema_body_check_swap_state(^check, ^scope.state)
-    loop diagnostic in owner_diagnostics {
-        check.diagnostics.push(sema_default_use_site_diagnostic(diagnostic, literal_span))
-    }
-    checked
+    sema_expression_struct_field_value(^type_delta, tables, field, default_value, field.name_span, false, owner, names, args, program, environment, ^check)
 }
 
 // A builtin Core record (`IOContext{...}`, `Tensor{...}`) has no Jet

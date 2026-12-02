@@ -42,7 +42,8 @@ use jet_foundation.[
     ExprNode,
     ast_add_expr_binary,
     ast_add_expr_unary,
-    ast_copy_expr,
+    ast_tables_over,
+    ast_tables_swap,
     ast_over_expr_binary,
     ast_over_expr_float,
     ast_over_expr_ident,
@@ -229,6 +230,12 @@ sema_expr_number_constant_read: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     read
 }
 
+// Declaring module row and expression handle of a plain numeric constant.
+SemaNumberConstLiteral: struct {
+    module_index: Int,
+    expression: ExprNode,
+}
+
 // sema_expr_number_constant_read without noting the reference: the caller
 // already read the name at `span` (an operator's left operand, read before
 // its right one is known).
@@ -243,33 +250,37 @@ sema_expr_number_constant_reread: fn(type_delta: ^[InternerDelta], tables: ASTTa
     required: sema_call_resolved_type(^type_delta, wanted, environment, program)
     if sema_call_type_assignable(^type_delta, required, own, program, environment, check) ?? true { return unhandled }
     if sema_expr_numeric_widening_to(program.registration_graph.interner, type_delta, own, required) == (Val(true)) { return unhandled }
-    literal: sema_expr_number_constant_literal(tables, symbol, program, ^check) ?? return unhandled
+    found: sema_expr_number_constant_literal(symbol, program) ?? return unhandled
+    const_tables: program.registration_graph.modules[found.module_index].program.tables
+    ^const_own: ast_tables_over(const_tables)
+    sema_sync_own_names_from_context(^const_own, check.context)
+    ast_tables_swap(^check.tables_own, ^const_own)
     ^trial: [Diagnostic]{}
-    _: sema_probe_expression(^type_delta, tables, literal, expected, program, environment, ^check, ^trial) ?? return sema_expr_number_unfit(program.registration_graph.interner, type_delta, tables, check.tables_own, name, span, required, literal, trial.move(), ^check.diagnostics)
-    if sema_has_error_since(trial, 0) {
-        return sema_expr_number_unfit(program.registration_graph.interner, type_delta, tables, check.tables_own, name, span, required, literal, trial.move(), ^check.diagnostics)
+    ^result: SemaNumberNameRead{handled: true, value: None}
+    if sema_probe_expression(^type_delta, const_tables, found.expression, expected, program, environment, ^check, ^trial) == None || sema_has_error_since(trial, 0) {
+        result = sema_expr_number_unfit(program.registration_graph.interner, type_delta, const_tables, check.tables_own, name, span, required, found.expression, trial.move(), ^check.diagnostics)
+    } else if sema_check_expression(^type_delta, const_tables, found.expression, expected, program, environment, ^check) == .Val(checked) {
+        ^value: checked
+        value.span = span
+        result = SemaNumberNameRead{handled: true, value: Val(value)}
     }
-    ^value: sema_check_expression(^type_delta, tables, literal, expected, program, environment, ^check) ?? return SemaNumberNameRead{handled: true, value: None}
-    value.span = span
-    SemaNumberNameRead{handled: true, value: Val(value)}
+    ast_tables_swap(^check.tables_own, ^const_own)
+    result
 }
 
 // The number literal the module constant `symbol` is bound to, when it has
 // no written type and is neither mutable, `#Persist` nor comptime. The row's
 // `typed`, not its declaration's type, tells a written type: the compile-time
 // run types every constant's declaration with its staged value's type.
-sema_expr_number_constant_literal: fn(_tables: ASTTables, symbol: Symbol, program: SemaProgramTables, check: ^SemaBodyCheck) -> ExprNode? {
+sema_expr_number_constant_literal: fn(symbol: Symbol, program: SemaProgramTables) -> SemaNumberConstLiteral? {
     graph: program.registration_graph
     module_index: sema_registration_module_index(graph, symbol.module_identity) ?? return None
     const_tables: graph.modules[module_index].program.tables
     loop constant in graph.modules[module_index].constants {
         if constant.symbol.id != symbol.id { skip }
         if !sema_expr_number_constant_plain(constant) { return None }
-        // A constant's value names no local, so no body scope is consulted;
-        // materialize it into the check's overlay so it is valid even when
-        // checking a standalone comptime expression with its own ASTTables.
         if !sema_expr_number_literal_constant(const_tables, const_tables, constant.declaration.value) { return None }
-        return Val(ast_copy_expr(const_tables, const_tables, constant.declaration.value, ^check.tables_own))
+        return Val(SemaNumberConstLiteral{module_index: module_index, expression: constant.declaration.value})
     }
     None
 }

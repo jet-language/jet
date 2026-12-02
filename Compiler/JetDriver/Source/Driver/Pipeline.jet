@@ -212,6 +212,8 @@ use {
         sema_eval_probes,
     ]
     jet_foundation.[
+        ast_copy_item,
+        ast_tables,
         ast_name_text,
 
         DSLRegionFact,
@@ -3297,7 +3299,7 @@ jet_driver_comptime_apply_landed: fn(environment: ^SemaScopeEnvironment, program
 // module value, local value or checked text, whose evaluation lands its
 // value or reports and ends the run.
 jet_driver_comptime_computes: fn(source: SemaComptimeItemSource) -> Bool {
-    source.kind == SemaComptimeItemKind.Constant && !source.module_value && !source.local_value && source.dsl == None
+    source.kind == SemaComptimeItemKind.Constant && !source.module_value && !source.local_value && source.dsl.len() == 0
 }
 
 // Lands the type of constant `source` (its checked `expression`'s) on the
@@ -3751,8 +3753,8 @@ jet_driver_comptime_any_available: fn(available: SemaComptimeAvailableConstants,
 // reaches it.
 jet_driver_comptime_batchable: fn(source: SemaComptimeItemSource) -> Bool {
     if source.kind == SemaComptimeItemKind.FieldDefault { return !source.baked_default }
-    if source.kind == SemaComptimeItemKind.BodyExpression { return source.dsl == None }
-    source.kind == SemaComptimeItemKind.Constant && source.dsl == None
+    if source.kind == SemaComptimeItemKind.BodyExpression { return source.dsl.len() == 0 }
+    source.kind == SemaComptimeItemKind.Constant && source.dsl.len() == 0
 }
 
 jet_driver_comptime_batch_new: fn() -> JetDriverComptimeBatch {
@@ -4206,11 +4208,12 @@ jet_driver_comptime_flush_items: fn(
             return flushed
         }
         if source.kind == SemaComptimeItemKind.DSL {
-            evaluation: source.dsl ?? {
+            if source.dsl.len() == 0 {
                 diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, source.module_identity, "E0003", source.span, "a DSL validation item lost its exact method request", "DSL literals evaluate their registered pure `DSL.parse` on the raw body", "preserve the DSL request through staged evaluation"))
                 flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
                 return flushed
             }
+            evaluation: source.dsl[0]
             // An `accepts` verdict that accepts its hole is a clean None: it
             // lands as the run's value, as a refusal's reason does.
             if value == .Failed(report) && !sema_dsl_run_absent(native.types.interner[0], [InternerDelta]{}, evaluation, value) {
@@ -7388,11 +7391,12 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
             skip
         }
         ^items: [Item]{}
+        ^tables: ast_tables()
         ^heads: [String]{}
         loop item in loaded.program.items {
             if item == .Const(definition) && jet_driver_grammar_waited(waits, identity, ast_name_text(load.compilation_names, definition.name)) {
                 heads.push(sema_grammar_written_head(loaded.program.tables, definition.value) ?? "")
-                items.push(item.copy())
+                items.push(ast_copy_item(loaded.program.tables, loaded.program.tables, item, ^tables))
             }
         }
         if items.len() == 0 && loaded.module_identity != load.entry_module_identity { skip }
@@ -7410,7 +7414,6 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
                 rows.push(row.copy())
             }
         }
-        tables: if items.len() == 0 { ASTTables{} } else { loaded.program.tables.copy() }
         program: Program{
             imports: rows.move(),
             items: items.move(),
@@ -7425,7 +7428,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
             user_policy_declarations: [UserPolicyDecl]{},
             applied_rules: [AppliedRuleApplication]{},
             rule_facts: [AppliedRuleApplication]{},
-            tables: tables,
+            tables: tables.move(),
         }
         kept[loaded.module_identity.id] = true
         kept_rows[loaded.module_identity.id] = spans.move()
@@ -8975,7 +8978,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         sources: ir_source_texts(load.source_files)
         capture.lowering_inputs = Val(JetDriverLoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table, entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: compiler_take_rows<TConstantDef>(^checked_graph.type_reflections), pool_pins: compiler_take_rows<IRPoolMark>(^trace.pool_pins)})
         jet_driver_trace_step_end(request.trace_sink, "driver.result.capture", -1)
-    } else if request.mode == JetDriverCompileMode.Doc { doc_interner = Val(interner.move()) }
+    } else if request.mode == JetDriverCompileMode.Doc || comptime_values.len() > 0 { doc_interner = Val(interner.move()) }
     jet_driver_trace_step_begin(request.trace_sink, "driver.result.compile")
     ^result: jet_driver_compile_result(^load, failed_stage, failed_stage == None, trace)
     result.entry_effects = entry_effects.move()

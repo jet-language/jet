@@ -990,11 +990,11 @@ sema_comptime_dsl_source: fn(evaluation: SemaDSLEvaluation) -> SemaComptimeItemS
         source_file: evaluation.source_file,
         kind: SemaComptimeItemKind.DSL,
         expression: evaluation.source_expression,
-        tables: Val(evaluation.source_tables),
+        tables: [ASTTables]{},
         expected_type: evaluation.ty,
         span: evaluation.span,
         dependencies: evaluation.dependencies,
-        dsl: Val(evaluation),
+        dsl: [SemaDSLEvaluation]{evaluation},
     }
 }
 
@@ -1025,7 +1025,7 @@ sema_comptime_add_source: fn(sources: ^SemaComptimeSourceList, graph: SemaRegist
         expected_type: expected_type,
         span: ast_expr_span(source_module.program.tables, expression),
         dependencies: [String]{},
-        dsl: None,
+        dsl: [SemaDSLEvaluation]{},
     }
     sources.items.push(source)
     ^_: sema_comptime_key_set_add(^sources.keys, module_identity, key)
@@ -1335,9 +1335,9 @@ sema_comptime_collect_all_module_sources: fn(program: ^SemaProgramTables, module
                 remap: interner_merge_delta(^program.registration_graph.interner, ^mut_d)
                 loop si in 0..<part.sources.len() {
                     part.sources[si].expected_type = type_id_remap(part.sources[si].expected_type, remap)
-                    if part.sources[si].dsl.in_place() == .Val(eval) {
-                        eval.ty = type_id_remap(eval.ty, remap)
-                        body_tree_remap_types(^eval.expression.tree, remap)
+                    if part.sources[si].dsl.len() > 0 {
+                        part.sources[si].dsl[0].ty = type_id_remap(part.sources[si].dsl[0].ty, remap)
+                        body_tree_remap_types(^part.sources[si].dsl[0].expression.tree, remap)
                     }
                 }
             }
@@ -1674,7 +1674,8 @@ sema_comptime_program: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistratio
 // `comptime_scopes` are the run's module scopes (sema_comptime_scopes_init),
 // lent to every item and function check of the run.
 sema_check_comptime_item: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, comptime_scopes: ^SemaComptimeScopes, available: SemaComptimeAvailableConstants, source: SemaComptimeItemSource) -> SemaComptimeItemCheck {
-    if source.dsl == .Val(evaluation) {
+    if source.dsl.len() > 0 {
+        evaluation: source.dsl[0]
         dependencies: evaluation.dependencies
         waiting: sema_comptime_waiting_dependencies(available, dependencies)
         if waiting.len() > 0 {
@@ -1758,7 +1759,7 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     // so a fallible call here propagates to the build.
     ^type_delta: [InternerDelta]{}
     comptime_scopes.slots[at].table.failure_carrier = Val(sema_failure_carrier(resolved_graph.interner, ^type_delta, type_none()))
-    active_tables: if source.tables == .Val(own_tables) { own_tables } else { tables }
+    active_tables: if source.tables.len() > 0 { source.tables[0] } else { tables }
     ^check: sema_body_check_init(active_tables)
     sema_body_check_set_program_marks(^check, program)
     check.context.host_hooks = comptime_scopes.host_hooks

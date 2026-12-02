@@ -1,26 +1,26 @@
 // memory/layout/origin/reflect lenses: render only compiler-owned facts.
 use {
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[BodyTree, InternerDelta, interner, TComptimeValue, Span, Diagnostic, Type, ast_comptime_value_show, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, diagnostic_line_at, diagnostic_column_at, foundation_byte_text, type_name]
+    jet_foundation.[BodyTree, Interner, InternerDelta, TComptimeValue, Span, Diagnostic, Type, ast_comptime_value_show, body_each_expr_child, body_each_stmt_child, body_node, diagnostic_from_registry, diagnostic_registry_row, diagnostic_render, diagnostic_line_at, diagnostic_column_at, foundation_byte_text, type_name]
     jet_sema.[SemaCheckedMemoryFacts, SEMA_CALL_REFLECT_OF_API, SemaMemoryProjection, sema_call_site_detail, sema_user_template_ct_value]
     jet_semindex.[SemIndex]
 }
 
-jet_cli_expand_checked_show: fn(value: TComptimeValue) -> String {
-    checked: sema_user_template_ct_value(interner(), [InternerDelta]{}, value) ?? panic("checked reflection value has no canonical AST value")
+jet_cli_expand_checked_show: fn(type_table: Interner, value: TComptimeValue) -> String {
+    checked: sema_user_template_ct_value(type_table, [InternerDelta]{}, value) ?? panic("checked reflection value has no canonical AST value")
     ast_comptime_value_show(checked)
 }
 
-jet_cli_expand_checked_json: fn(value: TComptimeValue) -> JetCLIStatusValue {
+jet_cli_expand_checked_json: fn(type_table: Interner, value: TComptimeValue) -> JetCLIStatusValue {
     if value == {
         .Int(number) -> if number >= 0 { jet_cli_status_int(number) } else { jet_cli_status_text("{number}") }
         .Bool(flag) -> jet_cli_status_bool(flag)
         .String(text) | .Function(text) -> jet_cli_status_text(text)
-        .Present(inner) -> jet_cli_expand_checked_json(inner)
+        .Present(inner) -> jet_cli_expand_checked_json(type_table, inner)
         .Failed(.Clean(_)) -> JetCLIStatusValue.Null
-        .List(values) -> jet_cli_status_array([loop entry in values { jet_cli_expand_checked_json(entry) }])
-        .Struct(_, fields) -> jet_cli_status_object([loop field in fields { jet_cli_status_field(field.name, jet_cli_expand_checked_json(field.value)) }])
-        .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Enum(_, _, _) | .Failed(_) | .Unit -> jet_cli_status_text(jet_cli_expand_checked_show(value))
+        .List(values) -> jet_cli_status_array([loop entry in values { jet_cli_expand_checked_json(type_table, entry) }])
+        .Struct(_, fields) -> jet_cli_status_object([loop field in fields { jet_cli_status_field(field.name, jet_cli_expand_checked_json(type_table, field.value)) }])
+        .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Enum(_, _, _) | .Failed(_) | .Unit -> jet_cli_status_text(jet_cli_expand_checked_show(type_table, value))
     }
 }
 
@@ -33,14 +33,14 @@ jet_cli_expand_checked_field: fn(value: TComptimeValue, name: String) -> TCompti
     None
 }
 
-jet_cli_expand_checked_display: fn(value: TComptimeValue?) -> String {
+jet_cli_expand_checked_display: fn(type_table: Interner, value: TComptimeValue?) -> String {
     checked: value ?? return "unknown"
     if checked == {
         .String(text) -> text
         .Int(number) -> "{number}"
         .Failed(.Clean(_)) -> "unknown"
         .Function(key) -> key
-        .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit -> jet_cli_expand_checked_show(checked)
+        .Float(_, _) | .Bool(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit -> jet_cli_expand_checked_show(type_table, checked)
     }
 }
 
@@ -135,21 +135,21 @@ jet_cli_expand_layout_bytes: fn(layout: TComptimeValue) -> JetCLIStatusValue {
     )
 }
 
-jet_cli_expand_layout_text: fn(layout: TComptimeValue) -> String {
+jet_cli_expand_layout_text: fn(type_table: Interner, layout: TComptimeValue) -> String {
     ^header_parts: [String]{}
     loop name in
         ([String]{"kind", "size", "alignment", "stride", "requested_alignment", "effective_alignment", "target", "guarantee", "source"}) {
-        header_parts.push("{name}={jet_cli_expand_checked_display(jet_cli_expand_checked_field(layout, name))}")
+        header_parts.push("{name}={jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(layout, name))}")
     }
     ^fields: [String]{}
     if jet_cli_expand_checked_field(layout, "fields") == .Val(.List(values)) {
         loop field in values {
-            name: jet_cli_expand_checked_display(jet_cli_expand_checked_field(field, "name"))
+            name: jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(field, "name"))
             // A layout field's `type` is a TypeId; the line shows its name.
             type_id: jet_cli_expand_checked_field(field, "type")
-            ty: jet_cli_expand_checked_display(if type_id == .Val(found) { jet_cli_expand_checked_field(found, "name") } else { TComptimeValue?{None} })
-            offset: jet_cli_expand_checked_display(jet_cli_expand_checked_field(field, "offset"))
-            size: jet_cli_expand_checked_display(jet_cli_expand_checked_field(field, "size"))
+            ty: jet_cli_expand_checked_display(type_table, if type_id == .Val(found) { jet_cli_expand_checked_field(found, "name") } else { TComptimeValue?{None} })
+            offset: jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(field, "offset"))
+            size: jet_cli_expand_checked_display(type_table, jet_cli_expand_checked_field(field, "size"))
             fields.push("{name}:{ty}(offset={offset},size={size})")
         }
     }
@@ -161,7 +161,7 @@ jet_cli_expand_layout_text: fn(layout: TComptimeValue) -> String {
     "{header_parts.join(" ")} byte_facts=unavailable fields=[{fields.join(",")}]\n{report}"
 }
 
-jet_cli_expand_layout: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
+jet_cli_expand_layout: fn(type_table: Interner, modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
     ^facts: [JetCLIExpandFact]{}
     loop unit in modules {
         loop row in unit.layout_facts {
@@ -172,11 +172,11 @@ jet_cli_expand_layout: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
                     jet_cli_status_field("type", jet_cli_status_text(row.name)),
                     jet_cli_status_field("source", jet_cli_status_text(unit.path)),
                     jet_cli_status_field("span", jet_cli_expand_span(row.span, Val(unit.source))),
-                    jet_cli_status_field("layout", jet_cli_expand_checked_json(row.value)),
+                    jet_cli_status_field("layout", jet_cli_expand_checked_json(type_table, row.value)),
                     jet_cli_status_field("byte_facts", jet_cli_expand_layout_bytes(row.value)),
                 },
             )
-            facts.push(JetCLIExpandFact{source: unit.path, offset: row.span.start, name: row.name, text: "{unit.path}:{line}:{column}   {row.name}.reflect().layout   {jet_cli_expand_layout_text(row.value)}", value: value})
+            facts.push(JetCLIExpandFact{source: unit.path, offset: row.span.start, name: row.name, text: "{unit.path}:{line}:{column}   {row.name}.reflect().layout   {jet_cli_expand_layout_text(type_table, row.value)}", value: value})
         }
     }
     jet_cli_expand_sort_facts(^facts)
@@ -202,7 +202,7 @@ jet_cli_expand_origin_receiver: fn(source: String, span: Span) -> String {
     "value"
 }
 
-jet_cli_expand_origin: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
+jet_cli_expand_origin: fn(type_table: Interner, modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
     ^facts: [JetCLIExpandFact]{}
     fact_type: type_name(Type.Option{inner: Type.Named{name: "OriginInfo"}})
     loop unit in modules {
@@ -218,10 +218,10 @@ jet_cli_expand_origin: fn(modules: [JetDriverDocModule]) -> [JetCLIExpandFact] {
                         jet_cli_status_field("type", jet_cli_status_text(fact_type)),
                         jet_cli_status_field("source", jet_cli_status_text(unit.path)),
                         jet_cli_status_field("span", jet_cli_expand_span(row.span, Val(unit.source))),
-                        jet_cli_status_field("value", jet_cli_expand_checked_json(row.value)),
+                        jet_cli_status_field("value", jet_cli_expand_checked_json(type_table, row.value)),
                     },
                 )
-                facts.push(JetCLIExpandFact{source: unit.path, offset: row.span.start, name: receiver.copy(), text: "{unit.path}:{line}:{column}   {receiver}.reflect().origin   {fact_type}={jet_cli_expand_checked_show(row.value)}", value: value})
+                facts.push(JetCLIExpandFact{source: unit.path, offset: row.span.start, name: receiver.copy(), text: "{unit.path}:{line}:{column}   {receiver}.reflect().origin   {fact_type}={jet_cli_expand_checked_show(type_table, row.value)}", value: value})
             }
         }
     }

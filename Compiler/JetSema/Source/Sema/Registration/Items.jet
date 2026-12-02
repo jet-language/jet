@@ -7,7 +7,6 @@ use {
     unicode: core.text
     jet_foundation.[
         ASTTables,
-        ast_copy_expr,
         AccessConvention,
         CModule,
         CODABLE_TAG,
@@ -4839,7 +4838,7 @@ SemaRegistrationPrepareJob: struct {
     // into.
     symbols: SymbolKeys,
     templates: [SemaGenericModuleImport],
-    policies: SemaPackagePolicies,
+    policy_index: Int{-1},
     settings: [SemaBuildSetting],
     codecs: SemaCodecNames,
 }
@@ -4853,12 +4852,12 @@ SemaRegistrationPreparedRow: struct {
     type_delta: InternerDelta?{None},
 }
 
-sema_registration_prepare_job: fn(type_table: Interner, ast_names: ^NameTable, job: ^^SemaRegistrationPrepareJob) -> SemaRegistrationPreparedRow {
+sema_registration_prepare_job: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], empty_policies: SemaPackagePolicies, job: ^^SemaRegistrationPrepareJob) -> SemaRegistrationPreparedRow {
     owned: job.move()
     input: owned.input.move()
     ^symbols: symbol_table_open(owned.symbols.move())
     templates: owned.templates.move()
-    policies: owned.policies.move()
+    policies: if owned.policy_index >= 0 && owned.policy_index < package_policies.len() { package_policies[owned.policy_index] } else { empty_policies }
     settings: owned.settings.move()
     codecs: owned.codecs.move()
     ^diagnostics: [Diagnostic]{}
@@ -4950,18 +4949,19 @@ sema_registration_symbol_weight: fn(input: SemaRegistrationModuleInput, template
 // source so far, and each thread prepares its own; each row lands at its
 // job's position, so the rows and their diagnostics are the same for any
 // thread count.
-sema_registration_prepare_rows: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], _threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
+sema_registration_prepare_rows: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], jobs: ^^[SemaRegistrationPrepareJob], _threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
+    empty_policies: SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()}
     ^owned: jobs.move()
     ^rows: [SemaRegistrationPreparedRow]{}
     owned.reverse()
     loop owned.len() > 0 {
         job: owned.pop() ?? break
-        rows.push(sema_registration_prepare_job(type_table, ^ast_names, job))
+        rows.push(sema_registration_prepare_job(type_table, ^ast_names, package_policies, empty_policies, job))
     }
     rows
 }
 
-sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^NameTable, jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
+sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], jobs: ^^[SemaRegistrationPrepareJob], threads: CompilerThreads) -> [SemaRegistrationPreparedRow] Err! {
     ^owned: jobs.move()
     ^weights: [Int]{}
     ^work: 0
@@ -4999,7 +4999,7 @@ sema_registration_prepare_rows_unused: fn(type_table: Interner, ast_names: ^Name
     }
     ^slots: [SemaRegistrationPreparedRow?]{}
     loop _ in 0..<weights.len() { slots.push(None) }
-    sema_registration_preparers(type_table, ^ast_names, ^parts, ^slots)!
+    sema_registration_preparers(type_table, ^ast_names, package_policies, ^parts, ^slots)!
     slots.reverse()
     loop slots.len() > 0 {
         slot: slots.pop() ?? break
@@ -5024,22 +5024,23 @@ SemaRegistrationPreparedSlot: struct {
 // Prepares the dealt jobs of `parts`, one part per thread: each part but
 // the last on its own compiler thread, the last on this one, and moves every
 // prepared row into its job's slot of `slots`.
-sema_registration_preparers: fn(type_table: Interner, ast_names: ^NameTable, parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
+sema_registration_preparers: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], parts: ^[[SemaRegistrationPrepareClaim]], slots: ^[SemaRegistrationPreparedRow?]) Err! {
     loop parts.len() > 0 {
         part: parts.pop() ?? break
-        ^prepared: sema_registration_prepare_part(type_table, ^ast_names, part.move())
+        ^prepared: sema_registration_prepare_part(type_table, ^ast_names, package_policies, part.move())
         sema_registration_prepared_place(^prepared, ^slots)
     }
 }
 
 // One thread: prepares its dealt jobs.
-sema_registration_prepare_part: fn(type_table: Interner, ast_names: ^NameTable, claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPreparedSlot] {
+sema_registration_prepare_part: fn(type_table: Interner, ast_names: ^NameTable, package_policies: [SemaPackagePolicies], claims: ^^[SemaRegistrationPrepareClaim]) -> [SemaRegistrationPreparedSlot] {
+    empty_policies: SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()}
     ^owned: claims.move()
     ^prepared: [SemaRegistrationPreparedSlot]{}
     loop owned.len() > 0 {
         claim: owned.pop() ?? break
         position: claim.position
-        row: sema_registration_prepare_job(type_table, ^ast_names, claim.job.move())
+        row: sema_registration_prepare_job(type_table, ^ast_names, package_policies, empty_policies, claim.job.move())
         prepared.push(SemaRegistrationPreparedSlot{position: position, row: row.move()})
     }
     prepared
@@ -7009,7 +7010,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         templates: imported_templates.pop() ?? break
         module_codecs: codecs.pop() ?? break
         // Every input's package identity was interned above.
-        policies: if name_find(policy_packages, input.package_identity) == .Val(policy_name) { package_policies[name_index(policy_name)] } else { SemaPackagePolicies{declarations: [UserPolicyDecl]{}, tables: ast_tables()} }
+        policy_index: if name_find(policy_packages, input.package_identity) == .Val(policy_name) { name_index(policy_name) } else { -1 }
         input_text: module_text(table, input.module_identity)
         settings_row: if name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[name_index(found)] } else { -1 }
         settings: sema_build_facts_settings_at(build_facts, settings_row)
@@ -7018,9 +7019,9 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         ^symbols: symbol_keys(symbols_cursor, bound)
         symbols_cursor += bound
         symbols.module_identity = input.module_identity
-        jobs.push(SemaRegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), policies: policies, settings: settings, codecs: module_codecs.move()})
+        jobs.push(SemaRegistrationPrepareJob{input: input.move(), module_text: input_text, symbols: symbols.move(), templates: templates.move(), policy_index: policy_index, settings: settings, codecs: module_codecs.move()})
     }
-    ^prepared: sema_registration_prepare_rows(graph_interner, ^ast_names, jobs, threads)!
+    ^prepared: sema_registration_prepare_rows(graph_interner, ^ast_names, package_policies, jobs, threads)!
     graph_interner.names = ast_names.move()
     // Each prepared row moves out (front to back) into its module row, after
     // its diagnostics, as one module after another reported them.
@@ -7805,7 +7806,7 @@ sema_registration_parameter_default_is_run: fn(parameters: [SemaRegistrationPara
     parameters[reference.parameter_index].default_run
 }
 
-sema_registration_resolve_default_into: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef, dst: ^ASTTables) -> SemaCallDefaultValue? {
+sema_registration_resolve_default: fn(graph: SemaRegistrationGraph, reference: FunctionDefaultRef) -> SemaCallDefaultValue? {
     if sema_registration_callable_row(graph, reference.owner_key) == .Val(row) {
         if row == {
             .Function(module_index, index) -> {
@@ -7813,10 +7814,10 @@ sema_registration_resolve_default_into: fn(graph: SemaRegistrationGraph, referen
                     source: sema_source_file_at(graph.modules[module_index].source_segments, graph.modules[module_index].source_file, graph.modules[module_index].source_origin, reference.span)
                     if source != reference.source_file { return None }
                 }
-                return sema_registration_parameter_default_into(graph.modules[module_index].program.tables, graph.modules[module_index].functions[index].parameters, reference, ^dst)
+                return sema_registration_parameter_default(module_index, graph.modules[module_index].functions[index].parameters, reference)
             }
-            .NominalMethod(module_index, owner, index) -> return sema_registration_parameter_default_into(graph.modules[module_index].program.tables, graph.modules[module_index].nominals[owner].methods[index].parameters, reference, ^dst)
-            .ImplMethod(module_index, owner, index) -> return sema_registration_parameter_default_into(graph.modules[module_index].program.tables, graph.modules[module_index].impls[owner].methods[index].parameters, reference, ^dst)
+            .NominalMethod(module_index, owner, index) -> return sema_registration_parameter_default(module_index, graph.modules[module_index].nominals[owner].methods[index].parameters, reference)
+            .ImplMethod(module_index, owner, index) -> return sema_registration_parameter_default(module_index, graph.modules[module_index].impls[owner].methods[index].parameters, reference)
             .Foreign(_, _) -> {}
         }
     }
@@ -7825,7 +7826,7 @@ sema_registration_resolve_default_into: fn(graph: SemaRegistrationGraph, referen
         loop nominal_index in 0..<graph.modules[module_row_index].nominals.len() {
             loop method_index in 0..<graph.modules[module_row_index].nominals[nominal_index].trait_methods.len() {
                 if graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].symbol.id == owner {
-                    return sema_registration_parameter_default_into(graph.modules[module_row_index].program.tables, graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference, ^dst)
+                    return sema_registration_parameter_default(module_row_index, graph.modules[module_row_index].nominals[nominal_index].trait_methods[method_index].parameters, reference)
                 }
             }
         }
@@ -7833,11 +7834,11 @@ sema_registration_resolve_default_into: fn(graph: SemaRegistrationGraph, referen
     None
 }
 
-sema_registration_parameter_default_into: fn(src: ASTTables, parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef, dst: ^ASTTables) -> SemaCallDefaultValue? {
+sema_registration_parameter_default: fn(module_index: Int, parameters: [SemaRegistrationParameter], reference: FunctionDefaultRef) -> SemaCallDefaultValue? {
     if reference.parameter_index < 0 || reference.parameter_index >= parameters.len() { return None }
     if parameters[reference.parameter_index].default_ref != reference { return None }
     expression: parameters[reference.parameter_index].default ?? return None
-    Val(SemaCallDefaultValue{reference: reference, expression: ast_copy_expr(src, src, expression, ^dst), run: parameters[reference.parameter_index].default_run})
+    Val(SemaCallDefaultValue{reference: reference, expression: expression, run: parameters[reference.parameter_index].default_run, module_index: module_index})
 }
 
 sema_registration_apply_graph_module: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
