@@ -561,6 +561,28 @@ priv value_heap_cost: fn(value: Dyn) -> Int {
     assert_eq(exclusive, "<r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" a=\"x&#xA;y\" p:a=\"1\" q:z=\"2\"><e></e><!--c-->&lt;&amp;</r>")
 }
 
+#Test("XML canonical handles default namespace undeclaration and exclusive pruning") {
+    doc: parse("<a xmlns='urn:outer' xmlns:unused='urn:u' xmlns:p='urn:p'><b xmlns=''><p:c/></b></a>") !! {
+        assert(false)
+        return
+    }
+    inc: canonical(doc, XMLCanonical.inclusive11()) !! ""
+    assert_eq(inc, "<a xmlns=\"urn:outer\" xmlns:p=\"urn:p\" xmlns:unused=\"urn:u\"><b xmlns=\"\"><p:c></p:c></b></a>")
+    exc: canonical(doc, XMLCanonical.exclusive10()) !! ""
+    assert_eq(exc, "<a xmlns=\"urn:outer\"><b xmlns=\"\"><p:c xmlns:p=\"urn:p\"></p:c></b></a>")
+    ^exc_keep: XMLCanonical.exclusive10()
+    exc_keep.inclusive_prefixes = [String]{"unused"}
+    exc_with_u: canonical(doc, exc_keep) !! ""
+    assert_eq(exc_with_u, "<a xmlns=\"urn:outer\" xmlns:unused=\"urn:u\"><b xmlns=\"\"><p:c xmlns:p=\"urn:p\"></p:c></b></a>")
+    // Root with explicit empty xmlns="" does not emit a redundant xmlns="".
+    root_empty: parse("<r xmlns=''/>") !! {
+        assert(false)
+        return
+    }
+    assert_eq(canonical(root_empty, XMLCanonical.inclusive11()) !! "", "<r></r>")
+    assert_eq(canonical(root_empty, XMLCanonical.exclusive10()) !! "", "<r></r>")
+}
+
 #Test("XML limits validate in the ratified field order") {
     ^options: XMLParseOptions.safe()
     options.limits.max_depth = 0

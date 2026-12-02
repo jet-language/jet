@@ -2,6 +2,8 @@ use {
     jetpack_foundation.[
         FoundationFetchError,
         foundation_addresses_are_public,
+        foundation_comptime_http_fetch,
+        foundation_connect_pinned,
         foundation_resolve_public_addresses,
     ]
     net: core.net
@@ -147,5 +149,79 @@ foundation_test_public_v6: fn(words: [Int]) -> Bool {
         }
         .Err(error) -> { panic("out-of-range port refused as {error}") }
         .Ok(_) -> panic("out-of-range port accepted")
+    }
+}
+
+#Test("PublicDestination: every DNS answer must be public") {
+    public_v4: net.socket_addr("8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    private_v4: net.socket_addr("127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    mapped_loopback: net.socket_addr("::ffff:127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    mapped_public: net.socket_addr("::ffff:8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    public_v6: net.socket_addr("2001:4860:4860::8888", 443) !! {
+        assert(false)
+        return
+    }
+    assert(!foundation_addresses_are_public([SocketAddr]{}))
+    assert(foundation_addresses_are_public([SocketAddr]{public_v4, mapped_public, public_v6}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, private_v4}))
+    assert(!foundation_addresses_are_public([SocketAddr]{private_v4, public_v4}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, mapped_loopback}))
+    resolved: foundation_resolve_public_addresses("8.8.8.8", 443) !! [SocketAddr]{}
+    assert_eq(resolved.len(), 1)
+    assert(foundation_addresses_are_public(resolved))
+}
+
+#Test("PublicDestination: comptime_http_fetch rejects loopback") {
+    listener: net.tcp_listen("127.0.0.1:0") !! {
+        assert(false)
+        return
+    }
+    bound: net.listener_local_socket_addr(listener) !! {
+        assert(false)
+        return
+    }
+    port: net.socket_port(bound)
+    loop url_text in [String]{"http://127.0.0.1:{port}/data", "https://127.0.0.1:{port}/data", "http://[::1]:9/data"} {
+        if foundation_comptime_http_fetch(url_text) == {
+            .Err(error) -> {
+                assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+            }
+            .Ok(_) -> assert(false)
+        }
+    }
+}
+
+#Test("PublicDestination: pinned stream rejects an empty set") {
+    if foundation_connect_pinned([SocketAddr]{}) == {
+        .Err(error) -> {
+            assert_eq(error, FoundationFetchError.IO("pinned stream requires at least one public destination address"))
+        }
+        .Ok(_) -> assert(false)
+    }
+    public_v4: net.socket_addr("8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    loopback: net.socket_addr("127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    if foundation_connect_pinned([SocketAddr]{public_v4, loopback}) == {
+        .Err(error) -> {
+            assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+        }
+        .Ok(_) -> assert(false)
     }
 }

@@ -4,6 +4,8 @@
 use {
     net: core.net
     ip: core.net.ip
+    tls: core.net.tls
+    url: core.net.url
 }
 
 // An empty set is not public, and every answer must pass. A mixed public/private
@@ -46,5 +48,138 @@ foundation_resolve_public_addresses: fn(host: String, port: Int) -[Net, Time.Wai
             Ok(addresses)
         }
         .Err(error) -> Err(FoundationFetchError.IO("could not resolve provider destination: {error}"))
+    }
+}
+
+// Connect directly to a pre-resolved, all-public set of pinned socket addresses
+// without re-resolving DNS. Rejects an empty set or any non-public address
+// before opening a socket.
+foundation_connect_pinned: fn(addresses: [SocketAddr]) -[Net, Time.Wait]> TCPStream FoundationFetchError! {
+    if addresses.len() == 0 {
+        return Err(FoundationFetchError.IO("pinned stream requires at least one public destination address"))
+    }
+    if !foundation_addresses_are_public(addresses) {
+        return Err(FoundationFetchError.IO("provider destination resolves to a non-public address"))
+    }
+    ^last_error: "could not connect to pinned destination"
+    loop address in addresses {
+        if net.tcp_connect_addr(address) == {
+            .Ok(stream) -> return Ok(stream)
+            .Err(error) -> last_error = "could not connect to pinned destination: {error}"
+        }
+    }
+    Err(FoundationFetchError.IO(last_error))
+}
+
+// Fetch an HTTP(S) URL over a pinned public-destination connection. Every DNS
+// answer is checked against the public-destination policy before any socket is
+// opened, refusing loopback and private destinations before connecting.
+foundation_comptime_http_fetch: fn(url_text: String) -[Net, Time.Wait]> [U8] FoundationFetchError! {
+    if !url_text.starts_with("http://") && !url_text.starts_with("https://") {
+        return Err(foundation_fetch_scheme_error(url_text))
+    }
+    parsed: url.parse(url_text) !! return Err(FoundationFetchError.IO("invalid fetch URL: {err}"))
+    if parsed.host_text.is_empty() {
+        return Err(FoundationFetchError.IO("fetch URL has no host"))
+    }
+    is_tls: parsed.scheme_text == "https"
+    port: if parsed.port_explicit { parsed.port_value } else if is_tls { 443 } else { 80 }
+    addresses: foundation_resolve_public_addresses(parsed.host_text, port)!
+    stream: foundation_connect_pinned(addresses)!
+    path_part: if parsed.path_text.is_empty() { "/" } else { parsed.path_text }
+    target: if parsed.query_text.is_empty() { path_part } else { "{path_part}?{parsed.query_text}" }
+    host_header: if parsed.port_explicit { "{parsed.host_text}:{port}" } else { parsed.host_text }
+    request: "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n"
+    ^raw: [U8]{}
+    if is_tls {
+        tls_stream: tls.client(stream.move(), server_name: parsed.host_text, config: tls.config(parsed.host_text)) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
+        tls.write_bytes(tls_stream, request.bytes()) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
+        loop {
+            chunk: tls.read_bytes(tls_stream, 8192) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
+            if chunk.len() == 0 { break }
+            loop byte in chunk { raw.push(byte) }
+        }
+    } else {
+        stream.write_bytes(request.bytes()) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
+        loop {
+            chunk: stream.read_bytes(8192) !! return Err(foundation_fetch_http_error(url_text, "{err}"))
+            if chunk.len() == 0 { break }
+            loop byte in chunk { raw.push(byte) }
+        }
+    }
+    Ok(raw)
+}
+
+#Test("PublicDestination: every DNS answer must be public") {
+    public_v4: net.socket_addr("8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    private_v4: net.socket_addr("127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    mapped_loopback: net.socket_addr("::ffff:127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    mapped_public: net.socket_addr("::ffff:8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    public_v6: net.socket_addr("2001:4860:4860::8888", 443) !! {
+        assert(false)
+        return
+    }
+    assert(!foundation_addresses_are_public([SocketAddr]{}))
+    assert(foundation_addresses_are_public([SocketAddr]{public_v4, mapped_public, public_v6}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, private_v4}))
+    assert(!foundation_addresses_are_public([SocketAddr]{private_v4, public_v4}))
+    assert(!foundation_addresses_are_public([SocketAddr]{public_v4, mapped_loopback}))
+    resolved: foundation_resolve_public_addresses("8.8.8.8", 443) !! [SocketAddr]{}
+    assert_eq(resolved.len(), 1)
+    assert(foundation_addresses_are_public(resolved))
+}
+
+#Test("PublicDestination: comptime_http_fetch rejects loopback") {
+    listener: net.tcp_listen("127.0.0.1:0") !! {
+        assert(false)
+        return
+    }
+    bound: net.listener_local_socket_addr(listener) !! {
+        assert(false)
+        return
+    }
+    port: net.socket_port(bound)
+    loop url_text in [String]{"http://127.0.0.1:{port}/data", "https://127.0.0.1:{port}/data", "http://[::1]:9/data"} {
+        if foundation_comptime_http_fetch(url_text) == {
+            .Err(error) -> {
+                assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+            }
+            .Ok(_) -> assert(false)
+        }
+    }
+}
+
+#Test("PublicDestination: pinned stream rejects an empty set") {
+    if foundation_connect_pinned([SocketAddr]{}) == {
+        .Err(error) -> {
+            assert_eq(error, FoundationFetchError.IO("pinned stream requires at least one public destination address"))
+        }
+        .Ok(_) -> assert(false)
+    }
+    public_v4: net.socket_addr("8.8.8.8", 443) !! {
+        assert(false)
+        return
+    }
+    loopback: net.socket_addr("127.0.0.1", 443) !! {
+        assert(false)
+        return
+    }
+    if foundation_connect_pinned([SocketAddr]{public_v4, loopback}) == {
+        .Err(error) -> {
+            assert_eq(error, FoundationFetchError.IO("provider destination resolves to a non-public address"))
+        }
+        .Ok(_) -> assert(false)
     }
 }

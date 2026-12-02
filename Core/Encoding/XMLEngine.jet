@@ -1648,7 +1648,7 @@ validate_start: fn(event: Dyn, name: Name, inherited: ^^NamespaceScope) -> Names
             return Err(XMLFault.at_kind(0, Reason.Namespace, "reserved XML namespace binding"))
         }
     }
-    resolved: context.get(name.prefix)
+    resolved: if context.get(name.prefix) == .Val(u) && !u.is_empty() { Val(u) } else { None }
     if resolved != name.namespace_uri {
         return Err(XMLFault.at_kind(0, Reason.Namespace, "element expanded name disagrees with namespace bindings"))
     }
@@ -1868,15 +1868,14 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
         }
         scope.insert(prefix, uri)
     }
-    if scope.get(name.prefix) != name.namespace_uri {
+    elem_scope_uri: if scope.get(name.prefix) == .Val(u) && !u.is_empty() { Val(u) } else { None }
+    if elem_scope_uri != name.namespace_uri {
         return Err(XMLFault.at_kind(0, Reason.Namespace, "element expanded name disagrees with namespace bindings"))
     }
     attributes: array_value(field(value, "attributes")) ?? return Err(XMLFault.shape("element attributes must be an array"))
     ^attrs: [CanonicalAttribute]{}
     ^visible: NamespaceSet.new()
-    if name.prefix == .Val(prefix) { _: visible.insert(Val(prefix)) } else if name.namespace_uri != None {
-        _: visible.insert(None)
-    }
+    if name.prefix == .Val(prefix) { _: visible.insert(Val(prefix)) } else { _: visible.insert(None) }
     loop attribute in attributes {
         attr_name: parse_name(field(attribute, "name") ?? return Err(XMLFault.shape("attribute lacks name"))) !! return Err(err)
         if attr_name.prefix == .Val(prefix) { _: visible.insert(Val(prefix)) }
@@ -1896,7 +1895,8 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
         uri: scope.get(prefix) ?? panic("namespace key without value")
         if (prefix ?? "") == "xml" { skip }
         selected: options.mode == CanonicalMode.Inclusive11 || visible.contains(prefix)
-        if selected && parent_rendered.get(prefix) != (Val(uri)) {
+        parent_uri: parent_rendered.get(prefix) ?? ""
+        if selected && parent_uri != uri {
             declarations.push(NamespaceBinding{prefix: prefix, uri: uri})
         }
     }
@@ -2836,10 +2836,10 @@ Scanner: struct {
         reason: error.reason
         if reason.contains("encoding") || reason.contains("version 1.0") {
             error.kind = Reason.InvalidEncoding
-        } else if reason.contains("mismatched") { error.kind = Reason.MismatchedTag } else if reason.contains("name") || reason.contains("instruction target") {
-            error.kind = Reason.InvalidName
-        } else if reason.contains("namespace") || reason.contains("prefix") {
+        } else if reason.contains("mismatched") { error.kind = Reason.MismatchedTag } else if reason.contains("namespace") || reason.contains("prefix") {
             error.kind = Reason.Namespace
+        } else if reason.contains("name") || reason.contains("instruction target") {
+            error.kind = Reason.InvalidName
         } else if reason.contains("duplicate expanded XML attribute") {
             error.kind = Reason.DuplicateAttribute
         } else if reason.contains("entity") || reason.contains("character reference") {
@@ -2924,7 +2924,9 @@ Scanner: struct {
         loop index > 0 {
             index -= 1
             binding: local[index]
-            if binding.prefix == prefix { return Val(binding.uri.copy()) }
+            if binding.prefix == prefix {
+                return if binding.uri.is_empty() { None } else { Val(binding.uri.copy()) }
+            }
         }
         ^frame_index: self.stack.len()
         loop frame_index > 0 {
@@ -2934,7 +2936,9 @@ Scanner: struct {
             loop namespace_index > 0 {
                 namespace_index -= 1
                 binding: namespaces[namespace_index]
-                if binding.prefix == prefix { return Val(binding.uri.copy()) }
+                if binding.prefix == prefix {
+                    return if binding.uri.is_empty() { None } else { Val(binding.uri.copy()) }
+                }
             }
         }
         if prefix == (Val("xml")) { Val("http://www.w3.org/XML/1998/namespace") } else { None }
