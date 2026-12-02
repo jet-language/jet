@@ -12,6 +12,7 @@ package: {
 use {
     core: core
     sys: core.sys
+    sys_rt: jet.runtime.sys
     rt: jet.runtime.net
     builtin: jet_builtins
     jet_builtins.[ResolveError]
@@ -234,6 +235,15 @@ UnixStream: struct {
 UnixPeer: struct {
     user: Int,
     group: Int,
+}
+
+/// A listening socket handed over by the service manager (`net.inherited_listeners`).
+/// Each variant carries the manager's optional descriptor name and the adopted
+/// listening socket marked close-on-exec.
+#[!Equatable, !Comparable, !Codable]
+InheritedListener: enum {
+    Unix{name: String?, listener: UnixListener},
+    TCP{name: String?, listener: TCPListener},
 }
 
 // JetNetErrorDetail: public construction is already supported.
@@ -799,6 +809,91 @@ unix_peer: fn(stream: UnixStream) -[Net]> UnixPeer NetError! {
     user: rt.unix_peer_user(stream)!
     group: rt.unix_peer_group(stream)!
     Ok(UnixPeer{user: user, group: group})
+}
+
+priv close_inherited_range: fn(first_fd: Int, count: Int) -[Env]> {
+    loop offset in 0..<count {
+        sys_rt.close_fd(first_fd + offset)
+    }
+}
+
+priv inherited_invalid_error: fn(name: String?, message: String) -> NetError {
+    NetError.InvalidInput(
+        NetErrorDetail{
+            operation: "inherited_listeners",
+            address: None,
+            name: name,
+            message: message,
+            os_code: None,
+        },
+    )
+}
+
+/// Every listening socket the service manager handed over via `LISTEN_PID`,
+/// `LISTEN_FDS`, and `LISTEN_FDNAMES` (`sd_listen_fds`). Each handed-over
+/// descriptor starting at fd 3 is verified to be a listening Unix or TCP
+/// stream socket and marked close-on-exec, and the handover environment
+/// variables are cleared so child processes and subsequent calls see none.
+/// On failure, already-adopted listeners are dropped and all remaining
+/// handed-over descriptors are closed before returning the error.
+/// Returns an empty list when no handover targets this process.
+inherited_listeners: fn() -[Net, Env]> [InheritedListener] NetError! {
+    pid_text: sys.get("LISTEN_PID") ?? return Ok([InheritedListener]{})
+    target_pid: Int.parse(pid_text.trim()) !! return Ok([InheritedListener]{})
+    if target_pid != sys.pid() { return Ok([InheritedListener]{}) }
+
+    fds_text: sys.get("LISTEN_FDS")
+    names_text: sys.get("LISTEN_FDNAMES")
+    _: sys.unset("LISTEN_PID") !! false
+    _: sys.unset("LISTEN_FDS") !! false
+    _: sys.unset("LISTEN_FDNAMES") !! false
+
+    raw_count: fds_text ?? return Ok([InheritedListener]{})
+    count: Int.parse(raw_count.trim()) !! return Err(inherited_invalid_error(None, "invalid LISTEN_FDS value `{raw_count}`"))
+    if count < 0 || count > 1048576 {
+        return Err(inherited_invalid_error(None, "invalid LISTEN_FDS count `{raw_count}`"))
+    }
+    if count == 0 { return Ok([InheritedListener]{}) }
+
+    ^names: [String]{}
+    if names_text == .Val(joined) {
+        loop part in joined.split(":") { names.push(part.copy()) }
+    }
+
+    ^listeners: [InheritedListener]{}
+    loop index in 0..<count {
+        fd: 3 + index
+        label: if index < names.len() && names[index] != "" { Val(names[index].copy()) } else { None }
+        if rt.unix_listener_adopt(fd) == {
+            .Ok(unix_listener) -> {
+                listeners.push(InheritedListener.Unix{name: label, listener: unix_listener})
+            }
+            .Err(unix_err) -> {
+                not_unix: if unix_err == .InvalidInput(detail) { detail.os_code == None } else { false }
+                if !not_unix {
+                    close_inherited_range(fd, count - index)
+                    return Err(unix_err)
+                }
+                if rt.tcp_listener_adopt(fd) == {
+                    .Ok(tcp_listener) -> {
+                        listeners.push(InheritedListener.TCP{name: label, listener: tcp_listener})
+                    }
+                    .Err(tcp_err) -> {
+                        close_inherited_range(fd, count - index)
+                        not_tcp: if tcp_err == .InvalidInput(detail) { detail.os_code == None } else { false }
+                        if !not_tcp { return Err(tcp_err) }
+                        return Err(
+                            inherited_invalid_error(
+                                label,
+                                "inherited descriptor at position {index} (fd {fd}) is not a listening Unix or TCP stream socket",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Ok(listeners)
 }
 
 // A lookup waits at most C_DNS_WAIT_MS, or less when the `#Deadline` in force
@@ -1607,82 +1702,13 @@ priv invalid_socket: fn(text: String) -> NetError {
     net_err("parse socket address", text, "invalid socket address `{text}`: invalid socket address syntax")
 }
 
-priv is_resolv_space: fn(byte: U8) -> Bool {
-    byte == (U8{32}) || byte == (U8{9}) || byte == (U8{13}) || byte == (U8{11}) || byte == (U8{12})
-}
-
-// Parse DNS resolver endpoints from resolv.conf text: every well-formed
-// `nameserver <ip>` line (before `#` or `;` comments) yields canonical
-// `ip:53` or `[ip]:53`, sorted and deduplicated; noise and malformed lines
-// are ignored.
-priv parse_resolv_conf_servers: fn(text: String) -> [String] {
-    raw: text.bytes()
-    ^servers: [String]{}
-    ^start: 0
-    loop start < raw.len() {
-        ^end: start
-        loop end < raw.len() && raw[end] != (U8{10}) { end += 1 }
-        ^line_end: start
-        loop line_end < end && raw[line_end] != (U8{35}) && raw[line_end] != (U8{59}) {
-            line_end += 1
-        }
-        ^tokens: [String]{}
-        ^at: start
-        loop at < line_end {
-            loop at < line_end && is_resolv_space(raw[at]) { at += 1 }
-            if at >= line_end { break }
-            token_start: at
-            loop at < line_end && !is_resolv_space(raw[at]) { at += 1 }
-            ^slice: [U8]{}
-            loop k in token_start..<at { slice.push(raw[k]) }
-            token: String.from_bytes(slice) !! ""
-            tokens.push(token)
-            if tokens.len() > 2 { break }
-        }
-        if tokens.len() == 2 && tokens[0] == "nameserver" {
-            ^host: tokens[1]
-            ^valid_brackets: true
-            if host.starts_with("[") || host.ends_with("]") {
-                if host.starts_with("[") && host.ends_with("]") && host.len() >= 2 {
-                    host = host.removeprefix("[").removesuffix("]")
-                    if host.contains("[") || host.contains("]") || !host.contains(":") {
-                        valid_brackets = false
-                    }
-                } else { valid_brackets = false }
-            }
-            if valid_brackets {
-                if parse_ip_bytes(host) == .Val(bytes) {
-                    canonical: format_ip_bytes(bytes)
-                    entry: if bytes.len() == 4 { "{canonical}:53" } else { "[{canonical}]:53" }
-                    servers.push(entry)
-                }
-            }
-        }
-        start = end + 1
-    }
-    ^i: 1
-    loop i < servers.len() {
-        ^j: i
-        loop j > 0 && servers[j] < servers[j - 1] {
-            servers.__swap(j - 1, j)
-            j -= 1
-        }
-        i += 1
-    }
-    ^unique: [String]{}
-    loop server in servers {
-        if unique.len() == 0 || unique[unique.len() - 1] != server { unique.push(server) }
-    }
-    unique
-}
-
 #Test("resolv.conf parser covers native fixtures and rejects noise and malformed lines") {
     systemd_fixture: "# This is /run/systemd/resolve/stub-resolv.conf\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch corp.example\n"
-    assert(parse_resolv_conf_servers(systemd_fixture) == [String]{"127.0.0.53:53"})
+    assert(rt.dns_parse_resolv_conf(systemd_fixture) == [String]{"127.0.0.53:53"})
 
     mixed_fixture: "; BSD header\r\nsearch local.test\r\ndomain local.test\r\n  nameserver\t2001:4860:4860::8888  # google v6\r\nnameserver 8.8.8.8 ; google v4\r\nnameserver [::1]\r\nnameserver 8.8.8.8\r\nnameserver 2001:4860:4860:0:0:0:0:8888\r\n"
-    assert(parse_resolv_conf_servers(mixed_fixture) == [String]{"8.8.8.8:53", "[2001:4860:4860::8888]:53", "[::1]:53"})
+    assert(rt.dns_parse_resolv_conf(mixed_fixture) == [String]{"8.8.8.8:53", "[2001:4860:4860::8888]:53", "[::1]:53"})
 
-    malformed_fixture: "nameserver\nnameserver 1.1.1.1 extra\nnameserver dns.google\nnameserver 1.1.1.1:53\nnameserver 999.1.1.1\nnameserver 01.2.3.4\nnameserver [1.1.1.1]\nnameserver [::1\nnameserver ::1]\nnameserver fe80::1%eth0\n# nameserver 9.9.9.9\n; nameserver 9.9.9.9\nNAMESERVER 9.9.9.9\ngarbage line\n"
-    assert(parse_resolv_conf_servers(malformed_fixture) == [String]{})
+    malformed_fixture: "nameserver\nnameserver 1.1.1.1 extra\nnameserver 1.1.1.1 8.8.8.8\nnameserver dns.google\nnameserver 1.1.1.1:53\nnameserver 999.1.1.1\nnameserver 01.2.3.4\nnameserver [1.1.1.1]\nnameserver [::1\nnameserver ::1]\nnameserver [[[::1]]]\nnameserver []\nnameserver\u{00A0}1.1.1.1\nnameserver fe80::1%eth0\n# nameserver 9.9.9.9\n; nameserver 9.9.9.9\nNAMESERVER 9.9.9.9\ngarbage line\n"
+    assert(rt.dns_parse_resolv_conf(malformed_fixture) == [String]{})
 }

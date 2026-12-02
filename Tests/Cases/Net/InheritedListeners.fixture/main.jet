@@ -1,0 +1,189 @@
+use {
+    net: core.net
+    process: core.process
+    sys: core.sys
+}
+
+all_env_cleared: fn() -[Env]> Bool {
+    sys.get("LISTEN_PID") == None && sys.get("LISTEN_FDS") == None && sys.get("LISTEN_FDNAMES") == None
+}
+
+child_fds_clean: fn() -[Exec]> String {
+    script: "if (: <&3) 2>/dev/null || (: <&4) 2>/dev/null || (: <&5) 2>/dev/null; then echo leaked; else echo clean; fi"
+    process.check_output(process.cmd(["sh", "-c", script])) !! return "err"
+}
+
+run_none: fn() Err! {
+    got: net.inherited_listeners()!
+    print("none count: {got.len()}")
+    Ok()
+}
+
+run_wrong_pid: fn() Err! {
+    got: net.inherited_listeners()!
+    kept: sys.get("LISTEN_PID") ?? ""
+    print("wrong pid count: {got.len()} kept={kept}")
+    Ok()
+}
+
+run_fds_zero: fn() Err! {
+    got: net.inherited_listeners()!
+    cleared: all_env_cleared()
+    print("fds zero count: {got.len()} cleared={cleared}")
+    Ok()
+}
+
+run_fds_bad: fn(tag: String) {
+    rejected: if net.inherited_listeners() == {
+        .Ok(_) -> false
+        .Err(err) -> {
+            if err == .InvalidInput(detail) { detail.address == None } else { false }
+        }
+    }
+    cleared: all_env_cleared()
+    print("fds bad {tag}: rejected={rejected} cleared={cleared}")
+}
+
+run_handover: fn(unix_path: String) Err! {
+    got: net.inherited_listeners()!
+    print("handover count: {got.len()}")
+    cleared: all_env_cleared()
+    print("env cleared: {cleared}")
+    again: net.inherited_listeners()!
+    print("second call count: {again.len()}")
+
+    // Adopted descriptors must be close-on-exec so children do not inherit fds 3, 4, or 5.
+    cloexec: child_fds_clean().trim()
+    print("cloexec: {cloexec}")
+
+    if got[0] == {
+        .Unix{name, listener} -> {
+            label: name ?? ""
+            path_copy: unix_path.copy()
+            client_task: task {
+                ^client: net.unix_connect(path_copy)!
+                net.unix_write(^client, "unix-ok")!
+                net.unix_close(client)!
+            }
+            ^accepted: net.unix_accept(listener)!
+            msg: net.unix_read(^accepted)!
+            net.unix_close(accepted)!
+            client_task.join() !! panic("unix client")
+            print("slot 0: unix name={label} msg={msg}")
+        }
+        .TCP{name: _, listener: _} -> panic("expected Unix listener at slot 0")
+    }
+
+    if got[1] == {
+        .TCP{name, listener} -> {
+            label: name ?? ""
+            addr: listener.local_addr()!
+            addr_copy: addr.copy()
+            client_task: task {
+                client: net.tcp_connect(addr_copy)!
+                client.write("tcp4-ok")!
+                net.tcp_close(client)!
+            }
+            accepted: listener.accept()!
+            msg: accepted.read()!
+            net.tcp_close(accepted)!
+            client_task.join() !! panic("tcp4 client")
+            print("slot 1: tcp4 name={label} msg={msg}")
+        }
+        .Unix{name: _, listener: _} -> panic("expected IPv4 TCP listener at slot 1")
+    }
+
+    if got[2] == {
+        .TCP{name, listener} -> {
+            label: name ?? ""
+            addr: listener.local_addr()!
+            addr_copy: addr.copy()
+            client_task: task {
+                client: net.tcp_connect(addr_copy)!
+                client.write("tcp6-ok")!
+                net.tcp_close(client)!
+            }
+            accepted: listener.accept()!
+            msg: accepted.read()!
+            net.tcp_close(accepted)!
+            client_task.join() !! panic("tcp6 client")
+            print("slot 2: tcp6 name={label} is_v6={addr.starts_with("[::1]:")} msg={msg}")
+        }
+        .Unix{name: _, listener: _} -> panic("expected IPv6 TCP listener at slot 2")
+    }
+    Ok()
+}
+
+slot_name: fn(item: net.InheritedListener) -> String {
+    if item == {
+        .Unix{name, listener: _} -> name ?? "none"
+        .TCP{name, listener: _} -> name ?? "none"
+    }
+}
+
+run_names: fn(tag: String) Err! {
+    got: net.inherited_listeners()!
+    ^parts: [String]{}
+    loop item in got { parts.push(slot_name(item)) }
+    joined: parts.join(",")
+    cleared: all_env_cleared()
+    print("names {tag}: count={got.len()} slots={joined} cleared={cleared}")
+    Ok()
+}
+
+run_invalid: fn(tag: String, expect_pos: String) {
+    invalid_ok: if net.inherited_listeners() == {
+        .Ok(_) -> false
+        .Err(err) -> {
+            if err == .InvalidInput(detail) {
+                detail.address == None && detail.message.contains("position {expect_pos}")
+            } else {
+                false
+            }
+        }
+    }
+    cleared: all_env_cleared()
+    fds: child_fds_clean().trim()
+    print("invalid {tag}: rejected={invalid_ok} cleared={cleared} fds={fds}")
+}
+
+run_partial: fn(tag: String, expect_pos: String, addr: String) {
+    invalid_ok: if net.inherited_listeners() == {
+        .Ok(_) -> false
+        .Err(err) -> {
+            if err == .InvalidInput(detail) {
+                detail.address == None && detail.message.contains("position {expect_pos}")
+            } else {
+                false
+            }
+        }
+    }
+    cleared: all_env_cleared()
+    fds: child_fds_clean().trim()
+    // Parent closed its copy right after fork(), so connection refusal proves
+    // the handed-over listening socket was closed on partial failure.
+    closed_listener: if net.tcp_connect(addr) == {
+        .Ok(conn) -> {
+            _: net.tcp_close(conn) !! ()
+            false
+        }
+        .Err(_) -> true
+    }
+    print("partial {tag}: rejected={invalid_ok} cleared={cleared} fds={fds} listener_closed={closed_listener}")
+}
+
+run: fn() {
+    argv: process.args()
+    mode: if argv.len() >= 1 { argv[0] } else { "none" }
+    if mode == {
+        "none" -> run_none()!
+        "wrong_pid" -> run_wrong_pid()!
+        "fds_zero" -> run_fds_zero()!
+        "fds_bad" -> run_fds_bad(argv[1])
+        "handover" -> run_handover(argv[1])!
+        "names" -> run_names(argv[1])!
+        "invalid" -> run_invalid(argv[1], argv[2])
+        "partial" -> run_partial(argv[1], argv[2], argv[3])
+        else -> panic("unknown mode: {mode}")
+    }
+}

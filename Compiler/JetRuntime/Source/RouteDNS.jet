@@ -1102,10 +1102,11 @@ dns_srv_at: fn(server: I64, name: I64, milliseconds: I64, data_out: I64, length_
     rt_text_settle_failure(dns_srv_at(server, name, native, data_out, length_out, error), error)
 }
 
-// Pure resolv.conf parser: every "nameserver <ip>" (text before '#',
-// whitespace fields; brackets trimmed; IPv4/IPv6 literals only) as
-// "ip:53"/"[ip]:53", sorted and deduplicated. Returns the count;
-// `servers_out` owns the buffer of String values and its capacity.
+// Pure resolv.conf parser: every "nameserver <ip>" (text before '#' or ';',
+// exactly two ASCII-whitespace-separated fields; matched brackets around IPv6
+// literals only; IPv4/IPv6 literals only) as "ip:53"/"[ip]:53", sorted and
+// deduplicated. Returns the count; `servers_out` owns the buffer of String
+// values and its capacity.
 dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
     data_value: rt_text_data(text)
     size: rt_text_len(text)
@@ -1117,29 +1118,30 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
         ^end: start
         loop end < size && rt_text_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
         ^line_end: start
-        loop line_end < end && rt_text_byte(wrapping(data_value + line_end)) != (I64{35}) {
+        loop line_end < end && rt_text_byte(wrapping(data_value + line_end)) != (I64{35}) && rt_text_byte(wrapping(data_value + line_end)) != (I64{59}) {
             line_end += I64{1}
         }
-        // Up to two whitespace-separated fields.
+        // Reject lines with trailing tokens: scan up to three fields so only
+        // lines with exactly two fields (`nameserver` and one address) match.
         ^fields: I64{0}
         ^first_start: I64{0}
         ^first_end: I64{0}
         ^second_start: I64{0}
         ^second_end: I64{0}
         ^at: start
-        loop at < line_end && fields < (I64{2}) {
-            loop at < line_end && dns_space_width(wrapping(data_value + at)) > (I64{0}) {
-                at += dns_space_width(wrapping(data_value + at))
+        loop at < line_end && fields < (I64{3}) {
+            loop at < line_end && dns_resolv_space(rt_text_byte(wrapping(data_value + at))) {
+                at += I64{1}
             }
             if (at == line_end) { break }
             field: at
-            loop at < line_end && dns_space_width(wrapping(data_value + at)) == (I64{0}) {
-                at += rt_text_width(wrapping(data_value + at))
+            loop at < line_end && !dns_resolv_space(rt_text_byte(wrapping(data_value + at))) {
+                at += I64{1}
             }
             if (fields == I64{0}) {
                 first_start = field
                 first_end = at
-            } else {
+            } else if (fields == I64{1}) {
                 second_start = field
                 second_end = at
             }
@@ -1148,26 +1150,42 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
         if (fields == I64{2} && first_end - first_start == I64{10} && rt_text_equal_bytes(wrapping(data_value + first_start), rt_text_data(rt_static_text("nameserver")), I64{10})) {
             ^host_start: second_start
             ^host_end: second_end
-            loop host_start < host_end && (rt_text_byte(wrapping(data_value + host_start)) == I64{91} || rt_text_byte(wrapping(data_value + host_start)) == I64{93}) {
-                host_start += I64{1}
-            }
-            loop host_end > host_start && (rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1})) == I64{91} || rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1})) == I64{93}) {
-                host_end -= I64{1}
-            }
-            host: rt_text_copy(wrapping(data_value + host_start), host_end - host_start)
-            address: dns_server_address(host)
-            jet_rt_string_drop(host)
-            if (address != I64{0}) {
-                if (count == capacity) {
-                    grown: jet_rt_alloc(capacity * I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
-                    coll_copy(servers, grown, capacity * RT_TEXT_VALUE_BYTES)
-                    jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
-                    servers = grown
-                    capacity *= I64{2}
+            ^valid_brackets: true
+            if (host_start < host_end) {
+                first_byte: rt_text_byte(wrapping(data_value + host_start))
+                last_byte: rt_text_byte(wrapping(wrapping(data_value + host_end) - I64{1}))
+                if (first_byte == I64{91} || last_byte == I64{93}) {
+                    if (first_byte == I64{91} && last_byte == I64{93} && host_end - host_start >= I64{2}) {
+                        host_start += I64{1}
+                        host_end -= I64{1}
+                        ^scan: host_start
+                        ^has_colon: false
+                        loop scan < host_end {
+                            byte: rt_text_byte(wrapping(data_value + scan))
+                            if (byte == I64{91} || byte == I64{93}) { valid_brackets = false }
+                            if (byte == I64{58}) { has_colon = true }
+                            scan += I64{1}
+                        }
+                        if !has_colon { valid_brackets = false }
+                    } else { valid_brackets = false }
                 }
-                net_route_socket_text_into(wrapping(servers + count * RT_TEXT_VALUE_BYTES), address)
-                jet_rt_free(address, I64{56}, I64{8})
-                count += I64{1}
+            }
+            if valid_brackets {
+                host: rt_text_copy(wrapping(data_value + host_start), host_end - host_start)
+                address: dns_server_address(host)
+                jet_rt_string_drop(host)
+                if (address != I64{0}) {
+                    if (count == capacity) {
+                        grown: jet_rt_alloc(capacity * I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
+                        coll_copy(servers, grown, capacity * RT_TEXT_VALUE_BYTES)
+                        jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
+                        servers = grown
+                        capacity *= I64{2}
+                    }
+                    net_route_socket_text_into(wrapping(servers + count * RT_TEXT_VALUE_BYTES), address)
+                    jet_rt_free(address, I64{56}, I64{8})
+                    count += I64{1}
+                }
             }
         }
         start = end + I64{1}
@@ -1201,6 +1219,19 @@ dns_parse_resolv_conf: fn(text: I64, servers_out: I64) -> I64 {
     kept
 }
 
+// Exposes the runtime's live resolv.conf text parser directly to Core tests.
+#Export(c) jet_net_dns_parse_resolv_conf: fn(text: I64, out_data: I64) -> I64 {
+    scratch: jet_rt_alloc(I64{16}, I64{8})
+    kept: dns_parse_resolv_conf(text, scratch)
+    servers: trap_word(scratch)
+    capacity: trap_word(wrapping(scratch + I64{8}))
+    jet_rt_free(scratch, I64{16}, I64{8})
+    result: coll_text_output(kept, out_data)
+    if (kept > I64{0}) { coll_copy(servers, result, kept * RT_TEXT_VALUE_BYTES) }
+    jet_rt_free(servers, capacity * RT_TEXT_VALUE_BYTES, I64{8})
+    kept
+}
+
 // + jet_net_dns_system_servers (Linux): reads /etc/resolv.conf and parses it
 // via `dns_parse_resolv_conf`. Returns the count; `servers_out` owns the
 // buffer of String values.
@@ -1220,9 +1251,9 @@ dns_system_servers: fn(servers_out: I64) -> I64 {
     kept
 }
 
-// char.is_whitespace of the UTF-8 scalar at `at`: its byte width, else 0.
-dns_space_width: fn(at: I64) -> I64 {
-    if unicode_is_white_space(rt_text_decode(at)) { rt_text_width(at) } else { I64{0} }
+// ASCII horizontal/vertical whitespace inside a single resolv.conf line.
+dns_resolv_space: fn(byte: I64) -> Bool {
+    byte == I64{32} || byte == I64{9} || byte == I64{13} || byte == I64{11} || byte == I64{12}
 }
 
 // jet_net_dns_socket_addr: an IP literal (no scope) as its port-53 Socket56
