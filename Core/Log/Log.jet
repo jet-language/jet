@@ -202,12 +202,13 @@ set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[
 }
 
 set_trace_id: fn(id: String) -[Log]> {
-    cleaned: trim(id)
-    if cleaned.len() == 0 { return }
-    if has_control_bytes(cleaned) {
-        return reject_setting("log.set_trace_id: trace id must not contain control characters; trace id is unchanged")
+    if normalize_trace_id(id) == {
+        .None -> reject_setting("log.set_trace_id: trace id must not contain whitespace or control characters; trace id is unchanged")
+        .Val(cleaned) -> {
+            if cleaned.len() == 0 { return }
+            rt.trace_store(cleaned)
+        }
     }
-    rt.trace_store(cleaned)
 }
 
 /// Apply comma-separated settings without handing the whole grammar to the
@@ -238,7 +239,9 @@ setup: fn(spec: String) -[Log]> {
             (key == "sample" || key == "sample_every") && (parse_int(value) ?? 0) > 0 -> {
                 sample_every(parse_int(value) ?? 0)
             }
-            key == "trace_id" && value.len() > 0 -> set_trace_id(value)
+            key == "trace_id" && value.len() > 0 -> {
+                set_trace_id(if has_control_bytes(pair.right) { pair.right } else { value })
+            }
             else -> reject_setting("log.setup: unsupported setting `{trim(raw)}`; it was ignored")
         }
     }
@@ -260,8 +263,24 @@ priv has_control_bytes: fn(text: String) -> Bool {
     false
 }
 
+priv has_trace_whitespace_or_control: fn(text: String) -> Bool {
+    loop b in text.bytes() {
+        n: Int{b}
+        if n <= 32 || n == 127 { return true }
+    }
+    false
+}
+
+priv normalize_trace_id: fn(id: String) -> String? {
+    if has_control_bytes(id) { return None }
+    cleaned: trim(id)
+    if cleaned.len() == 0 { return Val("") }
+    if has_trace_whitespace_or_control(cleaned) { return None }
+    Val(cleaned)
+}
+
 priv is_redacted: fn(item: LogField) -> Bool {
-    item.redacted || item.kind == "redacted"
+    item.redacted || ascii_lower(trim(item.kind)) == "redacted"
 }
 
 priv valid_int_text: fn(text: String) -> Bool {
@@ -272,6 +291,7 @@ priv valid_int_text: fn(text: String) -> Bool {
         if raw.len() == 1 { return false }
         i = 1
     }
+    if Int{raw[i]} == 48 && i + 1 < raw.len() { return false }
     loop i < raw.len() {
         d: Int{raw[i]}
         if d < 48 || d > 57 { return false }
@@ -288,12 +308,14 @@ priv valid_float_text: fn(text: String) -> Bool {
         if raw.len() == 1 { return false }
         i = 1
     }
+    start_digits: i
     ^digits: 0
     loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
         digits += 1
         i += 1
     }
     if digits == 0 { return false }
+    if digits > 1 && Int{raw[start_digits]} == 48 { return false }
     if i < raw.len() && Int{raw[i]} == 46 {
         i += 1
         ^frac: 0
@@ -1032,10 +1054,11 @@ priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok
         bool("ok", false),
         LogField{key: "token", value: raw_secret, kind: "string", redacted: true},
         LogField{key: "cookie", value: raw_secret, kind: "redacted", redacted: false},
+        LogField{key: "secret_hdr", value: raw_secret, kind: " REDACTED ", redacted: false},
     })
     added: add(rec, LogField{key: "pin", value: raw_secret, kind: "int", redacted: true})
     grouped: group(added, "req")
-    scrubbed: rec.fields[4].value == "[redacted]" && rec.fields[5].value == "[redacted]" && rec.fields[5].redacted && added.fields[6].value == "[redacted]"
+    scrubbed: rec.fields[4].value == "[redacted]" && rec.fields[5].value == "[redacted]" && rec.fields[5].redacted && rec.fields[6].value == "[redacted]" && rec.fields[6].redacted && added.fields[7].value == "[redacted]"
     grouped_ok: grouped.fields[4].key == "req.token" && grouped.fields[4].value == "[redacted]"
     text_view: format(formatter("text"), added)
     json_view: format(formatter("json"), added)
@@ -1063,18 +1086,32 @@ priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok
     assert(!views.text_view.contains(raw_secret))
     assert(!views.json_view.contains(raw_secret))
     assert(!views.otlp_view.contains(raw_secret))
-    assert(views.text_view.contains("token=[redacted]") && views.text_view.contains("cookie=[redacted]") && views.text_view.contains("pin=[redacted]"))
-    assert(views.json_view.contains("\"token\":\"[redacted]\"") && views.json_view.contains("\"cookie\":\"[redacted]\"") && views.json_view.contains("\"pin\":\"[redacted]\""))
-    assert(views.otlp_view.contains("\"key\":\"token\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"cookie\",\"value\":{{\"stringValue\":\"[redacted]\"}}"))
+    assert(views.text_view.contains("token=[redacted]") && views.text_view.contains("cookie=[redacted]") && views.text_view.contains("secret_hdr=[redacted]") && views.text_view.contains("pin=[redacted]"))
+    assert(views.json_view.contains("\"token\":\"[redacted]\"") && views.json_view.contains("\"cookie\":\"[redacted]\"") && views.json_view.contains("\"secret_hdr\":\"[redacted]\"") && views.json_view.contains("\"pin\":\"[redacted]\""))
+    assert(views.otlp_view.contains("\"key\":\"token\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"cookie\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"secret_hdr\",\"value\":{{\"stringValue\":\"[redacted]\"}}"))
 }
 
-priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_num_json: String} {
+priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_num_json: String, zero_num_json: String} {
     no_msg: record(.Warn, "", [LogField]{int("code", 404)})
-    bad_num: record(.Info, "check", [LogField]{LogField{key: "n", value: "NaN", kind: "float", redacted: false}})
+    bad_num: record(.Info, "check", [LogField]{
+        LogField{key: "n", value: "NaN", kind: "float", redacted: false},
+        LogField{key: "i1", value: "01", kind: "int", redacted: false},
+        LogField{key: "i2", value: "-01", kind: "int", redacted: false},
+        LogField{key: "f1", value: "00.5", kind: "float", redacted: false},
+        LogField{key: "f2", value: "01.5", kind: "float", redacted: false},
+    })
+    zero_num: record(.Info, "zeros", [LogField]{
+        LogField{key: "z0", value: "0", kind: "int", redacted: false},
+        LogField{key: "zm", value: "-0", kind: "int", redacted: false},
+        LogField{key: "zf", value: "0.5", kind: "float", redacted: false},
+        LogField{key: "zmf", value: "-0.5", kind: "float", redacted: false},
+        LogField{key: "ze", value: "0e2", kind: "float", redacted: false},
+    })
     {
         no_msg_text: format(formatter("text"), no_msg),
         no_msg_json: format(formatter("json"), no_msg),
         bad_num_json: format(formatter("json"), bad_num),
+        zero_num_json: format(formatter("json"), zero_num),
     }
 }
 
@@ -1104,13 +1141,27 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_n
     assert(!bare_span.contains("\"message\""))
     assert(bare_span.contains("\"status\":{{\"code\":2}}"))
 
-    // Malformed scalar kind falls back to quoted string so JSON and OTLP stay valid.
-    assert_eq(views.bad_num_json, "{{\"level\":\"info\",\"msg\":\"check\",\"n\":\"NaN\"}}")
+    // Malformed scalar kinds including leading zeros quote cleanly as JSON strings.
+    assert_eq(views.bad_num_json, "{{\"level\":\"info\",\"msg\":\"check\",\"n\":\"NaN\",\"i1\":\"01\",\"i2\":\"-01\",\"f1\":\"00.5\",\"f2\":\"01.5\"}}")
+    assert_eq(views.zero_num_json, "{{\"level\":\"info\",\"msg\":\"zeros\",\"z0\":0,\"zm\":-0,\"zf\":0.5,\"zmf\":-0.5,\"ze\":0e2}}")
 }
 
-#Test("has_control_bytes rejects CR/LF log injection in trace ids") {
+#Test("trace id normalization rejects trailing control bytes and internal whitespace") {
     assert(!has_control_bytes("4bf92f3577b34da6a3ce929d0e0e4736"))
     assert(has_control_bytes("trace-1\nfake=admin"))
     assert(has_control_bytes("trace-1\rfake"))
+    assert(has_control_bytes("trace-1\r\n"))
     assert(has_control_bytes("trace\t1"))
+
+    assert_eq(normalize_trace_id("trace-1") ?? "", "trace-1")
+    assert_eq(normalize_trace_id("trace-42") ?? "", "trace-42")
+    assert_eq(normalize_trace_id("  trace-1  ") ?? "", "trace-1")
+    assert_eq(normalize_trace_id("4bf92f3577b34da6a3ce929d0e0e4736") ?? "", "4bf92f3577b34da6a3ce929d0e0e4736")
+
+    assert(normalize_trace_id("trace-1\r\n") == None)
+    assert(normalize_trace_id("deadbeef\r\n") == None)
+    assert(normalize_trace_id("trace-1 principal=admin") == None)
+    assert(normalize_trace_id("4bf92f3577b34da6a3ce929d0e0e4736 principal=admin") == None)
+    assert(normalize_trace_id("trace-1\nfake=admin") == None)
+    assert(normalize_trace_id("trace\t1") == None)
 }

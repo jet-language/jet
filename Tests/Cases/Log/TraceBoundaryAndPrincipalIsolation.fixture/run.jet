@@ -1,9 +1,15 @@
 use {
     files: core.files
+    http_client: core.http.client
+    http_server: core.http.server
     jsonl: core.encoding.jsonl
     log: core.log
     net: core.net
+    web: core.web
 }
+
+WIRE_TRACE: "4bf92f3577b34da6a3ce929d0e0e4736"
+WIRE_PARENT: "00f067aa0ba902b7"
 
 is_lower_hex: fn(text: String, expected_len: Int) -> Bool {
     raw: text.bytes()
@@ -29,76 +35,23 @@ parse_traceparent: fn(header: String) -> {trace_id: String, parent_span_id: Stri
     Val({trace_id: parts[1], parent_span_id: parts[2]})
 }
 
-// Principal comes strictly from verified auth token, never from trace headers.
-resolve_principal: fn(auth_token: String?, _trace_header: String) -> String {
-    if auth_token == .Val(tok) && tok == "verified-user-token" { return "user:ada" }
+// Principal comes strictly from verified Authorization Bearer token, never from trace headers.
+authenticate_request: fn(req: HTTPRequest) -> String {
+    if req.header("authorization") == .Val(val) && val == "Bearer verified-user-token" {
+        return "user:ada"
+    }
     "anonymous"
 }
 
-run: fn() {
-    scratch: files.temp_dir("jet-log-boundary") !! {
-        print("temp dir failed")
-        return
-    }
-    log_path: "{scratch.path}/service.jsonl"
-    log.set_sink("jsonl", log_path)
+handle_work: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
     log.set_level(.Info)
-
-    // 1. Permitted service boundary over loopback TCP carrying W3C traceparent.
-    listener: net.tcp_listen("127.0.0.1:0") !! {
-        print("listen failed")
-        return
-    }
-    addr: net.listener_local_socket_addr(listener) !! {
-        print("local addr failed")
-        return
-    }
-    client: net.tcp_connect_addr(addr) !! {
-        print("connect failed")
-        return
-    }
-    server: net.tcp_accept(listener) !! {
-        print("accept failed")
-        return
-    }
-
-    wire_trace: "4bf92f3577b34da6a3ce929d0e0e4736"
-    wire_parent: "00f067aa0ba902b7"
-    wire_hdr: "00-{wire_trace}-{wire_parent}-01"
-    client.write("traceparent: {wire_hdr}\n") !! {
-        print("client write failed")
-        return
-    }
-    received: server.read(256) !! ""
-    header_val: received.trim().removeprefix("traceparent: ")
-
-    parsed: parse_traceparent(header_val) ?? {trace_id: "", parent_span_id: ""}
-    log.set_trace_id(parsed.trace_id)
-    principal_no_auth: resolve_principal(None, header_val)
-    principal_with_auth: resolve_principal(Val("verified-user-token"), header_val)
-
+    principal: authenticate_request(req)
+    trace_hdr: req.header("traceparent") ?? ""
+    parsed: parse_traceparent(trace_hdr) ?? {trace_id: "", parent_span_id: ""}
+    if parsed.trace_id != "" { log.set_trace_id(parsed.trace_id) }
     srv_span: log.span("service.handle")
-    log.info_fields("handled", [log.field("principal", principal_no_auth), log.field("boundary", "permitted")])
+    log.info_fields("handled", [log.field("principal", principal), log.field("boundary", "permitted")])
     log.close(srv_span)
-
-    // 2. Forged trace headers carrying admin claims or CRLF injection never confer principal or overwrite trace_id.
-    forged_admin: "00-admin-principal-01"
-    forged_crlf: "deadbeef\r\n[INFO] principal=admin"
-    forged_parsed: parse_traceparent(forged_admin) == None
-    forged_principal: resolve_principal(None, forged_admin)
-    log.set_trace_id(forged_crlf)
-    log.info_fields("after_forged", [log.field("principal", forged_principal)])
-    log.flush()
-
-    raw: files.read(log_path) !! ""
-    rows: jsonl.parse(raw) !! [Dyn]{}
-    // Row 0: handled under wire_trace; Row 1: error rejecting CRLF trace_id; Row 2: after_forged still under wire_trace!
-    r0_trace: rows[0]["trace_id"].text() !! ""
-    r0_principal: rows[0]["principal"].text() !! ""
-    r1_level: rows[1]["level"].text() !! ""
-    r2_trace: rows[2]["trace_id"].text() !! ""
-    r2_principal: rows[2]["principal"].text() !! ""
-
     otlp: log.otlp_traces_json("edge", [log.TraceSpan]{
         log.TraceSpan{
             trace_id: parsed.trace_id,
@@ -108,13 +61,150 @@ run: fn() {
             kind: .Server,
             start_ns: 100,
             end_ns: 200,
-            attributes: [log.field("principal", principal_no_auth)],
+            attributes: [log.field("principal", principal)],
             status: .Ok,
         },
     })
-    otlp_ok: otlp.contains("\"traceId\":\"{wire_trace}\"") && otlp.contains("\"parentSpanId\":\"{wire_parent}\"") && !otlp.contains("admin")
+    Ok(http_server.response(200, "{principal}|{otlp}"))
+}
 
-    print("boundary trace: survived={r0_trace == wire_trace} otlp={otlp_ok}")
-    print("principal isolation: no_auth={r0_principal} with_auth={principal_with_auth} forged_rejected={forged_parsed} forged_principal={forged_principal}")
-    print("crlf trace rejected: err_logged={r1_level == "error"} trace_kept={r2_trace == wire_trace} principal={r2_principal} no_injected_admin={!raw.contains("principal=admin")}")
+handle_forged_claim: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    log.set_level(.Info)
+    principal: authenticate_request(req)
+    raw_trace: req.header("traceparent") ?? ""
+    forged_rejected: parse_traceparent(raw_trace) == None
+    log.set_trace_id(WIRE_TRACE)
+    if parse_traceparent(raw_trace) == .Val(parsed) { log.set_trace_id(parsed.trace_id) }
+    log.info_fields("after_forged", [log.field("principal", principal)])
+    log.flush()
+    Ok(http_server.response(200, "principal={principal} rejected={forged_rejected}"))
+}
+
+handle_forged_inject: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    log.set_level(.Info)
+    principal: authenticate_request(req)
+    raw_trace: req.header("traceparent") ?? ""
+    forged_rejected: parse_traceparent(raw_trace) == None
+    log.set_trace_id(WIRE_TRACE)
+    log.set_trace_id(raw_trace)
+    log.set_trace_id("deadbeef\r\n")
+    log.set_trace_id("deadbeef\r\n[INFO] principal=admin")
+    log.info_fields("after_forged", [log.field("principal", principal)])
+    log.flush()
+    Ok(http_server.response(200, "principal={principal} rejected={forged_rejected}"))
+}
+
+send_get: fn(url: String, traceparent: String, auth: String) -[Net, Time.Wait]> String {
+    ^req: http_client.request("GET", url).header("traceparent", traceparent)
+    if auth != "" { req = req.header("authorization", auth) }
+    resp: req.send() !! return "err:send"
+    resp.text() !! "err:body"
+}
+
+row_text: fn(row: Dyn, key: String) -> String {
+    if row.get(key) == .Val(.Text(val)) { return val }
+    ""
+}
+
+run: fn() {
+    scratch: files.temp_dir("jet-log-boundary") !! {
+        print("temp dir failed")
+        return
+    }
+    jsonl_path: "{scratch.path}/service.jsonl"
+    text_path: "{scratch.path}/service.log"
+    log.set_sink("jsonl", jsonl_path)
+    log.set_level(.Info)
+
+    listener: net.tcp_listen("127.0.0.1:0") !! {
+        print("listen failed")
+        return
+    }
+    addr: listener.local_addr() !! {
+        print("local addr failed")
+        return
+    }
+
+    mux: web.app()
+    mux.get("/api/work", fn(req: HTTPRequest) { handle_work(req)! })
+    mux.get("/api/forged-claim", fn(req: HTTPRequest) { handle_forged_claim(req)! })
+    mux.get("/api/forged-inject", fn(req: HTTPRequest) { handle_forged_inject(req)! })
+    mux.get("/api/forged-text", fn(req: HTTPRequest) {
+        log.set_sink("text", text_path)
+        handle_forged_inject(req)!
+    })
+
+    // Run real concurrent loopback HTTP service boundary across 5 requests.
+    serving: task {
+        _s1: mux.serve_once(listener) !! return
+        _s2: mux.serve_once(listener) !! return
+        _s3: mux.serve_once(listener) !! return
+        _s4: mux.serve_once(listener) !! return
+        _s5: mux.serve_once(listener) !! return
+    }
+
+    wire_hdr: "00-{WIRE_TRACE}-{WIRE_PARENT}-01"
+
+    // 1. Valid W3C traceparent without Authorization: trace survives, principal stays anonymous.
+    body_no_auth: send_get("http://{addr}/api/work", wire_hdr, "")
+
+    // 2. Valid W3C traceparent with real Authorization Bearer token: principal is user:ada.
+    body_with_auth: send_get("http://{addr}/api/work", wire_hdr, "Bearer verified-user-token")
+
+    // 3. Forged traceparent carrying admin claim: rejected, principal stays anonymous.
+    body_forged_claim: send_get("http://{addr}/api/forged-claim", "00-admin-principal-01", "")
+
+    // 4. Space-injected traceparent over HTTP wire + CRLF trace ids into JSONL sink.
+    body_inject_jsonl: send_get("http://{addr}/api/forged-inject", "trace-1 principal=admin", "")
+
+    // 5. Space-injected traceparent over HTTP wire + CRLF trace ids into text sink.
+    _body_inject_text: send_get("http://{addr}/api/forged-text", "trace-1 principal=admin", "")
+
+    _done: serving.join() !! {
+        print("server join failed")
+        return
+    }
+    log.flush()
+
+    raw_jsonl: files.read(jsonl_path) !! ""
+    rows: jsonl.parse(raw_jsonl) !! [Dyn]{}
+    raw_text: files.read(text_path) !! ""
+
+    // Find handled rows (no_auth, with_auth) and after_forged rows in JSONL.
+    ^no_auth_trace: ""
+    ^no_auth_principal: ""
+    ^with_auth_trace: ""
+    ^with_auth_principal: ""
+    ^after_forged_ok: true
+    ^after_forged_count: 0
+    ^reject_err_count: 0
+    loop row in rows {
+        lvl: row_text(row, "level")
+        body: row_text(row, "body")
+        tid: row_text(row, "trace_id")
+        pr: row_text(row, "principal")
+        if lvl == "error" && body.contains("log.set_trace_id:") {
+            reject_err_count += 1
+        }
+        if body == "handled" && pr == "anonymous" {
+            no_auth_trace = tid
+            no_auth_principal = pr
+        }
+        if body == "handled" && pr == "user:ada" {
+            with_auth_trace = tid
+            with_auth_principal = pr
+        }
+        if body == "after_forged" {
+            after_forged_count += 1
+            if tid != WIRE_TRACE || pr != "anonymous" { after_forged_ok = false }
+        }
+    }
+
+    otlp_ok: body_no_auth.starts_with("anonymous|") && body_no_auth.contains("\"traceId\":\"{WIRE_TRACE}\"") && body_no_auth.contains("\"parentSpanId\":\"{WIRE_PARENT}\"") && !body_no_auth.contains("admin")
+    auth_ok: body_with_auth.starts_with("user:ada|") && with_auth_trace == WIRE_TRACE && with_auth_principal == "user:ada"
+    text_safe: raw_text.contains("after_forged") && raw_text.contains("principal=anonymous") && raw_text.contains(" trace={WIRE_TRACE} |") && raw_text.contains("[ERROR]") && !raw_text.contains("principal=admin") && !raw_text.contains("deadbeef")
+
+    print("boundary trace: survived={no_auth_trace == WIRE_TRACE} otlp={otlp_ok} auth_survived={auth_ok}")
+    print("principal isolation: no_auth={no_auth_principal} with_auth={with_auth_principal} forged_claim={body_forged_claim} forged_space={body_inject_jsonl}")
+    print("injection rejected: jsonl_errs={reject_err_count == 3} after_forged_ok={after_forged_ok && after_forged_count == 2} jsonl_clean={!raw_jsonl.contains("principal=admin") && !raw_jsonl.contains("deadbeef")} text_clean={text_safe}")
 }
