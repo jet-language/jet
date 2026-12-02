@@ -385,10 +385,15 @@ JMESPathExpr: struct {
     }
 }
 
+priv C_JMESPATH_MAX_DEPTH: 128
+
+priv C_JMESPATH_MAX_NODES: 4096
+
 priv Parser: struct {
     toks: [Token],
     pos: Int,
     nodes: [ExprNode],
+    depth: Int,
 
     peek: fn(self) -> Token {
         if self.pos < self.toks.len() { self.toks[self.pos] } else { self.toks[self.toks.len() - 1] }
@@ -440,13 +445,13 @@ priv parse_projection_rhs: fn(p: ^Parser, stop_bp: Int) -> Int JMESPathError! {
     if !is_projection_rhs_start(k) { return Ok(p.push_node(ExprNode.Current)) }
     ^rhs: if k == T_DOT {
         _: p.advance()
-        parse_after_dot(p) !! return Err(err)
+        parse_after_dot(^p) !! return Err(err)
     } else {
         cur: p.push_node(ExprNode.Current)
-        parse_bracket_postfix(p, cur) !! return Err(err)
+        parse_bracket_postfix(^p, cur) !! return Err(err)
     }
     loop lbp(p.peek().kind) > stop_bp {
-        rhs = parse_led(p, rhs) !! return Err(err)
+        rhs = parse_led(^p, rhs) !! return Err(err)
     }
     Ok(rhs)
 }
@@ -461,14 +466,14 @@ priv parse_after_dot: fn(p: ^Parser) -> Int JMESPathError! {
         _: p.advance()
         cur: p.push_node(ExprNode.Current)
         wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
-        rhs: parse_projection_rhs(p, 10) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
     }
     if t.kind == T_LBRACKET {
-        return parse_multiselect_list(p)!
+        return parse_multiselect_list(^p)!
     }
     if t.kind == T_LBRACE {
-        return parse_multiselect_hash(p)!
+        return parse_multiselect_hash(^p)!
     }
     Err(jerr(.Syntax, t.offset, "expected identifier, `*`, `[`, or `{{` after `.`"))
 }
@@ -480,7 +485,7 @@ priv parse_multiselect_list: fn(p: ^Parser) -> Int JMESPathError! {
     }
     ^items: [Int]{}
     loop {
-        item: parse_expr(p, 0) !! return Err(err)
+        item: parse_expr(^p, 0) !! return Err(err)
         items.push(item)
         if p.peek().kind == T_COMMA {
             _: p.advance()
@@ -505,7 +510,7 @@ priv parse_multiselect_hash: fn(p: ^Parser) -> Int JMESPathError! {
         }
         _: p.advance()
         _: p.expect(T_COLON, "`:`") !! return Err(err)
-        val_expr: parse_expr(p, 0) !! return Err(err)
+        val_expr: parse_expr(^p, 0) !! return Err(err)
         pairs.push(HashPair{key: kt.text, expr: val_expr})
         if p.peek().kind == T_COMMA {
             _: p.advance()
@@ -541,15 +546,15 @@ priv parse_bracket_postfix: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
     if t.kind == T_FLATTEN {
         _: p.advance()
         flat: p.push_node(ExprNode.Flatten{left: left})
-        rhs: parse_projection_rhs(p, 9) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 9) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
     }
     if t.kind == T_FILTER {
         _: p.advance()
-        cond: parse_expr(p, 0) !! return Err(err)
+        cond: parse_expr(^p, 0) !! return Err(err)
         _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         filt: p.push_node(ExprNode.Filter{left: left, cond: cond})
-        rhs: parse_projection_rhs(p, 10) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
     }
     _: p.expect(T_LBRACKET, "`[`") !! return Err(err)
@@ -558,23 +563,23 @@ priv parse_bracket_postfix: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
         _: p.advance()
         _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         wild: p.push_node(ExprNode.ListWildcard{left: left})
-        rhs: parse_projection_rhs(p, 10) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
     }
     if nxt.kind == T_COLON {
         _: p.advance()
-        sl: parse_slice_body(p, None) !! return Err(err)
+        sl: parse_slice_body(^p, None) !! return Err(err)
         sub: p.push_node(ExprNode.Sub{left: left, right: sl})
-        rhs: parse_projection_rhs(p, 10) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
     }
     if nxt.kind == T_NUMBER {
         num: p.advance().num
         if p.peek().kind == T_COLON {
             _: p.advance()
-            sl: parse_slice_body(p, Val(num)) !! return Err(err)
+            sl: parse_slice_body(^p, Val(num)) !! return Err(err)
             sub: p.push_node(ExprNode.Sub{left: left, right: sl})
-            rhs: parse_projection_rhs(p, 10) !! return Err(err)
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: sub, right: rhs}))
         }
         _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
@@ -592,7 +597,7 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
             ^args: [Int]{}
             if p.peek().kind != T_RPAREN {
                 loop {
-                    arg: parse_expr(p, 0) !! return Err(err)
+                    arg: parse_expr(^p, 0) !! return Err(err)
                     args.push(arg)
                     if p.peek().kind == T_COMMA {
                         _: p.advance()
@@ -627,42 +632,42 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
         _: p.advance()
         cur: p.push_node(ExprNode.Current)
         wild: p.push_node(ExprNode.ObjectWildcard{left: cur})
-        rhs: parse_projection_rhs(p, 10) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
     }
     if t.kind == T_NOT {
         _: p.advance()
-        inner: parse_expr(p, 40) !! return Err(err)
+        inner: parse_expr(^p, 40) !! return Err(err)
         return Ok(p.push_node(ExprNode.Not{inner: inner}))
     }
     if t.kind == T_EXPREF {
         _: p.advance()
-        inner: parse_expr(p, 1) !! return Err(err)
+        inner: parse_expr(^p, 1) !! return Err(err)
         return Ok(p.push_node(ExprNode.ExpRef{inner: inner}))
     }
     if t.kind == T_LPAREN {
         _: p.advance()
-        inner: parse_expr(p, 0) !! return Err(err)
+        inner: parse_expr(^p, 0) !! return Err(err)
         _: p.expect(T_RPAREN, "`)`") !! return Err(err)
         return Ok(inner)
     }
     if t.kind == T_LBRACE {
-        return parse_multiselect_hash(p)!
+        return parse_multiselect_hash(^p)!
     }
     if t.kind == T_FLATTEN {
         _: p.advance()
         cur: p.push_node(ExprNode.Current)
         flat: p.push_node(ExprNode.Flatten{left: cur})
-        rhs: parse_projection_rhs(p, 9) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 9) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: flat, right: rhs}))
     }
     if t.kind == T_FILTER {
         _: p.advance()
-        cond: parse_expr(p, 0) !! return Err(err)
+        cond: parse_expr(^p, 0) !! return Err(err)
         _: p.expect(T_RBRACKET, "`]`") !! return Err(err)
         cur: p.push_node(ExprNode.Current)
         filt: p.push_node(ExprNode.Filter{left: cur, cond: cond})
-        rhs: parse_projection_rhs(p, 10) !! return Err(err)
+        rhs: parse_projection_rhs(^p, 10) !! return Err(err)
         return Ok(p.push_node(ExprNode.Project{left: filt, right: rhs}))
     }
     if t.kind == T_LBRACKET {
@@ -675,14 +680,14 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
             _: p.advance()
             cur: p.push_node(ExprNode.Current)
             wild: p.push_node(ExprNode.ListWildcard{left: cur})
-            rhs: parse_projection_rhs(p, 10) !! return Err(err)
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: wild, right: rhs}))
         }
         if n1 == T_COLON {
             _: p.advance()
             _: p.advance()
-            sl: parse_slice_body(p, None) !! return Err(err)
-            rhs: parse_projection_rhs(p, 10) !! return Err(err)
+            sl: parse_slice_body(^p, None) !! return Err(err)
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
         }
         if n1 == T_NUMBER && n2 == T_RBRACKET {
@@ -695,11 +700,11 @@ priv parse_nud: fn(p: ^Parser) -> Int JMESPathError! {
             _: p.advance()
             num: p.advance().num
             _: p.advance()
-            sl: parse_slice_body(p, Val(num)) !! return Err(err)
-            rhs: parse_projection_rhs(p, 10) !! return Err(err)
+            sl: parse_slice_body(^p, Val(num)) !! return Err(err)
+            rhs: parse_projection_rhs(^p, 10) !! return Err(err)
             return Ok(p.push_node(ExprNode.Project{left: sl, right: rhs}))
         }
-        return parse_multiselect_list(p)!
+        return parse_multiselect_list(^p)!
     }
     Err(jerr(.Syntax, t.offset, "unexpected token `{t.text}`"))
 }
@@ -708,40 +713,52 @@ priv parse_led: fn(p: ^Parser, left: Int) -> Int JMESPathError! {
     t: p.peek()
     if t.kind == T_DOT {
         _: p.advance()
-        right: parse_after_dot(p) !! return Err(err)
+        right: parse_after_dot(^p) !! return Err(err)
         return Ok(p.push_node(ExprNode.Sub{left: left, right: right}))
     }
     if t.kind == T_LBRACKET || t.kind == T_FLATTEN || t.kind == T_FILTER {
-        return parse_bracket_postfix(p, left)!
+        return parse_bracket_postfix(^p, left)!
     }
     if t.kind == T_PIPE {
         _: p.advance()
-        right: parse_expr(p, 1) !! return Err(err)
+        right: parse_expr(^p, 1) !! return Err(err)
         return Ok(p.push_node(ExprNode.Pipe{left: left, right: right}))
     }
     if t.kind == T_OR {
         _: p.advance()
-        right: parse_expr(p, 2) !! return Err(err)
+        right: parse_expr(^p, 2) !! return Err(err)
         return Ok(p.push_node(ExprNode.Or{left: left, right: right}))
     }
     if t.kind == T_AND {
         _: p.advance()
-        right: parse_expr(p, 3) !! return Err(err)
+        right: parse_expr(^p, 3) !! return Err(err)
         return Ok(p.push_node(ExprNode.And{left: left, right: right}))
     }
     if t.kind == T_EQ || t.kind == T_NE || t.kind == T_LT || t.kind == T_LE || t.kind == T_GT || t.kind == T_GE {
         op: p.advance().kind
-        right: parse_expr(p, 5) !! return Err(err)
+        right: parse_expr(^p, 5) !! return Err(err)
         return Ok(p.push_node(ExprNode.Compare{op: op, left: left, right: right}))
     }
     Err(jerr(.Syntax, t.offset, "unexpected operator `{t.text}`"))
 }
 
 priv parse_expr: fn(p: ^Parser, min_bp: Int) -> Int JMESPathError! {
-    ^left: parse_nud(p) !! return Err(err)
-    loop lbp(p.peek().kind) > min_bp {
-        left = parse_led(p, left) !! return Err(err)
+    p.depth += 1
+    if p.depth > C_JMESPATH_MAX_DEPTH {
+        p.depth -= 1
+        return Err(jerr(.InvalidValue, p.peek().offset, "expression nesting exceeds limit ({C_JMESPATH_MAX_DEPTH})"))
     }
+    ^left: parse_nud(^p) !! {
+        p.depth -= 1
+        return Err(err)
+    }
+    loop lbp(p.peek().kind) > min_bp {
+        left = parse_led(^p, left) !! {
+            p.depth -= 1
+            return Err(err)
+        }
+    }
+    p.depth -= 1
     Ok(left)
 }
 
@@ -749,8 +766,11 @@ priv parse_expr: fn(p: ^Parser, min_bp: Int) -> Int JMESPathError! {
 compile: fn(expression: String) -> JMESPathExpr JMESPathError! {
     toks: lex_jmespath(expression) !! return Err(err)
     if toks.len() <= 1 { return Err(jerr(.Syntax, 0, "empty JMESPath expression")) }
-    ^p: Parser{toks: toks, pos: 0, nodes: [ExprNode]{}}
-    root: parse_expr(p, 0) !! return Err(err)
+    if toks.len() > C_JMESPATH_MAX_NODES {
+        return Err(jerr(.InvalidValue, 0, "expression exceeds token limit ({C_JMESPATH_MAX_NODES})"))
+    }
+    ^p: Parser{toks: toks, pos: 0, nodes: [ExprNode]{}, depth: 0}
+    root: parse_expr(^p, 0) !! return Err(err)
     if p.peek().kind != T_EOF {
         return Err(jerr(.Syntax, p.peek().offset, "unexpected trailing token `{p.peek().text}`"))
     }
@@ -875,7 +895,7 @@ priv str_less: fn(a: String, b: String) -> Bool {
 priv slice_array: fn(items: [Dyn], start_opt: Int?, stop_opt: Int?, step_opt: Int?) -> [Dyn] {
     len: items.len()
     step: step_opt ?? 1
-    ^start: if start_opt == .Val(s) {
+    start: if start_opt == .Val(s) {
         ^v: if s < 0 { len + s } else { s }
         if step > 0 {
             if v < 0 { v = 0 }
@@ -888,7 +908,7 @@ priv slice_array: fn(items: [Dyn], start_opt: Int?, stop_opt: Int?, step_opt: In
     } else {
         if step > 0 { 0 } else { len - 1 }
     }
-    ^stop: if stop_opt == .Val(s) {
+    stop: if stop_opt == .Val(s) {
         ^v: if s < 0 { len + s } else { s }
         if step > 0 {
             if v < 0 { v = 0 }
@@ -1052,7 +1072,15 @@ priv eval_node: fn(nodes: [ExprNode], id: Int, data: Dyn) -> Dyn JMESPathError! 
             ^entries: [{key: String, value: Dyn}]{}
             loop pair in pairs {
                 v: eval_node(nodes, pair.expr, data) !! return Err(err)
-                entries.push({key: pair.key.copy(), value: v})
+                ^replaced: false
+                loop i in 0..<entries.len() {
+                    if entries[i].key == pair.key {
+                        entries[i] = {key: pair.key.copy(), value: v.copy()}
+                        replaced = true
+                        break
+                    }
+                }
+                if !replaced { entries.push({key: pair.key.copy(), value: v}) }
             }
             Ok(Dyn.Object(entries))
         }
@@ -1593,4 +1621,28 @@ priv qjson: fn(expr: String, doc_json: String) -> String {
     assert_eq(qjson("ceil(`-1.2`)", obj_doc), "-1")
     assert_eq(qjson("floor(`-1.2`)", obj_doc), "-2")
     assert_eq(qjson("to_number('-3.5')", obj_doc), "-3.5")
+}
+
+#Test("JMESPath compiled expressions are reusable, deduplicate hash keys, handle mixed numbers, and bound nesting") {
+    compiled: compile("items[?active].name | sort(@)") !! panic("compile")
+    d1: json.parse("{{\"items\":[{{\"name\":\"zoe\",\"active\":true}},{{\"name\":\"ada\",\"active\":true}},{{\"name\":\"bob\",\"active\":false}}]}}") !! panic("d1")
+    d2: json.parse("{{\"items\":[{{\"name\":\"cid\",\"active\":true}},{{\"name\":\"kai\",\"active\":false}}]}}") !! panic("d2")
+    assert_eq(json.to_string(compiled.search(d1) !! panic("r1")) !! panic("s1"), "[\"ada\",\"zoe\"]")
+    assert_eq(json.to_string(compiled.search(d2) !! panic("r2")) !! panic("s2"), "[\"cid\"]")
+
+    doc: "{{\"a\":1,\"b\":2,\"c\":3}}"
+    assert_eq(qjson("{{k: a, k: c, m: b}}", doc), "{{\"k\":3,\"m\":2}}")
+    assert_eq(qjson("sum(`[1, 2.5]`)", doc), "3.5")
+    assert_eq(qjson("sort(`[2, 1.5, 1]`)", doc), "[1,1.5,2]")
+    assert_eq(qjson("max(`[1, 2.5, 2]`)", doc), "2.5")
+    assert_eq(qjson("min(`[1.5, 1, 2]`)", doc), "1")
+
+    open: "(".repeat(140)
+    close: ")".repeat(140)
+    deep: "{open}a{close}"
+    if compile(deep) == .Err(e) {
+        assert_eq(e.kind, JMESPathErrorKind.InvalidValue)
+    } else {
+        panic("over-deep expression must fail")
+    }
 }

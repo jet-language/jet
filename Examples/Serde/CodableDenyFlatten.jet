@@ -1,0 +1,55 @@
+// `#Codable(unknown: .Deny)` composes with `#Codable(.Flatten)`: consumed keys
+// are tracked across multiple, nested, and renamed flattened structs (including
+// optional inner fields), while any residual unknown wire key is rejected.
+use json: core.encoding.json
+
+#Codable
+Meta: struct {
+    #Rename("trace_id") trace: String,
+    region: String?,
+}
+
+#Codable
+Audit: struct {
+    actor: String,
+    #Codable(.Flatten) meta: Meta,
+}
+
+#Codable
+Metrics: struct {
+    retries: Int,
+}
+
+#Codable(unknown: .Deny)
+Envelope: struct {
+    id: Int,
+    #Codable(.Flatten) audit: Audit,
+    #Codable(.Flatten) metrics: Metrics,
+}
+
+run: fn() {
+    wire: "{{\"id\":7,\"actor\":\"ada\",\"trace_id\":\"t-42\",\"region\":\"eu\",\"retries\":2}}"
+    ok: json.decode<Envelope>(wire) !! panic("decode valid: {err}")
+    print("valid: id={ok.id} actor={ok.audit.actor} trace={ok.audit.meta.trace} region={ok.audit.meta.region ?? "none"} retries={ok.metrics.retries}")
+    reencoded: json.to_string(ok) !! panic("encode")
+    print("roundtrip: {reencoded}")
+
+    // Optional field inside nested flattened struct may be omitted.
+    wire_no_opt: "{{\"id\":8,\"actor\":\"grace\",\"trace_id\":\"t-99\",\"retries\":0}}"
+    no_opt: json.decode<Envelope>(wire_no_opt) !! panic("decode no_opt: {err}")
+    print("no_opt: id={no_opt.id} trace={no_opt.audit.meta.trace} region={no_opt.audit.meta.region ?? "none"}")
+
+    // Residual unknown key alongside flattened keys is rejected.
+    wire_extra: "{{\"id\":7,\"actor\":\"ada\",\"trace_id\":\"t-42\",\"retries\":2,\"rogue\":true}}"
+    if json.decode<Envelope>(wire_extra) == {
+        .Ok(_) -> { panic("unknown key must be denied") }
+        .Err(errs) -> print("denied_extra: path={errs[0].path} reason={errs[0].reason}")
+    }
+
+    // Unrenamed original field name is also unknown when renamed on wire.
+    wire_unrenamed: "{{\"id\":7,\"actor\":\"ada\",\"trace\":\"t-42\",\"trace_id\":\"t-42\",\"retries\":2}}"
+    if json.decode<Envelope>(wire_unrenamed) == {
+        .Ok(_) -> { panic("unrenamed key must be denied") }
+        .Err(errs) -> print("denied_unrenamed: path={errs[0].path} reason={errs[0].reason}")
+    }
+}
