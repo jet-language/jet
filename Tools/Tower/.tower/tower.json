@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7082,
-    "rev": 116141,
+    "rev": 116143,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -59790,8 +59790,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-12-01T20:31:23.794Z",
-      "updated": "2026-12-02T11:27:03.713Z",
-      "updatedBy": "Main",
+      "updated": "2026-12-02T11:56:47.261Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 7
     },
     {
@@ -59873,8 +59873,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-12-01T20:31:25.610Z",
-      "updated": "2026-12-02T11:26:24.975Z",
-      "updatedBy": "Main",
+      "updated": "2026-12-02T11:56:48.079Z",
+      "updatedBy": "Orchestrator",
       "criteriaLastN": 6
     },
     {
@@ -121026,6 +121026,451 @@
       "created": "2026-12-02T04:26:11.705Z",
       "outcome": "A",
       "ratifiedAt": "2026-12-02"
+    },
+    {
+      "id": "D-MAGIC-W2-SEAMS1",
+      "cardId": "c0y1077q",
+      "group": "architecture",
+      "title": "Wave 2 extraction boundaries, expression quotation, grammar expansion, and typed SQL safety",
+      "situation": "Today Jet's compiler hardcodes frameworks for databases, web apps, grammars, jobs, and games, so third-party libraries cannot match built-in features. Moving those frameworks into Core libraries raises four choices: compiler boundaries, call-site closure inspection, grammar declaration syntax, and typed SQL safety checks. Every Jet programmer feels this choice because it decides whether natural closures and grammar blocks stay unchanged or switch to explicit builders. We recommend Option A: keep natural closures via one general compile-time quotation hook, keep grammar blocks via item expansion, and move SQL checks into Core types.",
+      "gist": "How should Core replace domain compiler passes for call-site closures, grammar blocks, SQL safety, and boundaries?",
+      "lesson": "Compile-time quotation hands a library a checked closure as read-only data. Item expansion lets a grammar block emit types safely. Every option keeps web-bucket and key-law checks in the compiler, owns game extraction here, and moves SQL safety into Core.",
+      "explainer": "Jet's language-is-a-library principle says domain frameworks belong in ordinary libraries, not private compiler passes. Wave 2 moves roughly 20,443 lines of domain logic out of the compiler into Core. Only core multi-target codegen partitioning and core equality key laws stay in the compiler.\n\nFive existing passes inspect call-site closures to generate SQL, live query keys, background job envelopes, and frame schedules, while autodiff reads parameter names in `wrt:`. This ballot decides whether one general read-only quotation hook replaces the five closure scrapers or whether those APIs switch to explicit builders.",
+      "story": "Nadia builds a full-stack Jet service with database filters, live queries, background jobs, and a small config grammar. She wants ordinary Jet closures like `users.filter(fn(r) { r.age > 18 })` to keep working without boilerplate.\n\nLater she writes a third-party query library and expects the same compile-time power Core enjoys. Option A keeps her existing code unchanged and opens the same read-only quotation and item-expansion hooks to every package.",
+      "inWild": "// C# EF Core: https://learn.microsoft.com/en-us/dotnet/csharp/advanced-topics/expression-trees/\nvar adults = users.Where(r => r.Age > 18);\n// F# Quotations: https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/code-quotations\nlet pred = <@ fun (r: User) -> r.Age > 18 @>\n// Swift SE-0389: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0389-attached-macros.md\n@Grammar struct Pair { ... }",
+      "detail": "This ballot settles four owner choices for card `#7077` (Wave 2 magic extraction). It uses the Wave 2 design review (`Docs/Audits/2026-12-02-magic-extraction-wave2-review.md`, `dev 885661e0fb5`). Live compiler code for these five domain frameworks totals 20,443 primary LOC (24,870 LOC including coupled CLI, driver, foundation, and runtime files).\n\nChoice 1 — Scope boundaries (shared across Options A, B, and C). Keep JS/Wasm backend partitioning in `Compiler/` (`WebPartition.jet` core: `FnBody.web_bucket` and `E-WEB-ABI-TYPE`). Also keep `E-WEB-TARGET-BROWSER` and `E-WEB-CROSS-PARTITION` in `Compiler/`. Keep `Compiler/JetSema/Source/Sema/Registration/KeyBy.jet` (677 LOC) in `Compiler/` because it enforces core `==`, `<`, `Map`, and `Set` identity laws (`E0502`, `E0908`) coupled to `Comparability.jet`.\n\nExtract `WebPartition.jet`'s app-boundary placement pass (`sema_web_placement_check`, lines 214-268: `E2823` and `E2824`) into `Core/App/` via `#On(compiler.settled)` (`Compiler/Prelude/Markers.jet:759-769`). Assign `BuildGame.jet` and `JetRuntime/Game.jet` deletion to Wave 2C alongside `Calls/Game.jet` (409 LOC). That removes duplicate scope from `#7078 c5` so `Core/Game` migrates atomically.\n\nChoice 2 — Call-site AST scrapers in `Compiler/JetSema/Source/Sema/`. Five passes inspect type-checked closures. Data and DB use `Calls/DataFilterSQL.jet` (1,003 LOC, `query.filter`) and `Calls/DBPolicySQL.jet` (1,058 LOC, `table.guard`). App and Game use `Calls/Live.jet` (602 LOC, `app.live`, `E2816`), `Calls/AppJobs.jet` (379 LOC, `app.enqueue`, `E2817`), and `Scheduling/Frames.jet` (710 LOC, `scene.on_frame`).\n\nOption A introduces one general compile-time typed quotation hook (`#Quote` / `ExprInfo`, Seam S4) replacing those five closure scrapers (5-out, 1-in under I8). Every quoted closure is already type-checked and read-only, never untyped token injection. Runtime evaluation keeps single evaluation of captured arguments (`Live.jet:9-12`, `DataFilterSQL.jet:15-16`), and non-pushable SQL predicates keep safe per-row fallback visible in `jet inspect choices` (`DBPolicySQL.jet:6-8`).\n\nAutodiff `wrt:` (`Calls/ComputeModels.jet:271-305,428-437`) is distinct because `wrt: [x]` names a parameter of `loss`, not a local in caller scope. Under Option A and Option C, `wrt:` migrates cleanly to parameter-name strings or indices (`wrt: [\"x\"]` or `wrt: [0]`), preserving the strict invariant that `#Quote` only quotes type-checked expressions.\n\nChoice 3 — Grammar declaration form. Today `Spellings.jet:83` registers `Name: Grammar{...}`, backed by 2,749 Sema LOC (`Grammar{Items,Parse,Walk,Print}.jet`), 230 Driver LOC (`Pipeline.jet` `GrammarBatch`), and hidden `ImportDecl` injection (`GrammarParse.jet:12-13`). Options A and C keep `Name: Grammar{...}` unchanged via `impl T.ExpandItems` plus hygienic package paths (Seam S2). That same mechanism serves `#7066` Migration and Protocol DSLs.\n\nOption B rejects implicit binding expansion and requires an explicit `#Grammar` marker, amending `Spellings.jet:83` and migrating every grammar binding. Generated items under every option re-enter sema as ordinary checked Jet source and remain inspectable with `jet inspect expand`.\n\nChoice 4 — SQL statement classes and purge safety (`Jet.DSLRejected` `E2712`, shared across A, B, and C). Today `Compiler/JetDriver/Source/Driver/SQLRowLoop.jet` (lines 93-155) emits `E2712` post-sema for statement-class mismatches (`:146`) and missing `WHERE` clauses (`:149`). That violates I3 (sema owns checks) and I4 (`Diagnostics.jet:20085` reserves `E2712` for `DSL.parse`).\n\nAll options delete `SQLRowLoop.jet` from `JetDriver` and move statement-class safety into `Core/DB/DB.jet` (`SQL`, `SQLClass`, `allow_purge`, and `impl SQL.DSL` at `:598-740+`). `SQL{...}` produces class-typed values (`SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, `SQLSchema`, `SQLDynamic`). `db.execute` rejects `SQLUnfilteredMutation` at compile time unless `.allow_purge(\"reason\")` converts it to `SQLMutation`, and `L0308` moves to a `Core/DB` `#On(compiler.settled)` check.\n\nPeer evidence. C# `Expression<Func<T, bool>>` (EF Core) and F# quotations (`<@ expr @>`) prove typed read-only expression trees let database libraries own SQL pushdown outside the compiler. Swift macros (`SE-0389`) and Scala 3 quoted staging prove hygienic compile-time expansion without hidden imports. Rust `serde_derive` and `sqlx` show zero compiler magic, while Jet avoids eager proc-macro costs via lazy templates (Seam S1) and typed reflection.\n\nWhole-mechanism cutover and I1-I9 parity. Sub-waves `2A`-`2E` delete all hardcoded domain passes across `JetSema`, `JetDriver`, `JetCLI`, `JetIR/BuildGame.jet`, and `JetRuntime/Game.jet` named in the Wave 2 audit. Domain markers move out of `Compiler/Prelude/Markers.jet` via Wave 1 re-exports. Every extracted check keeps identical meaning across O0, O1, O2, comptime, and web with zero I9 carve-outs.\n\nBeginner and expert paths. Under Option A, beginners keep writing ordinary Jet closures, `SQL{...}`, and `Name: Grammar{...}` with zero boilerplate. Experts build third-party ORMs, RPC clients, autodiff tools, or DSLs using the same public `#Quote`, `impl T.ExpandItems`, and `#On(compiler.settled)` hooks Core uses (Pillar 5). Teams audit every expansion and pushdown via `jet inspect expand` and `jet inspect choices`.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Quotation hook plus item expansion",
+          "detail": "Keep `WebPartition` JS/Wasm backend partitioning and `KeyBy` core trait-law checking in `Compiler/`. Extract `E2823` and `E2824` app placement to `Core/App/`. Assign `BuildGame.jet` and `JetRuntime/Game.jet` deletion to Wave 2C (`#7077`).\n\nAdd one general compile-time typed quotation hook (`#Quote` / `ExprInfo`, Seam S4) replacing all five closure scrapers (5-out, 1-in), while migrating `wrt:` to typed names or indices. Keep `Name: Grammar{...}` unchanged via `impl T.ExpandItems` plus hygienic package paths (Seam S2). Move `E2712` out of `JetDriver` into `Core/DB/DB.jet` class-typed SQL values (`SQLUnfilteredMutation` requiring `.allow_purge(\"reason\")`).",
+          "technical": "Seam S4 exposes read-only, type-checked `ExprInfo` values for `#Quote` parameters at compile time, preserving single evaluation of captured locals and exact diagnostics (`E2816`, `E2817`). Autodiff `wrt:` moves to `[\"x\"]` or `[0]` so `#Quote` never scrapes unresolved identifiers. Seam S2 replaces `GrammarBatch` and hidden `ImportDecl` injection (`GrammarParse.jet:12-13`) with `impl T.ExpandItems` emitting hygienic package-qualified items.\n\n`SQLRowLoop.jet` is deleted from `JetDriver`. `Core/DB/DB.jet` (`SQL` / `impl SQL.DSL`) returns class-typed `SQLQuery`, `SQLMutation`, `SQLUnfilteredMutation`, `SQLSchema`, or `SQLDynamic` from `SQL{...}`. `db.execute` rejects `SQLUnfilteredMutation` unless `.allow_purge(\"reason\")` converts it to `SQLMutation`, and `L0308` runs via `#On(compiler.settled)` (Seam S3). Remove `BuildGame.jet` from `#7078 c5`.",
+          "code": "adults: users.filter(fn(r) { r.age > 18 })        // quoted in Core\nlive: app.live(fn() { remote.list(org_id) })      // quoted in Core\napp.enqueue(fn() { self.send_receipt(order_id) }) // quoted in Core\ngrads: compute.gradient(loss, wrt: [\"x\"])         // typed param name\nPair: Grammar{pair : KEY '=' VAL ;}               // impl ExpandItems\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
+        },
+        {
+          "key": "B",
+          "name": "No quotation; builders and #Grammar",
+          "detail": "Confirm the same Wave 2 scope boundaries and `Core/DB/DB.jet` class-typed SQL values as Option A, but add zero expression quotation hook and no implicit binding expansion. Replace all five closure scrapers with explicit library builders and generated service handles.\n\nFilters use typed column-reference builders and row policies use explicit query-plan builders. `app.live` and `app.enqueue` take generated `S.Remote` and `S.Jobs` descriptors, `wrt:` takes names or indices, and `scene.on_frame` declares resources explicitly. Require an explicit `#Grammar` marker on every grammar declaration.",
+          "technical": "Deletes all five closure scrapers and `wrt:` AST scraping without introducing `#Quote` / `ExprInfo` or implicit binding expansion. Migrates callers across `Core/Data`, `Core/DB`, `Core/App`, `Core/Compute`, `Core/Game`, `Examples/`, and `Tests/`. Every filter lambda, row policy, live query, queued job, `wrt:` list, frame callback, and grammar binding updates.\n\nAmends `Spellings.jet:83` to require `#Grammar` before grammar declarations and deletes implicit `Name: Grammar{...}` binding recognition. Preserves the same `WebPartition`/`KeyBy` boundary, `BuildGame.jet` Wave 2C ownership, and `SQLRowLoop.jet` I3 fix as Option A.",
+          "code": "adults: users.filter(User.col.age.gt(18))\nlive: app.live(remote.list_req(org_id))\napp.enqueue(self.jobs.send_receipt(order_id))\ngrads: compute.gradient(loss, wrt: [\"x\"])\n#Grammar Pair: Grammar{pair : KEY '=' VAL ;}\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
+        },
+        {
+          "key": "C",
+          "name": "Hybrid: generated app handles plus quotation",
+          "detail": "Confirm the same Wave 2 scope boundaries, unchanged `Name: Grammar{...}` via `impl T.ExpandItems`, and `Core/DB/DB.jet` class-typed SQL values as Option A. Split the five closure scrapers into two patterns.\n\nReplace `app.live` and `app.enqueue` closure scraping with generated `S.Remote` and `S.Jobs` descriptor derives. Keep the compile-time quotation hook (`#Quote` / `ExprInfo`) for SQL filters, row policies, and `scene.on_frame` resource analysis, and migrate `wrt:` to typed names or indices.",
+          "technical": "Implements both Seam S2 (`impl T.ExpandItems`) and Seam S4 (`#Quote` / `ExprInfo`), plus a separate derive generator for `S.Remote` and `S.Jobs` call descriptors in `Core/App/`. Migrates all `app.live(fn() { ... })` and `app.enqueue(fn() { ... })` call sites, examples, and UI snapshots (`E2816`, `E2817`).\n\nPreserves the same `WebPartition`/`KeyBy` boundary, `BuildGame.jet` Wave 2C ownership, and `SQLRowLoop.jet` I3 fix as Option A, while carrying two different call-site library patterns across Core.",
+          "code": "adults: users.filter(fn(r) { r.age > 18 })       // quoted in Core\nlive: app.live(remote.list_req(org_id))          // generated Remote\napp.enqueue(self.jobs.send_receipt(order_id))    // generated Jobs\ngrads: compute.gradient(loss, wrt: [\"x\"])        // typed param name\nPair: Grammar{pair : KEY '=' VAL ;}              // impl ExpandItems\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "C# (EF Core)",
+          "note": "C# converts lambdas into typed read-only `Expression<Func<T, bool>>` trees so EF Core compiles SQL pushdown completely outside the compiler. Source: https://learn.microsoft.com/en-us/dotnet/csharp/advanced-topics/expression-trees/.",
+          "code": "var adults = users.Where(r => r.Age > 18);"
+        },
+        {
+          "lang": "F#",
+          "note": "F# typed code quotations (`<@ expr @>`) hand checked expression ASTs to database, GPU, and autodiff libraries with no compiler special cases. Source: https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/code-quotations.",
+          "code": "let pred = <@ fun (r: User) -> r.Age > 18 @>"
+        },
+        {
+          "lang": "Swift",
+          "note": "Swift attached macros (`SE-0389`) expand checked declarations hygienically in libraries, though Swift requires an explicit `@Macro` marker. Source: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0389-attached-macros.md.",
+          "code": "@Grammar struct Pair { ... }"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust puts `serde_derive`, `sqlx`, and `pest` outside `rustc`, but eager proc-macros hurt compile speed and emit untyped token errors. Source: https://doc.rust-lang.org/reference/procedural-macros.html.",
+          "code": "#[derive(Serialize, Deserialize)]\nstruct User { age: i64 }"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "One read-only quotation hook removes five closure passes while keeping closures natural. General item expansion keeps grammar blocks unchanged and gives every library Core's power.",
+        "gains": [
+          "Five hardcoded closure passes become one reusable hook.",
+          "Zero churn on closures, live queries, or grammars."
+        ],
+        "losses": [
+          {
+            "loss": "Quotation exposes checked expression trees to libraries.",
+            "mitigation": "Quotation is read-only over checked trees, never mutates ASTs, and shows expansions in jet inspect."
+          },
+          {
+            "loss": "Expression reflection adds one new compiler metadata schema.",
+            "mitigation": "Keep one small versioned schema shared across all five domains and third-party libraries."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B avoids quotation but forces verbose builders and breaks five closure surfaces plus grammar blocks."
+          },
+          {
+            "key": "C",
+            "reason": "C still pays for quotation yet also breaks app and job calls with a second style."
+          }
+        ],
+        "tradeoff": "One small read-only quotation schema deletes five passes and keeps Jet natural."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Gemini. Fresh agent: aaf603c3-94d8-44f3-a01d-8f5709fafd1d. Verified Wave 2 sources, boundaries, quotation scope, typed SQL purge safety, syntax, and Tower rules after repair. All prior review findings are resolved."
+      },
+      "checkInstructions": "Verify citations on dev (`885661e0fb5`): `Docs/Audits/2026-12-02-magic-extraction-wave2-review.md`, `Spellings.jet:66,82-83`, `Markers.jet:139-146,759-769`, and `Diagnostics.jet:20085`. Check `SQLRowLoop.jet:93-155`, `Core/DB/DB.jet:598-740+`, `WebPartition.jet:214-268`, `KeyBy.jet`, `GrammarItems.jet`, and `GrammarParse.jet:12-13`. Also verify `DataFilterSQL.jet`, `DBPolicySQL.jet`, `Live.jet`, `AppJobs.jet`, `ComputeModels.jet:271-305`, and `Frames.jet`.\n\nBefore posting, re-verify repairs with fresh agent `aaf603c3-94d8-44f3-a01d-8f5709fafd1d` and record provenance in `reviewPasses.adversarial`. After ratification, remove duplicate `BuildGame.jet` scope from `#7078 c5` and enforce every binding cutover gate across sub-waves `2A`-`2E`. Prove parity on O0, O1, O2, comptime, web, 171+ UI snapshots, repo-wide `jet check --keep-going`, and `jet test Compiler --profile guards`.",
+      "surface": {
+        "gist": "How should Core replace domain compiler passes for call-site closures, grammar blocks, SQL safety, and boundaries?",
+        "lesson": "Compile-time quotation hands a library a checked closure as read-only data. Item expansion lets a grammar block emit types safely. Every option keeps web-bucket and key-law checks in the compiler, owns game extraction here, and moves SQL safety into Core.",
+        "trio": {
+          "current": {
+            "note": "Five compiler passes scrape closures, grammar expansion is hardcoded, and driver checks SQL.",
+            "code": "adults: users.filter(fn(r) { r.age > 18 })\nlive: app.live(fn() { remote.list(org_id) })\napp.enqueue(fn() { self.send_receipt(order_id) })\ngrads: compute.gradient(loss, wrt: [x])\nPair: Grammar{pair : KEY '=' VAL ;}\ndb.execute(SQL{DELETE FROM logs})! // driver error today"
+          },
+          "wild": {
+            "lang": "C# LINQ & Swift",
+            "note": "C# passes typed expression trees to libraries; Swift expands declarations via macros.",
+            "code": "// C# EF Core: learn.microsoft.com/.../expression-trees/\nvar adults = users.Where(r => r.Age > 18);\n// Swift SE-0389: swift-evolution/.../0389-attached-macros.md\n@Grammar struct Pair { ... }"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Quotation hook plus item expansion",
+            "gist": "Add one compile-time quotation hook and item expansion; keep closures and grammars.",
+            "gains": [
+              "Deletes five hardcoded passes for one reusable hook.",
+              "Keeps natural closures and grammar blocks unchanged.",
+              "Enforces SQL classes and purge safety in Core."
+            ],
+            "losses": [
+              "Libraries can read checked expression trees at compile time.",
+              "Adds one versioned expression metadata schema."
+            ],
+            "proposed": {
+              "code": "adults: users.filter(fn(r) { r.age > 18 })        // quoted in Core\nlive: app.live(fn() { remote.list(org_id) })      // quoted in Core\napp.enqueue(fn() { self.send_receipt(order_id) }) // quoted in Core\ngrads: compute.gradient(loss, wrt: [\"x\"])         // typed param name\nPair: Grammar{pair : KEY '=' VAL ;}               // impl ExpandItems\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
+            }
+          },
+          {
+            "key": "B",
+            "name": "No quotation; builders and #Grammar",
+            "gist": "Use explicit builders, generated handles, and #Grammar markers instead of quotation.",
+            "gains": [
+              "Zero expression-tree reflection in the compiler.",
+              "Explicit #Grammar marks generated parser items."
+            ],
+            "losses": [
+              "Replaces five closure surfaces with noisier builders.",
+              "Migrates every filter, live, job, and grammar call."
+            ],
+            "proposed": {
+              "code": "adults: users.filter(User.col.age.gt(18))\nlive: app.live(remote.list_req(org_id))\napp.enqueue(self.jobs.send_receipt(order_id))\ngrads: compute.gradient(loss, wrt: [\"x\"])\n#Grammar Pair: Grammar{pair : KEY '=' VAL ;}\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Hybrid: generated app handles plus quotation",
+            "gist": "Generate remote and job handles; keep quotation for SQL and frames.",
+            "gains": [
+              "Remote and job calls become plain typed values.",
+              "Keeps SQL filters, frames, and grammars unchanged."
+            ],
+            "losses": [
+              "Still adds the full quotation hook.",
+              "Splits one pattern and migrates app and job calls."
+            ],
+            "proposed": {
+              "code": "adults: users.filter(fn(r) { r.age > 18 })       // quoted in Core\nlive: app.live(remote.list_req(org_id))          // generated Remote\napp.enqueue(self.jobs.send_receipt(order_id))    // generated Jobs\ngrads: compute.gradient(loss, wrt: [\"x\"])        // typed param name\nPair: Grammar{pair : KEY '=' VAL ;}              // impl ExpandItems\ndb.execute(SQL{DELETE FROM logs}.allow_purge(\"retention\")!)!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One read-only quotation hook removes five closure passes while keeping closures natural. General item expansion keeps grammar blocks unchanged and gives every library Core's power.",
+          "gains": [
+            "Five hardcoded closure passes become one reusable hook.",
+            "Zero churn on closures, live queries, or grammars."
+          ],
+          "losses": [
+            {
+              "loss": "Quotation exposes checked expression trees to libraries.",
+              "mitigation": "Quotation is read-only over checked trees, never mutates ASTs, and shows expansions in jet inspect."
+            },
+            {
+              "loss": "Expression reflection adds one new compiler metadata schema.",
+              "mitigation": "Keep one small versioned schema shared across all five domains and third-party libraries."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B avoids quotation but forces verbose builders and breaks five closure surfaces plus grammar blocks."
+            },
+            {
+              "key": "C",
+              "reason": "C still pays for quotation yet also breaks app and job calls with a second style."
+            }
+          ],
+          "tradeoff": "One small read-only quotation schema deletes five passes and keeps Jet natural."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Quotation exposes checked expression trees to libraries at compile time.",
+          "attempts": [
+            "Attempt 1: allow libraries to mutate or rewrite caller AST nodes directly like untyped token macros. Rejected because it destroys local reasoning (Pillar 2).",
+            "Attempt 2: remove quotation completely and replace all five closure surfaces with manual builder APIs (Option B). Rejected because it regresses beginner ergonomics (Pillars 1-3) across daily queries, live bindings, jobs, and frames."
+          ],
+          "resolution": "Mitigated by making quotation strictly read-only over already type-checked `ExprInfo` trees, preserving single evaluation of captured values, and exposing every expansion and pushdown in `jet inspect expand` and `jet inspect choices`."
+        },
+        {
+          "loss": "Expression reflection adds one new compiler metadata schema.",
+          "attempts": [
+            "Attempt 1: keep five separate domain-specific closure scrapers inside `JetSema`. Rejected under Philosophy Pillar 5 and I8 because it locks ~20k LOC of domain frameworks inside the compiler and denies third-party libraries the same capability.",
+            "Attempt 2: narrow quotation to only SQL/frames while generating separate `S.Remote`/`S.Jobs` descriptors (Option C). Rejected because it still pays the full quotation schema cost while adding a second surface pattern and breaking app/job callers."
+          ],
+          "resolution": "Mitigated by keeping one minimal, versioned `ExprInfo` schema shared across all five Core domains (5-out, 1-in under I8) and reusable by any third-party package."
+        }
+      ],
+      "reports": [
+        {
+          "title": "Compiler Magic Extraction Wave 2 Design Review",
+          "path": "Docs/Audits/2026-12-02-magic-extraction-wave2-review.md",
+          "note": "Live 5-domain inventory (20,443 primary LOC), seams S1-S4, scope boundaries (WebPartition/KeyBy/BuildGame), and binding cutover gates."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "aaf603c3-94d8-44f3-a01d-8f5709fafd1d",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-02T11:56:47.260Z"
+    },
+    {
+      "id": "D-MAGIC-W3-SEAMS1",
+      "cardId": "c0s1y48e",
+      "group": "architecture",
+      "title": "Wave 3 container extraction: compiler boundaries, buffer primitive, key hashing, and fast layouts",
+      "situation": "Jet currently builds everyday containers like maps, sets, and slot pools inside the compiler instead of ordinary standard-library code. Moving them out bites immediately: a library struct that closes heap memory cannot be copied, and losing built-in hashing or compact layouts would slow every map and enum set. Every Jet program feels those choices through container speed, memory size, and whether existing map keys and pool handles keep compiling unchanged. This vote sets the compiler boundary, buffer copy rule, hashing rule, and layout rules; we recommend Option A for zero user breakage and full speed.",
+      "gist": "How should Jet support generic standard-library containers without breaking user code or speed?",
+      "lesson": "A struct that closes heap memory cannot be copied today, trapping maps and sets in the compiler. Unsafe checks and scope unwinding must stay in the compiler. Whichever option wins, four uninitialized-memory helpers join the memory kernel, and every container keeps one meaning across all execution modes.",
+      "explainer": "A memory kernel is the single audited standard-library module allowed to touch raw memory addresses. A single-allocation buffer packs a container's header, entries, and hash index into one heap block instead of separate arrays. A bitset packs up to 64 enum cases into one 8-byte CPU word, and ID narrowing shrinks pool handles to the smallest integer that fits a pool's capacity.\n\nMoving maps, sets, pools, iterators, and reactive state out of the compiler removes roughly 19,000 lines of custom lowering code. Four choices require an owner ruling: keeping safety checks and scope unwinding in the compiler, choosing how generic containers copy compact buffers, choosing how keys hash, and keeping automatic compact layouts.",
+      "story": "Devon builds a high-throughput log analyzer and a game engine in Jet. His analyzer counts millions of words in a string map, checks permission flags in an enum set, and tracks active entities in a bounded slot pool. He wants those containers to live in clean standard-library Jet without losing Rust-beating speed or changing any existing code.",
+      "inWild": "// Swift: single-allocation stdlib containers over ManagedBuffer\n// https://developer.apple.com/documentation/swift/managedbuffer\nfinal class MapStorage<K, V>: ManagedBuffer<MapHeader, Entry<K, V>> {}\n// Rust: generic HashMap over Clone + Hash + RawVec in alloc\n// https://doc.rust-lang.org/std/collections/struct.HashMap.html\nlet mut counts: HashMap<String, i64> = HashMap::new();\n// Zig: 100% generic std.HashMap over @sizeOf/@alignOf\n// https://ziglang.org/documentation/master/std/#std.hash_map\nvar counts = std.StringHashMap(i64).init(allocator);",
+      "detail": "Scope and provenance. Card `#7078` originally listed 13 JetIR files plus `BuildRoutes.jet` (20,314 LOC total) for deletion. Companion ballot `D-MAGIC-W2-SEAMS1` moves `BuildGame.jet` (39 LOC) to `#7077` Wave 2C, leaving 12 domain files plus `BuildRoutes.jet` here. The design review (`Docs/Audits/2026-12-02-magic-extraction-wave3-review.md`, `dev 885661e0fb5`) found 6 blockers and 4 owner choices.\n\nChoice 1 — Compiler boundary for non-container files. `Compiler/JetIR/Source/BuildSentry.jet` (575 LOC) is not a library container. It lowers `#Unsafe(\"audit\")` gates, `#Policy(sentries: ...)` scopes, stack-frame sentry registration, and `Core/Mem` raw-memory intrinsics that Wave 3 itself depends on. Deleting it breaks raw-memory lowering and memory safety.\n\n`Compiler/JetIR/Source/BuildTransact.jet` (994 LOC) mixes ~330 LOC of `#Transact` hook-list lowering with ~660 LOC of core language control-flow unwinding (`#Shield`, `defer`, `#Deadline`, `#Context`, `#Live`, `#Unsafe` restore, `#MaxDepth`, closure locks). Splitting core unwinding into `BuildScopes.jet` keeps language scope control in JetIR while moving `#Transact` hook lists and `#Memo` LRU storage into `Core/`. All three options adopt this boundary.\n\nChoice 2 — Container buffer primitive and reconciliation with `D-NO-HIDDEN-COPY1=A`. `Compiler/JetSema/Source/Sema/Ownership/Copy.jet:982,1233` sets `cloneable = false` (`E0211`) on every `Close` struct, while `BuildTypes.jet:720-724` gives raw pointers no drop or copy glue. A generic struct holding raw pointers therefore either cannot copy or leaks and double-frees.\n\nShared prerequisites across all options: `BuildExpr.jet:1870-1886` runs drop glue on `ptr.* = val` over uninitialized memory. All options add four private helpers inside `Core/Mem/Mem.jet`: `__type_align<T>`, `__ptr_write_uninit<T>`, `__ptr_read_move<T>`, and `__ptr_drop_in_place<T>`. Keeping them inside `Core/Mem` preserves `policy.memory: .Kernel([\"Mem\"])` (`Core/package.jet:18`), and `Map` joins `prelude` per `Core/package.jet:10-11`.\n\nRatified `D-NO-HIDDEN-COPY1=A` and `D-VERDICT-7061-2` (`#7061 c11`) remove copy-on-write and count words from ordinary collections. `.copy()` becomes an eager deep copy while staying compiler-owned (`D-COPY-WORD1=A`, `spec.md:2672-2675`). Under Option A, `Core/Mem` adds one internal single-allocation primitive (`RawTableBuf<Header, Elem>`) bridging current `dev` to unique-owner eager `.copy()` when `#7061 c11` lands. For `Slots`, eager `.copy()` duplicates entries and mints a fresh lineage token, keeping `PoolCopies.jet` distinct-lineage isolation intact without COW.\n\nChoice 3 — Key hashing without breaking existing keys. `Compiler/Prelude/Traits.jet` defines `Equatable`, `Comparable` (`:142-149`), and `KeyBy` (`:150-158`), with no `Hashable` trait. `BuildMaps.jet:82-91,132-135` hashes `Int`, `String`, `Word`, `Char`, and `Bool` in O(1) and falls back to ordered search for other `Comparable` keys. Option A adds one internal `__hash_key<K>` intrinsic so `[K: V]` and `Set<T>` bounds stay `Comparable`-only with zero breakage.\n\nChoice 4 — Layout specializations and reconciliation with `#7067`. Card `#7067` and ratified `D-POOL-CROSS-ID1=A` shipped whole-program `ID<T>` width narrowing, append-only generation elision, and single-lineage elision (`Build.jet:2322-2405`, `PoolIDLayoutFollowsTheProgram.jet`, `InspectDecisions.jet:39-41`). `BuildSets.jet:830-880` stores small fieldless-enum `Set<E>` (1..=64 cases) as one 8-byte bitset (`EnumsetBench`). Option A keeps both via thin layout rules while moving container logic to generic `Core/`.\n\nResearch evidence. Swift keeps `Array`, `Dictionary`, and `Set` in its standard library using `ManagedBuffer<Header, Element>` (https://developer.apple.com/documentation/swift/managedbuffer) for single-allocation storage with automatic retain, release, and deinit. Rust uses `RawVec` plus public `Drop`, `Clone`, and `Hash` traits (https://doc.rust-lang.org/std/collections/struct.HashMap.html), adding trait bounds to every generic key. Zig writes `std.HashMap` in generic library code over `@sizeOf` and `@alignOf` with explicit allocators (https://ziglang.org/documentation/master/std/#std.hash_map).\n\nPerformance and edge cases. Option A preserves 24-byte `Map`/`Set` headers, O(1) hashing (`Wordfreq`, `Datasummary`, `Logreport`, `Csvtransform`), 8-byte enum sets (`EnumsetBench`), and narrow `ID<T>` (`PoolLayout`). `PriorityQueue<T>`, `Queue<T>`, and `Cache<K, V>` wrap `[T]` cleanly under all options. Because `BuildCore.jet:11` skips generic bodies in precompiled Core, Sub-Wave 3A gates `CompileThroughput`, `HelloCompile`, and `SelfhostRun`.\n\nEdge cases preserved: `KeyBy` structs, enums over 64 cases or with payloads, and forked `Slots` (`PoolCopies.jet`). Also preserved: `m.get(k)?.field = v` (`BuildExpr.jet:1893-1968`), frozen static maps (`BuildStatic.jet:259,781`), and comptime map transport (`JetEval/Source/IR/Values.jet:301-325`).\n\nInvariants and Pillar 5. Option A satisfies I1 (`#Unsafe` stays in `Core/Mem`), I2 and I3 (sema owns checks), I6 (zero new deps), and I7 (zero new syntax in `Spellings.jet`). It satisfies I8 (deletes ~19,000 LOC with zero new public traits) and I9 (O0, O1, O2, comptime, and web share one generic Core path). Under Pillar 5, the two internal kernel helpers stay private because safe library code cannot yet express copyable single-allocation raw buffers without reopening `Clone`.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Internal buffer and hash helpers, keep fast layouts",
+          "detail": "Keep `BuildSentry.jet` and `BuildScopes.jet` in JetIR, extracting `#Transact` hook lists and `#Memo` LRU storage to Core. Add one internal `Core/Mem` single-allocation buffer primitive (`RawTableBuf`) and one internal key-hash helper. Preserve automatic ID narrowing and 8-byte enum-set bitsets via thin layout rules while moving container logic to generic Core.",
+          "technical": "Re-scopes `#7078` to retain `BuildSentry.jet`, split `BuildTransact.jet` into `BuildScopes.jet`, and hand `BuildGame.jet` to `#7077` Wave 2C. Adds four private raw-memory helpers (`__type_align<T>`, `__ptr_write_uninit<T>`, `__ptr_read_move<T>`, `__ptr_drop_in_place<T>`) inside `Core/Mem/Mem.jet`. Also adds internal `RawTableBuf<Header, Elem>` and `__hash_key<K>` there.\n\n`RawTableBuf<Header, Elem>` packs header, inline entries, and optional hash trailer into one heap block. It bridges current `dev` to unique-owner eager `.copy()` in one kernel home when `#7061 c11` lands (`D-NO-HIDDEN-COPY1=A`), while `Slots.copy()` mints a fresh lineage token. Preserves `ir_pool_facts` ID narrowing (`D-POOL-CROSS-ID1=A`, `#7067`), `jet inspect decisions` layouts, and 1-word `Set<E>` bitsets.",
+          "code": "// User code stays identical; Map, Set, and Slots run from generic Core:\nFlag: enum { Read, Write, Exec }\nHero: struct { name: String }\n\nrun: fn() {\n    counts: [String: Int]{\"jet\": 1}    // 24B single-alloc generic Map, O(1) hash\n    flags: Set<Flag>{.Read, .Write}    // 8B 1-word bitset (EnumsetBench speed)\n    ^pool: Slots<Hero, 1024>.new()     // compact U16 ID<Hero> (PoolLayout)\n    id: pool.add(Hero{name: \"Ann\"}) !! return\n    print(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name} {ID<Hero>.reflect().layout.size ?? -1}\")\n}\n// Output: 1 true Ann 2"
+        },
+        {
+          "key": "B",
+          "name": "Public Clone and Hashable traits, uniform layouts",
+          "detail": "Keep `BuildSentry.jet` and `BuildScopes.jet` in JetIR as in Option A. Add public `Clone` and `Hashable` traits so user libraries can define custom copy and hash behavior. Standardize `Slots`/`ID` and `Set` to uniform generic structs, dropping automatic ID narrowing and introducing an explicit `BitSet<E>` type for 1-word enum sets.",
+          "technical": "Reopens `D-NO-HIDDEN-COPY1=A` and `spec.md:2672-2675` (`D-COPY-WORD1=A`) by allowing user-defined copy hooks on `Close` structs via a public `Clone` trait in `Compiler/Prelude/Traits.jet` and `Copy.jet:982,1233`. Adds public `Hashable` to `Traits.jet`, tightening hashed `Map`/`Set` key bounds to `Hashable + Equatable` (or `Comparable + Hashable`) and migrating custom keys and `KeyBy`.\n\nReverses ratified `D-POOL-CROSS-ID1=A` and `#7067 c2-c4` by removing whole-program `ID<T>` width narrowing and lineage elision in `Build.jet:2322-2405` and updating `PoolLayout` tests and `InspectDecisions.jet:39-41`. Adds public `BitSet<E>` beside `Set<E>` (splitting one container concept into two under I8) so `EnumsetBench` keeps 1-word bitsets.",
+          "code": "// Public Hashable bound, uniform 16B ID<T>, and separate BitSet<E>:\nFlag: enum { Read, Write, Exec }\nHero: struct { name: String }\n\nrun: fn() {\n    counts: [String: Int]{\"jet\": 1}    // requires K: Hashable + Equatable\n    flags: BitSet<Flag>{.Read, .Write} // Set<Flag> becomes 24B heap set\n    ^pool: Slots<Hero, 1024>.new()     // ID<Hero> stays uniform 16B\n    id: pool.add(Hero{name: \"Ann\"}) !! return\n    print(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name} {ID<Hero>.reflect().layout.size ?? -1}\")\n}\n// Output: 1 true Ann 16"
+        },
+        {
+          "key": "C",
+          "name": "Plain list backing for maps, keep fast layouts",
+          "detail": "Keep `BuildSentry.jet` and `BuildScopes.jet` in JetIR, add the internal key-hash helper, and preserve automatic ID narrowing and 8-byte enum-set bitsets as in Option A. Add no new buffer primitive or `Clone` trait; instead build generic `Map` and `Set` on top of ordinary `[T]` lists.",
+          "technical": "Adds the four uninitialized-memory intrinsics and `__hash_key<K>` inside `Core/Mem/Mem.jet`, with no `RawTableBuf` primitive and no `Copy.jet` rule change. Generic `Map<K, V>` and `Set<T>` store entries and hash index slots in separate `[T]` list fields.\n\nEvery non-empty `Map` or `Set` pays 2 heap allocations and a 56-byte header instead of 1 allocation and a 24-byte header, increasing cache misses and peak RSS. High risk of failing the `Jet/peer < 1.00` peer floor on `Wordfreq`, `Datasummary`, `Logreport`, and `jetc` self-host builds against Rust.",
+          "code": "// Same user code as Option A, but Map pays 2 allocations and 56B header:\nFlag: enum { Read, Write, Exec }\nHero: struct { name: String }\n\nrun: fn() {\n    counts: [String: Int]{\"jet\": 1}    // 56B header + 2 heap allocations ([Entry] + [U32])\n    flags: Set<Flag>{.Read, .Write}    // 8B 1-word bitset preserved\n    ^pool: Slots<Hero, 1024>.new()     // compact U16 ID<Hero> preserved\n    id: pool.add(Hero{name: \"Ann\"}) !! return\n    print(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name} {ID<Hero>.reflect().layout.size ?? -1}\")\n}\n// Output: 1 true Ann 2 (higher Map memory and allocation overhead)"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Swift",
+          "note": "Swift puts `Array`, `Dictionary`, and `Set` in its standard library over `ManagedBuffer<Header, Element>`, packing header and elements into one allocation. Closest match to Option A. Source: https://developer.apple.com/documentation/swift/managedbuffer.",
+          "code": "final class MapStorage<K, V>: ManagedBuffer<MapHeader, Entry<K, V>> {}"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust puts `HashMap` and `BinaryHeap` in `alloc` over `RawVec`, `Drop`, `Clone`, and `Hash` traits. Closest match to Option B, requiring `Clone` and `Hash` bounds on user types. Source: https://doc.rust-lang.org/std/collections/struct.HashMap.html.",
+          "code": "struct MyMap<K: Eq + Hash, V> { /* RawTable<K, V> */ }"
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig implements `std.HashMap` and `std.ArrayList` as 100% generic standard-library code using `@sizeOf`, `@alignOf`, and explicit allocators without hidden compiler container lowering. Source: https://ziglang.org/documentation/master/std/#std.hash_map.",
+          "code": "var map = std.AutoHashMap(u64, Value).init(allocator);"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "Option A moves containers to standard-library Jet with zero user breakage, honors ratified copy and pool rules, and protects speed against Rust.",
+        "gains": [
+          "Zero user migration or new public traits.",
+          "Preserves 24-byte maps, 8-byte enum sets, and compact IDs."
+        ],
+        "losses": [
+          {
+            "loss": "Two private helpers stay in the memory kernel.",
+            "mitigation": "Keep both inside the audited memory kernel; revisit public exposure once unique-owner copying lands."
+          },
+          {
+            "loss": "Pool and enum-set layouts keep thin compiler rules.",
+            "mitigation": "Move container logic into generic Jet and report chosen pool widths in jet inspect decisions."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Reopens ratified copy and pool rules, breaks map keys, and splits Set from BitSet."
+          },
+          {
+            "key": "C",
+            "reason": "Two allocations and 56-byte map headers risk failing speed gates against Rust."
+          }
+        ],
+        "tradeoff": "Two small kernel helpers and thin layout rules for zero breakage and Rust-beating speed."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Gemini. Fresh agent: aaf603c3-94d8-44f3-a01d-8f5709fafd1d. Verified Wave 3 sources, buffer and copy reconciliation, pool layout sizes, scope handoff, syntax, and Tower rules after repair. All prior review findings are resolved."
+      },
+      "checkInstructions": "Verify live citations on dev: `Docs/Audits/2026-12-02-magic-extraction-wave3-review.md`, `BuildSentry.jet` (575 LOC), `BuildTransact.jet` (994 LOC), and `Copy.jet:982,1233`. Also check `BuildTypes.jet:720-724`, `BuildExpr.jet:1870-1886,1893-1968`, `Traits.jet:142-158`, and `BuildMaps.jet:82-91,132-135`.\n\nAlso check `BuildSets.jet:830-880`, `Build.jet:2322-2405`, `InspectDecisions.jet:39-41`, `Values.jet:301-325`, `Core/package.jet:10-11,18`, and `spec.md:2672-2675`. Verify Tower ratifications `D-NO-HIDDEN-COPY1=A`, `D-VERDICT-7061-2`, `D-POOL-CROSS-ID1=A`, `D-POOL-STALE-GET1=A`, `#7067`, and `#7078`.\n\nAfter ratification, prove Sub-Waves 3.0 through 3C on O0, O1, O2, comptime, and web with `PoolLayout`, `PoolCopies`, `OptionalGet`, `Wordfreq`, `Datasummary`, `Logreport`, `Csvtransform`, `EnumsetBench`, `CompileThroughput`, `SelfhostRun`, and `Tests/Guards` green.",
+      "surface": {
+        "gist": "How should Jet support generic standard-library containers without breaking user code or speed?",
+        "lesson": "A struct that closes heap memory cannot be copied today, trapping maps and sets in the compiler. Unsafe checks and scope unwinding must stay in the compiler. Whichever option wins, four uninitialized-memory helpers join the memory kernel, and every container keeps one meaning across all execution modes.",
+        "trio": {
+          "current": {
+            "note": "Today the compiler lowers maps, sets, and pool IDs directly; library structs with close cannot copy.",
+            "code": "counts: [String: Int]{\"jet\": 1}    // compiler-built 24B map\nflags: Set<Flag>{.Read, .Write}    // compiler-built 8B bitset\n^pool: Slots<Hero, 1024>.new()     // compact U16 ID<Hero> (2B)\nid: pool.add(Hero{name: \"Ann\"}) !! return\nprint(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name}\") // 1 true Ann"
+          },
+          "wild": {
+            "lang": "Swift",
+            "note": "Swift builds standard-library dictionaries and sets over one single-allocation ManagedBuffer primitive.",
+            "code": "// https://developer.apple.com/documentation/swift/managedbuffer\nfinal class MapStorage<K, V>: ManagedBuffer<MapHeader, Entry<K, V>> {}\nvar counts: [String: Int] = [\"jet\": 1] // single allocation in stdlib"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Internal buffer and hash helpers, fast layouts",
+            "gist": "Keep safety and unwind passes in compiler; add internal buffer and hash helpers; keep compact layouts.",
+            "gains": [
+              "Zero user code breaks or new public traits.",
+              "Keeps 24-byte maps, 8-byte enum sets, compact IDs."
+            ],
+            "losses": [
+              "Two private helpers stay in the memory kernel.",
+              "Pool and enum-set layouts keep thin compiler rules."
+            ],
+            "proposed": {
+              "code": "counts: [String: Int]{\"jet\": 1}    // generic Core Map (24B, O(1) hash)\nflags: Set<Flag>{.Read, .Write}    // generic Core Set (8B bitset)\n^pool: Slots<Hero, 1024>.new()     // compact U16 ID<Hero> (2B)\nid: pool.add(Hero{name: \"Ann\"}) !! return\nprint(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name}\") // 1 true Ann"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Public Clone and Hashable traits, uniform layouts",
+            "gist": "Add public Clone and Hashable traits, drop automatic ID narrowing, and add BitSet.",
+            "gains": [
+              "User libraries can write custom copy and hash types.",
+              "Removes pool and enum-set layout rules."
+            ],
+            "losses": [
+              "Reopens ratified copy and compact pool ID rules.",
+              "Breaks existing map keys lacking Hashable.",
+              "Splits Set and BitSet into two mechanisms."
+            ],
+            "proposed": {
+              "code": "counts: [String: Int]{\"jet\": 1}    // requires K: Hashable + Equatable\nflags: BitSet<Flag>{.Read, .Write} // Set<Flag> becomes 24B heap set\n^pool: Slots<Hero, 1024>.new()     // ID<Hero> widens to 16B\nid: pool.add(Hero{name: \"Ann\"}) !! return\nprint(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name}\") // 1 true Ann"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Plain list backing for maps, fast layouts",
+            "gist": "Skip a buffer primitive and back maps and sets with plain lists; keep compact layouts.",
+            "gains": [
+              "Adds no new memory-kernel buffer primitive.",
+              "Zero user code breaks; compact layouts stay."
+            ],
+            "losses": [
+              "Maps pay two allocations and 56-byte headers.",
+              "Risks regressing benchmarks below Rust."
+            ],
+            "proposed": {
+              "code": "counts: [String: Int]{\"jet\": 1}    // generic Core Map over [K] + [V]\nflags: Set<Flag>{.Read, .Write}    // 8B bitset preserved\n^pool: Slots<Hero, 1024>.new()     // compact U16 ID<Hero> (2B)\nid: pool.add(Hero{name: \"Ann\"}) !! return\nprint(\"{counts[\"jet\"]} {flags.has(.Read)} {pool[id].name}\") // 1 true Ann"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Option A moves containers to standard-library Jet with zero user breakage, honors ratified copy and pool rules, and protects speed against Rust.",
+          "gains": [
+            "Zero user migration or new public traits.",
+            "Preserves 24-byte maps, 8-byte enum sets, compact IDs."
+          ],
+          "losses": [
+            {
+              "loss": "Two private helpers stay in the memory kernel.",
+              "mitigation": "Keep both inside the audited memory kernel; revisit public exposure once unique-owner copying lands."
+            },
+            {
+              "loss": "Pool and enum-set layouts keep thin compiler rules.",
+              "mitigation": "Move container logic into generic Jet and report chosen pool widths in jet inspect decisions."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Reopens ratified copy and pool rules, breaks map keys, and splits Set from BitSet."
+            },
+            {
+              "key": "C",
+              "reason": "Two allocations and 56-byte map headers risk failing speed gates against Rust."
+            }
+          ],
+          "tradeoff": "Two small kernel helpers and thin layout rules for zero breakage and Rust-beating speed."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Adding a single-allocation buffer primitive could conflict with ratified D-NO-HIDDEN-COPY1=A (#7061 c11), which removes COW and count words from ordinary collections.",
+          "attempts": [
+            "Attempt 1: block Wave 3 until #7061 c11 finishes rewriting every compiler copy path. Rejected because Wave 3 needs one managed single-allocation buffer primitive regardless of whether .copy() retains or eagerly duplicates.",
+            "Attempt 2: ship a permanently refcounted public CowBuf type. Rejected because it would lock in COW semantics that D-NO-HIDDEN-COPY1=A explicitly retires."
+          ],
+          "resolution": "Eliminated: RawTableBuf<Header, Elem> stays internal to Core/Mem and switches in one kernel home to unique-owner eager .copy() when #7061 c11 lands, while Slots.copy() mints a fresh lineage token."
+        },
+        {
+          "loss": "Two private memory-kernel helpers (RawTableBuf<Header, Elem> and __hash_key<K>) stay internal to Core/Mem instead of public user traits.",
+          "attempts": [
+            "Attempt 1: add public Clone and Hashable traits (Option B). Rejected because it reopens compiler-owned x.copy() (D-NO-HIDDEN-COPY1, spec.md:2672-2675) and breaks existing Comparable-only map keys.",
+            "Attempt 2: build Map and Set over plain [T] arrays (Option C). Rejected because 2 allocations and 56-byte headers risk regressing Wordfreq, Datasummary, and Logreport below Rust."
+          ],
+          "resolution": "Mitigated: both helpers stay confined to the audited memory kernel (Core/package.jet:18), safe Jet keeps zero leaks (I1), and public exposure can be revisited cleanly after #7061 c11 lands."
+        },
+        {
+          "loss": "Whole-program ID<T> narrowing and 1-word enum Set<E> bitsets keep thin compiler layout rules.",
+          "attempts": [
+            "Attempt 1: standardize Slots/ID and Set<E> to uniform generic structs with explicit BitSet<E> (Option B). Rejected because it reverses ratified D-POOL-CROSS-ID1=A (#7067 c2-c4) and splits Set into two user types (I8).",
+            "Attempt 2: represent all Set<E> as 24-byte heap sets. Rejected because it regresses EnumsetBench by 10-50x and violates the Jet/peer < 1.00 peer floor."
+          ],
+          "resolution": "Mitigated: all container operations move into generic Core Jet while thin layout rules stay inspectable via T.reflect().layout and jet inspect decisions."
+        }
+      ],
+      "reports": [
+        {
+          "title": "Compiler Magic Extraction Wave 3 Design Review",
+          "path": "Docs/Audits/2026-12-02-magic-extraction-wave3-review.md",
+          "note": "Live 14-file ~20,314 LOC JetIR inventory, 6 blockers, scope boundaries, and 4 sub-waves for #7078."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "aaf603c3-94d8-44f3-a01d-8f5709fafd1d",
+      "draft": false,
+      "status": "open",
+      "created": "2026-12-02T11:56:48.079Z"
     }
   ],
   "questions": [
@@ -123275,6 +123720,20 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-02T11:56:48.079Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-MAGIC-W3-SEAMS1",
+      "note": "Wave 3 container extraction: compiler boundaries, buffer primitive, key hashing, and fast layouts"
+    },
+    {
+      "at": "2026-12-02T11:56:47.261Z",
+      "by": "Orchestrator",
+      "action": "decision.add",
+      "ref": "D-MAGIC-W2-SEAMS1",
+      "note": "Wave 2 extraction boundaries, expression quotation, grammar expansion, and typed SQL safety"
+    },
     {
       "at": "2026-12-02T11:27:03.713Z",
       "by": "Main",
