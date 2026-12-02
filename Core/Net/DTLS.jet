@@ -525,9 +525,12 @@ server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Durati
         return Err(dtls_io_error(.Accept, err.message))
     }
     shared_cookie: Shared{cookie}
-    result: dtls_accept_on(owned, config, shared_cookie, true, end_ns)!
+    result: dtls_accept_on(owned, config, shared_cookie, true, end_ns) !! {
+        dtls_cookie_release(shared_cookie)
+        return Err(err)
+    }
     dtls_cookie_release(shared_cookie)
-    result
+    Ok(result)
 }
 
 read_bytes: fn(session: DTLSSession, n: Int) -[Net, Time.Wait]> [U8] IOError! {
@@ -957,7 +960,7 @@ priv dtls_split_colon: fn(text: String) -> [String] {
 
 priv dtls_identity_message: fn(status: Int) -> String {
     high: dtls_mbedtls_high(status)
-    if high == 16128 || high == 16000 || high == 16896 || high == 20352 || status == -16128 || status == -16000 {
+    if high == -16128 || high == -16000 || high == -16896 || high == -20352 || status == -16128 || status == -16000 {
         return "DTLS certificate does not match the private key"
     }
     "DTLS identity is invalid: {dtls_mbedtls_text(status)}"
