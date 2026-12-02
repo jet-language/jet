@@ -93,7 +93,7 @@ foundation_connect_pinned: fn(addresses: [SocketAddr]) -[Net, Time.Wait]> TCPStr
 priv foundation_has_ctl: fn(text: String) -> Bool {
     loop byte in text.bytes() {
         v: Int{byte}
-        if v < 32 || v == 127 { return true }
+        if v <= 32 || v == 127 { return true }
     }
     false
 }
@@ -217,6 +217,9 @@ priv foundation_decode_chunked: fn(url_text: String, raw_body: [U8], max_body_by
         pos = crlf + 2
         if chunk_size == 0 {
             if pos + 2 <= raw_body.len() && Int{raw_body[pos]} == 13 && Int{raw_body[pos + 1]} == 10 {
+                if pos + 2 != raw_body.len() {
+                    return Err(foundation_fetch_http_error(url_text, "trailing bytes after chunked response"))
+                }
                 return Ok(out)
             }
             // Skip optional trailers up to terminating CRLFCRLF.
@@ -230,6 +233,9 @@ priv foundation_decode_chunked: fn(url_text: String, raw_body: [U8], max_body_by
                 tscan += 1
             }
             if !ended { return Err(foundation_fetch_http_error(url_text, "unterminated chunked trailers")) }
+            if tscan + 4 != raw_body.len() {
+                return Err(foundation_fetch_http_error(url_text, "trailing bytes after chunked trailers"))
+            }
             return Ok(out)
         }
         if chunk_size > max_body_bytes - out.len() {
@@ -304,6 +310,9 @@ foundation_parse_http_response: fn(url_text: String, raw: [U8], max_body_bytes: 
                 return Err(foundation_fetch_http_error(url_text, "unsupported Transfer-Encoding"))
             }
         } else if name == "location" {
+            if location != None {
+                return Err(foundation_fetch_http_error(url_text, "duplicate Location header"))
+            }
             location = Val(value)
         }
     }
@@ -353,9 +362,9 @@ foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int
         ^raw: [U8]{}
         if req.is_tls {
             tls_stream: tls.client(stream.move(), server_name: req.host, config: tls.config(req.host), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
-            tls.write_bytes(tls_stream, req.request.bytes()) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+            tls_stream.write_bytes(req.request.bytes(), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
             loop {
-                chunk: tls.read_bytes(tls_stream, 8192) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
+                chunk: tls_stream.read_bytes(8192, deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err}"))
                 if chunk.len() == 0 { break }
                 if chunk.len() > max_wire_bytes - raw.len() {
                     return Err(FoundationFetchError.IO("fetch response exceeded maximum byte limit"))
@@ -382,7 +391,11 @@ foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int
                 return Err(foundation_fetch_http_error(current_url, "too many HTTP redirects"))
             }
             loc: parsed.location ?? return Err(foundation_fetch_http_error(current_url, "redirect response missing Location header"))
-            current_url = foundation_fetch_resolve_redirect(current_url, loc)!
+            next_url: foundation_fetch_resolve_redirect(current_url, loc)!
+            if req.is_tls && !next_url.starts_with("https://") {
+                return Err(foundation_fetch_http_error(current_url, "HTTPS redirect downgrade refused"))
+            }
+            current_url = next_url
             redirects += 1
             skip
         }
