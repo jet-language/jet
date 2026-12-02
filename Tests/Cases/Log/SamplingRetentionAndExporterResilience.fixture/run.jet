@@ -1,0 +1,81 @@
+use {
+    files: core.files
+    jsonl: core.encoding.jsonl
+    log: core.log
+}
+
+SpanRing: struct {
+    capacity: Int,
+    spans: [log.TraceSpan],
+    dropped: Int,
+}
+
+push_span: fn(ring: ^SpanRing, span: ^^log.TraceSpan) {
+    if ring.spans.len() >= ring.capacity {
+        ring.dropped += 1
+        return
+    }
+    ring.spans.push(span)
+}
+
+handle_request: fn(id: Int) -[Log]> Int {
+    log.info_fields("handled", [log.int("req", id)])
+    id * 2
+}
+
+run: fn() {
+    scratch: files.temp_dir("jet-log-resilience") !! {
+        print("temp dir failed")
+        return
+    }
+    sample_path: "{scratch.path}/sampled.jsonl"
+    log.set_level(.Info)
+    log.otlp_file(sample_path)
+
+    // 1. Deterministic 1-of-3 sampling: 9 requests all succeed cleanly, 3 logged, 6 sampled out.
+    log.sample_every(3)
+    ^sum: 0
+    loop i in 1..<10 { sum += handle_request(i) }
+    log.flush()
+    sampled_rows: jsonl.parse(files.read(sample_path) !! "") !! [Dyn]{}
+    kept_ids: [Int]{
+        sampled_rows[0]["req"].int() !! -1,
+        sampled_rows[1]["req"].int() !! -1,
+        sampled_rows[2]["req"].int() !! -1,
+    }
+    sampling_ok: sum == 90 && sampled_rows.len() == 3 && kept_ids == [Int]{1, 4, 7}
+    print("sampling: ok={sampling_ok} total=9 kept={sampled_rows.len()} dropped={9 - sampled_rows.len()}")
+
+    // 2. Invalid exporter/sampling config emits observable error records without disrupting the active sink.
+    log.sample_every(1)
+    log.sample_every(0)
+    log.otlp_file("")
+    log.flush()
+    after_bad_rows: jsonl.parse(files.read(sample_path) !! "") !! [Dyn]{}
+    bad_cfg_ok: after_bad_rows.len() == 5 && (after_bad_rows[3]["level"].text() !! "") == "error" && (after_bad_rows[4]["level"].text() !! "") == "error"
+    print("config_errors_observable: {bad_cfg_ok}")
+
+    // 3. Bounded span retention counts dropped spans deterministically.
+    ^ring: SpanRing{capacity: 2, spans: [log.TraceSpan]{}, dropped: 0}
+    loop i in 0..<5 {
+        push_span(^ring, log.TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "000000000000000{i + 1}",
+            parent_span_id: "",
+            name: "op-{i}",
+            kind: .Internal,
+            start_ns: i,
+            end_ns: i + 1,
+            attributes: [log.int("n", i)],
+            status: .Ok,
+        })
+    }
+    print("retention: kept={ring.spans.len()} dropped={ring.dropped}")
+
+    // 4. Unwritable exporter path never panics, blocks, or alters request results.
+    log.otlp_file("{scratch.path}/missing-dir/cannot-write.jsonl")
+    ^res_sum: 0
+    loop i in 1..<5 { res_sum += handle_request(i) }
+    log.flush()
+    print("exporter_failure_nonblocking: ok={res_sum == 20}")
+}

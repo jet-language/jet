@@ -1,0 +1,120 @@
+use {
+    files: core.files
+    jsonl: core.encoding.jsonl
+    log: core.log
+    net: core.net
+}
+
+is_lower_hex: fn(text: String, expected_len: Int) -> Bool {
+    raw: text.bytes()
+    if raw.len() != expected_len { return false }
+    loop b in raw {
+        n: Int{b}
+        if !((n >= 48 && n <= 57) || (n >= 97 && n <= 102)) { return false }
+    }
+    true
+}
+
+// Parse W3C traceparent ("00-<32hex>-<16hex>-<2hex>"); never extracts auth/principal.
+parse_traceparent: fn(header: String) -> {trace_id: String, parent_span_id: String}? {
+    parts: header.trim().split("-").to_list()
+    if parts.len() != 4 { return None }
+    if parts[0] != "00" { return None }
+    if !is_lower_hex(parts[1], 32) || !is_lower_hex(parts[2], 16) || !is_lower_hex(parts[3], 2) {
+        return None
+    }
+    if parts[1] == "00000000000000000000000000000000" || parts[2] == "0000000000000000" {
+        return None
+    }
+    Val({trace_id: parts[1], parent_span_id: parts[2]})
+}
+
+// Principal comes strictly from verified auth token, never from trace headers.
+resolve_principal: fn(auth_token: String?, _trace_header: String) -> String {
+    if auth_token == .Val(tok) && tok == "verified-user-token" { return "user:ada" }
+    "anonymous"
+}
+
+run: fn() {
+    scratch: files.temp_dir("jet-log-boundary") !! {
+        print("temp dir failed")
+        return
+    }
+    log_path: "{scratch.path}/service.jsonl"
+    log.set_sink("jsonl", log_path)
+    log.set_level(.Info)
+
+    // 1. Permitted service boundary over loopback TCP carrying W3C traceparent.
+    listener: net.tcp_listen("127.0.0.1:0") !! {
+        print("listen failed")
+        return
+    }
+    addr: net.listener_local_socket_addr(listener) !! {
+        print("local addr failed")
+        return
+    }
+    client: net.tcp_connect_addr(addr) !! {
+        print("connect failed")
+        return
+    }
+    server: net.tcp_accept(listener) !! {
+        print("accept failed")
+        return
+    }
+
+    wire_trace: "4bf92f3577b34da6a3ce929d0e0e4736"
+    wire_parent: "00f067aa0ba902b7"
+    wire_hdr: "00-{wire_trace}-{wire_parent}-01"
+    client.write("traceparent: {wire_hdr}\n") !! {
+        print("client write failed")
+        return
+    }
+    received: server.read(256) !! ""
+    header_val: received.trim().removeprefix("traceparent: ")
+
+    parsed: parse_traceparent(header_val) ?? {trace_id: "", parent_span_id: ""}
+    log.set_trace_id(parsed.trace_id)
+    principal_no_auth: resolve_principal(None, header_val)
+    principal_with_auth: resolve_principal(Val("verified-user-token"), header_val)
+
+    srv_span: log.span("service.handle")
+    log.info_fields("handled", [log.field("principal", principal_no_auth), log.field("boundary", "permitted")])
+    log.close(srv_span)
+
+    // 2. Forged trace headers carrying admin claims or CRLF injection never confer principal or overwrite trace_id.
+    forged_admin: "00-admin-principal-01"
+    forged_crlf: "deadbeef\r\n[INFO] principal=admin"
+    forged_parsed: parse_traceparent(forged_admin) == None
+    forged_principal: resolve_principal(None, forged_admin)
+    log.set_trace_id(forged_crlf)
+    log.info_fields("after_forged", [log.field("principal", forged_principal)])
+    log.flush()
+
+    raw: files.read(log_path) !! ""
+    rows: jsonl.parse(raw) !! [Dyn]{}
+    // Row 0: handled under wire_trace; Row 1: error rejecting CRLF trace_id; Row 2: after_forged still under wire_trace!
+    r0_trace: rows[0]["trace_id"].text() !! ""
+    r0_principal: rows[0]["principal"].text() !! ""
+    r1_level: rows[1]["level"].text() !! ""
+    r2_trace: rows[2]["trace_id"].text() !! ""
+    r2_principal: rows[2]["principal"].text() !! ""
+
+    otlp: log.otlp_traces_json("edge", [log.TraceSpan]{
+        log.TraceSpan{
+            trace_id: parsed.trace_id,
+            span_id: "b7ad6b7169203331",
+            parent_span_id: parsed.parent_span_id,
+            name: "service.handle",
+            kind: .Server,
+            start_ns: 100,
+            end_ns: 200,
+            attributes: [log.field("principal", principal_no_auth)],
+            status: .Ok,
+        },
+    })
+    otlp_ok: otlp.contains("\"traceId\":\"{wire_trace}\"") && otlp.contains("\"parentSpanId\":\"{wire_parent}\"") && !otlp.contains("admin")
+
+    print("boundary trace: survived={r0_trace == wire_trace} otlp={otlp_ok}")
+    print("principal isolation: no_auth={r0_principal} with_auth={principal_with_auth} forged_rejected={forged_parsed} forged_principal={forged_principal}")
+    print("crlf trace rejected: err_logged={r1_level == "error"} trace_kept={r2_trace == wire_trace} principal={r2_principal} no_injected_admin={!raw.contains("principal=admin")}")
+}

@@ -176,6 +176,8 @@ sample_every: fn(n: Int) -[Log]> {
     if n > 0 {
         rt.sample_store(n)
         rt.sample_count_store(0)
+    } else {
+        reject_setting("log.sample_every: sample interval must be positive; sampling is unchanged")
     }
 }
 
@@ -185,7 +187,10 @@ counter: fn(name: String, value: Int) -> LogField {
 }
 
 otlp_file: fn(path: String) -[Log, FS]> {
-    if trim(path).len() > 0 { set_sink("jsonl", path) }
+    cleaned: trim(path)
+    if cleaned.len() > 0 { set_sink("jsonl", cleaned) } else {
+        reject_setting("log.otlp_file: path must be non-empty; the sink is unchanged")
+    }
 }
 
 /// Set the level of the module at `path` (`shop.db`) and every module under
@@ -197,7 +202,12 @@ set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[
 }
 
 set_trace_id: fn(id: String) -[Log]> {
-    if trim(id).len() > 0 { rt.trace_store(id) }
+    cleaned: trim(id)
+    if cleaned.len() == 0 { return }
+    if has_control_bytes(cleaned) {
+        return reject_setting("log.set_trace_id: trace id must not contain control characters; trace id is unchanged")
+    }
+    rt.trace_store(cleaned)
 }
 
 /// Apply comma-separated settings without handing the whole grammar to the
@@ -242,6 +252,90 @@ priv format_code: fn(name: String) -> Int {
     0
 }
 
+priv has_control_bytes: fn(text: String) -> Bool {
+    loop b in text.bytes() {
+        n: Int{b}
+        if n < 32 || n == 127 { return true }
+    }
+    false
+}
+
+priv is_redacted: fn(item: LogField) -> Bool {
+    item.redacted || item.kind == "redacted"
+}
+
+priv valid_int_text: fn(text: String) -> Bool {
+    raw: text.bytes()
+    if raw.len() == 0 { return false }
+    ^i: 0
+    if Int{raw[0]} == 45 {
+        if raw.len() == 1 { return false }
+        i = 1
+    }
+    loop i < raw.len() {
+        d: Int{raw[i]}
+        if d < 48 || d > 57 { return false }
+        i += 1
+    }
+    true
+}
+
+priv valid_float_text: fn(text: String) -> Bool {
+    raw: text.bytes()
+    if raw.len() == 0 { return false }
+    ^i: 0
+    if Int{raw[0]} == 45 {
+        if raw.len() == 1 { return false }
+        i = 1
+    }
+    ^digits: 0
+    loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return false }
+    if i < raw.len() && Int{raw[i]} == 46 {
+        i += 1
+        ^frac: 0
+        loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
+            frac += 1
+            i += 1
+        }
+        if frac == 0 { return false }
+    }
+    if i < raw.len() && (Int{raw[i]} == 101 || Int{raw[i]} == 69) {
+        i += 1
+        if i < raw.len() && (Int{raw[i]} == 43 || Int{raw[i]} == 45) { i += 1 }
+        ^exp: 0
+        loop i < raw.len() && Int{raw[i]} >= 48 && Int{raw[i]} <= 57 {
+            exp += 1
+            i += 1
+        }
+        if exp == 0 { return false }
+    }
+    i == raw.len()
+}
+
+priv valid_json_scalar: fn(kind: String, value: String) -> Bool {
+    if kind == "bool" { return value == "true" || value == "false" }
+    if kind == "int" || kind == "counter" { return valid_int_text(value) }
+    if kind == "float" { return valid_float_text(value) }
+    false
+}
+
+priv normalize_field: fn(item: LogField) -> LogField {
+    if is_redacted(item) {
+        return LogField{key: item.key, value: "[redacted]", kind: "redacted", redacted: true}
+    }
+    if item.kind == "string" {
+        return LogField{key: item.key, value: item.value, kind: "string", redacted: false}
+    }
+    if (item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter") && valid_json_scalar(item.kind, item.value) {
+        return LogField{key: item.key, value: item.value, kind: item.kind, redacted: false}
+    }
+    LogField{key: item.key, value: item.value, kind: "string", redacted: false}
+}
+
 priv reject_setting: fn(message: String) -[Log]> { rt.record_emit("error", message, [LogField]{}) }
 
 disable: fn() -[Log]> { rt.disabled_store(true) }
@@ -254,22 +348,8 @@ enabled: fn(level: LogLevel, at: SourceLocation{#caller}) -[Log]> Bool {
 }
 
 priv normalize_fields: fn(fields: [LogField]) -> [LogField] {
-    ^needs_normalization: false
-    loop i in 0..<fields.len() {
-        if fields[i].redacted || (fields[i].kind != "string" && fields[i].kind != "int" && fields[i].kind != "float" && fields[i].kind != "bool" && fields[i].kind != "counter") {
-            needs_normalization = true
-            break
-        }
-    }
-    if !needs_normalization { return fields.copy() }
     ^out: [LogField]{}
-    loop field in fields {
-        if field.redacted {
-            out.push(LogField{key: field.key, value: "[redacted]", kind: "redacted", redacted: true})
-        } else if field.kind != "string" && field.kind != "int" && field.kind != "float" && field.kind != "bool" && field.kind != "counter" {
-            out.push(LogField{key: field.key, value: field.value, kind: "string", redacted: false})
-        } else { out.push(field.copy()) }
-    }
+    loop item in fields { out.push(normalize_field(item)) }
     out
 }
 
@@ -604,7 +684,7 @@ Handler: struct {
 }
 
 record: fn(level: LogLevel, message: String, fields: [LogField]) -> LogRecord {
-    LogRecord{level: level, message: message, fields: fields}
+    LogRecord{level: level, message: message, fields: normalize_fields(fields)}
 }
 
 formatter: fn(mode: String) -> Formatter { Formatter{mode: canon_mode(mode)} }
@@ -639,21 +719,29 @@ handle: fn(target: Handler, event: LogRecord, at: SourceLocation{#caller}) -[Log
 }
 
 priv render_text: fn(event: LogRecord) -> String {
-    ^line: "{level_name(event.level)}: {event.message}"
-    loop field in event.fields {
-        ^value: field.value
-        if field.redacted { value = "[redacted]" }
-        line = "{line} {field.key}={value}"
+    ^line: if event.message == "" { level_name(event.level) } else { "{level_name(event.level)}: {event.message}" }
+    loop raw in event.fields {
+        item: normalize_field(raw)
+        line = "{line} {item.key}={item.value}"
     }
     line
 }
 
 priv render_json: fn(event: LogRecord) -> String {
-    ^line: "{{\"level\":\"{level_name(event.level)}\",\"msg\":\"{escape(event.message)}\""
-    loop field in event.fields {
-        if field.redacted { line = "{line},\"{escape(field.key)}\":\"[redacted]\"" } else if field.kind == "int" || field.kind == "float" || field.kind == "bool" || field.kind == "counter" {
-            line = "{line},\"{escape(field.key)}\":{field.value}"
-        } else { line = "{line},\"{escape(field.key)}\":\"{escape(field.value)}\"" }
+    ^line: if event.message == "" {
+        "{{\"level\":\"{level_name(event.level)}\""
+    } else {
+        "{{\"level\":\"{level_name(event.level)}\",\"msg\":\"{escape(event.message)}\""
+    }
+    loop raw in event.fields {
+        item: normalize_field(raw)
+        if item.redacted {
+            line = "{line},\"{escape(item.key)}\":\"[redacted]\""
+        } else if item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter" {
+            line = "{line},\"{escape(item.key)}\":{item.value}"
+        } else {
+            line = "{line},\"{escape(item.key)}\":\"{escape(item.value)}\""
+        }
     }
     line = "{line}}}"
     line
@@ -717,15 +805,16 @@ priv parse_int: fn(text: String) -> Int? {
 }
 
 add: fn(event: LogRecord, field: LogField) -> LogRecord {
-    ^fields: event.fields
-    fields.push(field.copy())
+    ^fields: normalize_fields(event.fields)
+    fields.push(normalize_field(field))
     LogRecord{level: event.level, message: event.message, fields: fields}
 }
 
 group: fn(event: LogRecord, prefix: String) -> LogRecord {
     ^fields: [LogField]{}
-    loop field in event.fields {
-        fields.push(LogField{key: "{prefix}.{field.key}", value: field.value, kind: field.kind, redacted: field.redacted})
+    loop raw in event.fields {
+        item: normalize_field(raw)
+        fields.push(LogField{key: "{prefix}.{item.key}", value: item.value, kind: item.kind, redacted: item.redacted})
     }
     LogRecord{level: event.level, message: event.message, fields: fields}
 }
@@ -778,12 +867,22 @@ otlp_traces_json: fn(service: String, spans: [TraceSpan]) -> String {
 }
 
 // One span object. OTLP's JSON mapping writes IDs as hex, 64-bit integers
-// as decimal strings and enums as their numbers.
+// as decimal strings and enums as their numbers; absent optional fields stay
+// absent rather than empty strings.
 priv otlp_span_json: fn(item: TraceSpan) -> String {
-    parent: if item.parent_span_id == "" { "" } else { ",\"parentSpanId\":\"{escape(item.parent_span_id)}\"" }
+    ^parts: [String]{}
+    if item.trace_id != "" { parts.push("\"traceId\":\"{escape(item.trace_id)}\"") }
+    if item.span_id != "" { parts.push("\"spanId\":\"{escape(item.span_id)}\"") }
+    if item.parent_span_id != "" { parts.push("\"parentSpanId\":\"{escape(item.parent_span_id)}\"") }
+    if item.name != "" { parts.push("\"name\":\"{escape(item.name)}\"") }
+    parts.push("\"kind\":{otlp_kind(item.kind)}")
+    parts.push("\"startTimeUnixNano\":\"{item.start_ns}\"")
+    parts.push("\"endTimeUnixNano\":\"{item.end_ns}\"")
     ^attributes: [String]{}
     loop attribute in item.attributes { attributes.push(otlp_attribute_json(attribute)) }
-    "{{\"traceId\":\"{escape(item.trace_id)}\",\"spanId\":\"{escape(item.span_id)}\"{parent},\"name\":\"{escape(item.name)}\",\"kind\":{otlp_kind(item.kind)},\"startTimeUnixNano\":\"{item.start_ns}\",\"endTimeUnixNano\":\"{item.end_ns}\",\"attributes\":[{attributes.join(",")}],\"status\":{otlp_status_json(item.status)}}}"
+    parts.push("\"attributes\":[{attributes.join(",")}]")
+    parts.push("\"status\":{otlp_status_json(item.status)}")
+    "{{{parts.join(",")}}}"
 }
 
 priv otlp_kind: fn(kind: SpanKind) -> Int {
@@ -800,20 +899,21 @@ priv otlp_status_json: fn(status: SpanStatus) -> String {
     if status == {
         .Unset -> "{{}}"
         .Ok -> "{{\"code\":1}}"
-        .Error(message) -> "{{\"code\":2,\"message\":\"{escape(message)}\"}}"
+        .Error(message) -> if message == "" { "{{\"code\":2}}" } else { "{{\"code\":2,\"message\":\"{escape(message)}\"}}" }
     }
 }
 
 // One `KeyValue`: a field's kind picks its `AnyValue` member.
 priv otlp_attribute_json: fn(attribute: LogField) -> String {
+    item: normalize_field(attribute)
     value: if {
-        attribute.redacted -> "{{\"stringValue\":\"[redacted]\"}}"
-        attribute.kind == "int" || attribute.kind == "counter" -> "{{\"intValue\":\"{escape(attribute.value)}\"}}"
-        attribute.kind == "float" -> "{{\"doubleValue\":{attribute.value}}}"
-        attribute.kind == "bool" -> "{{\"boolValue\":{attribute.value}}}"
-        else -> "{{\"stringValue\":\"{escape(attribute.value)}\"}}"
+        item.redacted -> "{{\"stringValue\":\"[redacted]\"}}"
+        item.kind == "int" || item.kind == "counter" -> "{{\"intValue\":\"{escape(item.value)}\"}}"
+        item.kind == "float" -> "{{\"doubleValue\":{item.value}}}"
+        item.kind == "bool" -> "{{\"boolValue\":{item.value}}}"
+        else -> "{{\"stringValue\":\"{escape(item.value)}\"}}"
     }
-    "{{\"key\":\"{escape(attribute.key)}\",\"value\":{value}}}"
+    "{{\"key\":\"{escape(item.key)}\",\"value\":{value}}}"
 }
 
 #Test("log level policy uses raw state") {
@@ -922,4 +1022,95 @@ priv otlp_attribute_json: fn(attribute: LogField) -> String {
     }.join("")
     assert_eq(otlp_traces_json("crew", [TraceSpan]{server, statement}), expected)
     assert_eq(otlp_traces_json("crew", [TraceSpan]{}), "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{{\"key\":\"service.name\",\"value\":{{\"stringValue\":\"crew\"}}}}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"core.log\"}},\"spans\":[]}}]}}]}}")
+}
+
+priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok: Bool, text_view: String, json_view: String, otlp_view: String} {
+    rec: record(.Info, "auth", [LogField]{
+        field("user", "ada"),
+        int("attempt", 2),
+        float("latency", 1.5),
+        bool("ok", false),
+        LogField{key: "token", value: raw_secret, kind: "string", redacted: true},
+        LogField{key: "cookie", value: raw_secret, kind: "redacted", redacted: false},
+    })
+    added: add(rec, LogField{key: "pin", value: raw_secret, kind: "int", redacted: true})
+    grouped: group(added, "req")
+    scrubbed: rec.fields[4].value == "[redacted]" && rec.fields[5].value == "[redacted]" && rec.fields[5].redacted && added.fields[6].value == "[redacted]"
+    grouped_ok: grouped.fields[4].key == "req.token" && grouped.fields[4].value == "[redacted]"
+    text_view: format(formatter("text"), added)
+    json_view: format(formatter("json"), added)
+    otlp_view: otlp_traces_json("svc", [TraceSpan]{
+        TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "auth",
+            kind: .Server,
+            start_ns: 10,
+            end_ns: 20,
+            attributes: added.fields,
+            status: .Ok,
+        },
+    })
+    {scrubbed: scrubbed, grouped_ok: grouped_ok, text_view: text_view, json_view: json_view, otlp_view: otlp_view}
+}
+
+#Test("redacted fields scrub at construction and never leak across text, JSON, or OTLP views") {
+    raw_secret: "TOP-SECRET-999"
+    views: test_redaction_views(raw_secret)
+    assert(views.scrubbed)
+    assert(views.grouped_ok)
+    assert(!views.text_view.contains(raw_secret))
+    assert(!views.json_view.contains(raw_secret))
+    assert(!views.otlp_view.contains(raw_secret))
+    assert(views.text_view.contains("token=[redacted]") && views.text_view.contains("cookie=[redacted]") && views.text_view.contains("pin=[redacted]"))
+    assert(views.json_view.contains("\"token\":\"[redacted]\"") && views.json_view.contains("\"cookie\":\"[redacted]\"") && views.json_view.contains("\"pin\":\"[redacted]\""))
+    assert(views.otlp_view.contains("\"key\":\"token\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && views.otlp_view.contains("\"key\":\"cookie\",\"value\":{{\"stringValue\":\"[redacted]\"}}"))
+}
+
+priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, bad_num_json: String} {
+    no_msg: record(.Warn, "", [LogField]{int("code", 404)})
+    bad_num: record(.Info, "check", [LogField]{LogField{key: "n", value: "NaN", kind: "float", redacted: false}})
+    {
+        no_msg_text: format(formatter("text"), no_msg),
+        no_msg_json: format(formatter("json"), no_msg),
+        bad_num_json: format(formatter("json"), bad_num),
+    }
+}
+
+#Test("absent payloads stay absent rather than empty across text, JSON, and OTLP views") {
+    views: test_absent_views()
+    assert_eq(views.no_msg_text, "warn code=404")
+    assert_eq(views.no_msg_json, "{{\"level\":\"warn\",\"code\":404}}")
+    assert(!views.no_msg_json.contains("\"msg\""))
+
+    bare_span: otlp_traces_json("svc", [TraceSpan]{
+        TraceSpan{
+            trace_id: "",
+            span_id: "",
+            parent_span_id: "",
+            name: "",
+            kind: .Internal,
+            start_ns: 1,
+            end_ns: 2,
+            attributes: [LogField]{},
+            status: .Error(""),
+        },
+    })
+    assert(!bare_span.contains("\"traceId\""))
+    assert(!bare_span.contains("\"spanId\""))
+    assert(!bare_span.contains("\"parentSpanId\""))
+    assert(!bare_span.contains("\"name\":\"\""))
+    assert(!bare_span.contains("\"message\""))
+    assert(bare_span.contains("\"status\":{{\"code\":2}}"))
+
+    // Malformed scalar kind falls back to quoted string so JSON and OTLP stay valid.
+    assert_eq(views.bad_num_json, "{{\"level\":\"info\",\"msg\":\"check\",\"n\":\"NaN\"}}")
+}
+
+#Test("has_control_bytes rejects CR/LF log injection in trace ids") {
+    assert(!has_control_bytes("4bf92f3577b34da6a3ce929d0e0e4736"))
+    assert(has_control_bytes("trace-1\nfake=admin"))
+    assert(has_control_bytes("trace-1\rfake"))
+    assert(has_control_bytes("trace\t1"))
 }
