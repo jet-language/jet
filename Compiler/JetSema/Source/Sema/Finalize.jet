@@ -621,8 +621,10 @@ sema_finalize_demand: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistration
 sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistrationGraph, trail: ^SemaGraphTrail, stage: SemaComptimeDeclarationStage, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, threads: CompilerThreads, trace_sink: CompilerTraceSink?, bodies: ^^SemaFinalizeBodies) -> SemaFinalized Err! {
     ^after_body_graph: owned.move()
     held: bodies.move()
-    sema_core_demand_counters(after_body_graph, held.core_tally, trace_sink)
-    sema_core_text_counters(after_body_graph, held.modules, host_hooks, core_cache, trace_sink)
+    if trace_sink != None {
+        sema_core_demand_counters(after_body_graph, held.core_tally, trace_sink)
+        sema_core_text_counters(after_body_graph, held.modules, host_hooks, ^core_cache, trace_sink)
+    }
     // A run bound to the Core image checked `stood_in` Core functions as
     // stand-ins (CoreDemand.jet); `rerun` is why this finalization must run
     // again without them, else "": its demand named one where a stand-in
@@ -830,11 +832,22 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     final_graph.symbols = SymbolTable{ranges: [SymbolKeys]{}}
     if {
         walk_inputs.beside -> {
+            walk_queue: SemaFinalizeCoreQueue{next: 0}
+            ^extra_walked: [SemaTaintWalked]{}
             task.group sema_finalize_effect_walks {
-                walking: task sema_finalize_walk_all(final_graph, walk_inputs)!
+                walking: task sema_finalize_walk_all_on(final_graph, walk_inputs, walk_queue)!
                 effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
                 if trace_sink == .Val(sink) { sink.end("sema.effects", effect_inputs.len()) }
+                remaining: walk_inputs.taint_order.len() - walk_queue.next.add(0)
+                if remaining > 0 {
+                    ^extra_workers: compiler_threads_limit(effect_threads)
+                    if remaining < extra_workers { extra_workers = remaining }
+                    sema_finalize_walkers_extra(final_graph, walk_inputs, walk_queue, 0, extra_workers, ^extra_walked)!
+                }
                 walked = compiler_threads_joined(walking)
+            }
+            if extra_walked.len() > 0 {
+                sema_finalize_walk_keep(extra_walked.move(), ^walked.found, ^walked.masked, ^walked.fixed)
             }
         }
         else -> {
@@ -1189,9 +1202,15 @@ sema_finalize_walk_inputs: fn(prepared: ^^SemaTaintPrepared, existing_diagnostic
     taint_weights: taken.weights.move()
     ^work: 0
     loop weight in taint_weights { work += weight }
-    quarter: compiler_threads_capped(threads, (compiler_threads_limit(threads) + 3) /% 4)
-    workers: compiler_threads_admit(quarter, taint_weights.len(), work, SEMA_FINALIZE_WALK_MIN_BYTES_PER_THREAD, 0, 0)
-    beside: compiler_threads_limit(threads) > 1 && work >= SEMA_FINALIZE_WALK_BESIDE_MIN_BYTES
+    limit: compiler_threads_limit(threads)
+    beside: limit > 1 && work >= SEMA_FINALIZE_WALK_BESIDE_MIN_BYTES
+    budget: if beside {
+        half: limit /% 2
+        compiler_threads_capped(threads, if half > 0 { half } else { 1 })
+    } else {
+        threads
+    }
+    workers: compiler_threads_admit(budget, taint_weights.len(), work, SEMA_FINALIZE_WALK_MIN_BYTES_PER_THREAD, 0, 0)
     SemaFinalizeWalkInputs{catalog: taken.catalog.move(), open_switches: sema_taint_open_switches(existing_diagnostics), taint_order: compiler_threads_heaviest_first(taint_weights), workers: workers, beside: beside}
 }
 
@@ -1212,6 +1231,13 @@ sema_finalize_effect_pass: fn(type_delta: ^[InternerDelta], modules: ^[SemaGraph
 // read exactly as one thread's walk of every module in order. Reads the
 // graph and the inputs in place and writes neither.
 sema_finalize_walk_all: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs) -> SemaFinalizeWalked Err! {
+    queue: SemaFinalizeCoreQueue{next: 0}
+    sema_finalize_walk_all_on(graph, inputs, queue)!
+}
+
+// sema_finalize_walk_all over a shared atomic `queue`, so freed threads from
+// `sema.effects` can join the remaining modules once the effect pass finishes.
+sema_finalize_walk_all_on: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs, queue: SemaFinalizeCoreQueue) -> SemaFinalizeWalked Err! {
     ^type_delta: [InternerDelta]{}
     ^found: [[Diagnostic]]{}
     ^masked: [[Span]]{}
@@ -1221,9 +1247,23 @@ sema_finalize_walk_all: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWal
         masked.push([Span]{})
         fixed.push([String]{})
     }
-    queue: SemaFinalizeCoreQueue{next: 0}
     sema_finalize_walkers(^type_delta, graph, inputs, queue, 0, inputs.workers, ^found, ^masked, ^fixed)!
     SemaFinalizeWalked{found: found.move(), masked: masked.move(), fixed: fixed.move()}
+}
+
+// Helper threads that join an in-flight taint walk queue after `sema.effects`
+// finishes, collecting any remaining claimed modules for merge into `walked`.
+sema_finalize_walkers_extra: fn(graph: SemaRegistrationGraph, inputs: SemaFinalizeWalkInputs, queue: SemaFinalizeCoreQueue, from: Int, workers: Int, out: ^[SemaTaintWalked]) Err! {
+    if from >= workers { return }
+    if from + 1 == workers {
+        out.extend(sema_finalize_walk_claimed(graph, inputs, queue))
+        return
+    }
+    task.group sema_finalize_walk_extra_threads {
+        head: task sema_finalize_walk_claimed(graph, inputs, queue)
+        sema_finalize_walkers_extra(graph, inputs, queue, from + 1, workers, ^out)!
+        out.extend(compiler_threads_joined(head))
+    }
 }
 
 // Each walked module's reports, masked branches and fixed tags, in module

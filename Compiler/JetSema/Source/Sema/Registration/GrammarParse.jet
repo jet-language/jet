@@ -29,6 +29,7 @@ use {
         InternerDelta,
         Item,
         NameTable,
+        NamedCtValue,
         OrFallback,
         Param,
         Span,
@@ -55,6 +56,7 @@ use {
         ast_add_expr_or_fallback,
         ast_add_expr_present,
         ast_add_expr_str,
+        ast_add_expr_unit,
         ast_add_stmt_break,
         ast_add_stmt_expr,
         ast_add_stmt_loop,
@@ -761,30 +763,167 @@ sema_grammar_literal: fn(type_table: Interner, type_delta: [InternerDelta], ast_
     }
 }
 
+// Whether `text` is spelled as a word (ASCII letter or `_`, then ASCII word
+// bytes), matching `core.grammar.runtime.word_shaped`.
+priv sema_grammar_word_shaped: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return false }
+    first: Int{bytes[0]}
+    if first >= 48 && first <= 57 { return false }
+    loop b in bytes {
+        byte: Int{b}
+        word: (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || byte == 95 || (byte >= 97 && byte <= 122)
+        if !word { return false }
+    }
+    true
+}
+
+// Builds the `GrammarScanner` compile-time value directly from the plan's
+// `lexer`, `keywords`, `tokens` and `decisions` entries, matching
+// `core.grammar.runtime.grammar_scanner_of` without re-serializing DFA tables
+// into AST literals for `comptime.build`.
+priv sema_grammar_scanner_ct: fn(scanner_entries: ^^[NamedCtValue]) -> CtValue? {
+    ^lexer_opt: CtValue?{None}
+    ^keywords_opt: CtValue?{None}
+    ^tokens_opt: CtValue?{None}
+    ^decisions_opt: CtValue?{None}
+    loop entry in scanner_entries.move() {
+        if entry.name == {
+            "lexer" -> lexer_opt = Val(entry.value)
+            "keywords" -> keywords_opt = Val(entry.value)
+            "tokens" -> tokens_opt = Val(entry.value)
+            "decisions" -> decisions_opt = Val(entry.value)
+            else -> {}
+        }
+    }
+    lexer: lexer_opt.move() ?? return None
+    keywords: keywords_opt.move() ?? return None
+    tokens_value: tokens_opt.move() ?? return None
+    decisions_value: decisions_opt.move() ?? return None
+    ^names: [CtValue]{}
+    ^texts: [CtValue]{}
+    ^folds: [CtValue]{}
+    ^words: [CtValue]{}
+    ^skips: [CtValue]{}
+    ^holes: [CtValue]{}
+    ^alone: [CtValue]{}
+    ^token_count: 0
+    if tokens_value == .List(token_values) {
+        token_count = token_values.len()
+        loop (k, token) in token_values.move() {
+            ^tok_name: ""
+            ^tok_text: ""
+            ^tok_fold: false
+            ^tok_rule: -1
+            ^tok_skip: false
+            ^tok_hole: ""
+            if token == .Struct(_, fields) {
+                loop field in fields.move() {
+                    if field.name == {
+                        "name" -> tok_name = sema_grammar_text(field.value)
+                        "text" -> tok_text = sema_grammar_text(field.value)
+                        "fold" -> tok_fold = field.value == .Bool(true)
+                        "rule" -> tok_rule = sema_grammar_int(field.value)
+                        "skip" -> tok_skip = field.value == .Bool(true)
+                        "hole" -> tok_hole = sema_grammar_text(field.value)
+                        else -> {}
+                    }
+                }
+            }
+            literal: k > 0 && tok_rule < 0 && tok_hole == ""
+            names.push(CtValue.Str{value: tok_name})
+            words.push(CtValue.Bool{value: literal && sema_grammar_word_shaped(tok_text)})
+            texts.push(CtValue.Str{value: if literal { tok_text } else { "" }})
+            folds.push(CtValue.Bool{value: tok_fold})
+            if tok_skip { skips.push(CtValue.Int{value: k}) }
+            if tok_hole != "" { holes.push(CtValue.Int{value: k}) }
+            alone.push(CtValue.List{values: [CtValue]{CtValue.Int{value: k}}})
+        }
+    } else {
+        return None
+    }
+    ^first_steps: [CtValue]{}
+    ^fallbacks: [CtValue]{}
+    ^step_kinds: [CtValue]{}
+    ^routes: [CtValue]{}
+    if decisions_value == .List(decision_values) {
+        loop decision in decision_values.move() {
+            ^fallback: -1
+            ^steps_list: [CtValue]{}
+            if decision == .Struct(_, fields) {
+                loop field in fields.move() {
+                    if field.name == {
+                        "fallback" -> fallback = sema_grammar_int(field.value)
+                        "steps" -> if field.value == .List(step_values) { steps_list = step_values }
+                        else -> {}
+                    }
+                }
+            }
+            base: step_kinds.len()
+            first_steps.push(CtValue.Int{value: base})
+            fallbacks.push(CtValue.Int{value: fallback})
+            loop step in steps_list.move() {
+                ^kinds: [Int]{}
+                ^targets: [Int]{}
+                if step == .Struct(_, fields) {
+                    loop field in fields.move() {
+                        if field.name == {
+                            "kinds" -> kinds = sema_grammar_ints(field.value)
+                            "targets" -> targets = sema_grammar_ints(field.value)
+                            else -> {}
+                        }
+                    }
+                }
+                ^route: [CtValue]{}
+                loop _ in 0..<token_count { route.push(CtValue.Int{value: -1}) }
+                ^kind_values: [CtValue]{}
+                loop (i, kind) in kinds {
+                    kind_values.push(CtValue.Int{value: kind})
+                    if kind >= 0 && kind < token_count && i < targets.len() {
+                        target: targets[i]
+                        route[kind] = CtValue.Int{value: if target >= 0 { target } else { -(base - target - 1) - 2 }}
+                    }
+                }
+                step_kinds.push(CtValue.List{values: kind_values})
+                routes.push(CtValue.List{values: route})
+            }
+        }
+    } else {
+        return None
+    }
+    Val(CtValue.Struct{
+        type_name: "GrammarScanner",
+        fields: [NamedCtValue]{
+            NamedCtValue{name: "lexer", value: lexer},
+            NamedCtValue{name: "keywords", value: keywords},
+            NamedCtValue{name: "names", value: CtValue.List{values: names}},
+            NamedCtValue{name: "texts", value: CtValue.List{values: texts}},
+            NamedCtValue{name: "folds", value: CtValue.List{values: folds}},
+            NamedCtValue{name: "words", value: CtValue.List{values: words}},
+            NamedCtValue{name: "skips", value: CtValue.List{values: skips}},
+            NamedCtValue{name: "holes", value: CtValue.List{values: holes}},
+            NamedCtValue{name: "alone", value: CtValue.List{values: alone}},
+            NamedCtValue{name: "first_steps", value: CtValue.List{values: first_steps}},
+            NamedCtValue{name: "fallbacks", value: CtValue.List{values: fallbacks}},
+            NamedCtValue{name: "step_kinds", value: CtValue.List{values: step_kinds}},
+            NamedCtValue{name: "routes", value: CtValue.List{values: routes}},
+        },
+    })
+}
+
 // `__jet_grammar_<Start>_scanner`: the scanner of plan `entries`'s token
 // kinds and decisions.
 sema_grammar_scanner_item: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, gen: SemaGrammarGen, scanner_entries: ^^[NamedCtValue]) -> Item {
     span: gen.span
-    ^lexer: ExprNode?{None}
-    ^keywords: ExprNode?{None}
-    ^tokens: ExprNode?{None}
-    ^decisions: ExprNode?{None}
-    loop entry in scanner_entries.move() {
-        if entry.name == {
-            "lexer" -> lexer = Val(sema_grammar_literal(type_table, type_delta, ^ast_names, ^tables, entry.value, "GrammarLexer", span))
-            "keywords" -> keywords = Val(sema_grammar_literal(type_table, type_delta, ^ast_names, ^tables, entry.value, "GrammarKeywords", span))
-            "tokens" -> tokens = Val(sema_grammar_literal(type_table, type_delta, ^ast_names, ^tables, entry.value, "GrammarToken", span))
-            "decisions" -> decisions = Val(sema_grammar_literal(type_table, type_delta, ^ast_names, ^tables, entry.value, "GrammarDecision", span))
-            else -> {}
-        }
-    }
-    ^args: [ExprNode]{}
-    if lexer.move() == .Val(expr) { args.push(expr) }
-    if keywords.move() == .Val(expr) { args.push(expr) }
-    if tokens.move() == .Val(expr) { args.push(expr) }
-    if decisions.move() == .Val(expr) { args.push(expr) }
-    init: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "grammar_scanner_of", args, span)
     interned_name_766_0: name_intern(^ast_names, sema_grammar_scanner_constant(gen))
+    if sema_grammar_scanner_ct(scanner_entries.move()) == .Val(scanner_ct) {
+        init: ast_add_expr_unit(^tables, span, AST_NODE_GENERATED)
+        ^definition: ast_const(interned_name_766_0, span, span, init)
+        definition.ty = Val(Type.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_PLAN_MODULE)}.GrammarScanner"})
+        definition.ct = Val(scanner_ct)
+        return Item.Const{value: definition}
+    }
+    init: sema_grammar_core_call(^ast_names, ^tables, SEMA_GRAMMAR_RUNTIME_MODULE, "grammar_scanner_of", [ExprNode]{}, span)
     Item.Const{value: ast_const(interned_name_766_0, span, span, init)}
 }
 

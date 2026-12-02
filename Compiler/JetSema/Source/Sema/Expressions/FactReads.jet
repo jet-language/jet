@@ -9,6 +9,10 @@ use jet_foundation.[
     ast_over_name_text,
     ast_name_text,
     NameTable,
+    name_find,
+    name_index,
+    name_intern,
+    name_table_sized,
     NAME_HASH_BUILD,
     NAME_REFLECT,
     AST_NODE_GENERATED,
@@ -1337,17 +1341,76 @@ SemaInstanceConstants: struct {
 sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, modules: [SemaGraphModuleResult], reflections: [SemaTypeReflection], values: [SemaComptimeItemValue], diagnostics: ^[Diagnostic]) -> SemaInstanceConstants {
     ^rows: [TConstantDef]{}
     ^sources: [SemaComptimeBodySource]{}
-    // The value each reflection's site took at its instance, once the
-    // instance's copy has landed, by reflection.
-    ^known: [Bool?]{}
-    loop reflection in reflections { known.push(sema_fact_site_holds(graph.interner, type_delta, modules, values, reflection)) }
+    if reflections.len() == 0 { return SemaInstanceConstants{rows: rows, sources: sources} }
+    ^has_sites: false
+    loop reflection in reflections {
+        if reflection.site != "" {
+            has_sites = true
+            break
+        }
+    }
+    // Index generic sites and landed body values once when any reflection names
+    // a generic comptime site, preserving first-site and last-value semantics.
+    ^site_keys: name_table_sized(if has_sites { reflections.len() + 1 } else { 1 })
+    ^site_modules: [Int]{}
+    ^site_rows: [Int]{}
+    ^landed_keys: name_table_sized(if has_sites { values.len() + 1 } else { 1 })
+    ^landed_rows: [Int]{}
+    ^known_keys: name_table_sized(if has_sites { reflections.len() + 1 } else { 1 })
+    ^known_values: [Bool]{}
+    if has_sites {
+        loop module_index in 0..<modules.len() {
+            loop source_index in 0..<modules[module_index].comptime_body_sources.len() {
+                source: modules[module_index].comptime_body_sources[source_index]
+                if !sema_comptime_generic_site(source) { skip }
+                if name_find(site_keys, source.key) == None {
+                    ^_: name_intern(^site_keys, source.key)
+                    site_modules.push(module_index)
+                    site_rows.push(source_index)
+                }
+            }
+        }
+        loop back in 0..<values.len() {
+            index: values.len() - 1 - back
+            if values[index].kind != SemaComptimeItemKind.BodyExpression { skip }
+            landed_key: "{values[index].module_identity.id}:{values[index].key}"
+            if name_find(landed_keys, landed_key) == None {
+                ^_: name_intern(^landed_keys, landed_key)
+                landed_rows.push(index)
+            }
+        }
+        loop reflection in reflections {
+            if reflection.site == "" || name_find(known_keys, reflection.key) != None { skip }
+            site_name: name_find(site_keys, reflection.site) ?? skip
+            site_idx: name_index(site_name)
+            site: modules[site_modules[site_idx]].comptime_body_sources[site_rows[site_idx]]
+            carrier: type_carrier_identity(types_syntax(graph.interner, type_delta, reflection.ty))
+            landed_name: name_find(landed_keys, "{site.module_identity.id}:{site.key}#{carrier}") ?? skip
+            row: landed_rows[name_index(landed_name)]
+            if values[row].value == .Bool(holds) {
+                ^_: name_intern(^known_keys, reflection.key)
+                known_values.push(holds)
+            }
+        }
+    }
     // Whether each reflection counts: the first of its key whose guards all
     // hold.
-    ^taken: [Bool]{}
+    ^taken_keys: name_table_sized(reflections.len() + 1)
     loop reflection in reflections {
-        counts: !sema_fact_key_taken(reflection.key, reflections, taken) && sema_fact_guards_hold(reflection.guards, reflections, known)
-        taken.push(counts)
-        if !counts { skip }
+        if name_find(taken_keys, reflection.key) != None { skip }
+        ^guards_ok: true
+        loop guard in reflection.guards {
+            known_name: name_find(known_keys, guard.key) ?? {
+                guards_ok = false
+                break
+            }
+            if known_values[name_index(known_name)] != guard.holds {
+                guards_ok = false
+                break
+            }
+        }
+        if !guards_ok { skip }
+        ^_: name_intern(^taken_keys, reflection.key)
         caller: sema_registration_module_index(graph, reflection.module_identity) ?? -1
         if reflection.type_id {
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_ID_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "TypeId"), is_comptime: true, is_storage: false, value: sema_comptime_reflection_type_id(graph, ^type_delta, caller, reflection.ty)})
@@ -1361,8 +1424,12 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: TYPE_REFLECTION_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: sema_fact_named(graph.interner, ^type_delta, "TypeInfo"), is_comptime: true, is_storage: false, value: sema_fact_declared_value(info)})
             skip
         }
-        site: sema_fact_generic_site(modules, reflection.site) ?? skip
-        if sema_fact_site_landed(graph.interner, type_delta, values, site, reflection.ty) == .Val(row) {
+        site_name: name_find(site_keys, reflection.site) ?? skip
+        site_idx: name_index(site_name)
+        site: modules[site_modules[site_idx]].comptime_body_sources[site_rows[site_idx]]
+        refl_carrier: type_carrier_identity(types_syntax(graph.interner, type_delta, reflection.ty))
+        if name_find(landed_keys, "{site.module_identity.id}:{site.key}#{refl_carrier}") == .Val(landed_name) {
+            row: landed_rows[name_index(landed_name)]
             rows.push(TConstantDef{module_identity: reflection.read_module_identity, key: reflection.key, name: COMPTIME_SITE_TRAIT, span: reflection.span, visibility: NameVisibility.Public, ty: values[row].ty, is_comptime: true, is_storage: false, value: values[row].value})
             skip
         }
@@ -1376,7 +1443,6 @@ sema_fact_instance_constants: fn(type_delta: ^[InternerDelta], graph: ^SemaRegis
             ids.push(sema_comptime_reflection_type_id(graph, ^type_delta, caller, arg))
             infos.push(if sema_fact_type_info_of(graph, ^type_delta, arg, reflection.module_identity) == .Val(info) { Val(sema_fact_declared_value(info)) } else { None })
         }
-        refl_carrier: type_carrier_identity(types_syntax(graph.interner, type_delta, reflection.ty))
         sources.push(sema_comptime_generic_site_instance(graph.interner, ^type_delta, site, reflection.params, ids, infos, refl_carrier))
     }
     remap: sema_comptime_reflection_merge_types(^graph.interner, ^type_delta)

@@ -55,8 +55,10 @@ use {
         Variant,
         VariantField,
         VariantPayload,
+        ast_add_expr_absent,
         ast_add_expr_ident,
         ast_add_expr_int,
+        ast_const,
         ast_expr_span,
         ast_name_text,
         name_empty,
@@ -256,7 +258,18 @@ sema_grammar_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
     ^extra_items: [Item]{}
     if parses {
         sema_grammar_parser_items(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, scanner_entries.move(), ^extra_items)
-        sema_grammar_printer_items(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, printer_value.move(), ^extra_items)
+        if printer_value.move() == .Val(value) {
+            if plan.shapes.len() > 0 {
+                init: ast_add_expr_absent(^tables, span, AST_NODE_GENERATED)
+                ^printer_def: ast_const(name_intern(^ast_names, sema_grammar_printer_constant(gen)), span, span, init)
+                printer_def.ty = Val(Type.Named{name: "{sema_grammar_alias(SEMA_GRAMMAR_PLAN_MODULE)}.GrammarPrinter"})
+                printer_def.ct = Val(value)
+                extra_items.push(Item.Const{value: printer_def})
+                loop shape in plan.shapes { sema_grammar_print_functions(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, shape, ^extra_items) }
+            }
+        } else {
+            sema_grammar_printer_items(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, None, ^extra_items)
+        }
         sema_grammar_walk_items(type_table, ^type_delta, ^ast_names, ^tables, gen, plan, ^extra_items)
     }
     shape_methods.reverse()

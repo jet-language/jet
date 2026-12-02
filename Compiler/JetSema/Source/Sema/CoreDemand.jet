@@ -75,6 +75,7 @@ use jet_foundation.[
     name_find,
     name_index,
     name_intern,
+    name_intern_bytes,
     name_table_sized,
     NameTable,
     foundation_byte_text,
@@ -519,7 +520,7 @@ sema_core_demand_counters: fn(graph: SemaRegistrationGraph, tally: SemaCoreDeman
 // beside a check from text: `counters.core.timed.load_bodies` and
 // `load_ns` for loaded bodies, `counters.core.timed.check_bodies` and
 // `check_ns` for bodies checked from text.
-sema_core_text_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], host_hooks: SemaRegistrationHostHooks, core_cache: SemaCoreBodiesCache, trace_sink: CompilerTraceSink?) {
+sema_core_text_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], host_hooks: SemaRegistrationHostHooks, core_cache: ^SemaCoreBodiesCache, trace_sink: CompilerTraceSink?) {
     if trace_sink == None {
         return
     }
@@ -531,7 +532,31 @@ sema_core_text_counters: fn(graph: SemaRegistrationGraph, modules: [SemaGraphMod
 sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], bodies: SemaCoreBodies?, loaded_rows: [Bool], read: Int, trace_sink: CompilerTraceSink?) {
     sink: trace_sink ?? return
     timed: sink.functions()
-    loaded_keys: sema_core_bodies_loaded_keys(bodies, loaded_rows)
+    ^loaded_count: 0
+    loop hit in loaded_rows {
+        if hit { loaded_count += 1 }
+    }
+    ^loaded_keys: name_table_sized(loaded_count + 1)
+    if loaded_count > 0 && bodies == .Val(file) {
+        loop position in 0..<loaded_rows.len() {
+            if !loaded_rows[position] || position >= file.head.count { skip }
+            ^size: 0
+            ^shift: 0
+            ^start: sema_core_bodies_key_at(file.bytes, file.head, position)
+            if start < 0 || start >= file.bytes.len() { skip }
+            loop {
+                if start >= file.bytes.len() { break }
+                byte: Int{file.bytes[start]}
+                start += 1
+                size |= (byte & 127) << shift
+                if byte < 128 { break }
+                shift += 7
+            }
+            if size > 0 && start + size <= file.bytes.len() {
+                ^_: name_intern_bytes(^loaded_keys, file.bytes, start, start + size)
+            }
+        }
+    }
     ^loaded: 0
     ^load_bodies: 0
     ^load_ns: 0
@@ -554,8 +579,8 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
         }
         loop (index, function) in checked.functions {
             if function.stand_in { skip }
-            spent: took.get(index)
-            if name_find(loaded_keys, function.key) != None {
+            spent: if timed { took.get(index) } else { Int?{None} }
+            if loaded_count > 0 && name_find(loaded_keys, function.key) != None {
                 loaded += 1
                 if spent == .Val(ns) {
                     load_bodies += 1
@@ -567,13 +592,9 @@ sema_core_text_count: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModule
                 check_bodies += 1
                 check_ns += ns
             }
-            ^lowering_root: false
-            if graph.core_lowering_roots == .Val(roots) {
-                lowering_root = name_find(roots, function.key) != None
-            }
             if in_prelude { prelude += 1 } else if function.generic_params.len() > 0 { generic += 1 } else if function.kind == .TraitMethod(_, _, _, _, _) {
                 trait_impl += 1
-            } else if function.synthetic { generated += 1 } else if lowering_root || (function.name == "close" && function.kind == .Method(_, _)) {
+            } else if function.synthetic { generated += 1 } else if (function.name == "close" && function.kind == .Method(_, _)) || (if graph.core_lowering_roots == .Val(roots) { name_find(roots, function.key) != None } else { false }) {
                 root += 1
             } else if sema_core_demand_checked(graph.core_demand, function.key) { demand += 1 } else {
                 upfront += 1

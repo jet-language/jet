@@ -544,19 +544,21 @@ jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnosti
         held.push(diagnostic)
         held_owners.push(owner)
     }
-    loop (at, root) in roots {
-        // One root reaches every loaded package (an empty `reached`); a
-        // workspace check's root reaches its dependency closure.
-        reached: if roots.len() == 1 || root < 0 { [Bool]{} } else { jet_driver_package_closure(load.packages, root) }
-        display_root: if root >= 0 { load.packages[root].root_path } else { entry_root }
-        loop index in 0..<load.packages.len() {
-            if !failing[index] || (reached.len() > 0 && !reached[index]) { skip }
-            loop (position, diagnostic) in held {
-                if held_owners[position] == index { kept[at].push(jet_driver_root_displayed(diagnostic, entry_root, load, root)) }
+    if held.len() > 0 {
+        loop (at, root) in roots {
+            // One root reaches every loaded package (an empty `reached`); a
+            // workspace check's root reaches its dependency closure.
+            reached: if roots.len() == 1 || root < 0 { [Bool]{} } else { jet_driver_package_closure(load.packages, root) }
+            display_root: if root >= 0 { load.packages[root].root_path } else { entry_root }
+            loop index in 0..<load.packages.len() {
+                if !failing[index] || (reached.len() > 0 && !reached[index]) { skip }
+                loop (position, diagnostic) in held {
+                    if held_owners[position] == index { kept[at].push(jet_driver_root_displayed(diagnostic, entry_root, load, root)) }
+                }
+                package: load.packages[index]
+                shown_root: jet_driver_display_path(display_root, package.root_path)
+                kept[at].push(jet_driver_diagnostic_without_span("E0626", "Dependency package `{package.name}` has errors", "a dependency package is checked as its own package; its errors, shown above, fail every package that imports it", "fix the errors shown above; `jet check {shown_root}` checks that package on its own"))
             }
-            package: load.packages[index]
-            shown_root: jet_driver_display_path(display_root, package.root_path)
-            kept[at].push(jet_driver_diagnostic_without_span("E0626", "Dependency package `{package.name}` has errors", "a dependency package is checked as its own package; its errors, shown above, fail every package that imports it", "fix the errors shown above; `jet check {shown_root}` checks that package on its own"))
         }
     }
     kept
@@ -643,16 +645,24 @@ priv jet_driver_is_import_cascade_code: fn(code: String) -> Bool {
 
 priv jet_driver_link_import_cascades: fn(load: JetDriverLoadResult, diagnostics: ^[Diagnostic]) {
     if diagnostics.len() < 2 { return }
+    ^error_indices: [Int]{}
+    loop idx in 0..<diagnostics.len() {
+        if diagnostics[idx].severity == DIAGNOSTIC_ERROR { error_indices.push(idx) }
+    }
+    if error_indices.len() == 0 { return }
     loop loaded in load.modules {
         if loaded.source_unit_index < 0 || loaded.source_unit_index >= load.source_units.len() { skip }
         unit: load.source_units[loaded.source_unit_index]
         if loaded.program.imports.len() == 0 { skip }
+        ^unit_errors: [Int]{}
+        loop idx in error_indices {
+            if diagnostics[idx].source_path == Val(unit.path) { unit_errors.push(idx) }
+        }
+        if unit_errors.len() == 0 { skip }
         loop declaration in loaded.program.imports {
             ^root_index: -1
-            loop idx in 0..<diagnostics.len() {
-                candidate: diagnostics[idx]
-                if candidate.severity != DIAGNOSTIC_ERROR || candidate.source_path != Val(unit.path) { skip }
-                span: candidate.span ?? skip
+            loop idx in unit_errors {
+                span: diagnostics[idx].span ?? skip
                 if span.start <= declaration.span.end && declaration.span.start <= span.end {
                     root_index = idx
                     break
@@ -785,7 +795,7 @@ priv jet_driver_declaration_chunk_at: fn(chunks: [JetDriverDeclarationChunk], of
 }
 
 priv jet_driver_link_declaration_cascades: fn(load: JetDriverLoadResult, diagnostics: ^[Diagnostic]) {
-    if diagnostics.len() < 2 { return }
+    if diagnostics.len() < 2 || !jet_driver_has_errors(diagnostics) { return }
     positions: jet_driver_source_file_positions(load.source_files)
     ^paths: [String]{}
     loop diagnostic in diagnostics {
