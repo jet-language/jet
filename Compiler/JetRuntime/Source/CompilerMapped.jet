@@ -201,12 +201,12 @@ compiler_mapped_unregister: fn(node: I64) {
                 kind = MAPPED_HELD
                 pointer = compiler_mapped_mmap(number, length)
             } else {
-                spare: compiler_mapped_spare(path)
+                spare: compiler_mapped_spare(key, scratch)
                 if (spare < I64{0}) { failure = spare } else if compiler_mapped_clone(spare, number) {
                     kind = MAPPED_CLONE
                     pointer = compiler_mapped_mmap(spare, length)
                 } else {
-                    slot = compiler_mapped_hold(number, spare, length)
+                    slot = compiler_mapped_hold(file, number, spare, length, scratch, errno)
                     if (slot != I64{0}) {
                         kind = MAPPED_HELD
                         pointer = sync_load(wrapping(slot + I64{24}))
@@ -340,8 +340,9 @@ compiler_mapped_unwritable: fn(fd: I64, scratch: I64) -> Bool {
 
 // An unnamed temp file for `path`'s clone or copy, opened read-write: in the
 // file's own directory, where a clone shares its file system, else in the
-// temp directory. Its descriptor, or the negative errno of the last refusal.
-compiler_mapped_spare: fn(path: I64) -> I64 {
+// temp directory, else an in-memory unnamed file (memfd_create). Its
+// descriptor, or the negative errno of the last refusal.
+compiler_mapped_spare: fn(path: I64, scratch: I64) -> I64 {
     data_value: rt_text_data(path)
     length: rt_text_len(path)
     ^cut: I64{-1}
@@ -365,6 +366,11 @@ compiler_mapped_spare: fn(path: I64) -> I64 {
     fd = compiler_mapped_tmpfile(name)
     fd_c_fs_path_drop(name)
     jet_rt_string_drop(temp)
+    if (fd >= I64{0}) { return fd }
+    // memfd_create's name, "jet-map" and its NUL, with MFD_CLOEXEC.
+    rt_text_store(scratch, I64{31632318933525866})
+    memory: os_memfd_create_i64(scratch, I64{1})
+    if (memory >= I64{0}) { return memory }
     fd
 }
 
@@ -421,8 +427,9 @@ compiler_mapped_copy: fn(from: I64, to: I64, length: I64, offset: I64) -> I64 {
 // Holds `fd`'s file with a read lease and maps it. The lease slot, with the
 // mapping at its pointer word, or 0 when the file takes no lease: larger than
 // MAPPED_LEASE_LIMIT, open for writing anywhere, not the caller's own, on a
-// file system without leases, or every slot is in use.
-compiler_mapped_hold: fn(fd: I64, spare: I64, length: I64) -> I64 {
+// file system without leases, shrunk before the lease took hold, or every slot
+// is in use.
+compiler_mapped_hold: fn(file: I64, fd: I64, spare: I64, length: I64, scratch: I64, errno: I64) -> I64 {
     if (length > MAPPED_LEASE_LIMIT) { return I64{0} }
     table: compiler_mapped_lease_table()
     if (table == I64{0}) { return I64{0} }
@@ -454,7 +461,23 @@ compiler_mapped_hold: fn(fd: I64, spare: I64, length: I64) -> I64 {
             granted = host_syscall(I64{72}, fd, I64{1024}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
         }
     }
-    if granted { return slot }
+    if granted {
+        // Confirm the file did not shrink between the first fstat and the
+        // lease; if it did and no break has started, drop the lease and fall
+        // through to the zero-padded copy so reading the mapped range cannot
+        // fault with SIGBUS.
+        jet_fd_stat_raw(file, scratch, errno)
+        if (rt_text_word(errno) == I64{0} && rt_text_word(wrapping(scratch + I64{56})) >= length) {
+            return slot
+        }
+        if (sync_cas(slot, I64{2}, I64{4}) == I64{2}) {
+            compiler_mapped_unlease(fd)
+            compiler_mapped_munmap(pointer, length)
+            sync_store(slot, I64{0})
+            return I64{0}
+        }
+        return slot
+    }
     // No lease was taken, so no break names the slot: it is free again.
     sync_store(slot, I64{0})
     compiler_mapped_munmap(pointer, length)

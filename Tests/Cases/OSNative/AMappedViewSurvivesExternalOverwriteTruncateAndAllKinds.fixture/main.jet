@@ -1,0 +1,142 @@
+// A live borrowed View<U8> over a multi-page MappedFile never sees another
+// process's writes or truncation, even across 4 KiB page boundaries past the
+// new end of the file. Also verifies the non-empty Copy fallback when another
+// process holds the file open for writing at map time, and mapping through a
+// symbolic link.
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+PAGE: 4096
+
+make_pages: fn(a: U8, b: U8, c: U8, d: U8) -> [U8] {
+    ^bytes: [U8]{}
+    loop _ in 0..<PAGE { bytes.push(a) }
+    loop _ in 0..<PAGE { bytes.push(b) }
+    loop _ in 0..<PAGE { bytes.push(c) }
+    loop _ in 0..<PAGE { bytes.push(d) }
+    bytes
+}
+
+sample_pages: fn(view: View<U8>) -> String {
+    "{view[0]},{view[PAGE]},{view[PAGE * 2]},{view[PAGE * 3]},{view[PAGE * 4 - 1]}"
+}
+
+kind_label: fn(kind: files.MapKind) -> String {
+    if kind == {
+        .Clone -> "Clone"
+        .Held -> "Held"
+        .Copy -> "Copy"
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("map-multipage")!
+
+    // 1. Multi-page file (16 KiB) with live borrowed views held across
+    //    cross-process overwrite, truncate-to-zero, and shorter rewrite.
+    path: files.join(scratch.path, "pages.bin")
+    files.write_bytes(path, make_pages(U8{65}, U8{66}, U8{67}, U8{68}))!
+
+    mapped: files.map(path)!
+    whole: mapped.window_len(0, PAGE * 4) !! panic("whole window")
+    head: mapped.window_len(0, 8) !! panic("head window")
+    tail: mapped.window_len(PAGE * 3, 8) !! panic("tail window")
+    before_kind: mapped.kind()
+    was_held: before_kind == .Held
+    print("before kind ok: {before_kind == .Clone || before_kind == .Held}")
+    print("before borrowed: {sample_pages(whole)} head={head[0]} tail={tail[0]}")
+
+    // Another process overwrites page 0 and page 3 in place.
+    overwrite_status: process.call(
+        process.cmd(
+            [
+                "sh",
+                "-c",
+                "printf ZZZZ | dd of=\"$1\" conv=notrunc status=none && printf YYYY | dd of=\"$1\" bs=1 seek=12288 conv=notrunc status=none",
+                "sh",
+                path,
+            ],
+        ),
+    )!
+    print("overwrite status: {overwrite_status}")
+    disk_p0: files.read_at(path, 0, 4)!
+    disk_p3: files.read_at(path, PAGE * 3, 4)!
+    print("disk after overwrite: {disk_p0[0]},{disk_p3[0]}")
+    print("borrowed after overwrite: {sample_pages(whole)} head={head[0]} tail={tail[0]}")
+
+    // Another process truncates the 16 KiB file to 0 bytes and rewrites 5 bytes.
+    trunc_status: process.call(
+        process.cmd(["sh", "-c", ": > \"$1\" && printf short > \"$1\"", "sh", path]),
+    )!
+    print("truncate+rewrite status: {trunc_status}")
+    print("disk len after truncate: {files.read_bytes(path)!.len()}")
+    print("map len after truncate: {mapped.len()}")
+    print("borrowed after truncate: {sample_pages(whole)} head={head[0]} tail={tail[0]}")
+
+    after_kind: mapped.kind()
+    settled_ok: if after_kind == {
+        .Clone -> !was_held
+        .Held -> false
+        .Copy -> was_held
+    }
+    print("kind transitioned cleanly: {settled_ok}")
+
+    // 2. Non-empty Copy path: another process holds the file open for writing
+    //    at map time so a read lease cannot be taken.
+    busy_path: files.join(scratch.path, "busy.bin")
+    ready_path: files.join(scratch.path, "ready")
+    go_path: files.join(scratch.path, "go")
+    files.write_bytes(busy_path, make_pages(U8{80}, U8{81}, U8{82}, U8{83}))!
+
+    busy_for_task: busy_path.copy()
+    ready_for_task: ready_path.copy()
+    go_for_task: go_path.copy()
+    holder: task {
+        process.call(
+            process.cmd(
+                [
+                    "sh",
+                    "-c",
+                    "exec 3<>\"$1\"; printf ok > \"$2\"; while [ ! -f \"$3\" ]; do sleep 0.01; done; printf XXXX >&3; : > \"$1\"; exec 3>&-",
+                    "sh",
+                    busy_for_task,
+                    ready_for_task,
+                    go_for_task,
+                ],
+            ),
+        )!
+    }
+    loop !files.exists(ready_path) { time.sleep(5ms) }
+
+    busy_map: files.map(busy_path)!
+    busy_whole: busy_map.window_len(0, PAGE * 4) !! panic("busy window")
+    busy_kind: busy_map.kind()
+    print("busy map kind ok: {busy_kind == .Copy || busy_kind == .Clone}")
+
+    files.write(go_path, "go")!
+    holder_status: holder.join() !! panic("join")
+    print("busy writer status: {holder_status}")
+    print("busy disk len: {files.read_bytes(busy_path)!.len()}")
+    print("busy borrowed after truncate: {sample_pages(busy_whole)}")
+
+    // 3. Symbolic link to a multi-page file maps cleanly and stays stable.
+    target_path: files.join(scratch.path, "target.bin")
+    link_path: files.join(scratch.path, "link.bin")
+    files.write_bytes(target_path, make_pages(U8{71}, U8{72}, U8{73}, U8{74}))!
+    files.symlink(target_path, link_path)!
+
+    link_map: files.map(link_path)!
+    link_whole: link_map.window_len(0, PAGE * 4) !! panic("link window")
+    link_cut: process.call(process.cmd(["sh", "-c", ": > \"$1\"", "sh", target_path]))!
+    print("symlink truncate status: {link_cut}")
+    print("symlink borrowed after truncate: {sample_pages(link_whole)}")
+
+    // 4. Empty file reports Copy.
+    empty_path: files.join(scratch.path, "empty.bin")
+    files.write(empty_path, "")!
+    empty_map: files.map(empty_path)!
+    print("empty kind: {kind_label(empty_map.kind())}")
+}
