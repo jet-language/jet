@@ -1,0 +1,39 @@
+use {
+    files: core.files
+    net: core.net
+    process: core.process
+}
+
+run: fn() {
+    scratch: files.temp_dir("unix-peer")!
+    sock: files.join(scratch.path, "peer.sock")
+    uid_text: process.check_output(process.cmd(["id", "-u"]))!.trim()
+    gid_text: process.check_output(process.cmd(["id", "-g"]))!.trim()
+    expected_uid: Int.parse(uid_text) !! panic("uid parse")
+    expected_gid: Int.parse(gid_text) !! panic("gid parse")
+
+    listener: net.unix_listen(sock)!
+    sock_for_client: sock.copy()
+    client_task: task {
+        client: net.unix_connect(sock_for_client)!
+        peer: net.unix_peer(client)!
+        net.unix_close(client)!
+        peer
+    }
+    server: net.unix_accept(listener)!
+    server_peer: net.unix_peer(server)!
+    client_peer: client_task.join() !! panic("client task")
+
+    print("server matches uid/gid: {server_peer.user == expected_uid && server_peer.group == expected_gid}")
+    print("client matches uid/gid: {client_peer.user == expected_uid && client_peer.group == expected_gid}")
+    print("peers equal: {server_peer == client_peer}")
+    other: net.UnixPeer{user: expected_uid + 1, group: expected_gid}
+    print("different peer unequal: {server_peer != other}")
+
+    net.unix_close(server)!
+    closed_ok: if net.unix_peer(server) == {
+        .Ok(_) -> false
+        .Err(err) -> err == .Closed(_)
+    }
+    print("closed stream refused: {closed_ok}")
+}
