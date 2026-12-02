@@ -4801,12 +4801,6 @@ priv delivery_cancel: fn(delivery: Delivery) -> Delivery ServiceError! {
     Ok(delivery)
 }
 
-// Durable acceptance: an existing key resolves to its receipt; a new key
-// appends a signed acceptance and queues it for the worker.
-priv runtime_send: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, message: String, key: String) -> Delivery ServiceError! {
-    runtime_send_checked(runtime, endpoint, message, key, None, 0)!
-}
-
 priv runtime_send_checked: fn(runtime: ServiceRuntime, endpoint: ServiceEndpoint, message: String, key: String, room: service_tasks.Semaphore?, capacity: Int) -> Delivery ServiceError! {
     authority_validate_runtime(runtime)!
     validate_endpoint_identity(endpoint.authority, endpoint.tree, endpoint.worker, endpoint.generation)!
@@ -5194,19 +5188,24 @@ priv close_worker_box: fn<M>(open: Shared<Bool>, mailbox: Receiver<WorkerEnvelop
     drain_worker_mailbox(mailbox)
 }
 
-priv spawn_worker_box: fn<S, M>(state: ^^S, handler: ^^fn(S, M) -> S Err!) -> WorkerBox<M> {
-    { sender: inbox, receiver: mailbox }: channel<WorkerEnvelope<M>>()
+priv spawn_batch_box: fn<Q>(state: ^^BatchState<Q>, step: ^^fn(BatchState<Q>, WorkerEnvelope<Job<Q, ()>>) -> BatchState<Q> Err!) -> WorkerBox<Job<Q, ()>> {
+    { sender: inbox, receiver: mailbox }: channel<WorkerEnvelope<Job<Q, ()>>>()
     open: Shared<Bool>{true}
     worker_open: open.copy()
     worker: task ^^mailbox {
         ^current: state
         loop envelope in mailbox {
-            if !plain_worker_turn(^current, handler, envelope) { break }
+            if step(current, envelope) == {
+                .Ok(next) -> { current = next }
+                .Err(_) -> break
+            }
         }
+        loop d in current.dones { d.close() }
+        current.dones.clear()
         close_worker_box(worker_open, mailbox)
     }
     worker.detach()
-    WorkerBox<M>{inbox: inbox, open: open}
+    WorkerBox<Job<Q, ()>>{inbox: inbox, open: open}
 }
 
 priv supervise_worker_box: fn<S, M>(start: ^^fn() -> S Err!, handler: ^^fn(S, M) -> S Err!, policy: Shared<RestartBudget>, live_restarts: Shared<[Int]>) -> WorkerBox<M> Err! {
@@ -5231,18 +5230,6 @@ priv supervise_worker_box: fn<S, M>(start: ^^fn() -> S Err!, handler: ^^fn(S, M)
     }
     worker.detach()
     WorkerBox<M>{inbox: inbox, open: open}
-}
-
-priv plain_worker_turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S Err!, envelope: WorkerEnvelope<M>) -> Bool {
-    handled: if handler(current, envelope.message) == {
-        .Ok(next) -> {
-            current = next
-            true
-        }
-        .Err(_) -> false
-    }
-    envelope.finish()
-    handled
 }
 
 priv supervised_worker_turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S Err!, envelope: WorkerEnvelope<M>) -> Bool Err! {
@@ -5323,11 +5310,13 @@ priv Job: enum<Q, R> {
 }
 
 // A batched worker's messages waiting for their batch, with the durable
-// receipts among them; `round` counts the batches handed over, so a late
-// timer flushes nothing.
+// receipts and call waiters among them; `round` counts the batches handed over,
+// so a late timer flushes nothing.
 priv BatchState: struct<Q> {
     pending: [Q],
     receipts: [PendingEntry],
+    replies: [WorkerReply<()>],
+    dones: [Sender<Bool>],
     round: Int,
 }
 
@@ -5361,6 +5350,9 @@ priv batched_declare: fn<Q>(tree: ^ServiceTree, name: String, handler: ^^fn([Q])
     if batch < 1 || batch > capacity {
         return Err(ServiceError.Policy("batch must be positive and no larger than the mailbox capacity"))
     }
+    if wait.ns < 0 {
+        return Err(ServiceError.Policy("batch wait duration must be non-negative"))
+    }
     room: service_tasks.Semaphore.new(capacity)
     id: declare_worker(^tree, name, handler_name, capacity, room)!
     live_restarts: worker_live_restarts_cell(tree, id)
@@ -5370,18 +5362,21 @@ priv batched_declare: fn<Q>(tree: ^ServiceTree, name: String, handler: ^^fn([Q])
     // The timer reaches the worker through its own mailbox, which exists
     // only once the worker box does.
     timer_inbox: Shared<WorkerBox<Job<Q, ()>>?>{None}
-    step: fn(state: BatchState<Q>, job: Job<Q, ()>) -> BatchState<Q> Err! {
+    step: fn(state: BatchState<Q>, envelope: WorkerEnvelope<Job<Q, ()>>) -> BatchState<Q> Err! {
         ^current: state
-        if job == {
-            .Message(message, _, receipt) -> {
+        if envelope.message == {
+            .Message(message, reply, receipt) -> {
                 room_free(room, starved, wake)
                 current.pending.push(message.copy())
+                if reply == .Val(asker) { current.replies.push(asker.copy()) }
+                if envelope.done == .Val(done) { current.dones.push(done.copy()) }
                 if receipt == .Val(entry) { current.receipts.push(entry.copy()) }  // copy: the job lends its receipt
                 if current.pending.len() >= batch { hand_over(^current, handler, policy, live_restarts)! } else if current.pending.len() == 1 {
                     arm_flush(timer_inbox, wait, current.round)
                 }
             }
             .Flush(round) -> {
+                envelope.finish()
                 if round == current.round && current.pending.len() > 0 {
                     hand_over(^current, handler, policy, live_restarts)!
                 }
@@ -5389,7 +5384,7 @@ priv batched_declare: fn<Q>(tree: ^ServiceTree, name: String, handler: ^^fn([Q])
         }
         current
     }
-    inbox: spawn_worker_box(BatchState<Q>{pending: [Q]{}, receipts: [PendingEntry]{}, round: 0}, step) !! return Err(worker_task_failed(name))
+    inbox: spawn_batch_box(BatchState<Q>{pending: [Q]{}, receipts: [PendingEntry]{}, replies: [WorkerReply<()>]{}, dones: [Sender<Bool>]{}, round: 0}, step) !! return Err(worker_task_failed(name))
     ^slot: timer_inbox.guard_edit()
     slot.value = Val(inbox)
     Ok(Endpoint<Q, ()>{id: id, inbox: inbox, room: room, capacity: capacity, starved: starved, wake: wake, feeder_started: Shared<Bool>{false}})
@@ -5564,14 +5559,21 @@ priv hand_over: fn<Q>(state: ^BatchState<Q>, handler: fn([Q]) Err!, policy: Shar
         worker_record_live_restarts(live_restarts, restarts)
     }
     if !handled {
+        loop d in state.dones { d.close() }
         state.pending.clear()
         state.receipts.clear()
+        state.replies.clear()
+        state.dones.clear()
         state.round += 1
         return Err("batched worker stopped after its restart budget")
     }
     loop entry in state.receipts { receipt_commit(entry) }
+    loop asker in state.replies { asker.answer(()) }
+    loop d in state.dones { d.close() }
     state.pending.clear()
     state.receipts.clear()
+    state.replies.clear()
+    state.dones.clear()
     state.round += 1
 }
 
@@ -5895,6 +5897,69 @@ priv endpoint_typed_runtime_send: fn<Q: [Encode, Decode], R>(runtime: ServiceRun
     assert(saw_unavailable)
     assert_eq(returned_value, Val(99))
     stop(^services) !! panic("stop")
+}
+
+#Test("a call on a batched worker succeeds once its batch runs and reports Ambiguous when the batch exhausts restarts") {
+    seen: Shared<[Int]>{[Int]{}}
+    ^services: tree("batched-call")
+    bulk: batched_worker(
+        ^services,
+        "bulk",
+        fn(items: [Int]) Err! {
+            ^log: seen.guard_edit()
+            loop item in items { log.value.push(item) }
+        },
+        "bulk",
+        2,
+        15ms,
+        8,
+    ) !! panic("batched worker must declare")
+    start(^services) !! panic("batched tree must start")
+    // Single-item call waits for the wait timer and succeeds once flushed.
+    services.call(bulk, 10) !! panic("batched call must succeed after timer flush")
+    // Full-batch call succeeds once the batch reaches its size.
+    services.send(bulk, 20) !! panic("send 20")
+    services.call(bulk, 30) !! panic("batched call must succeed on full batch")
+    log: seen.guard_read()
+    assert_eq(log.value, [Int]{10, 20, 30})
+    stop(^services) !! panic("stop")
+
+    ^failing: tree("batched-call-fail")
+    failing.set_restart_policy(limit: 0, window: 5s, backoff: 0ms) !! panic("policy")
+    broken: batched_worker(
+        ^failing,
+        "broken",
+        fn(items: [Int]) Err! { Err("batch of {items.len()} failed") },
+        "broken",
+        1,
+        10ms,
+        4,
+    ) !! panic("broken batched worker must declare")
+    start(^failing) !! panic("failing tree must start")
+    if failing.call(broken, 1) == {
+        .Err(refused) -> {
+            assert(refused.reason == .Ambiguous(_))
+            assert_eq(refused.value, None)
+        }
+        .Ok(_) -> panic("failed batched call must report Ambiguous")
+    }
+    stop(^failing) !! panic("stop failing")
+}
+
+#Test("a batched worker rejects a negative wait duration with Policy") {
+    ^services: tree("batched-neg-wait")
+    if batched_worker(
+        ^services,
+        "bulk",
+        fn(items: [Int]) Err! { _: items.len() },
+        "bulk",
+        2,
+        service_time.duration_ms(-1),
+        8,
+    ) == {
+        .Err(error) -> assert(error == .Policy(_))
+        .Ok(_) -> panic("negative wait must be rejected with Policy")
+    }
 }
 
 #Test("authority rotation clears partitioned on the old generation so stop reports NotStarted") {
