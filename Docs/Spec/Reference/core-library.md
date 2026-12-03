@@ -407,7 +407,7 @@ and the loader's exported list is [`CoreModules.jet`](../../../Compiler/JetFound
 The list below is the source-facing module inventory. A module may be a
 namespace-only provider boundary; its presence in the registry does not imply
 that every provider operation is available on every target.
-The built-module inventory is a source-facing registry, not a missing-domain ledger. Memory management is ownership with no tracing collector: intentional cycles use `Shared.Weak` back-edges or `Pool`/`Id` slots.
+The built-module inventory is a source-facing registry, not a missing-domain ledger. Memory management is ownership with no tracing collector: intentional cycles use `Shared.Weak` back-edges or `Slots`/`ID` handles.
 
 - `app`
 - `core`

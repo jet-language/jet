@@ -1,0 +1,73 @@
+// Intrusive ready-queue links embedded directly in each `Job` record stored
+// inside `Slots<Job>`: zero auxiliary node allocation and safe stale-ID checks.
+Job: struct {
+    name: String,
+    priority: Int,
+    next_ready: ID<Job>?,
+    prev_ready: ID<Job>?,
+}
+
+ReadyQueue: struct {
+    head: ID<Job>?,
+    tail: ID<Job>?,
+
+    push_back: fn(^self, jobs: ^Slots<Job>, id: ID<Job>) {
+        jobs.get(id)?.prev_ready = self.tail
+        jobs.get(id)?.next_ready = None
+        if self.tail == .Val(prev) {
+            jobs.get(prev)?.next_ready = Val(id)
+        } else {
+            self.head = Val(id)
+        }
+        self.tail = Val(id)
+    }
+
+    remove_link: fn(^self, jobs: ^Slots<Job>, id: ID<Job>) {
+        prev_id: jobs.get(id)?.prev_ready
+        next_id: jobs.get(id)?.next_ready
+        if prev_id == .Val(p) {
+            jobs.get(p)?.next_ready = next_id
+        } else {
+            self.head = next_id
+        }
+        if next_id == .Val(n) {
+            jobs.get(n)?.prev_ready = prev_id
+        } else {
+            self.tail = prev_id
+        }
+        jobs.get(id)?.prev_ready = None
+        jobs.get(id)?.next_ready = None
+    }
+
+    drain_names: fn(self, jobs: Slots<Job>) -> String {
+        ^out: [String]{}
+        ^cur: self.head
+        loop cur == .Val(id) {
+            if jobs.get(id) == .Val(job) {
+                out.push("{job.name}({job.priority})")
+                cur = job.next_ready
+            } else {
+                cur = None
+            }
+        }
+        out.join(", ")
+    }
+}
+
+run: fn() {
+    ^jobs: Slots<Job>.new()
+    j1: jobs.add(Job{name: "parse", priority: 1, next_ready: None, prev_ready: None})
+    j2: jobs.add(Job{name: "check", priority: 2, next_ready: None, prev_ready: None})
+    j3: jobs.add(Job{name: "emit", priority: 3, next_ready: None, prev_ready: None})
+
+    ^queue: ReadyQueue{head: None, tail: None}
+    queue.push_back(^jobs, j1)
+    queue.push_back(^jobs, j2)
+    queue.push_back(^jobs, j3)
+    print("initial: {queue.drain_names(jobs)}")
+
+    queue.remove_link(^jobs, j2)
+    _: jobs.remove(j2)
+    print("after remove: {queue.drain_names(jobs)}")
+    print("removed job live: {jobs.has(j2)}")
+}

@@ -1,0 +1,44 @@
+// Observer list backed by `Shared.Weak<Listener>`: subscribers are notified
+// while alive, and dropped subscribers are pruned automatically on dispatch.
+Listener: struct {
+    name: String,
+    seen: Int,
+}
+
+Topic: struct {
+    subscribers: [Shared.Weak<Listener>],
+
+    subscribe: fn(^self, listener: Shared<Listener>) {
+        self.subscribers.push(listener.downgrade())
+    }
+
+    notify: fn(^self, delta: Int) -> Int {
+        ^kept: [Shared.Weak<Listener>]{}
+        ^delivered: 0
+        loop weak_ref in self.subscribers {
+            if weak_ref.upgrade() == .Val(live) {
+                live.seen += delta
+                delivered += 1
+                kept.push(weak_ref.copy())
+            }
+        }
+        self.subscribers = kept.move()
+        delivered
+    }
+}
+
+run: fn() {
+    ^topic: Topic{subscribers: [Shared.Weak<Listener>]{}}
+    alpha: Shared{Listener{name: "alpha", seen: 0}}
+    topic.subscribe(alpha)
+
+    if true {
+        temp: Shared{Listener{name: "temp", seen: 0}}
+        topic.subscribe(temp)
+        first: topic.notify(10)
+        print("first delivered={first} alpha={alpha.seen} temp={temp.seen}")
+    }
+
+    second: topic.notify(5)
+    print("second delivered={second} alpha={alpha.seen} remaining={topic.subscribers.len()}")
+}

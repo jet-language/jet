@@ -10,13 +10,16 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ComputedField](ComputedField.jet) — A marked computed field keeps its answer until a stored sibling in its dependency graph changes.
 - [CopyVerb](CopyVerb.jet) — `x.copy()` — the one copy sigil.
 - [DeferConsume](DeferConsume.jet) — `defer close(resource)` consumes its resource when the scope exits.
+- [DoublyLinkedList](DoublyLinkedList.jet) — Doubly linked list with generational `Slots<Node>` and checked `ID<Node>?` prev/next links.
 - [EffectDenials](EffectDenials.jet) — Memory floors are effect denials.
 - [EntityTree](EntityTree.jet)
 - [EntityWorld](EntityWorld.jet) — Slots: `Slots<T>`/`ID<T>` — a generational value store.
 - [ExpiringSecret](ExpiringSecret.jet)
+- [IntrusiveList](IntrusiveList.jet) — Intrusive ready-queue links embedded directly in `Job` records inside `Slots<Job>`.
 - [LocalCache](LocalCache.jet)
 - [Memoize](Memoize.jet) — Pure function-result memoization has one bounded default and one explicit unbounded spelling.
 - [MethodFootprint](MethodFootprint.jet) — Sema infers the record fields each method reads or changes through `self`; an expert may state them on the receiver with `^self.field` or the member spread…
+- [Observers](Observers.jet) — Observer list backed by `Shared.Weak<Listener>` with automatic dead-subscriber pruning.
 - [Ownership](Ownership.jet) — Ownership: unmarked is read by default, `^` to write/change, `^` to move, `x.copy()` to copy.
 - [ParameterModes](ParameterModes.jet)
 - [Pin](Pin.jet) — `Pin<T>` is the address-stability contract.
@@ -30,6 +33,20 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
 - [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a shared buffer that slices share and appends and prepends grow into.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
+
+## Relationship Capability Matrix
+
+Every graph and shared-object relationship shape expressed in Jet's ratified `Slots<T>` / `ID<T>` and `Shared<T>` / `Shared.Weak<T>` model:
+
+| Relationship shape | Ratified Jet mechanism | Runnable golden example(s) |
+| --- | --- | --- |
+| Parent pointers | `Slots<T>` + `parent: ID<T>?` or `Shared.Weak<T>` back-edge | [EntityTree.jet](EntityTree.jet), [SharedLinks.jet](SharedLinks.jet), [WeakFieldWrite.jet](Shared/WeakFieldWrite.jet) |
+| Cycles | Mutual `ID<T>?` handles in `Slots<T>` or `Shared.Weak<T>` back-edges | [EntityWorld.jet](EntityWorld.jet), [SharedWeakCycle.jet](Shared/SharedWeakCycle.jet), [WeakBackEdge.jet](Expert/WeakBackEdge.jet) |
+| Doubly linked lists | `Slots<Node>` with checked `prev: ID<Node>?` / `next: ID<Node>?` links | [DoublyLinkedList.jet](DoublyLinkedList.jet) |
+| Observers | `[Shared.Weak<Listener>]` with `.upgrade()` and dead-entry pruning | [Observers.jet](Observers.jet) |
+| Shared objects | `Shared<T>` with direct field reads/writes, `?.`, and `.same()` identity | [SharedLinks.jet](SharedLinks.jet), [SharedConfig.jet](Shared/SharedConfig.jet), [SharedFieldWrite.jet](Shared/SharedFieldWrite.jet) |
+| Intrusive lists | Embedded `prev`/`next: ID<T>?` link fields inside records owned by `Slots<T>` | [IntrusiveList.jet](IntrusiveList.jet) |
+| Cross-task sharing | `Shared<T>` and `Shared.Weak<T>` shared across spawned `task`s | [SharedTaskCrossing.jet](Shared/SharedTaskCrossing.jet) |
 
 ## Allocation
 
