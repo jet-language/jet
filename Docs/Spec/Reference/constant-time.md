@@ -16,9 +16,8 @@ A tag's `impl Marker` block may write `timing: .Free | .Fixed` and
 index, a slice bound, a division, a shift amount, an exponent, an allocation
 size, an indirect call target, a `?` or a `??` (E0737); must not be held in an
 `Int` or a `Float` (E0738); and must not reach a checked `+`, `-` or `*` outside
-`wrapping(...)`, `saturating(...)` or a wrapping or saturating arithmetic mode
-(E0739). A list's or a string's length is public whatever its contents
-carry.
+`wrapping(...)` or `saturating(...)` (E0739). A list's or a string's length is
+public whatever its contents carry.
 
 ## Masked branches and early returns
 

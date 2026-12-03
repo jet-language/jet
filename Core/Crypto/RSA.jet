@@ -841,7 +841,7 @@ fault_check_passes: fn(check: bn.Mpi, t: bn.Mpi, limbs: Int) -> Bool {
 // ---------------------------------------------------------------------------
 // PKCS#1 v2.1 helpers.
 
-#Overflow(.Wrapping) next_byte: fn(b: U8) -> U8 { b + U8{1} }
+next_byte: fn(b: U8) -> U8 { wrapping(b + U8{1}) }
 
 /// dst[off..<off + len] ^= MGF1(src) over md (mgf_mask). The counter
 /// increments its last byte only, as mbedtls's does.
@@ -1078,27 +1078,27 @@ V15Unpadded: struct {
 /// overwritten. plaintext_max_size is min(output_max_len, ilen - 11). The
 /// counts that depend on the padding are U64 words, which wrap instead of
 /// branching on an overflow as an Int does.
-#Overflow(.Wrapping) rsaes_pkcs1_v15_unpadding: fn(input: ^[U8], output_max_len: Int) -> V15Unpadded {
+rsaes_pkcs1_v15_unpadding: fn(input: ^[U8], output_max_len: Int) -> V15Unpadded {
     ilen: input.len()
     plaintext_max_size: if output_max_len > ilen - 11 { ilen - 11 } else { output_max_len }
-    max_size: U64{plaintext_max_size}
+    max_size: wrapping(U64{plaintext_max_size})
     // 0x00 || 0x02 || PS || 0x00 with at least 8 nonzero bytes of PS.
     ^bad: ctime.cond_of(U64{input[0]})
-    bad = ctime.bool_or(bad, ctime.uint_ne(U64{input[1]}, U64{RSA_CRYPT}))
+    bad = ctime.bool_or(bad, ctime.uint_ne(U64{input[1]}, wrapping(U64{RSA_CRYPT})))
     // Read the whole buffer; pad_count counts the bytes before the first 0.
     ^pad_done: ctime.ct_false()
     ^pad_count: U64{0}
     loop i in 2..<ilen {
         found: ctime.uint_eq(U64{input[i]}, U64{0})
         pad_done = ctime.bool_or(pad_done, found)
-        pad_count += ctime.if_else_0(ctime.bool_not(pad_done), U64{1})
+        pad_count = wrapping(pad_count + ctime.if_else_0(ctime.bool_not(pad_done), U64{1}))
     }
     bad = ctime.bool_or(bad, ctime.bool_not(pad_done))
     bad = ctime.bool_or(bad, ctime.uint_gt(U64{8}, pad_count))
     // A bad padding claims the largest message that fits, so the size
     // does not tell; ilen - pad_count - 3 is garbage only when the padding
     // is bad, where it is never selected.
-    ^plaintext_size: ctime.select(bad, max_size, U64{ilen} - pad_count - U64{3})
+    ^plaintext_size: ctime.select(bad, max_size, wrapping(wrapping(wrapping(U64{ilen}) - pad_count) - U64{3}))
     too_large: ctime.uint_gt(plaintext_size, max_size)
     // Zero what is about to be copied out when it must not be; copy the
     // same bytes from the same place either way.
@@ -1106,7 +1106,7 @@ V15Unpadded: struct {
     plaintext_size = ctime.select(too_large, max_size, plaintext_size)
     // Move the message to start plaintext_max_size bytes from the end with
     // an access pattern independent of its size.
-    ctime.memmove_left(^input, ilen - plaintext_max_size, plaintext_max_size, max_size - plaintext_size)
+    ctime.memmove_left(^input, ilen - plaintext_max_size, plaintext_max_size, wrapping(max_size - plaintext_size))
     out: cipher.bytes_of(input, ilen - plaintext_max_size, plaintext_max_size)
     V15Unpadded{out: out, olen: plaintext_size, bad: bad, too_large: too_large}
 }

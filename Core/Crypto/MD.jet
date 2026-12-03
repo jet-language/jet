@@ -649,7 +649,7 @@ le64: fn(bytes: [U8], off: Int) -> U64 {
 
 // --- SHA-1 (FIPS 180-4 section 6.1.2) ------------------------------------
 
-#Overflow(.Wrapping) sha1_blocks: fn(s: ^[U32], msg: [U8], off: Int, count: Int) {
+sha1_blocks: fn(s: ^[U32], msg: [U8], off: Int, count: Int) {
     ^w: [U32#16]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     loop n in 0..<count {
         base: off + n * 64
@@ -687,24 +687,24 @@ le64: fn(bytes: [U8], off: Int) -> U64 {
                     k = U32{0xca62c1d6}
                 }
             }
-            temp: ((a << 5) | a >> 27) + f + e + k + w[t & 15]
+            temp: wrapping(wrapping(wrapping(wrapping(((a << 5) | a >> 27) + f) + e) + k) + w[t & 15])
             e = d
             d = c
             c = (b << 30) | b >> 2
             b = a
             a = temp
         }
-        s[0] = s[0] + a
-        s[1] = s[1] + b
-        s[2] = s[2] + c
-        s[3] = s[3] + d
-        s[4] = s[4] + e
+        s[0] = wrapping(s[0] + a)
+        s[1] = wrapping(s[1] + b)
+        s[2] = wrapping(s[2] + c)
+        s[3] = wrapping(s[3] + d)
+        s[4] = wrapping(s[4] + e)
     }
 }
 
 // --- SHA-384 and SHA-512 (FIPS 180-4 section 6.4.2) ----------------------
 
-#Overflow(.Wrapping) sha512_blocks: fn(s: ^[U64], msg: [U8], off: Int, count: Int) {
+sha512_blocks: fn(s: ^[U64], msg: [U8], off: Int, count: Int) {
     ^w: [U64#16]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     loop n in 0..<count {
         base: off + n * 128
@@ -728,30 +728,30 @@ le64: fn(bytes: [U8], off: Int) -> U64 {
                 y: w[(t - 2) & 15]
                 s0: ((x >> 1) | x << 63) ~ ((x >> 8) | x << 56) ~ x >> 7
                 s1: ((y >> 19) | y << 45) ~ ((y >> 61) | y << 3) ~ y >> 6
-                w[t & 15] = w[t & 15] + s0 + w[(t - 7) & 15] + s1
+                w[t & 15] = wrapping(wrapping(wrapping(w[t & 15] + s0) + w[(t - 7) & 15]) + s1)
             }
             big1: ((e >> 14) | e << 50) ~ ((e >> 18) | e << 46) ~ ((e >> 41) | e << 23)
             ch: g ~ e & (f ~ g)
-            t1: h + big1 + ch + C_SHA512_K[t] + w[t & 15]
+            t1: wrapping(wrapping(wrapping(wrapping(h + big1) + ch) + C_SHA512_K[t]) + w[t & 15])
             big0: ((a >> 28) | a << 36) ~ ((a >> 34) | a << 30) ~ ((a >> 39) | a << 25)
             maj: a & b | c & (a | b)
             h = g
             g = f
             f = e
-            e = d + t1
+            e = wrapping(d + t1)
             d = c
             c = b
             b = a
-            a = t1 + big0 + maj
+            a = wrapping(wrapping(t1 + big0) + maj)
         }
-        s[0] = s[0] + a
-        s[1] = s[1] + b
-        s[2] = s[2] + c
-        s[3] = s[3] + d
-        s[4] = s[4] + e
-        s[5] = s[5] + f
-        s[6] = s[6] + g
-        s[7] = s[7] + h
+        s[0] = wrapping(s[0] + a)
+        s[1] = wrapping(s[1] + b)
+        s[2] = wrapping(s[2] + c)
+        s[3] = wrapping(s[3] + d)
+        s[4] = wrapping(s[4] + e)
+        s[5] = wrapping(s[5] + f)
+        s[6] = wrapping(s[6] + g)
+        s[7] = wrapping(s[7] + h)
     }
 }
 
@@ -768,7 +768,7 @@ keccak_absorb: fn(lanes: ^[U64], msg: [U8], off: Int, count: Int, rate: Int) {
 }
 
 /// Keccak-f[1600]: 24 rounds of theta, rho, pi, chi and iota.
-#Overflow(.Wrapping) keccak_f1600: fn(lanes: ^[U64]) {
+keccak_f1600: fn(lanes: ^[U64]) {
     ^a: [U64#25]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
     ^c: [U64#5]{0, 0, 0, 0, 0}
     loop i in 0..<25 { a[i] = lanes[i] }
@@ -788,7 +788,7 @@ keccak_absorb: fn(lanes: ^[U64], msg: [U8], off: Int, count: Int, rate: Int) {
             to: C_KECCAK_PI[j]
             r: C_KECCAK_RHO[j]
             next: a[to]
-            a[to] = (carry << r) | carry >> (U64{64} - r)
+            a[to] = (carry << r) | carry >> wrapping(U64{64} - r)
             carry = next
         }
         loop y in 0..<5 {
@@ -1052,7 +1052,7 @@ rotl: fn(x: U32, n: Int) -> U32 { (x << n) | x >> (32 - n) }
 
 /// The `count` 64-byte blocks of `msg` from `off` folded into the MD5 state
 /// (RFC 1321 section 3.4).
-#Overflow(.Wrapping) md5_blocks: fn(s: ^[U32], msg: [U8], off: Int, count: Int) {
+md5_blocks: fn(s: ^[U32], msg: [U8], off: Int, count: Int) {
     // T[i] = floor(2^32 * abs(sin(i + 1))).
     t: [U32#64]{
         0xd76aa478,
@@ -1151,16 +1151,16 @@ rotl: fn(x: U32, n: Int) -> U32 { (x << n) | x >> (32 - n) }
                     k = (7 * i) %% 16
                 }
             }
-            sum: a + f + x[k] + t[i]
+            sum: wrapping(wrapping(wrapping(a + f) + x[k]) + t[i])
             a = d
             d = c
             c = b
-            b += rotl(sum, shift[4 * round + i %% 4])
+            b = wrapping(b + rotl(sum, shift[4 * round + i %% 4]))
         }
-        s[0] = s[0] + a
-        s[1] = s[1] + b
-        s[2] = s[2] + c
-        s[3] = s[3] + d
+        s[0] = wrapping(s[0] + a)
+        s[1] = wrapping(s[1] + b)
+        s[2] = wrapping(s[2] + c)
+        s[3] = wrapping(s[3] + d)
     }
     crypto_rt.wipe_u32(^x)
 }
@@ -1178,7 +1178,7 @@ ripemd_f: fn(g: Int, x: U32, y: U32, z: U32) -> U32 {
 
 /// The `count` 64-byte blocks of `msg` from `off` folded into the
 /// RIPEMD-160 state: two parallel lines of 80 steps each.
-#Overflow(.Wrapping) ripemd160_blocks: fn(s: ^[U32], msg: [U8], off: Int, count: Int) {
+ripemd160_blocks: fn(s: ^[U32], msg: [U8], off: Int, count: Int) {
     r: [Int#80]{
         0,
         1,
@@ -1525,24 +1525,24 @@ ripemd_f: fn(g: Int, x: U32, y: U32, z: U32) -> U32 {
         ^er: s[4]
         loop j in 0..<80 {
             g: j /% 16
-            tl: rotl(al + ripemd_f(g, bl, cl, dl) + x[r[j]] + kl[g], sl[j]) + el
+            tl: wrapping(rotl(wrapping(wrapping(wrapping(al + ripemd_f(g, bl, cl, dl)) + x[r[j]]) + kl[g]), sl[j]) + el)
             al = el
             el = dl
             dl = rotl(cl, 10)
             cl = bl
             bl = tl
-            tr: rotl(ar + ripemd_f(4 - g, br, cr, dr) + x[rr[j]] + kr[g], sr[j]) + er
+            tr: wrapping(rotl(wrapping(wrapping(wrapping(ar + ripemd_f(4 - g, br, cr, dr)) + x[rr[j]]) + kr[g]), sr[j]) + er)
             ar = er
             er = dr
             dr = rotl(cr, 10)
             cr = br
             br = tr
         }
-        t: s[1] + cl + dr
-        s[1] = s[2] + dl + er
-        s[2] = s[3] + el + ar
-        s[3] = s[4] + al + br
-        s[4] = s[0] + bl + cr
+        t: wrapping(wrapping(s[1] + cl) + dr)
+        s[1] = wrapping(wrapping(s[2] + dl) + er)
+        s[2] = wrapping(wrapping(s[3] + el) + ar)
+        s[3] = wrapping(wrapping(s[4] + al) + br)
+        s[4] = wrapping(wrapping(s[0] + bl) + cr)
         s[0] = t
     }
     crypto_rt.wipe_u32(^x)

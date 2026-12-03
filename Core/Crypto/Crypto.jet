@@ -954,13 +954,13 @@ priv phc_b64_encode: fn(bytes: [U8]) -> String {
 /// The base64 digit of `n`'s low six bits `v`: `A`-`Z`, `a`-`z`, `0`-`9`,
 /// `+`, `/`, computed as `A` plus the offsets of the ranges `v` is past, each
 /// a mask from the borrow of a wrapping subtraction.
-#Overflow(.Wrapping) priv b64_digit: fn(n: U32) -> U8 {
+priv b64_digit: fn(n: U32) -> U8 {
     v: n & U32{63}
-    ^c: v + U32{65}
-    c += ((U32{25} - v) >> 8) & U32{6}
-    c -= ((U32{51} - v) >> 8) & U32{75}
-    c -= ((U32{61} - v) >> 8) & U32{15}
-    c += ((U32{62} - v) >> 8) & U32{3}
+    ^c: wrapping(v + U32{65})
+    c = wrapping(c + ((wrapping(U32{25} - v) >> 8) & U32{6}))
+    c = wrapping(c - ((wrapping(U32{51} - v) >> 8) & U32{75}))
+    c = wrapping(c - ((wrapping(U32{61} - v) >> 8) & U32{15}))
+    c = wrapping(c + ((wrapping(U32{62} - v) >> 8) & U32{3}))
     wrapping(U8{c})
 }
 
@@ -1032,8 +1032,8 @@ hex_encode: fn(bytes: [U8]) -> String {
 
 /// The lowercase hex digit of `n` (0 to 15): `0` plus `n`, and the 39 from
 /// `9` to `a` when `n` is past 9, a mask from the borrow of `9 - n`.
-#Overflow(.Wrapping) priv hex_digit: fn(n: U32) -> U8 {
-    wrapping(U8{n + U32{48} + (((U32{9} - n) >> 8) & U32{39})})
+priv hex_digit: fn(n: U32) -> U8 {
+    wrapping(U8{wrapping(wrapping(n + U32{48}) + ((wrapping(U32{9} - n) >> 8) & U32{39}))})
 }
 
 priv slice_u8: fn(bytes: [U8], start: Int, end: Int) -> [U8] {
@@ -1142,27 +1142,27 @@ priv chacha20_core: module {
     }
 }
 
-#Overflow(.Wrapping) priv chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] {
+priv chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] {
     state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
     chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop i in 0..<16 { push_le32(^out, w[i] + state[i]) }
+    loop i in 0..<16 { push_le32(^out, wrapping(w[i] + state[i])) }
     out
 }
 
-#Overflow(.Wrapping) priv qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) {
+priv qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) {
     ^a: s[ia]
     ^b: s[ib]
     ^c: s[ic]
     ^d: s[id]
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(16)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(12)
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(8)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(7)
     s[ia] = a
     s[ib] = b
@@ -1170,7 +1170,7 @@ priv chacha20_core: module {
     s[id] = d
 }
 
-#Overflow(.Wrapping) priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] {
+priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] {
     ^state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
     ^out: [U8]{}
@@ -1178,14 +1178,14 @@ priv chacha20_core: module {
     loop i < plain.len() {
         chacha20_rounds(state, ^w)
         loop k in 0..<16 {
-            word: w[k] + state[k]
+            word: wrapping(w[k] + state[k])
             loop shift in 0..<4 {
                 if i >= plain.len() { return out }
                 out.push(plain[i] ~ wrapping(U8{word >> (8 * shift)}))
                 i += 1
             }
         }
-        state[12] = state[12] + U32{1}
+        state[12] = wrapping(state[12] + U32{1})
     }
     out
 }
@@ -1521,7 +1521,7 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
     blake3_compress(C_BLAKE3_IV, block, 0, 64, flags)
 }
 
-#Overflow(.Wrapping) priv blake3_compress: fn(cv: [U32], block: [U8], counter: Int, block_len: Int, flags: Int) -> [U32] {
+priv blake3_compress: fn(cv: [U32], block: [U8], counter: Int, block_len: Int, flags: Int) -> [U32] {
     ^m: [U32]{}
     loop i in 0..<16 { m.push(load_le32(block, i * 4)) }
     ^s: [U32]{
@@ -1559,14 +1559,14 @@ priv blake3_parent: fn(left: [U32], right: [U32], is_root: Bool) -> [U32] {
 }
 
 /// BLAKE3 quarter-round G: right rotations by 16, 12, 8 and 7.
-#Overflow(.Wrapping) priv blake3_g: fn(s: ^[U32], a: Int, b: Int, c: Int, d: Int, mx: U32, my: U32) {
-    s[a] = s[a] + s[b] + mx
+priv blake3_g: fn(s: ^[U32], a: Int, b: Int, c: Int, d: Int, mx: U32, my: U32) {
+    s[a] = wrapping(wrapping(s[a] + s[b]) + mx)
     s[d] = (s[d] ~ s[a]).rotate_right(16)
-    s[c] = s[c] + s[d]
+    s[c] = wrapping(s[c] + s[d])
     s[b] = (s[b] ~ s[c]).rotate_right(12)
-    s[a] = s[a] + s[b] + my
+    s[a] = wrapping(wrapping(s[a] + s[b]) + my)
     s[d] = (s[d] ~ s[a]).rotate_right(8)
-    s[c] = s[c] + s[d]
+    s[c] = wrapping(s[c] + s[d])
     s[b] = (s[b] ~ s[c]).rotate_right(7)
 }
 

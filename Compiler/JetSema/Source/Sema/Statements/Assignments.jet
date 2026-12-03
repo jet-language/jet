@@ -6,7 +6,6 @@ use jet_foundation.[
     AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
-    ArithmeticOperation,
     BinOp,
     BodyHandleOp,
     BodyIfCond,
@@ -678,7 +677,7 @@ sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], stateme
             }
             if else_body == .Val(else_statements) { sema_stmt_tree_statements_touch_shared(type_delta, else_statements, program, environment, check) } else { false }
         }
-        .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
+        .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Layout(_, _, body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         .ContextBlock(guards, body, _) -> {
             loop guard in guards {
                 if sema_stmt_tree_expr_touches_shared(type_delta, guard.value, program, environment, check) { return true }
@@ -859,7 +858,7 @@ sema_stmt_row_statement_touches_shared: fn(type_delta: [InternerDelta], program:
             if step == .Val(nested) && sema_stmt_row_touches_shared(type_delta, program, environment, check, nested) { return true }
             return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
-        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Layout(_, _, body, _) -> return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
+        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Layout(_, _, body, _) -> return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         .MixedSwitch(subject, _, arms, else_body, _) -> {
             if sema_stmt_row_touches_shared(type_delta, program, environment, check, subject) { return true }
             loop arm in arms {
@@ -1885,8 +1884,8 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if !sema_stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment") {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 7")
     }
-    // A compound update under an `#Overflow` mode reads the place as a
-    // value (sema_stmt_policy_compound), before it becomes the write.
+    // A compound update of an exact number reads the place as a value
+    // (sema_stmt_precise_compound), before it becomes the write.
     ^read: TExpr?{None}
     if op != None { read = Val(place.copy()) }
     if place.kind == {
@@ -1903,8 +1902,8 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     ^assigned: checked
     if op != None {
         operator: op
-        if read == .Val(current) && sema_stmt_policy_compound(type_delta, program.registration_graph.interner, operator, place.ty, current, checked, line, assign_span, check.context) == .Val(policed) {
-            assigned = policed
+        if read == .Val(current) && sema_stmt_precise_compound(type_delta, program.registration_graph.interner, operator, place.ty, current, checked, assign_span, check.context) == .Val(exact) {
+            assigned = exact
             tree_op = None
         }
     }
@@ -2153,33 +2152,19 @@ sema_stmt_field_write_mismatch: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     }
 }
 
-// A compound update `place op= value` of a fixed-width integer under the
-// function's `#Overflow` mode, for + - * **: `place = OverflowOpt(read,
-// value)`, the policy's operation exactly as the binary form lowers it
-// (Expressions/Binary.jet sema_expr_check_binary, Expressions.jet sema_expr_arithmetic_policy_value).
 // An exact number's `+=`, `-=` and `*=` of its own type is `place =
 // read op value`, the operation the binary form checks
-// (sema_expr_check_precise_binary), at any mode. `read` is the place read as
-// a value. None outside a policy, for any other operator or type, and for a
-// place whose second read could differ from the first (a call on its path);
-// those keep the compound form, which JetIR checks for overflow (BuildTypes
-// ir_assign_overflow).
-sema_stmt_policy_compound: fn(type_delta: [InternerDelta], type_table: Interner, op: BinOp, ty: TypeID, read: TExpr, value: TExpr, line: Int, span: Span, context: SemaCheckContext) -> TExpr? {
+// (sema_expr_check_precise_binary). `read` is the place read as a value.
+// None for any other operator or type, and for a place whose second read
+// could differ from the first (a call on its path); those keep the compound
+// form, which JetIR checks for overflow (BuildTypes ir_assign_overflow).
+sema_stmt_precise_compound: fn(type_delta: [InternerDelta], type_table: Interner, op: BinOp, ty: TypeID, read: TExpr, value: TExpr, span: Span, context: SemaCheckContext) -> TExpr? {
     if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul) && sema_stmt_pure_place(read, context) {
         precise: sema_expr_precise_name(type_table, type_delta, ty) ?? ""
         if precise != "" && (sema_expr_precise_name(type_table, type_delta, value.ty) ?? "") == precise {
             function: if op == .Add { "add" } else if op == .Sub { "sub" } else { "mul" }
             return Val(sema_tree_node(type_table, type_delta, ty, TExprKind.PreciseBuiltin{type_name: precise, function: function, args: [TExpr]{read, value}}, span))
         }
-    }
-    if (op == BinOp.Add || op == BinOp.Sub || op == BinOp.Mul || op == BinOp.Pow) && types_view(type_table, type_delta, ty) == .IntN(_, _) && sema_stmt_pure_place(read, context) && context.arithmetic_policy == .Val(policy) {
-        operation: if op == {
-            .Add -> ArithmeticOperation.Add
-            .Sub -> ArithmeticOperation.Sub
-            .Mul -> ArithmeticOperation.Mul
-            .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> ArithmeticOperation.Pow
-        }
-        return Val(sema_expr_arithmetic_policy_value(type_table, type_delta, policy, operation, ty, span, line, read, value))
     }
     None
 }

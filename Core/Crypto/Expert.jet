@@ -110,27 +110,27 @@ priv chacha20_core: module {
     }
 }
 
-#Overflow(.Wrapping) priv chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] {
+priv chacha20_block: fn(key: [U8], nonce: [U8], counter: Int) -> [U8] {
     state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
     chacha20_rounds(state, ^w)
     ^out: [U8]{}
-    loop i in 0..<16 { push_u32le(^out, w[i] + state[i]) }
+    loop i in 0..<16 { push_u32le(^out, wrapping(w[i] + state[i])) }
     out
 }
 
-#Overflow(.Wrapping) priv qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) {
+priv qr: fn(s: ^[U32], ia: Int, ib: Int, ic: Int, id: Int) {
     ^a: s[ia]
     ^b: s[ib]
     ^c: s[ic]
     ^d: s[id]
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(16)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(12)
-    a += b
+    a = wrapping(a + b)
     d = (d ~ a).rotate_left(8)
-    c += d
+    c = wrapping(c + d)
     b = (b ~ c).rotate_left(7)
     s[ia] = a
     s[ib] = b
@@ -151,7 +151,7 @@ priv u32_words: module {
     }
 }
 
-#Overflow(.Wrapping) priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] {
+priv chacha20_xor: fn(key: [U8], nonce: [U8], counter: Int, plain: [U8]) -> [U8] {
     ^state: chacha20_state(key, nonce, counter)
     ^w: chacha20_words()
     ^out: [U8]{}
@@ -159,14 +159,14 @@ priv u32_words: module {
     loop i < plain.len() {
         chacha20_rounds(state, ^w)
         loop k in 0..<16 {
-            word: w[k] + state[k]
+            word: wrapping(w[k] + state[k])
             loop shift in 0..<4 {
                 if i >= plain.len() { return out }
                 out.push(plain[i] ~ wrapping(U8{word >> (8 * shift)}))
                 i += 1
             }
         }
-        state[12] = state[12] + U32{1}
+        state[12] = wrapping(state[12] + U32{1})
     }
     out
 }
@@ -504,7 +504,7 @@ priv ghash_blocks: fn(y: ^[U64], high: U64, low: U64, data: [U8], count: Int) {
 }
 
 // Masks are explicitly wrapping fixed-width subtraction.
-#Overflow(.Wrapping) priv gf128_mul: fn(x: ^[U64], high: U64, low: U64) {
+priv gf128_mul: fn(x: ^[U64], high: U64, low: U64) {
     ^a: x[0]
     ^b: x[1]
     ^vh: high
@@ -512,12 +512,12 @@ priv ghash_blocks: fn(y: ^[U64], high: U64, low: U64, data: [U8], count: Int) {
     ^zh: U64{0}
     ^zl: U64{0}
     loop _ in 0..<128 {
-        mask: U64{0} - (a >> 63)
+        mask: wrapping(U64{0} - (a >> 63))
         zh ~= (vh & mask)
         zl ~= (vl & mask)
         a = (a << 1) | (b >> 63)
         b = b << 1
-        reduction: U64{0} - (vl & U64{1})
+        reduction: wrapping(U64{0} - (vl & U64{1}))
         vl = (vl >> 1) | (vh << 63)
         vh = (vh >> 1) ~ (U64{0xe100000000000000} & reduction)
     }
@@ -684,7 +684,7 @@ priv mix_columns: fn(s: ^[U8]) {
     }
 }
 
-#Overflow(.Wrapping) priv xtime: fn(a: U8) -> U8 { (a << 1) ~ (U8{0x1b} & (U8{0} - (a >> 7))) }
+priv xtime: fn(a: U8) -> U8 { (a << 1) ~ (U8{0x1b} & wrapping(U8{0} - (a >> 7))) }
 
 // NIST FIPS-197 / SP800-38A AES-256 block example:
 // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_Core256.pdf
@@ -952,19 +952,19 @@ priv argon2_round: fn(v: ^[U64], i0: Int, i1: Int, i2: Int, i3: Int, i4: Int, i5
 
 /// BlaMka G: BLAKE2b G with each x + y replaced by
 /// x + y + 2 * lo32(x) * lo32(y), all modulo 2^64.
-#Overflow(.Wrapping) priv argon2_g: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int) {
+priv argon2_g: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int) {
     lo: U64{0xffffffff}
     ^a: v[ia]
     ^b: v[ib]
     ^c: v[ic]
     ^d: v[id]
-    a = a + b + U64{2} * ((a) & lo) * ((b) & lo)
+    a = wrapping(wrapping(a + b) + wrapping(wrapping(U64{2} * ((a) & lo)) * ((b) & lo)))
     d = ((d) ~ a).rotate_right(32)
-    c = c + d + U64{2} * ((c) & lo) * ((d) & lo)
+    c = wrapping(wrapping(c + d) + wrapping(wrapping(U64{2} * ((c) & lo)) * ((d) & lo)))
     b = ((b) ~ c).rotate_right(24)
-    a = a + b + U64{2} * ((a) & lo) * ((b) & lo)
+    a = wrapping(wrapping(a + b) + wrapping(wrapping(U64{2} * ((a) & lo)) * ((b) & lo)))
     d = ((d) ~ a).rotate_right(16)
-    c = c + d + U64{2} * ((c) & lo) * ((d) & lo)
+    c = wrapping(wrapping(c + d) + wrapping(wrapping(U64{2} * ((c) & lo)) * ((d) & lo)))
     b = ((b) ~ c).rotate_right(63)
     v[ia] = a
     v[ib] = b
@@ -1215,18 +1215,18 @@ priv blake2b_compress: fn(h: ^[U64], v: ^[U64], m: ^[U64], data: [U8], start: In
 }
 
 /// BLAKE2b G (RFC 7693 3.1): right rotations by 32, 24, 16 and 63.
-#Overflow(.Wrapping) priv blake2b_mix: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int, x: U64, y: U64) {
+priv blake2b_mix: fn(v: ^[U64], ia: Int, ib: Int, ic: Int, id: Int, x: U64, y: U64) {
     ^a: v[ia]
     ^b: v[ib]
     ^c: v[ic]
     ^d: v[id]
-    a = a + b + x
+    a = wrapping(wrapping(a + b) + x)
     d = ((d) ~ a).rotate_right(32)
-    c += d
+    c = wrapping(c + d)
     b = ((b) ~ c).rotate_right(24)
-    a = a + b + y
+    a = wrapping(wrapping(a + b) + y)
     d = ((d) ~ a).rotate_right(16)
-    c += d
+    c = wrapping(c + d)
     b = ((b) ~ c).rotate_right(63)
     v[ia] = a
     v[ib] = b

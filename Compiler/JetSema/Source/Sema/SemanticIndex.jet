@@ -3,9 +3,6 @@
 // finalized checked result so imported modules and solved effects stay intact.
 use jet_foundation.[
     ASTTables,
-    ArithmeticMode,
-    ArithmeticOperation,
-    ArithmeticPolicyFact,
     CallArg,
     ConstDef,
     DerivationDisposition,
@@ -796,38 +793,6 @@ sema_compiler_index_option_bool: fn(value: Bool?) -> TComptimeValue {
     TComptimeValue.Failed{report: TComptimeReport.Clean{ty: TYPE_ID_BOOL}}
 }
 
-sema_compiler_index_arithmetic_mode: fn(mode: ArithmeticMode) -> String {
-    if {
-        mode == ArithmeticMode.Checked -> "Checked"
-        mode == ArithmeticMode.Wrapping -> "Wrapping"
-        else -> "Saturating"
-    }
-}
-
-sema_compiler_index_arithmetic_operation: fn(operation: ArithmeticOperation) -> String {
-    if {
-        operation == ArithmeticOperation.Add -> "add"
-        operation == ArithmeticOperation.Sub -> "sub"
-        operation == ArithmeticOperation.Mul -> "mul"
-        operation == ArithmeticOperation.Neg -> "neg"
-        else -> "pow"
-    }
-}
-
-sema_compiler_index_arithmetic_fact: fn(fact: ArithmeticPolicyFact, module_name: String, file: String) -> TComptimeValue {
-    operation: fact.operation ?? ArithmeticOperation.Add
-    TComptimeValue.Struct{
-        type_name: "CompilerArithmeticOperation",
-        fields: [TComptimeField]{
-            TComptimeField{name: "operation", value: sema_compiler_index_string(sema_compiler_index_arithmetic_operation(operation))},
-            TComptimeField{name: "policy", value: sema_compiler_index_string(sema_compiler_index_arithmetic_mode(fact.mode))},
-            TComptimeField{name: "module", value: sema_compiler_index_string(module_name)},
-            TComptimeField{name: "operation_span", value: sema_compiler_index_span(fact.operation_span, file)},
-            TComptimeField{name: "scope_span", value: sema_compiler_index_span(fact.scope_span, file)},
-        },
-    }
-}
-
 sema_compiler_index_output_kind: fn(kind: OutputKind) -> String {
     if kind == {
         .Library -> "library"
@@ -1059,7 +1024,6 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
 
 SemaCompilerIndexWalkState: struct {
     nodes: [TComptimeValue],
-    arithmetic: [TComptimeValue],
     parents: [Int],
     // The next ordinal of each (parent, slot) pair, keyed by sema_compiler_index_ordinal_key.
     ordinal_keys: SemaKeyRows{SemaKeyRows{}},
@@ -1074,7 +1038,6 @@ SemaCompilerIndexWalkState: struct {
 sema_compiler_index_walk_state: fn() -> SemaCompilerIndexWalkState {
     SemaCompilerIndexWalkState{
         nodes: [TComptimeValue]{},
-        arithmetic: [TComptimeValue]{},
         parents: [Int]{},
         ordinal_keys: SemaKeyRows{},
         ordinals: [Int:Int]{},
@@ -1837,9 +1800,6 @@ sema_compiler_index_walk_type_slot: fn(state: ^SemaCompilerIndexWalkState, slot:
 }
 
 sema_compiler_index_walk_function: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, state: ^SemaCompilerIndexWalkState, tables: ASTTables, function: Func, body_slot: String) {
-    loop fact in sema_arithmetic_policy_facts(type_table, ^type_delta, ast_names, tables, function) {
-        state.arithmetic.push(sema_compiler_index_arithmetic_fact(fact, state.module_name, state.file))
-    }
     loop parameter_index in 0..<function.params.len() {
         sema_compiler_index_walk_type_slot(^state, "params", function.params[parameter_index].ty_span, true)
     }
@@ -2439,7 +2399,7 @@ sema_compiler_index_collect_checked_locals: fn(type_delta: ^[InternerDelta], fun
                     sema_compiler_index_append_checked_local(^type_delta, local, function.tree.symbols, module_identity, owner, registration, caller, views, ^definitions, ^seen, ^refused)
                 }
             }
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .SentryPolicy(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
         }
     }
 }
@@ -2663,14 +2623,13 @@ sema_compiler_semantic_index_from_checked: fn(type_delta: ^[InternerDelta], regi
     index: TComptimeValue.Struct{
         type_name: "CompilerSemanticIndex",
         fields: [TComptimeField]{
-            TComptimeField{name: "schema_version", value: sema_compiler_index_int(20)},
+            TComptimeField{name: "schema_version", value: sema_compiler_index_int(21)},
             TComptimeField{name: "source_digest", value: sema_compiler_index_string(source_digest)},
             TComptimeField{name: "definitions", value: TComptimeValue.List{values: definitions}},
             TComptimeField{name: "references", value: TComptimeValue.List{values: references}},
             TComptimeField{name: "calls", value: TComptimeValue.List{values: calls}},
             TComptimeField{name: "structural_nodes", value: TComptimeValue.List{values: walk.nodes}},
             TComptimeField{name: "effects", value: TComptimeValue.List{values: effects}},
-            TComptimeField{name: "arithmetic", value: TComptimeValue.List{values: walk.arithmetic}},
             TComptimeField{name: "outputs", value: TComptimeValue.List{values: outputs}},
             TComptimeField{name: "state_graphs", value: TComptimeValue.List{values: state_graphs}},
             TComptimeField{name: "fact_registry", value: sema_compiler_index_fact_registry(registration)},

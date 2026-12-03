@@ -1,6 +1,6 @@
 // The semantic index builder: one walk over the checked modules sema settled,
-// recording definitions, use-site references, call edges, members, arithmetic
-// policy facts, structural boundaries, and spelled bypasses, then the finalized
+// recording definitions, use-site references, call edges, members,
+// structural boundaries, and spelled bypasses, then the finalized
 // index rows (`SymbolDB.finalize_index`). Reference targets come from sema's
 // name references and effect rows from the checked functions, so this walk
 // never runs a second checker. LSP hover and inlay text have no Jet consumer
@@ -15,7 +15,6 @@ use {
         name_table_compilation,
         ASTTables,
         AccessConvention,
-        ArithmeticPolicyFact,
         BindName,
         BindPattern,
         Binding,
@@ -65,7 +64,6 @@ use {
         failure_contract_signature_return,
         failure_contract_source,
         foundation_byte_text,
-        overflow_mode_name,
         sha256_hex,
         type_name,
         PatternNode,
@@ -163,7 +161,6 @@ use {
     jet_sema.[
         SemaNamePaths,
         SemaNameReferenceFact,
-        sema_arithmetic_policy_facts,
         sema_compiler_index_view_map,
         sema_compiler_index_view_provenance,
         sema_name_display_text,
@@ -186,7 +183,6 @@ SemDB: struct {
     refs: [SemRef],
     calls: [SemCall],
     members: [SemMember],
-    arithmetic: [SemArithmetic],
     nodes: [SemNode],
     bypasses: [SemBypass],
     slot_boundaries: [SemSlotBoundary],
@@ -249,7 +245,6 @@ semindex_db: fn() -> SemDB {
         refs: [SemRef]{},
         calls: [SemCall]{},
         members: [SemMember]{},
-        arithmetic: [SemArithmetic]{},
         nodes: [SemNode]{},
         bypasses: [SemBypass]{},
         slot_boundaries: [SemSlotBoundary]{},
@@ -1247,7 +1242,6 @@ semindex_with_caller_body: fn(frame: ^^SemCallerFrame, slot: String, body: [Stmt
 semindex_method: fn(owner: String, method: Func, origin: String, origin_trait: String, params: Bool, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
     if !method.compiler_generated {
         semindex_func_type_nodes(method, ^db, ^ctx)
-        semindex_function_arithmetic(method, ^db, ctx)
     }
     mname: ast_name_text(ctx.ast_names, method.name)
     identity: semindex_callable_identity(ctx.scope_identity, Val(owner), mname)
@@ -1309,7 +1303,6 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
         .Func(f) -> {
             fname: ast_name_text(ctx.ast_names, f.name)
             semindex_func_type_nodes(f, ^db, ^ctx)
-            semindex_function_arithmetic(f, ^db, ctx)
             identity: semindex_callable_identity(ctx.scope_identity, None, fname)
             if f.return_view_provenance == .Val(provenance) {
                 db.view_provenance[identity] = provenance
@@ -1885,27 +1878,6 @@ semindex_binding: fn(binding: Binding, db: ^SemDB, ctx: ^SemWalk, modules: [JetD
         }
     }
     semindex_scalar("initializer", binding.init, ^db, ^ctx, modules)
-}
-
-// The lexical `#Overflow(mode)` operations of one function, from the
-// shared sema scan the compiler semantic index and reflection also read.
-semindex_function_arithmetic: fn(function: Func, db: ^SemDB, ctx: SemWalk) {
-    ^td: [InternerDelta]{}
-    loop fact in sema_arithmetic_policy_facts(interner(), ^td, ctx.ast_names, ctx.tables, function) {
-        operation: semindex_arithmetic_operation(fact) ?? skip
-        db.arithmetic.push(SemArithmetic{operation: operation, policy: overflow_mode_name(fact.mode), module_path: ctx.module_path, operation_span: fact.operation_span, scope_span: fact.scope_span})
-    }
-}
-
-semindex_arithmetic_operation: fn(fact: ArithmeticPolicyFact) -> String? {
-    operation: fact.operation ?? return None
-    if operation == {
-        .Add -> Val("add")
-        .Sub -> Val("sub")
-        .Mul -> Val("mul")
-        .Neg -> Val("neg")
-        .Pow -> Val("pow")
-    }
 }
 
 semindex_args: fn(args: [CallArg], db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocModule]) {
@@ -3988,9 +3960,6 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         _: derivation_store_add(^derivations, record) !! panic("checked definition {fact.stable_id}: {err.message}")
     }
     semindex_frame_derivations(modules, ^derivations)
-    ^arithmetic: db.arithmetic.move()
-    arithmetic = [loop fresh_item in arithmetic { fresh_item }]
-    arithmetic.sort_by(fn(left: SemArithmetic, right: SemArithmetic) { (left.module_path <=> right.module_path).then(left.operation_span.start <=> right.operation_span.start).then(left.operation_span.end <=> right.operation_span.end) })
     ^display_paths: SemaNamePaths{}
     loop doc_module in modules { sema_name_generated_type_paths(doc_module.ast_names, doc_module.items, ^display_paths) }
     SemIndex{
@@ -4004,7 +3973,6 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         references: db.refs,
         calls: db.calls,
         effects: if effects { semindex_effects(summaries, modules, name_ledger) } else { [SemEffect]{} },
-        arithmetic: arithmetic,
         members: db.members,
         nodes: db.nodes,
         slot_boundaries: db.slot_boundaries,
@@ -4039,7 +4007,6 @@ semindex_build_outline: fn(modules: [JetDriverDocModule]) -> SemIndex {
         references: db.refs,
         calls: db.calls,
         effects: [SemEffect]{},
-        arithmetic: db.arithmetic,
         members: db.members,
         nodes: db.nodes,
         slot_boundaries: db.slot_boundaries,

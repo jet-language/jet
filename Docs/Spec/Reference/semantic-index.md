@@ -42,7 +42,6 @@ order:
 | `references` | Every reference with its resolved definition identity; unresolved or ambiguous references carry no target. |
 | `calls` | Call edges, with argument values and their provenance. |
 | `effects` | Per-definition effects with provenance. |
-| `arithmetic` | Arithmetic operations with their overflow policy and spans. |
 | `members` | Fields, variants, inline, external inherent and trait methods and trait requirements, in stable owner order. |
 | `local_obligations` | Bounded, versioned checked local-obligation snapshots (`jet.local-obligations/v1`) per selected statement edge, with explicit freshness/coverage and the finite 12-plane availability matrix ([local-obligations-matrix.md](local-obligations-matrix.md)). |
 
@@ -68,7 +67,6 @@ checked index; its record fields are the `core.compiler` declarations (spec.md
 | `calls` | Call edges. |
 | `structural_nodes` | The structural `expr`, `stmt`, `item` and `type` boundaries with their parent, slot and span. |
 | `effects` | Per-function direct, callee and inferred effects with provenance. |
-| `arithmetic` | Arithmetic operations with their overflow policy and spans. |
 | `outputs` | Declared outputs. |
 | `state_graphs` | Declared typestate graphs. |
 | `fact_registry` | The registered fact declarations (effects, knowledge planes and their rules). |
@@ -101,3 +99,4 @@ was ratified. Those numbers are history, not the current version.
 | 17 | Failure contract and failure source on callables; `arithmetic`. | |
 | 18 | `derivations`; the document moves into the `jet.status/v1` envelope. | |
 | 20 | Typed callable signatures: parameter source, default, access, zone and type. | D-META-REFLECT2 |
+| 21 | No `arithmetic` list: each fixed-width operation writes its own overflow mode. | |

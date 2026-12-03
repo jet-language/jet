@@ -9,7 +9,6 @@ use jet_foundation.[
     NAME_SELF,
     Name,
     name_empty,
-    ArithmeticMode,
     authority_grantable_roots,
     BinOp,
     BindPattern,
@@ -360,9 +359,8 @@ SemaTaintWalkFrame: struct {
     diagnostics: [Diagnostic]{[Diagnostic]{}},
     // The `timing: .Fixed` tags the module sees by name (sema_taint_fixed_tags).
     fixed_tags: [String]{[String]{}},
-    // In a wrapping or saturating arithmetic mode (a function's marker or a
-    // scope), or at the one operator of a `wrapping(...)` or
-    // `saturating(...)` call: `+`, `-` and `*` there do not stop (E0739).
+    // At the one operator of a `wrapping(...)` or `saturating(...)` call:
+    // `+`, `-` and `*` there do not stop (E0739).
     wrapping: Bool{false},
     // The masked branches found so far (sema_taint_mask_branch), and the
     // fixed tags of the masked branch tests enclosing the statement walked
@@ -2893,17 +2891,11 @@ sema_taint_crossing_walk: fn(type_delta: ^[InternerDelta], tables: ASTTables, gr
     }
     ^walk_fixed: sema_taint_fixed_tags(graph, state.catalog, module_identity)
     sema_taint_add(^walk_fixed, tag_value)
-    ^walk_wrapping: false
-    walk_tables: if walked_index >= 0 { graph.modules[walked_index].program.tables } else { tables }
-    if sema_function_arithmetic_policy(graph.interner.names, walk_tables, callee.markers) == .Val(policy) {
-        walk_wrapping = sema_taint_mode_wraps(Val(policy.mode))
-    }
     state.frames.push(SemaTaintWalkFrame{
         module_identity: module_identity,
         flow: sema_taint_flow_start(),
         scope_at: walk_scope,
         fixed_tags: walk_fixed,
-        wrapping: walk_wrapping,
         walking: true,
     })
     state.top += 1
@@ -3106,12 +3098,6 @@ sema_taint_check_method_crossing: fn(type_delta: ^[InternerDelta], tables: ASTTa
         }
     }
     sema_taint_check_crossings(^type_delta, tables, graph, ^state, fact.module_identity, owner, function, args, offset)
-}
-
-// Whether the overflow mode `mode` wraps or saturates.
-sema_taint_mode_wraps: fn(mode: ArithmeticMode?) -> Bool {
-    if mode == .Val(value) { return value == .Wrapping || value == .Saturating }
-    false
 }
 
 sema_taint_check_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, state: ^SemaTaintFlowState, receiver: ExprNode, method: Name, method_span: Span, args: View<CallArg>) {
@@ -3754,17 +3740,10 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             loop argument in args { sema_taint_check_expr(^type_delta, tables, graph, ^state, argument) }
             sema_taint_check_block(^type_delta, tables, graph, ^state, body)
         }
-        // An `#Overflow(mode) { … }` block sets the overflow mode of its body.
         .Policy -> {
             policy_view: ast_stmt_policy(tables, statement)
-            declarations: policy_view.declarations
             body: policy_view.body
-            wrapped: state.frames[state.top].wrapping
-            if sema_policy_arithmetic_mode(declarations) == .Val(mode) {
-                state.frames[state.top].wrapping = sema_taint_mode_wraps(Val(mode))
-            }
             sema_taint_check_block(^type_delta, tables, graph, ^state, body)
-            state.frames[state.top].wrapping = wrapped
         }
         .Reactive -> {
             reactive_view: ast_stmt_reactive(tables, statement)
@@ -3999,9 +3978,6 @@ sema_taint_check_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, g
     state.frames[state.top].flow = sema_taint_flow_start()
     state.frames[state.top].diagnostics = [Diagnostic]{}
     state.frames[state.top].wrapping = false
-    if sema_function_arithmetic_policy(graph.interner.names, tables, function.markers) == .Val(policy) {
-        state.frames[state.top].wrapping = sema_taint_mode_wraps(Val(policy.mode))
-    }
     sema_taint_initial_parameter_bindings(^type_delta, graph, ^state, function, owner)
     if function.return_type == .Val(ty) {
         ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)

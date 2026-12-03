@@ -4148,8 +4148,11 @@ for a pointer remade from an address with `Ptr.from_addr`. See
 `Tests/Cases/MemoryKernel/a_raw_read_or_write_needs_a_live_aligned_value.case`.
 
 An address into a current stack frame has a runtime sentry whose registration
-expires when that Jet frame ends. Heap, static, and foreign storage retain their
-own ownership rules. Code generation lowers an audited region to the native
+expires when that Jet frame ends. The build profile alone decides whether the
+sentries run: dev and hardened builds always run them, and a release build
+leaves them out; no source or package policy turns them off. Heap, static,
+and foreign storage retain their own ownership rules. Code generation lowers
+an audited region to the native
 unsafe block; it does not invent a safety proof. E3101 reports a low-level
 operation outside `#Unsafe`, E3102 reports a missing `core.mem` discovery
 import, E3103 reports an unsafe function call without an enclosing gate, and
@@ -4401,10 +4404,8 @@ unbuilt:
   [`Examples/Memory/Unsafe/UnsafeSentries.jet`](../../Examples/Memory/Unsafe/UnsafeSentries.jet),
   and [`Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet`](../../Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet).
 - **Lifetime sentries**: built and proven by
-  [`Examples/Memory/Unsafe/UnsafeSentries.jet`](../../Examples/Memory/Unsafe/UnsafeSentries.jet),
-  [`Examples/Memory/Unsafe/UnsafeSentriesSourceOff.jet`](../../Examples/Memory/Unsafe/UnsafeSentriesSourceOff.jet),
-  [`Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet`](../../Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet),
-  and [`Examples/Memory/Unsafe/UnsafeSentriesPackageOff/run.jet`](../../Examples/Memory/Unsafe/UnsafeSentriesPackageOff/run.jet).
+  [`Examples/Memory/Unsafe/UnsafeSentries.jet`](../../Examples/Memory/Unsafe/UnsafeSentries.jet)
+  and [`Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet`](../../Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet).
 - **`#Context`**: `#Context(allocator:)`, `context.allocator`, `#ContextKey` /
   `context.get`, `context.logger`, `context.print`, `context.interaction`, `context.on_stop`,
   `context.trace`, `context.deadline`, `context.thread`, and spawned-task

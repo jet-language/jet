@@ -1982,13 +1982,6 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             span: ast_over_stmt_policy(tables, check.tables_own, statement).span
             previous_unit_policy: sema_scope_push_unit_policy(^check.scopes, declarations)
             previous_copies_policy: sema_string_view_push_copies_policy(^check.scopes, declarations)
-            // `#Overflow(mode) { … }` is one lexical
-            // fixed-width arithmetic mode over the block, read by the
-            // operator checks as `context.arithmetic_policy`.
-            outer_arithmetic: check.context.arithmetic_policy
-            if sema_policy_arithmetic_mode(declarations) == .Val(mode) {
-                check.context.arithmetic_policy = Val(ArithmeticPolicyFact{mode: mode, scope_span: span, operation_span: span, operation: None})
-            }
             // `#Runtime(mode) { … }` is the run-time policy over the block,
             // read as `context.runtime_policy`. `.Only` holds through any
             // nested `.NoEager`, which would widen it.
@@ -2001,23 +1994,15 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 complete = false
             }
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "policy@{span.start}", loop_depth)
-            check.context.arithmetic_policy = outer_arithmetic
             check.context.runtime_policy = outer_runtime
             sema_scope_pop_unit_policy(^check.scopes, previous_unit_policy)
             check.scopes.copies_explicit = previous_copies_policy
-            // `#Policy(sentries: …)` turns the sentry's checks on or off over
-            // its body at run time (JetIR ir_sentry_policy), so it stays a
-            // scope of its own; any other policy only changed how the body
-            // was checked.
-            sentries: sema_policy_sentries(declarations)
-            if {
-                !nested.complete -> { complete = false }
-                sentries == None -> {
-                    loop checked_statement in nested.value { output.push(checked_statement) }
-                }
-                else -> {
-                    output.push(TStmt.SentryPolicy{enabled: sentries, body: nested.value, span: span})
-                }
+            // A policy only changes how its body is checked, so the checked
+            // body joins the enclosing statements.
+            if nested.complete {
+                loop checked_statement in nested.value { output.push(checked_statement) }
+            } else {
+                complete = false
             }
         }
         .AuthorityScope -> {

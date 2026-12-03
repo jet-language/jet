@@ -44,20 +44,7 @@ ir_unsafe_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, gate: TUnsafeGate
     fenced: ir_word_const(^m, ^b, if gate.fenced { 1 } else { 0 })
     line: ir_word_const(^m, ^b, gate.line)
     _: ir_runtime(^m, ^b, "jet_rt_sentry_scope_enter", [Int]{save, enabled, fenced, file[0], file[1], line, reason[0], reason[1]}, -1)
-    ir_sentry_body(^m, p, ^b, save, body, true)
-}
-
-// `#Policy(sentries: …) { body }`: the body runs with the gate's checks on
-// or off.
-ir_sentry_policy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, enabled: Bool, body: [Int]) {
-    if !p.sentries {
-        ir_stmts(^m, p, ^b, body)
-        return
-    }
-    save: ir_sentry_save(^m, ^b)
-    flag: ir_word_const(^m, ^b, if enabled { 1 } else { 0 })
-    _: ir_runtime(^m, ^b, "jet_rt_sentry_policy_enter", [Int]{save, flag}, -1)
-    ir_sentry_body(^m, p, ^b, save, body, false)
+    ir_sentry_body(^m, p, ^b, save, body)
 }
 
 // The stack save area of the gate a scope replaces: seven words.
@@ -69,10 +56,9 @@ ir_sentry_save: fn(m: ^IRModule, b: ^IRBuilder) -> Int {
 }
 
 // A gate's body as its own scope: its bindings drop before the replaced
-// gate comes back, and an early exit restores it (IRTxFrame.sentry). `gate`:
-// the scope is an `#Unsafe` block's, not a `#Policy` one's.
-ir_sentry_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, save: Int, body: [Int], gate: Bool) {
-    b.transactions.push(IRTxFrame{handle: -1, stm: -1, snapshots: [IRTxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, sentry: save, gate: gate})
+// gate comes back, and an early exit restores it (IRTxFrame.sentry).
+ir_sentry_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, save: Int, body: [Int]) {
+    b.transactions.push(IRTxFrame{handle: -1, stm: -1, snapshots: [IRTxSnapshot]{}, loops: b.loops.len(), shield: false, deadline: -1, sentry: save, gate: true})
     ir_scope_open(^b)
     ir_stmts(^m, p, ^b, body)
     if ir_failed(b) {
@@ -83,10 +69,14 @@ ir_sentry_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, save: Int, body: [
     _: ir_runtime(^m, ^b, "jet_rt_sentry_scope_leave", [Int]{save}, -1)
 }
 
-// On entry to a function that takes raw addresses: its sentry stack frame,
-// left by every return and stop edge (IRTxFrame.sentry_frame).
+// On entry to a function that takes raw addresses or installs a user
+// allocator: its sentry stack frame, left by every return and stop edge
+// (IRTxFrame.sentry_frame).
 ir_sentry_frame: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder) {
-    if !p.sentries || !ir_nodes_take_raw_addresses(ir_builder_body(p, b.row)[0].tree.nodes) {
+    if !p.sentries {
+        return
+    }
+    if !ir_nodes_take_raw_addresses(ir_builder_body(p, b.row)[0].tree.nodes) && !ir_stmts_install_allocator(ir_builder_body(p, b.row)[0].tree.stmts) {
         return
     }
     word_row: ir_word_row(^m)
@@ -99,6 +89,39 @@ ir_nodes_take_raw_addresses: fn(nodes: [BodyNode]) -> Bool {
         if node.kind == .RawOf(_) || node.kind == .RawAddressOf(_) { return true }
     }
     false
+}
+
+// Whether a statement is a `#Context(allocator: …)` block.
+ir_stmts_install_allocator: fn(stmts: [StmtKind]) -> Bool {
+    loop stmt in stmts {
+        if stmt == .ContextBlock(guards, _, _) {
+            loop guard in guards {
+                if guard.field == "allocator" { return true }
+            }
+        }
+    }
+    false
+}
+
+// A `#Context(allocator: a)` block over a user allocator, once its handler
+// call `handler` (core.mem's AllocatorHandler) has run: the handler took
+// `a`'s address in its own frame, which expired when it returned, and the
+// runtime calls the handler's lambda on that address inside the block. The
+// block keeps `a` in place until it ends (E0204), so `a`'s storage joins
+// this function's sentry frame again, newer than that expiry.
+ir_sentry_context_allocator: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handler: Int, span: Span) {
+    if !p.sentries {
+        return
+    }
+    if ir_body_node(p, b, handler).kind == .Call(_, _, args) {
+        if args.len() != 1 || !(ir_body_node(p, b, args[0].value).kind == .Local(_)) { return }
+        ^backs: [IRWriteBack]{}
+        address: ir_place_address(^m, p, ^b, args[0].value, ^backs, span)
+        if ir_failed(b) || address < 0 || backs.len() > 0 { return }
+        place_ty: ir_ty(^m, p, b, args[0].value)
+        place_row: ir_value_type(^m, p, place_ty) ?? return
+        ir_sentry_register(^m, p, ^b, address, place_row)
+    }
 }
 
 // The storage of row `row` at `address` (a local's, a place's) joins the

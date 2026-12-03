@@ -501,9 +501,9 @@ reflection can feed generated code:
 build: fn(b: Build) Err! {
     loop function in b.program.functions() {
         if function.name == "wrapped" {
-            operation: function.arithmetic[0].operation
+            module: function.module
             b.generate("reflection_values") {
-                reflected_operation: fn() -> String { #{operation} }
+                reflected_module: fn() -> String { #{module} }
             }!
         }
     }
@@ -688,8 +688,8 @@ run: fn() {
 A `SourceSpan` names a stretch of source text: its `file` is the source file
 of the module whose text holds it, the same path its `SourceLocation` names,
 and `start` and `end` are byte offsets into that module's text. Every span a
-declaration record, a `CommentInfo`, a `FunctionInfo`'s arithmetic or the
-semantic index carries names its file. A span of a text that is no module's
+declaration record, a `CommentInfo` or the semantic index carries names its
+file. A span of a text that is no module's
 file reads `file` as `""`: a token or node of a text given to `compiler.lex`
 or `compiler.parse` as a value, and the call site of a failed compiler query.
 A span a build session hands back keeps the `file` it was given.

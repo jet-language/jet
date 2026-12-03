@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1757,
+  "total": 1752,
   "counts": {
     "Compiler": 874,
     "Core": 180,
     "Docs": 10,
-    "Examples": 48,
+    "Examples": 46,
     "Jetpack": 8,
-    "Tests": 609,
+    "Tests": 606,
     "Tools": 28
   },
   "regions": [
@@ -7172,7 +7172,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 425,
+      "line": 423,
       "column": 13,
       "reason": "the block's bytes went back to the allocator that served them"
     },
@@ -7906,24 +7906,10 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
-      "file": "Examples/Memory/Unsafe/UnsafeSentriesPackageOff/run.jet",
-      "line": 7,
-      "column": 5,
-      "reason": "the local cell is live for this package-policy proof"
-    },
-    {
-      "package": "Examples",
       "file": "Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet",
       "line": 8,
       "column": 5,
       "reason": "external address must be a live allocation"
-    },
-    {
-      "package": "Examples",
-      "file": "Examples/Memory/Unsafe/UnsafeSentriesSourceOff.jet",
-      "line": 7,
-      "column": 5,
-      "reason": "the local cell is live for this raw read"
     },
     {
       "package": "Examples",
@@ -8585,13 +8571,6 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/Custom/Fixtures/SentrySourcePolicyOffIsTierParity/fixture.jet",
-      "line": 7,
-      "column": 5,
-      "reason": "the local cell is live for this raw read"
-    },
-    {
-      "package": "Tests",
       "file": "Tests/Cases/DB/MetamorphicSQL.fixture/main.jet",
       "line": 122,
       "column": 5,
@@ -8911,20 +8890,6 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 9,
       "column": 5,
       "reason": "probe"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Memory/SentryPolicyOffSkipsR0801.fixture/checked.jet",
-      "line": 11,
-      "column": 5,
-      "reason": "target's buffer holds eight Ints: its three items and spare capacity past them"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Memory/SentryPolicyOffSkipsR0801.fixture/off.jet",
-      "line": 11,
-      "column": 5,
-      "reason": "target's buffer holds eight Ints: its three items and spare capacity past them"
     },
     {
       "package": "Tests",
@@ -12556,11 +12521,11 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | 874 |
 | Core | 180 |
 | Docs | 10 |
-| Examples | 48 |
+| Examples | 46 |
 | Jetpack | 8 |
-| Tests | 609 |
+| Tests | 606 |
 | Tools | 28 |
-| **total** | **1757** |
+| **total** | **1752** |
 
 ### Regions
 
@@ -13555,7 +13520,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Mem/Mem.jet | 345:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
 | Core | Core/Mem/Mem.jet | 372:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
 | Core | Core/Mem/Mem.jet | 377:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
-| Core | Core/Mem/Mem.jet | 425:13 | "the block's bytes went back to the allocator that served them" |
+| Core | Core/Mem/Mem.jet | 423:13 | "the block's bytes went back to the allocator that served them" |
 | Core | Core/Net/Net.jet | 426:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
 | Core | Core/Net/Net.jet | 497:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
 | Core | Core/Net/SSL/TLS.jet | 3653:1 | "`key` and `iv` are a vector record's, used for that record only" |
@@ -13660,9 +13625,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Memory/Pin.jet | 42:5 | "node storage is fixed for the returned pin; self_addr names this place" |
 | Examples | Examples/Memory/StringStorage.jet | 18:5 | "reads a storage word of a String the caller holds" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentries.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
-| Examples | Examples/Memory/Unsafe/UnsafeSentriesPackageOff/run.jet | 7:5 | "the local cell is live for this package-policy proof" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet | 8:5 | "external address must be a live allocation" |
-| Examples | Examples/Memory/Unsafe/UnsafeSentriesSourceOff.jet | 7:5 | "the local cell is live for this raw read" |
 | Examples | Examples/Systems/Process/OSCPUTime.jet | 40:5 | "posix set_wall_clock: a time before 1970 is refused before it reaches the kernel" |
 | Examples | Examples/Systems/Process/OSIDs.jet | 17:5 | "posix set_user_ids: the effective ID is set to the one it already is, and the out-of-range ID never reaches the kernel" |
 | Examples | Examples/Systems/Process/OSMknod.jet | 29:5 | "make a device file in the temporary directory and remove it" |
@@ -13757,7 +13720,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_misaligned_list/unsafe_sentries_misaligned_list.jet | 5:5 | "the list storage is live but this raw Int is misaligned" |
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_provenance/unsafe_sentries_provenance.jet | 6:5 | "external address must be a live allocation" |
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_quarantine/unsafe_sentries_quarantine.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
-| Tests | Tests/Cases/Custom/Fixtures/SentrySourcePolicyOffIsTierParity/fixture.jet | 7:5 | "the local cell is live for this raw read" |
 | Tests | Tests/Cases/DB/MetamorphicSQL.fixture/main.jet | 122:5 | "metamorphic SQL test harness" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 65:5 | "dsl hook unit test" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 78:5 | "dsl hook unit test" |
@@ -13804,8 +13766,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet | 33:5 | "the case prints the DSL text" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 3:1 | "probe" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 9:5 | "probe" |
-| Tests | Tests/Cases/Memory/SentryPolicyOffSkipsR0801.fixture/checked.jet | 11:5 | "target's buffer holds eight Ints: its three items and spare capacity past them" |
-| Tests | Tests/Cases/Memory/SentryPolicyOffSkipsR0801.fixture/off.jet | 11:5 | "target's buffer holds eight Ints: its three items and spare capacity past them" |
 | Tests | Tests/Cases/MemoryKernel/AMappingIsLiveStorageUntilItIsUnmapped.fixture/after_close.jet | 19:5 | "the copy writes into pages the region unmapped, so the sentry stops it before any byte moves" |
 | Tests | Tests/Cases/MemoryKernel/AMappingIsLiveStorageUntilItIsUnmapped.fixture/after_close.jet | 25:5 | "the shelf's block was claimed from the closed region, and nothing reads it again" |
 | Tests | Tests/Cases/MemoryKernel/AMappingIsLiveStorageUntilItIsUnmapped.fixture/keeper.jet | 6:5 | "the program claims pages it never mapped" |

@@ -81,34 +81,34 @@ RNG: trait {
 // Constant-time primitives. Each condition is the low bit of a U64.
 
 /// 1 when x is not zero.
-#Overflow(.Wrapping) ct_bool: fn(x: U64) -> U64 { (x | U64{0} - x) >> 63 }
+ct_bool: fn(x: U64) -> U64 { (x | wrapping(U64{0} - x)) >> 63 }
 
 /// 1 when a < b: the borrow out of a - b (Hacker's Delight 2-13).
-#Overflow(.Wrapping) ct_lt: fn(a: U64, b: U64) -> U64 {
+ct_lt: fn(a: U64, b: U64) -> U64 {
     na: ~a
-    (na & b | (na | b) & a - b) >> 63
+    (na & b | (na | b) & wrapping(a - b)) >> 63
 }
 
 /// All ones when the condition bit is 1, else zero.
-#Overflow(.Wrapping) ct_mask: fn(bit: U64) -> U64 { U64{0} - bit }
+ct_mask: fn(bit: U64) -> U64 { wrapping(U64{0} - bit) }
 
 /// a when mask is all ones, b when it is zero.
 ct_select: fn(mask: U64, a: U64, b: U64) -> U64 { b ~ mask & (a ~ b) }
 
 /// The 128-bit product of a and b as its high and low halves, from four
 /// 32-bit partial products.
-#Overflow(.Wrapping) mul_wide: fn(a: U64, b: U64) -> {hi: U64, lo: U64} {
+mul_wide: fn(a: U64, b: U64) -> {hi: U64, lo: U64} {
     m: U64{0xffffffff}
     a0: a & m
     a1: a >> 32
     b0: b & m
     b1: b >> 32
-    p00: a0 * b0
-    p01: a0 * b1
-    p10: a1 * b0
-    p11: a1 * b1
-    mid: (p00 >> 32) + (p01 & m) + (p10 & m)
-    {hi: p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32), lo: (mid << 32) | p00 & m}
+    p00: wrapping(a0 * b0)
+    p01: wrapping(a0 * b1)
+    p10: wrapping(a1 * b0)
+    p11: wrapping(a1 * b1)
+    mid: wrapping(wrapping((p00 >> 32) + (p01 & m)) + (p10 & m))
+    {hi: wrapping(wrapping(wrapping(p11 + (p01 >> 32)) + (p10 >> 32)) + (mid >> 32)), lo: (mid << 32) | p00 & m}
 }
 
 copy_limbs: fn(dst: ^[U64], src: [U64], limbs: Int) {
@@ -294,51 +294,51 @@ core_shift_l: fn(x: ^[U64], limbs: Int, count: Int) {
 }
 
 /// x = a + b over `limbs` limbs; the carry out.
-#Overflow(.Wrapping) core_add: fn(x: ^[U64], a: [U64], b: [U64], limbs: Int) -> U64 {
+core_add: fn(x: ^[U64], a: [U64], b: [U64], limbs: Int) -> U64 {
     ^c: U64{0}
     loop i in 0..<limbs {
-        t: c + a[i]
+        t: wrapping(c + a[i])
         c = ct_lt(t, a[i])
-        s: t + b[i]
-        c += ct_lt(s, b[i])
+        s: wrapping(t + b[i])
+        c = wrapping(c + ct_lt(s, b[i]))
         x[i] = s
     }
     c
 }
 
 /// x += a over `limbs` limbs when `cond` is 1, in constant time; the carry.
-#Overflow(.Wrapping) core_add_if: fn(x: ^[U64], a: [U64], limbs: Int, cond: U64) -> U64 {
+core_add_if: fn(x: ^[U64], a: [U64], limbs: Int, cond: U64) -> U64 {
     mask: ct_mask(cond)
     ^c: U64{0}
     loop i in 0..<limbs {
         add: a[i] & mask
-        t: c + x[i]
+        t: wrapping(c + x[i])
         c = ct_lt(t, x[i])
-        s: t + add
-        c += ct_lt(s, add)
+        s: wrapping(t + add)
+        c = wrapping(c + ct_lt(s, add))
         x[i] = s
     }
     c
 }
 
 /// x = a - b over `limbs` limbs; the borrow out.
-#Overflow(.Wrapping) core_sub: fn(x: ^[U64], a: [U64], b: [U64], limbs: Int) -> U64 {
+core_sub: fn(x: ^[U64], a: [U64], b: [U64], limbs: Int) -> U64 {
     ^c: U64{0}
     loop i in 0..<limbs {
         z: ct_lt(a[i], c)
-        t: a[i] - c
-        c = ct_lt(t, b[i]) + z
-        x[i] = t - b[i]
+        t: wrapping(a[i] - c)
+        c = wrapping(ct_lt(t, b[i]) + z)
+        x[i] = wrapping(t - b[i])
     }
     c
 }
 
 /// x = a - c over `limbs` limbs for one limb c; the borrow out.
-#Overflow(.Wrapping) core_sub_int: fn(x: ^[U64], a: [U64], c: U64, limbs: Int) -> U64 {
+core_sub_int: fn(x: ^[U64], a: [U64], c: U64, limbs: Int) -> U64 {
     ^borrow: c
     loop i in 0..<limbs {
         s: a[i]
-        t: s - borrow
+        t: wrapping(s - borrow)
         borrow = ct_lt(s, t)
         x[i] = t
     }
@@ -347,20 +347,20 @@ core_shift_l: fn(x: ^[U64], limbs: Int, count: Int) {
 
 /// d[off..<off + d_len] += s[0..<s_len] * b; the carry out. d_len must be at
 /// least s_len; a shorter d gives a wrong result, never a write past it.
-#Overflow(.Wrapping) core_mla: fn(d: ^[U64], off: Int, d_len: Int, s: [U64], s_len: Int, b: U64) -> U64 {
+core_mla: fn(d: ^[U64], off: Int, d_len: Int, s: [U64], s_len: Int, b: U64) -> U64 {
     n: if d_len < s_len { d_len } else { s_len }
     ^c: U64{0}
     loop i in 0..<n {
         p: mul_wide(s[i], b)
-        lo: p.lo + c
-        ^hi: p.hi + ct_lt(lo, c)
-        r: d[off + i] + lo
-        hi += ct_lt(r, lo)
+        lo: wrapping(p.lo + c)
+        ^hi: wrapping(p.hi + ct_lt(lo, c))
+        r: wrapping(d[off + i] + lo)
+        hi = wrapping(hi + ct_lt(r, lo))
         d[off + i] = r
         c = hi
     }
     loop i in n..<d_len {
-        r: d[off + i] + c
+        r: wrapping(d[off + i] + c)
         c = ct_lt(r, c)
         d[off + i] = r
     }
@@ -374,22 +374,22 @@ core_mul: fn(x: ^[U64], a: [U64], a_limbs: Int, b: [U64], b_limbs: Int) {
 }
 
 /// -n^-1 mod 2^64 for odd n[0], by Newton iteration (Tom St Denis).
-#Overflow(.Wrapping) core_montmul_init: fn(n: [U64]) -> U64 {
+core_montmul_init: fn(n: [U64]) -> U64 {
     ^x: n[0]
-    x += ((n[0] + U64{2}) & U64{4}) << 1
-    loop _ in 0..<4 { x *= U64{2} - n[0] * x }
-    U64{0} - x
+    x = wrapping(x + ((wrapping(n[0] + U64{2}) & U64{4}) << 1))
+    loop _ in 0..<4 { x = wrapping(x * wrapping(U64{2} - wrapping(n[0] * x))) }
+    wrapping(U64{0} - x)
 }
 
 /// x = a * b * R^-1 mod n, R = 2^(64 * an_limbs) (HAC 14.36). a and n have
 /// an_limbs limbs, b has b_limbs <= an_limbs, and a * b < R * n. t is
 /// scratch of at least 2 * an_limbs + 1 limbs. The final subtraction always
 /// runs and its result is chosen by mask.
-#Overflow(.Wrapping) core_montmul: fn(x: ^[U64], a: [U64], b: [U64], b_limbs: Int, n: [U64], an_limbs: Int, mm: U64, t: ^[U64]) {
+core_montmul: fn(x: ^[U64], a: [U64], b: [U64], b_limbs: Int, n: [U64], an_limbs: Int, mm: U64, t: ^[U64]) {
     zero_limbs(^t, 2 * an_limbs + 1)
     loop i in 0..<an_limbs {
         u0: a[i]
-        u1: (t[i] + u0 * b[0]) * mm
+        u1: wrapping(wrapping(t[i] + wrapping(u0 * b[0])) * mm)
         _: core_mla(^t, i, an_limbs + 2, b, b_limbs, u0)
         _: core_mla(^t, i, an_limbs + 2, n, an_limbs, u1)
     }
@@ -724,9 +724,9 @@ Mpi: struct {
 mpi: fn() -> Mpi { Mpi{s: 1, p: [U64]{}} }
 
 /// |z| as a limb, the most negative Int64 included.
-#Overflow(.Wrapping) sint_abs: fn(z: Int) -> U64 {
-    if z >= 0 { return U64{z} }
-    U64{-(z + 1)} + U64{1}
+sint_abs: fn(z: Int) -> U64 {
+    if z >= 0 { return wrapping(U64{z}) }
+    wrapping(wrapping(U64{-(z + 1)}) + U64{1})
 }
 
 /// z in one limb (mbedtls_mpi_lset on a fresh number).
@@ -1124,7 +1124,7 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
 }
 
 /// |a| + |b| (HAC 14.7).
-#Overflow(.Wrapping) add_abs: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
+add_abs: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     ^x: copy_mpi(a)
     x.s = 1
     ^j: used_limbs(b)
@@ -1132,15 +1132,15 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
     grow(^x, j) !! return Err(err)
     ^c: U64{0}
     loop i in 0..<j {
-        t: x.p[i] + c
+        t: wrapping(x.p[i] + c)
         c = ct_lt(t, c)
-        s: t + b.p[i]
-        c += ct_lt(s, b.p[i])
+        s: wrapping(t + b.p[i])
+        c = wrapping(c + ct_lt(s, b.p[i]))
         x.p[i] = s
     }
     loop c != (U64{0}) {
         if j >= x.p.len() { grow(^x, j + 1) !! return Err(err) }
-        x.p[j] = x.p[j] + c
+        x.p[j] = wrapping(x.p[j] + c)
         c = ct_lt(x.p[j], c)
         j += 1
     }
@@ -1149,7 +1149,7 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
 
 /// |a| - |b| in a's limb count, or NegativeValue when |a| < |b|
 /// (HAC 14.9, 14.10).
-#Overflow(.Wrapping) sub_abs: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
+sub_abs: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     n: used_limbs(b)
     if n > a.p.len() { return Err(.NegativeValue) }
     ^x: zeros(a.p.len()) !! return Err(err)
@@ -1157,7 +1157,7 @@ safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, swap: Int) MpiError! {
     ^carry: core_sub(^x.p, a.p, b.p, n)
     loop i in n..<x.p.len() {
         s: x.p[i]
-        t: s - carry
+        t: wrapping(s - carry)
         carry = ct_lt(s, t)
         x.p[i] = t
     }
@@ -1209,22 +1209,22 @@ mul_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
 }
 
 /// a * b for one limb b, as a + a * (b - 1) through the multiply-add.
-#Overflow(.Wrapping) mul_int: fn(a: Mpi, b: U64) -> Mpi MpiError! {
+mul_int: fn(a: Mpi, b: U64) -> Mpi MpiError! {
     n: used_limbs(a)
     if b == (U64{0}) || n == 0 { return Ok(from_int(0)) }
     ^x: zeros(n + 1) !! return Err(err)
     copy_limbs(^x.p, a.p, n)
     x.s = a.s
-    _: core_mla(^x.p, 0, x.p.len(), a.p, n, b - U64{1})
+    _: core_mla(^x.p, 0, x.p.len(), a.p, n, wrapping(b - U64{1}))
     Ok(x)
 }
 
 /// (u1 * 2^64 + u0) / d, saturating at 2^64 - 1 when u1 >= d or d is 0
 /// (Knuth TAOCP vol. 2 section 4.3.1 algorithm D on 32-bit halves).
-#Overflow(.Wrapping) int_div_int: fn(high: U64, low: U64, divisor: U64) -> U64 {
+int_div_int: fn(high: U64, low: U64, divisor: U64) -> U64 {
     if divisor == (U64{0}) || high >= divisor { return ~U64{0} }
     radix: U64{1} << 32
-    half: radix - U64{1}
+    half: wrapping(radix - U64{1})
     s: core_clz(divisor)
     d: divisor << s
     ^u1: high << s
@@ -1235,21 +1235,21 @@ mul_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     u0_msw: u0 >> 32
     u0_lsw: u0 & half
     ^q1: u1 /% d1
-    ^r0: u1 - d1 * q1
-    loop q1 >= radix || q1 * d0 > radix * r0 + u0_msw {
-        q1 -= U64{1}
-        r0 += d1
+    ^r0: wrapping(u1 - wrapping(d1 * q1))
+    loop q1 >= radix || wrapping(q1 * d0) > wrapping(wrapping(radix * r0) + u0_msw) {
+        q1 = wrapping(q1 - U64{1})
+        r0 = wrapping(r0 + d1)
         if r0 >= radix { break }
     }
-    rax: u1 * radix + (u0_msw - q1 * d)
+    rax: wrapping(wrapping(u1 * radix) + wrapping(u0_msw - wrapping(q1 * d)))
     ^q0: rax /% d1
-    r0 = rax - q0 * d1
-    loop q0 >= radix || q0 * d0 > radix * r0 + u0_lsw {
-        q0 -= U64{1}
-        r0 += d1
+    r0 = wrapping(rax - wrapping(q0 * d1))
+    loop q0 >= radix || wrapping(q0 * d0) > wrapping(wrapping(radix * r0) + u0_lsw) {
+        q0 = wrapping(q0 - U64{1})
+        r0 = wrapping(r0 + d1)
         if r0 >= radix { break }
     }
-    q1 * radix + q0
+    wrapping(wrapping(q1 * radix) + q0)
 }
 
 /// The quotient and remainder of a / b: a = q * b + r, q truncated toward
@@ -1338,24 +1338,24 @@ mod_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
 }
 
 /// a mod b in [0, b) for an Int64 b > 0.
-#Overflow(.Wrapping) mod_int: fn(a: Mpi, b: Int) -> U64 MpiError! {
+mod_int: fn(a: Mpi, b: Int) -> U64 MpiError! {
     if b == 0 { return Err(.DivisionByZero) }
     if b < 0 { return Err(.NegativeValue) }
     if b == 1 || a.p.len() == 0 { return Ok(U64{0}) }
     if b == 2 { return Ok(a.p[0] & U64{1}) }
-    d: U64{b}
+    d: wrapping(U64{b})
     ^y: U64{0}
     ^i: a.p.len()
     loop i > 0 {
         ^x: a.p[i - 1]
         y = (y << 32) | x >> 32
-        y -= (y /% d) * d
+        y = wrapping(y - wrapping((y /% d) * d))
         x <<= 32
         y = (y << 32) | x >> 32
-        y -= (y /% d) * d
+        y = wrapping(y - wrapping((y /% d) * d))
         i -= 1
     }
-    if a.s < 0 && y != (U64{0}) { y = d - y }
+    if a.s < 0 && y != (U64{0}) { y = wrapping(d - y) }
     Ok(y)
 }
 

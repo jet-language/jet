@@ -16,7 +16,6 @@ use {
         INTERNAL_LOOP_ITEM,
         INTERNAL_TABLE_SUBJECT,
         LValue,
-        MARKER_OVERFLOW,
         MARKER_RUNTIME,
         Marker,
         NameRange,
@@ -28,7 +27,6 @@ use {
         Span,
         SwitchArm,
         ast_loop_destructures,
-        overflow_mode_name,
         type_name,
         ASTTables,
         ExprNode,
@@ -215,8 +213,6 @@ jfmt_policy_key_name: fn(key: PolicyKey) -> String {
         .HostFacts -> "host_facts"
         .ExplicitUnits -> "explicit_units"
         .Copies -> "copies"
-        .Sentries -> "sentries"
-        .Arithmetic -> "arithmetic"
         .Runtime -> "runtime"
     }
 }
@@ -234,10 +230,7 @@ jfmt_policy_value_display: fn(value: PolicyValue) -> String {
         .Track -> ".Track"
         .Skip -> ".Skip"
         .Allow -> ".Allow"
-        .On -> ".On"
-        .Off -> ".Off"
         .Explicit -> ".Explicit"
-        .Arithmetic(mode) -> ".{overflow_mode_name(mode)}"
         .NoEager -> ".NoEager"
         .Only -> ".Only"
     }
@@ -249,7 +242,7 @@ jfmt_fmt_policy_entry: fn(f: ^JetFmt, declaration: PolicyDeclaration) {
     jfmt_write(^f, jfmt_policy_key_name(declaration.key))
     if declaration.value == {
         .Limit(limit) -> jfmt_write(^f, "({limit})")
-        .On | .Off | .Explicit | .Arithmetic(_) | .NoEager | .Only -> {
+        .Explicit | .NoEager | .Only -> {
             jfmt_write(^f, ": ")
             jfmt_write(^f, jfmt_policy_value_display(declaration.value))
         }
@@ -279,7 +272,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
                 if target != span { skip }
                 tracked: if declaration.value == {
                     .Track | .Skip -> true
-                    .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .On | .Off | .Explicit | .Arithmetic(_) | .NoEager | .Only -> false
+                    .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .Explicit | .NoEager | .Only -> false
                 }
                 if !tracked { skip }
                 // The tracked mode prints as a bare name after its label.
@@ -311,11 +304,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
         .Policy -> {
             policy_view: ast_over_stmt_policy(tables, own, stmt)
             declarations: policy_view.declarations
-            // `#Overflow(.Wrapping) { … }` and `#Runtime(.NoEager) { … }`
-            // keep their spelling.
-            if declarations.len() == 1 && declarations[0].source == MARKER_OVERFLOW && declarations[0].value == .Arithmetic(mode) {
-                return Val(JetFmtBlockMarker{name: MARKER_OVERFLOW, negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: ".{overflow_mode_name(mode)}"}}})
-            }
+            // `#Runtime(.NoEager) { … }` keeps its spelling.
             if declarations.len() == 1 && declarations[0].source == MARKER_RUNTIME {
                 return Val(JetFmtBlockMarker{name: MARKER_RUNTIME, negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Ident{value: jfmt_policy_value_display(declarations[0].value)}}})
             }

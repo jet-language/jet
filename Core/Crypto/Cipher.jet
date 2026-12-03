@@ -505,7 +505,7 @@ sub_word: fn(q: ^[U64], x: U64) -> U64 {
 }
 
 // GF(2^8) doubling modulo x^8 + x^4 + x^3 + x + 1, without a branch.
-#Overflow(.Wrapping) xtime: fn(a: U8) -> U8 { (a << 1) ~ U8{0x1b} & U8{0} - (a >> 7) }
+xtime: fn(a: U8) -> U8 { (a << 1) ~ U8{0x1b} & wrapping(U8{0} - (a >> 7)) }
 
 /// InvMixColumns of the round key at rk[off..<off + 16] into out[at..].
 inv_mix_key: fn(rk: [U8], off: Int, out: ^[U8], at: Int) {
@@ -647,14 +647,14 @@ increment: fn(ctr: ^[U8], width: Int) {
 /// The tweak times x in GF(2^128), little-endian (IEEE 1619-2007 section
 /// 5.2): a one-bit left shift with x^128 = x^7 + x^2 + x + 1, without a
 /// branch on the secret carry.
-#Overflow(.Wrapping) xts_double: fn(t: ^[U8]) {
+xts_double: fn(t: ^[U8]) {
     ^a: U64{0}
     ^b: U64{0}
     loop i in 0..<8 {
         a |= U64{t[i]} << (8 * i)
         b |= U64{t[8 + i]} << (8 * i)
     }
-    ra: (a << 1) ~ U64{0x87} & U64{0} - (b >> 63)
+    ra: (a << 1) ~ U64{0x87} & wrapping(U64{0} - (b >> 63))
     rb: (a >> 63) | b << 1
     loop i in 0..<8 {
         t[i] = low_byte(ra >> (8 * i))
@@ -989,8 +989,8 @@ xts: fn(xk: XTSKey, decrypt: Bool, data_unit: [U8], src: [U8], off: Int, len: In
 /// The 16-byte block doubled in GF(2^128), big-endian (SP 800-38B section
 /// 6.1): a one-bit left shift, then 0x87 into the last byte when the shifted
 /// out bit was set, without a branch on it.
-#Overflow(.Wrapping) cmac_double: fn(b: ^[U8]) {
-    carry: U8{0} - (b[0] >> 7)
+cmac_double: fn(b: ^[U8]) {
+    carry: wrapping(U8{0} - (b[0] >> 7))
     loop i in 0..<15 { b[i] = (b[i] << 1) | b[i + 1] >> 7 }
     b[15] = (b[15] << 1) ~ U8{0x87} & carry
 }
@@ -1209,7 +1209,7 @@ kw_unwrapped_len: fn(plen: U64) -> Int { Int{wrapping(U32{plen})} }
 
 /// All ones when a > b, else zero, for a and b below 2^63, without a
 /// branch.
-#Overflow(.Wrapping) ct_gt: fn(a: U64, b: U64) -> U64 { U64{0} - ((b - a) >> 63) }
+ct_gt: fn(a: U64, b: U64) -> U64 { wrapping(U64{0} - (wrapping(b - a) >> 63)) }
 
 // ---------------------------------------------------------------------------
 // CBC padding (mbedtls cipher.c).
@@ -1257,7 +1257,7 @@ CBCPaddingCheck: struct {
 }
 
 /// All ones when x is not zero, else zero, without a branch.
-#Overflow(.Wrapping) ct_nonzero: fn(x: U64) -> U64 { U64{0} - ((x | U64{0} - x) >> 63) }
+ct_nonzero: fn(x: U64) -> U64 { wrapping(U64{0} - ((x | wrapping(U64{0} - x)) >> 63)) }
 
 /// The padding of the `len`-byte block at input[off] (mbedtls's
 /// get_*_padding). Every byte is read and the result built from masks,
@@ -1267,18 +1267,18 @@ CBCPaddingCheck: struct {
 /// - ZerosAndLen: the last byte n must be 1..len, after n - 1 zeros.
 /// - Zeros: the data ends at the last non-zero byte; never invalid.
 /// - Unpadded: all `len` bytes are data.
-#Overflow(.Wrapping) cbc_get_padding: fn(mode: CBCPadding, input: [U8], off: Int, len: Int) -> CBCPaddingCheck {
-    total: U64{len}
+cbc_get_padding: fn(mode: CBCPadding, input: [U8], off: Int, len: Int) -> CBCPaddingCheck {
+    total: wrapping(U64{len})
     if mode == {
         .Unpadded -> CBCPaddingCheck{data_len: total, bad: U64{0}}
         .PKCS7 | .ZerosAndLen -> {
             n: U64{input[off + len - 1]}
             ^bad: ct_gt(n, total) | ~ct_nonzero(n)
-            pad_idx: total - n
+            pad_idx: wrapping(total - n)
             want: if mode == .PKCS7 { n } else { U64{0} }
             checked: if mode == .PKCS7 { len } else { len - 1 }
             loop i in 0..<checked {
-                inside: ct_gt(U64{i + 1}, pad_idx)
+                inside: ct_gt(wrapping(U64{i + 1}), pad_idx)
                 bad |= inside & ct_nonzero(U64{input[off + i]} ~ want)
             }
             CBCPaddingCheck{data_len: pad_idx &~ bad, bad: bad}
@@ -1292,7 +1292,7 @@ CBCPaddingCheck: struct {
                 b: U64{input[off + i]}
                 nonzero: ct_nonzero(b)
                 hit: nonzero & in_padding
-                at = U64{i} & hit | at &~ hit
+                at = wrapping(U64{i}) & hit | at &~ hit
                 bad = ct_nonzero(b ~ U64{0x80}) & hit | bad &~ hit
                 in_padding &~= nonzero
                 i -= 1
@@ -1307,7 +1307,7 @@ CBCPaddingCheck: struct {
                 was: done
                 done |= ct_nonzero(U64{input[off + i - 1]})
                 turned: done ~ was
-                at = U64{i} & turned | at &~ turned
+                at = wrapping(U64{i}) & turned | at &~ turned
                 i -= 1
             }
             CBCPaddingCheck{data_len: at, bad: U64{0}}

@@ -11,8 +11,6 @@ use jet_foundation.[
     Name,
     name_empty,
     AccessConvention,
-    ArithmeticMode,
-    ArithmeticPolicyFact,
     CallArg,
     Diagnostic,
     Func,
@@ -27,7 +25,6 @@ use jet_foundation.[
     MARKER_MAX_DEPTH,
     MARKER_MEMO,
     MARKER_ON,
-    MARKER_OVERFLOW,
     MARKER_REACTIVE,
     MARKER_RECORDED,
     MARKER_REPEATABLE,
@@ -47,7 +44,6 @@ use jet_foundation.[
     name_column_get,
     name_column_set,
     name_column_table,
-    overflow_marker_mode,
     runtime_marker_mode,
     ASTTables,
     ExprNode,
@@ -373,34 +369,11 @@ priv sema_function_header_check_default_idents: fn(type_table: Interner, type_de
 // by the lifecycle pass (Edition.jet), `#Scalar` by Core usage, `#Meta` by
 // the marker rules, and `#Policy` by the policy wrappers, the call routes
 // that apply them (CallablePolicies.jet), and the body checker, which reads
-// `#Overflow(mode)` as the function's arithmetic policy
-// (sema_function_arithmetic_policy) and `#Runtime(mode)` as its run-time
-// policy (sema_function_runtime_policy). `#Recorded` is read at each call
+// `#Runtime(mode)` as the function's run-time policy
+// (sema_function_runtime_policy). `#Recorded` is read at each call
 // of its function, which its caller's check records (Calls/Recorded.jet).
 sema_function_header_marker_projected: fn(name: String) -> Bool {
-    name == "Unsafe" || name == "Inline" || name == "MustUse" || name == "Replayable" || name == "Scrub" || name == "Comptime" || name == "FFI" || name == "Pre" || name == "Post" || name == "Job" || name == "Doc" || name == "Deprecated" || name == "Scalar" || name == "Meta" || name == "Policy" || name == MARKER_MAX_DEPTH || name == MARKER_OVERFLOW || name == MARKER_RUNTIME || name == MARKER_RECORDED
-}
-
-// The first `#Overflow(mode)` of a function or method opens its lexical
-// fixed-width arithmetic mode for the whole body. A mode the menu does not
-// name is the marker-argument check's E0930 and opens none.
-sema_function_arithmetic_policy: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> ArithmeticPolicyFact? {
-    loop marker in markers {
-        if ast_name_text(ast_names, marker.name) != MARKER_OVERFLOW { skip }
-        mode: overflow_marker_mode(tables, marker) ?? return None
-        return Val(ArithmeticPolicyFact{mode: mode, scope_span: marker.span, operation_span: marker.span, operation: None})
-    }
-    None
-}
-
-// The arithmetic mode an `#Overflow(mode) { … }` block declares, if any.
-sema_policy_arithmetic_mode: fn(declarations: [PolicyDeclaration]) -> ArithmeticMode? {
-    loop declaration in declarations {
-        if declaration.key == PolicyKey.Arithmetic && declaration.value == .Arithmetic(mode) {
-            return Val(mode)
-        }
-    }
-    None
+    name == "Unsafe" || name == "Inline" || name == "MustUse" || name == "Replayable" || name == "Scrub" || name == "Comptime" || name == "FFI" || name == "Pre" || name == "Post" || name == "Job" || name == "Doc" || name == "Deprecated" || name == "Scalar" || name == "Meta" || name == "Policy" || name == MARKER_MAX_DEPTH || name == MARKER_RUNTIME || name == MARKER_RECORDED
 }
 
 // The `#Runtime(.NoEager)` or `#Runtime(.Only)` of a function or method:
@@ -427,15 +400,6 @@ sema_policy_runtime_mode: fn(declarations: [PolicyDeclaration]) -> PolicyValue? 
 // compile-time call of it runs while building (E1022).
 sema_runtime_policy_only: fn(policy: PolicyValue?) -> Bool {
     policy == Val(PolicyValue.Only)
-}
-
-// The sentry mode a `#Policy(sentries: …) { … }` block declares, if any:
-// true for `.On`, false for `.Off`.
-sema_policy_sentries: fn(declarations: [PolicyDeclaration]) -> Bool? {
-    loop declaration in declarations {
-        if declaration.key == PolicyKey.Sentries { return Val(declaration.value == PolicyValue.On) }
-    }
-    None
 }
 
 // The header forms the body checker does not handle yet. Each one records
