@@ -4689,6 +4689,13 @@ sema_codec_names_has: fn(codecs: SemaCodecNames, trait_name: String, leaf: Strin
     codecs.held.get(slot) != None
 }
 
+// A data format spelling's codec is the one written for the tree it spells
+// (sema_data_trait_owner), when `codecs` holds that.
+sema_codec_names_tree_has: fn(codecs: SemaCodecNames, trait_name: String, leaf: String) -> Bool {
+    owner: sema_data_trait_owner(leaf, trait_name) ?? return false
+    sema_codec_names_has(codecs, trait_name, owner)
+}
+
 // The node of the candidate named `name`.
 sema_derive_candidate: fn(readiness: SemaDeriveReadiness, name: String) -> Int? {
     found: name_find(readiness.candidate_names, name) ?? return None
@@ -4705,14 +4712,11 @@ sema_derive_candidate_add: fn(readiness: ^SemaDeriveReadiness, name: String, nod
 }
 
 sema_derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
-    // A codec admits the scalars, the sealed dynamic tree (`is_data_type_name`,
-    // the identity bridge), and the Core value carriers whose Core source
-    // declares their codec (`sema_codec_trait_satisfied`).
+    // A codec admits the scalars and the Core value carriers whose Core
+    // source declares their codec (`sema_codec_trait_satisfied`). The data
+    // tree answers from the impls written for it (sema_derive_foreign_ready).
     if owned_trait_codec(trait_name) {
         if name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "U8" {
-            return true
-        }
-        if name == "Dyn" || name == "JSON" || name == "TOML" || name == "YAML" || name == "CSV" {
             return true
         }
         return name == "Decimal" || name == "Date" || name == "LocalDate" || name == "LocalTime" || name == "DateTime" || name == "Duration" || name == "ZonedDateTime"
@@ -4762,7 +4766,7 @@ sema_derive_foreign_ready: fn(readiness: ^SemaDeriveReadiness, name: String) -> 
         readiness.relied_on.push(node)
         return true
     }
-    sema_codec_names_has(readiness.foreign, readiness.trait_name, leaf)
+    sema_codec_names_has(readiness.foreign, readiness.trait_name, leaf) || sema_codec_names_tree_has(readiness.foreign, readiness.trait_name, leaf)
 }
 
 sema_derive_native_ordering_ready: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
@@ -5029,7 +5033,7 @@ sema_derive_foreign_codecs: fn(type_table: Interner, type_delta: ^[InternerDelta
         ^table: SemaCodecNames{names: name_table_sized(names.len() + 3)}
         loop name in names {
             loop trait_name in codecs {
-                if sema_codec_names_has(ready, trait_name, name) {
+                if sema_codec_names_has(ready, trait_name, name) || sema_codec_names_tree_has(ready, trait_name, name) {
                     sema_codec_names_add(^table, trait_name, name)
                 }
             }

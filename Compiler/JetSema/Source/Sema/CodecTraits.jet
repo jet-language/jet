@@ -299,16 +299,22 @@ priv sema_codec_apply_head: fn(type_delta: ^[InternerDelta], environment: SemaSc
     true
 }
 
-priv sema_codec_core_data_name: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String, direction: SemaCodecDirection) -> Bool {
-    if name != "Dyn" && name != "JSON" && name != "TOML" && name != "YAML" && name != "CSV" {
-        return false
-    }
-    if direction == SemaCodecDirection.Decode && name != "Dyn" { return false }
-    row: sema_checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return true
+// The codec of the data tree or a format spelling of it
+// (sema_data_is_json_name): the impls written for the tree
+// (sema_data_tree_implements), as a generic bound reads them
+// (sema_type_dyn_bound). None for any other name, a program's own type of one
+// of those names, which answers from its own row, and an incomplete graph that
+// has not shown the impl yet. A snapshot holds no Core impl rows, so it reads
+// the owner rule alone (sema_data_trait_owner).
+priv sema_codec_data_tree: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, module_identity: ModuleID, resolved: TypeID, name: String, direction: SemaCodecDirection) -> Bool? {
+    if !sema_data_is_json_name(name) { return None }
     graph: program.registration_graph
-    if graph.mode == .Snapshot { return true }
-    module_index: sema_registration_module_index(graph, program.checked_types[row].module_identity) ?? return false
-    graph.modules[module_index].module_name == "core.data" || graph.modules[module_index].module_name == "core.encoding"
+    codec: sema_codec_trait_name(direction)
+    if graph.mode == .Snapshot { return Val(sema_data_trait_owner(name, codec) != None) }
+    if sema_type_resolve_nominal_row_at(^type_delta, graph, resolved, sema_type_module_row(graph, module_identity)) != None {
+        return None
+    }
+    sema_data_tree_implements(graph, name, codec)
 }
 
 sema_codec_trait_satisfied: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, direction: SemaCodecDirection) -> Bool {
@@ -349,9 +355,7 @@ sema_codec_trait_satisfied_in: fn(type_delta: ^[InternerDelta], environment: Sem
             if symbol_key_leaf(name) == "ZonedDateTime" && (name == "ZonedDateTime" || core_identity_in_module(name, "core.time")) {
                 return true
             }
-            if sema_codec_core_data_name(^type_delta, environment, program, module_identity, name, direction) {
-                return true
-            }
+            if sema_codec_data_tree(^type_delta, program, module_identity, resolved, name, direction) == .Val(found) { return found }
             if direction == SemaCodecDirection.Decode && name == "Secret" { return true }
             if sema_codec_generic_bound(environment, program, name, direction) { return true }
             row: sema_checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return sema_codec_registered_implementation(^type_delta, program, module_identity, name, direction)

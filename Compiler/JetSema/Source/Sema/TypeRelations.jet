@@ -3620,10 +3620,10 @@ sema_type_codec_structural_bound: fn(type_delta: ^[InternerDelta], graph: SemaRe
 // `Dyn`, the data tree the checker owns, and the data format names that spell
 // it (sema_data_is_json_name: `JSON`, `TOML`, `YAML`, `CSV`) have no source
 // declaration. Dyn shows as its runtime renders it, so its runtime row
-// (IR_RUNTIME_HANDLES) answers Display and Debug; Core's impls written for it
-// by name (`impl Dyn.Decode`, `impl Dyn.Encode`) answer the codec traits.
-// None for any other type, a program's own type of one of those names, or a
-// bound that is not met through elements.
+// (IR_RUNTIME_HANDLES) answers Display and Debug; any other trait answers from
+// the impls of the tree (sema_data_tree_implements). None for any other type,
+// a program's own type of one of those names, or a bound that is not met
+// through elements.
 sema_type_dyn_bound: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, actual_resolved: TypeID, bound_name: String, caller: Int) -> Bool? {
     if !owned_trait_through_elements(bound_name) { return None }
     ^spelled: false
@@ -3631,14 +3631,25 @@ sema_type_dyn_bound: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
     if !spelled || sema_type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) != None {
         return None
     }
-    handle: IR_RUNTIME_HANDLES[ir_runtime_handle_row("Dyn") ?? return None]
+    handle: IR_RUNTIME_HANDLES[ir_runtime_handle_row(SEMA_CORE_DYN) ?? return None]
     if bound_name == "Display" { return Val(handle.display) }
     if bound_name == "Debug" { return Val(handle.debug) }
+    if types_view(graph.interner, type_delta, actual_resolved) == .Named(name) { return sema_data_tree_implements(graph, name, bound_name) }
+    None
+}
+
+// Whether the data spelling `name` has trait `trait_name`: an impl of it
+// written for the type sema_data_trait_owner names, read from the graph's
+// impl rows. None while an incomplete graph has not shown one yet, and in a
+// snapshot, whose empty graph holds no Core impl.
+sema_data_tree_implements: fn(graph: SemaRegistrationGraph, name: String, trait_name: String) -> Bool? {
+    if graph.mode == .Snapshot { return None }
+    owner: sema_data_trait_owner(name, trait_name) ?? return Val(false)
     loop module_index in 0..<graph.modules.len() {
         loop impl_index in 0..<graph.modules[module_index].impls.len() {
-            if graph.modules[module_index].impls[impl_index].target_type_name != "Dyn" { skip }
-            trait_name: graph.modules[module_index].impls[impl_index].trait_name ?? skip
-            if symbol_key_leaf(trait_name) == bound_name { return Val(true) }
+            if graph.modules[module_index].impls[impl_index].target_type_name != owner { skip }
+            implemented: graph.modules[module_index].impls[impl_index].trait_name ?? skip
+            if symbol_key_leaf(implemented) == trait_name { return Val(true) }
         }
     }
     if !graph.complete { return None }

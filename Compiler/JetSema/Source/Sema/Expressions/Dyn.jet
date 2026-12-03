@@ -86,7 +86,7 @@ sema_dyn_wrappable: fn(type_table: Interner, type_delta: [InternerDelta], ty: Ty
     if types_view(type_table, type_delta, ty) == {
         .Int | .Float | .String | .Bool -> true
         .Never -> false
-        .Named(name) -> name == "Dyn" || name == "DateTime" || name == "ZonedDateTime"
+        .Named(name) -> name == SEMA_CORE_DYN || name == "DateTime" || name == "ZonedDateTime"
         .List(element) | .FixedList(element, _) -> types_view(type_table, type_delta, element) == TypeView.IntN{signed: false, bits: 8} || sema_dyn_wrappable(type_table, type_delta, element)
         .Map(key, _, value) -> key == TYPE_ID_STRING && sema_dyn_wrappable(type_table, type_delta, value)
         .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
@@ -223,8 +223,22 @@ sema_dyn_try_member: fn(type_delta: ^[InternerDelta], tables: ASTTables, receive
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
+// `Dyn`, the data tree the checker owns, and the data format names that
+// spell it. The one list of those spellings.
 sema_data_is_json_name: fn(name: String) -> Bool {
-    name == "Dyn" || name == "JSON" || name == "TOML" || name == "YAML" || name == "CSV"
+    name == SEMA_CORE_DYN || name == "JSON" || name == "TOML" || name == "YAML" || name == "CSV"
+}
+
+// The type whose impls answer trait `trait_name` for the data spelling
+// `name` (sema_data_is_json_name): the tree, whose impls Core writes for it
+// by name (`impl Dyn.Encode`, `impl Dyn.Decode` in core.encoding). A format
+// spelling holds the tree, so a trait whose method takes the tree as `self`
+// reaches it; `Decode` builds a fresh value, and the tree's impl builds a
+// `Dyn`, never the format spelling. None for any other name.
+sema_data_trait_owner: fn(name: String, trait_name: String) -> String? {
+    if !sema_data_is_json_name(name) { return None }
+    if name != SEMA_CORE_DYN && trait_name == "Decode" { return None }
+    Val(SEMA_CORE_DYN)
 }
 
 sema_data_type_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
@@ -339,7 +353,7 @@ sema_data_accessor_contract: fn(type_table: Interner, type_delta: ^[InternerDelt
 }
 
 sema_data_try_accessor: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, name: String, method: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
-    alias: name != "Dyn"
+    alias: name != SEMA_CORE_DYN
     contract: sema_data_accessor_contract(program.registration_graph.interner, ^type_delta, method, receiver_value.ty, alias) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     if type_args.len() != 0 {
         sema_data_check_explicit_type_args(method, type_args, 0, span, ^check.diagnostics)
@@ -577,7 +591,7 @@ sema_dyn_try_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receive
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, resolved_ty))
             if sema_data_is_json_name(name) {
-                if name == "Dyn" {
+                if name == SEMA_CORE_DYN {
                     special: sema_dyn_try_member(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                     if special.handled { return special }
                 }
