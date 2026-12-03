@@ -182,16 +182,62 @@ sema_registration_qualified_types: fn(type_delta: ^[InternerDelta], graph: SemaR
         sema_registration_qualified_function_types(graph, ^type_delta, implementation.methods, jobs, module_index, ^slots)
     }
     loop symbol in graph.modules[module_index].symbols {
-        ^resolved: sema_registration_qualified_symbol_type(graph.interner, ^type_delta, symbol, jobs, module_index)
-        if type_is_none(resolved) && symbol.kind == SymbolKind.Constant && symbol.ty == .Val(ty) {
-            loop constant in graph.modules[module_index].constants {
-                if constant.symbol.id == symbol.id && constant.declaration.definition_module != "" {
-                    interned: types_intern_syntax(graph.interner, ^type_delta, ty)
-                    cand: sema_type_resolve_declared(^type_delta, graph, interned, graph.modules[module_index].module_identity, constant.declaration.definition_module, constant.declaration.site_names)
-                    if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
-                    break
+        ^resolved: type_none()
+        ^handled_def_mod: false
+        if symbol.ty == .Val(ty) {
+            if symbol.kind == SymbolKind.Constant {
+                loop constant in graph.modules[module_index].constants {
+                    if constant.symbol.id == symbol.id && constant.declaration.definition_module != "" {
+                        interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                        cand: sema_type_resolve_declared(^type_delta, graph, interned, graph.modules[module_index].module_identity, constant.declaration.definition_module, constant.declaration.site_names)
+                        if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                        handled_def_mod = true
+                        break
+                    }
+                }
+            } else if symbol.kind == SymbolKind.Function {
+                interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                loop function in graph.modules[module_index].functions {
+                    if function.symbol.id == symbol.id && function.declaration.definition_module != "" {
+                        gparams: [loop tp in function.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                        cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, graph.modules[module_index].module_identity, gparams, function.declaration.definition_module, function.declaration.site_names)
+                        if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                        handled_def_mod = true
+                        break
+                    }
+                }
+                if !handled_def_mod {
+                    loop nominal in graph.modules[module_index].nominals {
+                        loop method in nominal.methods {
+                            if method.symbol.id == symbol.id && method.declaration.definition_module != "" {
+                                gparams: [loop tp in method.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                                cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, graph.modules[module_index].module_identity, gparams, method.declaration.definition_module, method.declaration.site_names)
+                                if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                                handled_def_mod = true
+                                break
+                            }
+                        }
+                        if handled_def_mod { break }
+                    }
+                }
+                if !handled_def_mod {
+                    loop implementation in graph.modules[module_index].impls {
+                        loop method in implementation.methods {
+                            if method.symbol.id == symbol.id && method.declaration.definition_module != "" {
+                                gparams: [loop tp in method.declaration.type_params { TGenericParam{name: ast_name_text(graph.interner.names, tp.name), bounds: [SymbolID]{}} }]
+                                cand: sema_type_resolve_declared_with_generics(^type_delta, graph, interned, graph.modules[module_index].module_identity, gparams, method.declaration.definition_module, method.declaration.site_names)
+                                if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                                handled_def_mod = true
+                                break
+                            }
+                        }
+                        if handled_def_mod { break }
+                    }
                 }
             }
+        }
+        if !handled_def_mod {
+            resolved = sema_registration_qualified_symbol_type(graph.interner, ^type_delta, symbol, jobs, module_index)
         }
         slots.push(resolved)
     }

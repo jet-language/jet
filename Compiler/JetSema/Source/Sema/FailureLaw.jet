@@ -1585,6 +1585,17 @@ sema_failure_alias_target_is_error: fn(type_delta: ^[InternerDelta], target_name
 // (`use core.encoding.[HexError]`); other graph modules supply the rest.
 sema_failure_nominal_is_error: fn(type_delta: ^[InternerDelta], leaf: String, seen: [Int], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool? {
     graph: program.registration_graph
+    if environment.definition_module != "" && !environment.site_names.contains(leaf) {
+        if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_row) {
+            def_identity: graph.modules[def_row].module_identity
+            if sema_registration_lookup_name(graph, def_identity, leaf) != None {
+                def_local: sema_failure_items_nominal_is_error(^type_delta, graph.modules[def_row].program.items, def_identity, leaf, seen, environment, program)
+                if def_local != None { return def_local }
+            }
+            def_named: sema_failure_alias_target_is_error(^type_delta, leaf, def_identity, seen, environment, program)
+            if def_named != None { return def_named }
+        }
+    }
     ^caller_index: -1
     if sema_scope_caller_index(environment, graph) == .Val(module_index) {
         caller_index = module_index
@@ -2100,7 +2111,10 @@ sema_check_public_failure_carrier: fn(type_delta: ^[InternerDelta], func: Func, 
     if return_type == .Result(_, error_type) {
         graph: program.registration_graph
         error_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error_type)
-        sema_check_public_failure_carrier_graph(^type_delta, sema_program_name_text(program, func.name), error_type_id, graph, environment.module_identity, ^diagnostics)
+        resolved_error_id: if func.definition_module != "" {
+            sema_type_resolve_declared(^type_delta, graph, error_type_id, environment.module_identity, func.definition_module, func.site_names)
+        } else { error_type_id }
+        sema_check_public_failure_carrier_graph(^type_delta, sema_program_name_text(program, func.name), resolved_error_id, graph, environment.module_identity, ^diagnostics)
     }
 }
 
