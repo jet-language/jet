@@ -53,6 +53,7 @@ use {
         diagnostic_registry_row,
         diagnostic_sentence_case_line,
         diagnostic_with_label,
+        foundation_byte_text,
         module_text,
         name_column_table,
         name_index,
@@ -864,39 +865,95 @@ sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: TypeID, 
 // for any other argument: a plain literal, a constant, a parenthesized
 // literal and a run-time value spell none.
 sema_rule_written: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, file: String) -> TComptimeValue? {
-    if ast_over_expr_kind(tables, own, expression) == .Str {
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        parts: ast_view_owned(ast_over_expr_str(tables, own, expression).parts)
-        ^written: [TComptimeValue]{}
-        ^text: ""
-        loop part in parts {
-            if part == {
-                .Lit(piece) -> { text = "{text}{ast_over_name_text(ast_names, own, piece)}" }
-                .Byte(value) -> { text = "{text}{sema_expr_byte_text(value)}" }
-                .Interp(inner, _) -> {
-                    if text != "" {
-                        written.push(sema_rule_written_text(text))
-                        text = ""
-                    }
-                    name: if ast_over_expr_kind(tables, own, inner) == .Ident { sema_comptime_reflection_some(TComptimeValue.String{value: "{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, inner).name)}"}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
-                    written.push(
-                        TComptimeValue.Enum{
-                            type_name: "CompilerWrittenPart",
-                            variant: "Hole",
-                            args: [TComptimeEnumArg]{
-                                TComptimeEnumArg{name: Val("name"), value: name},
-                                TComptimeEnumArg{name: Val("span"), value: sema_compiler_index_span(ast_over_expr_source_span(tables, own, inner), file)},
-                            },
-                        },
-                    )
-                }
-            }
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Str {
+        return sema_rule_written_str(ast_names, tables, own, expression, file, require_hole: true)
+    }
+    if kind == .TypedLit {
+        body: ast_over_expr_typed_lit(tables, own, expression).body
+        if body == .Value(value) && ast_over_expr_kind(tables, own, value) == .Str {
+            return sema_rule_written_str(ast_names, tables, own, value, file, require_hole: false)
         }
-        if written.len() == 0 { return None }
-        if text != "" { written.push(sema_rule_written_text(text)) }
-        return Val(TComptimeValue.List{values: written})
+        if typed_lit_body_as_dsl(body) == .Val(dsl) {
+            return Val(sema_rule_written_dsl(ast_over_name_text(ast_names, own, dsl.raw), dsl.raw_span, file))
+        }
     }
     None
+}
+
+sema_rule_written_str: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode, file: String, *, require_hole: Bool) -> TComptimeValue? {
+    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+    parts: ast_view_owned(ast_over_expr_str(tables, own, expression).parts)
+    ^written: [TComptimeValue]{}
+    ^text: ""
+    ^has_hole: false
+    loop part in parts {
+        if part == {
+            .Lit(piece) -> { text = "{text}{ast_over_name_text(ast_names, own, piece)}" }
+            .Byte(value) -> { text = "{text}{sema_expr_byte_text(value)}" }
+            .Interp(inner, _) -> {
+                has_hole = true
+                if text != "" {
+                    written.push(sema_rule_written_text(text))
+                    text = ""
+                }
+                name: if ast_over_expr_kind(tables, own, inner) == .Ident { sema_comptime_reflection_some(TComptimeValue.String{value: "{ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, inner).name)}"}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
+                written.push(sema_rule_written_hole(^^name, ast_over_expr_source_span(tables, own, inner), file))
+            }
+        }
+    }
+    if require_hole && !has_hole { return None }
+    if text != "" { written.push(sema_rule_written_text(text)) }
+    Val(TComptimeValue.List{values: written})
+}
+
+sema_rule_written_dsl: fn(raw: String, raw_span: Span, file: String) -> TComptimeValue {
+    bytes: raw.bytes()
+    ^written: [TComptimeValue]{}
+    ^depth: 0
+    ^from: 0
+    ^hole_start: 0
+    loop (at, byte) in bytes {
+        if byte == (U8{123}) {
+            if depth == 0 {
+                if at > from { written.push(sema_rule_written_text(foundation_byte_text(bytes, from, at))) }
+                hole_start = at + 1
+            }
+            depth += 1
+        } else if byte == (U8{125}) && depth > 0 {
+            depth -= 1
+            if depth == 0 {
+                inner: foundation_byte_text(bytes, hole_start, at).trim()
+                name: if sema_rule_written_ident(inner) { sema_comptime_reflection_some(TComptimeValue.String{value: "{inner}"}) } else { sema_comptime_reflection_none(TYPE_ID_STRING) }
+                written.push(sema_rule_written_hole(^^name, Span{start: raw_span.start + hole_start, end: raw_span.start + at}, file))
+                from = at + 1
+            }
+        }
+    }
+    if depth == 0 && from < bytes.len() { written.push(sema_rule_written_text(foundation_byte_text(bytes, from, bytes.len()))) }
+    TComptimeValue.List{values: written}
+}
+
+sema_rule_written_ident: fn(text: String) -> Bool {
+    bytes: text.bytes()
+    if bytes.len() == 0 { return false }
+    loop (index, byte) in bytes {
+        alpha: (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
+        digit: byte >= U8{48} && byte <= U8{57}
+        if !alpha && (index == 0 || !digit) { return false }
+    }
+    true
+}
+
+sema_rule_written_hole: fn(name: ^^TComptimeValue, span: Span, file: String) -> TComptimeValue {
+    TComptimeValue.Enum{
+        type_name: "CompilerWrittenPart",
+        variant: "Hole",
+        args: [TComptimeEnumArg]{
+            TComptimeEnumArg{name: Val("name"), value: name},
+            TComptimeEnumArg{name: Val("span"), value: sema_compiler_index_span(span, file)},
+        },
+    }
 }
 
 // The CompilerWrittenPart.Text of a run of a literal's text.

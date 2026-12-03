@@ -1820,6 +1820,7 @@ SemaTypeIDHead: struct {
     name: String?,
     params: [String],
     kind: String,
+    field_names: [String],
     // A distinct type's base type, as the checker keys it.
     base: TypeID,
 }
@@ -1892,7 +1893,7 @@ sema_comptime_reflection_type_head_add: fn(type_delta: ^[InternerDelta], graph: 
 
 // The head `written`, as module row `caller` resolves it.
 sema_comptime_reflection_type_head: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, written: String) -> SemaTypeIDHead {
-    ^head: SemaTypeIDHead{written: written, identity: written, name: Val(type_unqualified_text(written, true)), params: [String]{}, kind: "Builtin", base: type_none()}
+    ^head: SemaTypeIDHead{written: written, identity: written, name: Val(type_unqualified_text(written, true)), params: [String]{}, kind: "Builtin", field_names: [String]{}, base: type_none()}
     named_id: types_make(graph.interner, ^type_delta, TypeView.Named{name: written})
     row: sema_type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) ?? return head
     declaring: graph.modules[row.module_index]
@@ -1912,6 +1913,9 @@ sema_comptime_reflection_type_head: fn(type_delta: ^[InternerDelta], graph: Sema
     if nominal.source == .SourceAST(item) && item == .Distinct(definition) {
         base_id: types_intern_syntax(graph.interner, ^type_delta, definition.base)
         head.base = sema_type_resolve_declared_recursive(^type_delta, graph, base_id, row.module_index, [TGenericParam]{})
+    }
+    if nominal.source == .SourceAST(item) && item == .Struct(definition) {
+        head.field_names = [loop field in definition.fields { ast_name_text(graph.interner.names, field.name) }]
     }
     head
 }
@@ -1935,8 +1939,26 @@ sema_comptime_reflection_type_id_headed: fn(heads: [SemaTypeIDHead], ty: TypeID,
     qual_name: type_name(types_syntax(interner, types, qual_ty))
     unqual_name: type_name(types_syntax(interner, types, unqual_ty))
     headed_kind: sema_comptime_reflection_headed_kind(interner, types, heads, ty)
+    field_names: sema_comptime_reflection_headed_field_names(interner, types, heads, ty)
     type_row: sema_comptime_reflection_type_row(interner, ^types, ty)
-    sema_comptime_reflection_type_id_signed(qual_name, unqual_name, signature, bindings, headed_kind, type_row)
+    sema_comptime_reflection_type_id_signed(qual_name, unqual_name, signature, bindings, headed_kind, ^^field_names, type_row)
+}
+
+sema_comptime_reflection_headed_field_names: fn(type_table: Interner, type_delta: [InternerDelta], heads: [SemaTypeIDHead], ty: TypeID) -> TComptimeValue {
+    if types_view(type_table, type_delta, ty) == .Tagged(_, inner) {
+        return sema_comptime_reflection_headed_field_names(type_table, type_delta, heads, inner)
+    }
+    ^written: ""
+    if types_view(type_table, type_delta, ty) == .Named(name) { written = name }
+    if types_view(type_table, type_delta, ty) == .Apply(name, _) { written = name }
+    if written != "" {
+        loop head in heads {
+            if head.written == written {
+                return TComptimeValue.List{values: [loop field in head.field_names { TComptimeValue.String{value: "{field}"} }]}
+            }
+        }
+    }
+    TComptimeValue.List{values: [TComptimeValue]{}}
 }
 
 // The `generic_bindings` of type `ty` whose heads `heads` holds: every
@@ -2145,7 +2167,7 @@ sema_comptime_reflection_binding_info: fn(name: String, ty: TComptimeValue, size
 // `signature` value (a `CallableSignature?`), its `generic_bindings` (a
 // `[GenericBindingInfo]`), its `kind` (a TypeKind value) and its type's row
 // `row`, the handle (comptime_type_id).
-priv sema_comptime_reflection_type_id_signed: fn(identity: String, name: String, signature: TComptimeValue, bindings: TComptimeValue, kind: TComptimeValue, row: TypeID) -> TComptimeValue {
+priv sema_comptime_reflection_type_id_signed: fn(identity: String, name: String, signature: TComptimeValue, bindings: TComptimeValue, kind: TComptimeValue, field_names: ^^TComptimeValue, row: TypeID) -> TComptimeValue {
     sema_comptime_reflection_struct(
         "TypeId",
         [SemaComptimeReflectionField]{
@@ -2154,6 +2176,7 @@ priv sema_comptime_reflection_type_id_signed: fn(identity: String, name: String,
             SemaComptimeReflectionField{name: "signature", value: signature},
             SemaComptimeReflectionField{name: "generic_bindings", value: bindings},
             SemaComptimeReflectionField{name: "kind", value: kind},
+            SemaComptimeReflectionField{name: "field_names", value: field_names},
             SemaComptimeReflectionField{name: "handle", value: TComptimeValue.Int{value: Int{row.id}}},
             SemaComptimeReflectionField{name: "table", value: TComptimeValue.Int{value: COMPTIME_TYPE_ID_COMPILATION}},
         },

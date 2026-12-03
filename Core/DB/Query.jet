@@ -26,7 +26,7 @@ use {
 // one WHERE value after parsing, and every referenced field must exist in the
 // all-row schema. Only WHERE, ORDER BY and LIMIT select typed rows here; a
 // projection or grouping changes the row shape.
-#Builtin.Role(.ListQuery) priv __query_sql: fn<T: Encode>(rows: [T], sql: SQL) -> Query<T> [FieldError]! {
+#[Builtin.Role(.ListQuery), AnalyticsSQLSchema] priv __query_sql: fn<T: Encode>(rows: [T], sql: SQL) -> Query<T> [FieldError]! {
     ^trees: [Dyn]{}
     loop row in rows { trees.push(row.encode()) }
     spec: query_sql_spec(sql) !! return Err(query_field_error("{err}"))
@@ -145,13 +145,124 @@ priv query_sql_select: fn(trees: [Dyn], spec: sql_kernel.JetSQLQuery) -> [Int] {
 }
 
 /// Typed CSV query with the same SQL grammar and result carrier as rows.query.
-query: fn<T: [Decode, Encode]>(path: String, sql: SQL) -[FS]> Query<T> [FieldError]! {
+#AnalyticsSQLSchema query: fn<T: [Decode, Encode]>(path: String, sql: SQL) -[FS]> Query<T> [FieldError]! {
     text: query_text(path) !! return Err(err)
     physical: csv.typed_records(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason}})
     header: if physical.len() == 0 { [String]{} } else { physical[0] }
     query_validate_fields(header, sql) !! return Err(err)
     values: csv.decode<T>(text) !! return Err(err)
     values.query(sql)!
+}
+
+priv AnalyticsSQLSchema: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call: CompilerCall) {
+            if call.type_args.len() != 1 || call.args.len() == 0 { return None }
+            row: call.type_args[0]
+            if row.kind != .Struct { return None }
+            sql_arg: call.args[call.args.len() - 1]
+            parts: sql_arg.written ?? return None
+            ^sql: ""
+            loop part in parts {
+                if part == .Text(text) { sql = "{sql}{text}" }
+            }
+            known: row.field_names
+            loop column in analytics_sql_columns(sql) {
+                if !known.contains(column) {
+                    reject(UnknownAnalyticsColumn{column: column, row: row.name, known: known.join(", ")}, at: sql_arg)
+                }
+            }
+        }
+    }
+}
+
+priv UnknownAnalyticsColumn: struct {
+    column: String,
+    row: String,
+    known: String,
+
+    impl Diagnostic {
+        code: "E2420",
+
+        what: fn(self) -> String { "unknown analytics column `{self.column}`" }
+
+        why: fn(self) -> String {
+            "`{self.column}` is not a field on `{self.row}`; the analytics engine would fail at runtime, but Jet checks this schema at compile time"
+        }
+
+        fix: fn(self) -> String { "write one of: {self.known}" }
+    }
+}
+
+priv analytics_sql_ascii_equal: fn(left: String, right: String) -> Bool {
+    a: left.bytes()
+    b: right.bytes()
+    if a.len() != b.len() { return false }
+    loop index in 0..<a.len() {
+        ^l: a[index]
+        ^r: b[index]
+        if l >= (U8{65}) && l <= (U8{90}) { l += U8{32} }
+        if r >= (U8{65}) && r <= (U8{90}) { r += U8{32} }
+        if l != r { return false }
+    }
+    true
+}
+
+priv analytics_sql_word_character: fn(byte: U8) -> Bool {
+    (byte >= U8{48} && byte <= U8{57}) || (byte >= U8{65} && byte <= U8{90}) || (byte >= U8{97} && byte <= U8{122}) || byte == U8{95}
+}
+
+priv analytics_sql_column_token: fn(raw: String) -> String {
+    ^value: raw.trim().replace(",", "").replace(";", "")
+    ^pieces: value.split("(").to_list()
+    if pieces.len() > 1 { value = pieces[pieces.len() - 1] }
+    pieces = value.split(".").to_list()
+    if pieces.len() > 1 { value = pieces[pieces.len() - 1] }
+    bytes: value.bytes()
+    ^start: 0
+    ^end: bytes.len()
+    loop start < end && !analytics_sql_word_character(bytes[start]) { start += 1 }
+    loop end > start && !analytics_sql_word_character(bytes[end - 1]) { end -= 1 }
+    if start == end { return "" }
+    String.from_bytes(bytes.slice(start, end)) !! ""
+}
+
+priv analytics_sql_columns: fn(sql: String) -> [String] {
+    normalized: sql.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    ^tokens: [String]{}
+    loop token in normalized.split(" ") {
+        value: token.trim()
+        if value != "" { tokens.push(value) }
+    }
+    ^columns: [String]{}
+    ^select: -1
+    ^from: -1
+    loop (index, token) in tokens {
+        if select < 0 && analytics_sql_ascii_equal(token, "select") { select = index }
+        if from < 0 && analytics_sql_ascii_equal(token, "from") { from = index }
+    }
+    if select >= 0 && from > select + 1 {
+        loop index in (select + 1)..<from {
+            token: analytics_sql_column_token(tokens[index])
+            if token != "" && token != "*" && !analytics_sql_ascii_equal(token, "as") {
+                columns.push(token)
+            }
+        }
+    }
+    loop (index, token) in tokens {
+        offset: if {
+            analytics_sql_ascii_equal(token, "where") -> 1
+            analytics_sql_ascii_equal(token, "order") || analytics_sql_ascii_equal(token, "group") -> 2
+            else -> 0
+        }
+        if offset > 0 && index + offset < tokens.len() {
+            name: analytics_sql_column_token(tokens[index + offset])
+            if name != "" { columns.push(name) }
+        }
+    }
+    columns
 }
 
 priv query_read_error: fn(path: String, reason: String) -> [FieldError] {
