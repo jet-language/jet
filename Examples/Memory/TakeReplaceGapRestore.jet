@@ -192,3 +192,58 @@ post_if_refill_then_stop: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: In
     }
     assert_eq(h.token.name, "refill_then-1")
 }
+
+ScalarCloseTok: struct {
+    id: I64,
+    impl Close { close: fn(^^self) { ^_: self.id } }
+}
+
+ScalarCloseHold: struct { tok: ScalarCloseTok }
+
+loop_refill_then_stop: fn(h: ^ScalarCloseHold, flag: Bool, denom: I64) {
+    held: h.tok.move()
+    loop {
+        if flag {
+            h.tok = ScalarCloseTok{id: I64{999}}
+            break
+        }
+        h.tok = held.move()
+        return
+    }
+    _: I64{1} /% denom
+    assert_eq(held.id, I64{111})
+}
+
+loop_open_if_break: fn(h: ^ScalarCloseHold, flag: Bool, denom: I64) {
+    ^held: ScalarCloseTok{id: I64{1}}
+    ^k: I64{0}
+    loop {
+        if flag {
+            held = h.tok.move()
+            break
+        }
+        k += I64{1}
+        if k > I64{0} { return }
+    }
+    _: I64{1} /% denom
+    h.tok = held.move()
+}
+
+#Test("loop break refill on Close-only struct keeps gap cleared on post-loop stop") {
+    ^h: ScalarCloseHold{tok: ScalarCloseTok{id: I64{111}}}
+    .expect_fail {
+        loop_refill_then_stop(^h, true, I64{0})
+    }
+    assert_eq(h.tok.id, I64{999})
+}
+
+#Test("loop break gap open on Close-only struct restores on post-loop stop and refills cleanly") {
+    ^h: ScalarCloseHold{tok: ScalarCloseTok{id: I64{222}}}
+    .expect_fail {
+        loop_open_if_break(^h, true, I64{0})
+    }
+    assert_eq(h.tok.id, I64{222})
+    loop_open_if_break(^h, true, I64{1})
+    assert_eq(h.tok.id, I64{222})
+}
+

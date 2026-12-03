@@ -4184,12 +4184,18 @@ ir_end_tested: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, before: IROwnSnapsh
 
 // Before a loop's exit Block opens: its edge word (IRLoopFrame.edge), 0 on
 // the path that leaves at its test, when a variable bound before it has a
-// drop, so a `break` may leave it owning other than that path does;
-// else -1.
+// drop/close, is a borrowed write place, or a borrowed gap is open, so a
+// `break` may leave ownership or gap state other than that path does; else -1.
 ir_loop_edge: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder) -> Int {
+    if b.gap_restores.len() > 0 {
+        return ir_word_const(^m, ^b, 0)
+    }
     loop index in 0..<b.bindings.len() {
         binding: b.bindings[index]
-        if binding.indirect < 0 && binding.slot >= 0 && ir_has_drop(m, b, binding.slot) {
+        if binding.indirect >= 0 || binding.write {
+            return ir_word_const(^m, ^b, 0)
+        }
+        if binding.slot >= 0 && (ir_has_drop(m, b, binding.slot) || ir_close_index(b, binding.slot) >= 0) {
             return ir_word_const(^m, ^b, 0)
         }
     }
