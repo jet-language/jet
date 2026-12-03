@@ -500,7 +500,7 @@ priv internal: module {
         rank >= threshold(path)
     }
 
-    emit: fn(level: LogLevel, message: String?, fields: [LogField], at: SourceLocation, explicit_site: SourceSite?) -[Log]> {
+    emit: fn(level: LogLevel, message: String?, fields: [LogField], at: SourceLocation, explicit_site: SourceSite?, attach_ambient: Bool{true}) -[Log]> {
         path: at.module
         // `fatal` always ends the process with exit 1; the host
         // applies the level filter to the record and still exits, so a disabled
@@ -510,7 +510,7 @@ priv internal: module {
         }
         attached_site: if explicit_site == .Val(site) {
             Val(site)
-        } else {
+        } else if attach_ambient {
             mode_code: rt.source_site_mode_load()
             if {
                 mode_code == 1 -> Val(source_site(at: at))
@@ -518,10 +518,14 @@ priv internal: module {
                 mode_code == 3 -> Val(source_site_unavailable())
                 else -> SourceSite?{None}
             }
+        } else {
+            SourceSite?{None}
         }
+        has_emitter: if attached_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
         ^tagged: [LogField]{LogField{key: "module", value: path, kind: "string", redacted: false}}
         loop item in normalize_fields(fields) {
-            if attached_site != None && item.key.starts_with("source_site.") { skip }
+            if item.key == "source_site" || item.key.starts_with("source_site.") { skip }
+            if has_emitter && item.key == "emitter" { skip }
             tagged.push(item)
         }
         if attached_site == .Val(site) {
@@ -1163,10 +1167,11 @@ with_source_site: fn(event: LogRecord, site: SourceSite?) -> LogRecord {
 /// across text, JSON, and OTLP telemetry views.
 record_attributes: fn(event: LogRecord) -> [LogField] {
     ^out: [LogField]{}
-    has_site: event.source_site != None
+    has_emitter: if event.source_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
     loop raw in event.fields {
         item: normalize_field(raw)
-        if has_site && item.key.starts_with("source_site.") { skip }
+        if item.key == "source_site" || item.key.starts_with("source_site.") { skip }
+        if has_emitter && item.key == "emitter" { skip }
         out.push(item)
     }
     if event.source_site == .Val(site) {
@@ -1202,7 +1207,7 @@ handle: fn(target: Handler, event: LogRecord, at: SourceLocation{#caller}) -[Log
     }
     formatter: Formatter{mode: canon_mode(target.mode)}
     if formatter.mode == "text" {
-        emit(event.level, format(formatter, event), [LogField]{}, at, None)
+        emit(event.level, format(formatter, event), [LogField]{}, at, None, attach_ambient: false)
     } else { emit(event.level, event.message, event.fields, at, event.source_site) }
 }
 
@@ -1834,4 +1839,61 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty
     rt.level_store(saved_level)
     rt.disabled_store(saved_disabled)
 }
+
+#Test("User fields cannot spoof source_site keys or duplicate emitter") {
+    saved_disabled: rt.disabled_load()
+    saved_level: rt.level_load()
+    saved_filter: rt.filter_load()
+    saved_mode: source_site_mode()
+    rt.disabled_store(false)
+    rt.level_store(0)
+    rt.filter_store("")
+
+    spoof_fields: [LogField]{
+        field("event", "order.placed"),
+        field("source_site", "fake"),
+        field("source_site.id", "forged-id"),
+        field("source_site.state", "known"),
+        field("emitter", "spoofed"),
+    }
+
+    // Even when SourceSite is None / Off, reserved source_site* keys never leak.
+    plain: record(.Info, "placed", spoof_fields)
+    plain_json: format(formatter("json"), plain)
+    plain_text: format(formatter("text"), plain)
+    assert(!plain_json.contains("source_site"))
+    assert(!plain_text.contains("source_site"))
+    assert(plain_json.contains("\"event\":\"order.placed\""))
+
+    // When SourceSite carries emitter, user emitter is stripped so JSON has one emitter key.
+    site: source_site_redacted(emitter: "orders.service")
+    attached: with_source_site(plain, Val(site))
+    attached_json: format(formatter("json"), attached)
+    assert(!attached_json.contains("forged-id"))
+    assert(!attached_json.contains("spoofed"))
+    assert(attached_json.contains("\"emitter\":\"orders.service\""))
+    assert_eq(attached_json.split("\"emitter\":").len(), 2)
+
+    // Runtime sink also strips source_site* in Off mode and does not double-attach in handle text mode.
+    set_source_site_mode(.Off)
+    set_retention(4)
+    reset_stats()
+    info_fields("sink_check", spoof_fields)
+    set_source_site_mode(.Known)
+    text_handler: handler_format(handler(.Info), "text")
+    handle(text_handler, attached)
+    retained: retained_records()
+    assert_eq(retained.len(), 2)
+    assert(!retained[0].contains("source_site"))
+    assert(!retained[0].contains("forged-id"))
+    assert_eq(retained[1].split("source_site.version").len(), 2)
+
+    set_source_site_mode(saved_mode)
+    set_retention(0)
+    reset_stats()
+    rt.filter_store(saved_filter)
+    rt.level_store(saved_level)
+    rt.disabled_store(saved_disabled)
+}
+
 
