@@ -61,6 +61,11 @@ result and its long-term maintenance, not for an easier incomplete delivery.
 
 - **Beginner defaults, expert control.** A simple program should need little
   setup. Advanced control is explicit and pays only for what it uses.
+- **Pragmatism over purity; loud proximal failures over silent corruption.**
+  Safe-by-default memory safety is non-negotiable. Surface defects at write or
+  compile time first, as a loud crash or fault second, and never via silent
+  fallback that hides the bug; keep warnings high-signal to avoid alert fatigue,
+  and make expert control explicit and auditable rather than impossible.
 - **Jet owns its diagnostics.** The front end checks language rules. A backend
   rejection of generated code is a compiler defect, never a user error.
 - **One meaning across execution tiers.** Shared semantics belong in the
