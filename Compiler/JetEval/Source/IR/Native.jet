@@ -326,7 +326,7 @@ JetEvalIRState: struct {
 // serves until the last config that holds the session is gone.
 jet_eval_native_session: fn<R: JetEvalNativeImageReader>(file: String, reader: ^^R) -> JetEvalNativeSession {
     { sender: asks, receiver: served }: channel<JetEvalNativeAsk>()
-    server: task jet_eval_native_session_task(file, reader.move(), served.move())
+    server: task jet_eval_native_session_task(file, ^^reader, ^^served)
     server.detach()
     JetEvalNativeSession{asks: asks}
 }
@@ -334,7 +334,7 @@ jet_eval_native_session: fn<R: JetEvalNativeImageReader>(file: String, reader: ^
 // The session's task: the host's own `reader` moves in, and becomes the
 // image's on this task.
 jet_eval_native_session_task: fn<R: JetEvalNativeImageReader>(file: String, reader: ^^R, asks: ^^Receiver<JetEvalNativeAsk>) {
-    jet_eval_native_session_serve(file, reader.move(), asks.move())
+    jet_eval_native_session_serve(file, ^^reader, ^^asks)
 }
 
 // Answers the session's `asks` in turn. Once every holder of the session is
@@ -489,7 +489,7 @@ jet_eval_native_bind_image: fn(image: ^JetEvalNativeImage, object: ^^[U8]) -> X6
     jet_eval_native_image_read(^image)
     // The image holds its bytes alone, or nothing when they can't be read.
     runtime: image.bytes.pop() ?? return None
-    ^bound: x64_bind_runtime_image("jet-comptime", object.move(), runtime, image.file, image.stamp.copy(), image.at, image.gap_at, image.gap, true)
+    ^bound: x64_bind_runtime_image("jet-comptime", ^^object, runtime, image.file, image.stamp.copy(), image.at, image.gap_at, image.gap, true)
     if bound.errors.len() > 0 {
         image.bytes.push(bound.executable.image.move())
         bound.executable.image = [U8]{}
@@ -851,7 +851,7 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
             line_rows[sid] = copied.move()
         }
     }
-    prepared: if watched { ir_x64_debug_program(compiled.move()) } else { ir_x64_program(compiled.move()) }
+    prepared: if watched { ir_x64_debug_program(^^compiled) } else { ir_x64_program(^^compiled) }
     if prepared.errors.len() > 0 {
         program.failure = "the batch doesn't compile to x86-64: {prepared.errors.join("; ")}"
         program.entries = entries.move()
@@ -859,7 +859,7 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
     }
     // The batch binds to the session's image itself, not a copy, and only
     // its program part is put together: the child runs the image already.
-    bound: jet_eval_native_bind_batch(session, prepared.move(), c.base, watched) ?? {
+    bound: jet_eval_native_bind_batch(session, ^^prepared, c.base, watched) ?? {
         program.failure = "no runtime image"
         program.missing = true
         program.entries = entries.move()

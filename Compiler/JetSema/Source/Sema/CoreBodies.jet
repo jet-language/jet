@@ -280,7 +280,7 @@ sema_core_body_capture: fn(program: SemaProgramTables, owner_id: SymbolID, check
     own.reverse()
     ^packet: SemaParallelBody{job_index: 0, checked: Val(checked.move()), diagnostics: own.move(), call_facts: compiler_take_rows<SemaCallSiteFact>(^call_facts), comptime_requests: compiler_take_rows<SemaComptimeRequest>(^comptime_requests), name_references: compiler_take_rows<SemaNameReferenceFact>(^name_references), method_input: None}
     graph: program.registration_graph
-    ^demand: sema_demand_capture_close(graph, prior.move())
+    ^demand: sema_demand_capture_close(graph, ^^prior)
     packet.codec_demand = compiler_take_rows<SemaCodecWant>(^demand.codecs)
     packet.derive_demand = compiler_take_rows<String>(^demand.derived)
     ^out: body_codec_out()
@@ -605,7 +605,7 @@ sema_core_body_ahead_take: fn(cache: ^SemaCoreBodiesCache, owner: SymbolID, type
     sema_core_body_mark_loaded(^cache.loaded, row.position)
     loop row.type_delta.len() > 0 {
         delta: row.type_delta.pop() ?? break
-        type_delta.push(delta.move())
+        type_delta.push(^^delta)
     }
     Val(row.packet.move())
 }
@@ -655,7 +655,7 @@ sema_core_bodies_note_unread: fn(unread: ^[String], row: ^^String) {
             return
         }
     }
-    unread.push(row.move())
+    unread.push(^^row)
 }
 
 // The census of the Core library's records this compile did not read
@@ -742,7 +742,7 @@ sema_core_body_decode: fn(bytes: [U8], at: Int, graph: SemaRegistrationGraph, po
     }
     if local_delta.len() > 0 && delta_has_rows(local_delta[0]) {
         delta: local_delta.pop() ?? interner_fork_delta(graph.interner)
-        type_delta.push(delta.move())
+        type_delta.push(^^delta)
     }
     Val(packet)
 }
@@ -824,7 +824,7 @@ sema_core_bodies_ahead: fn(graph: SemaRegistrationGraph, wanted: ^^[SemaCoreBodi
     // In key order, the bodies file's record order.
     sorted.sort_by(fn(left: SemaCoreBodiesAheadKey, right: SemaCoreBodiesAheadKey) { left.key <=> right.key })
     found: sema_core_bodies_ahead_find(hooks, graph, sorted)
-    sema_core_bodies_ahead_load(graph, hooks, ^cache, found.move(), threads)!
+    sema_core_bodies_ahead_load(graph, hooks, ^cache, ^^found, threads)!
 }
 
 // Drops the packets read ahead for a module pass that it did not take
@@ -882,7 +882,7 @@ sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: SemaRegistr
     held: SEMA_CORE_BODIES_AHEAD_HELD_BYTES * records.len() /% work
     { sender: feed, receiver: taken }: channel<SemaCoreBodyRecord>(capacity: if held < 1 { 1 } else { held })
     ^decoded: [SemaCoreBodyDecoded]{}
-    sema_core_bodies_ahead_stream(graph, hooks, records.move(), feed.move(), taken.move(), decoders, ^decoded)!
+    sema_core_bodies_ahead_stream(graph, hooks, ^^records, ^^feed, ^^taken, decoders, ^decoded)!
     loop {
         entry: decoded.pop() ?? break
         packet: entry.packet.move() ?? skip
@@ -898,8 +898,8 @@ sema_core_bodies_ahead_load: fn(graph: SemaRegistrationGraph, hooks: SemaRegistr
 sema_core_bodies_ahead_stream: fn(graph: SemaRegistrationGraph, hooks: SemaRegistrationHostHooks, found: ^^[SemaCoreBodyRecord], feed: ^^Sender<SemaCoreBodyRecord>, taken: ^^Receiver<SemaCoreBodyRecord>, decoders: Int, decoded: ^[SemaCoreBodyDecoded]) Err! {
     if decoders <= 1 {
         task.group sema_core_bodies_ahead_last {
-            last: task sema_core_bodies_ahead_decoder(graph, taken.move())
-            sema_core_bodies_ahead_feed(hooks, found.move(), feed.move())
+            last: task sema_core_bodies_ahead_decoder(graph, ^^taken)
+            sema_core_bodies_ahead_feed(hooks, ^^found, ^^feed)
             thread: compiler_threads_joined(last)
             loop entry in thread.move() { decoded.push(entry) }
         }
@@ -907,7 +907,7 @@ sema_core_bodies_ahead_stream: fn(graph: SemaRegistrationGraph, hooks: SemaRegis
     }
     task.group sema_core_bodies_ahead_threads {
         head: task sema_core_bodies_ahead_decoder(graph, taken.copy())
-        sema_core_bodies_ahead_stream(graph, hooks, found.move(), feed.move(), taken.move(), decoders - 1, ^decoded)!
+        sema_core_bodies_ahead_stream(graph, hooks, ^^found, ^^feed, ^^taken, decoders - 1, ^decoded)!
         thread: compiler_threads_joined(head)
         loop entry in thread.move() { decoded.push(entry) }
     }

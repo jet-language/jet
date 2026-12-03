@@ -34,6 +34,7 @@ use jet_foundation.[
     ast_over_expr_slice,
     ast_over_expr_source_span,
     ast_over_expr_source_start,
+    ast_over_expr_written_span,
     Interner,
     InternerDelta,
 ]
@@ -164,28 +165,34 @@ sema_call_marks_check_argument: fn(type_table: Interner, type_delta: ^[InternerD
     // A whole-name `name.move()` written straight into a `^^` parameter has
     // one call-site spelling: `^^name` (or plain `name`). Field moves
     // (`owner.field.move()`) and non-call value positions keep `.move()`.
-    if param.convention == AccessConvention.Move && arg.mark == None {
-        if ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
+    if param.convention == AccessConvention.Move && arg.mark == None && !arg.flags.shared_operand {
+        ^move_ident: ExprNode?{None}
+        ^move_span: Span?{None}
+        if arg.flags.written_move_span == .Val(place_span) && ast_over_expr_kind(tables, own, arg.expr) == .Ident {
+            move_ident = Val(arg.expr)
+            move_span = Val(place_span)
+        } else if ast_over_expr_kind(tables, own, arg.expr) == .MethodCall {
             method_call_view: ast_over_expr_method_call(tables, own, arg.expr)
             base: method_call_view.receiver
             method: method_call_view.method
             owner_type_args: method_call_view.owner_type_args
             type_args: method_call_view.type_args
             margs: method_call_view.args
-            if method == NAME_MOVE && owner_type_args.len() == 0 && type_args.len() == 0 && margs.len() == 0 {
-                if ast_over_expr_kind(tables, own, base) == .Ident {
-                    ident_view: ast_over_expr_ident(tables, own, base)
-                    name: ident_view.name
-                    span: ident_view.span
-                    if !pipe_value_is_name(ast_over_name_text(ast_names, own, name)) && !copied && !sema_call_marks_ident_is_function_item(ast_over_name_text(ast_names, own, name), span, scopes) {
-                        shown: sema_call_marks_shown_root(scopes, ast_over_name_text(ast_names, own, name))
-                        place_span: ast_over_expr_source_span(tables, own, arg.expr)
-                        signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
-                        reported: sema_error("E0225", place_span, "write `^^{shown}` instead of `{shown}.move()` for a `^^` parameter", "{signature} takes this input, and a call into a `^^` parameter spells a whole-name move as `^^{shown}` (or plain `{shown}`), not `{shown}.move()`", "write `^^{shown}`")
-                        diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: place_span, new_text: "^^{shown}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
-                        return
-                    }
-                }
+            if method == NAME_MOVE && owner_type_args.len() == 0 && type_args.len() == 0 && margs.len() == 0 && ast_over_expr_kind(tables, own, base) == .Ident {
+                move_ident = Val(base)
+                move_span = Val(ast_over_expr_written_span(tables, own, arg.expr) ?? ast_over_expr_source_span(tables, own, arg.expr))
+            }
+        }
+        if move_ident == .Val(base) && move_span == .Val(place_span) {
+            ident_view: ast_over_expr_ident(tables, own, base)
+            name: ident_view.name
+            span: ident_view.span
+            if !pipe_value_is_name(ast_over_name_text(ast_names, own, name)) && !copied && !sema_call_marks_ident_is_function_item(ast_over_name_text(ast_names, own, name), span, scopes) {
+                shown: sema_call_marks_shown_root(scopes, ast_over_name_text(ast_names, own, name))
+                signature: sema_ownership_signature_line(type_table, ^type_delta, callee, receiver, params)
+                reported: sema_error("E0225", place_span, "write `^^{shown}` instead of `{shown}.move()` for a `^^` parameter", "{signature} takes this input, and a call into a `^^` parameter spells a whole-name move as `^^{shown}` (or plain `{shown}`), not `{shown}.move()`", "write `^^{shown}`")
+                diagnostics.push(diagnostic_with_edit_grade(reported, TextEdit{span: place_span, new_text: "^^{shown}"}, DiagnosticFixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+                return
             }
         }
     }

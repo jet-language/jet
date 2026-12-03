@@ -252,10 +252,10 @@ jet_driver_core_interface_units: fn(rows: ^^[JetDriverCoreSource], threads: Comp
         ^held: [JetDriverCoreInterfaceJob]{}
         loop jobs.len() > from {
             job: jobs.pop() ?? break
-            held.push(job.move())
+            held.push(^^job)
         }
         held.reverse()
-        parts.push(held.move())
+        parts.push(^^held)
     }
     ^made: JetDriverCoreInterfaceMade{units: [JetDriverCoreInterfaceUnit]{}, problem: None}
     done: jet_driver_core_interface_parts(^parts, catalog)!
@@ -357,7 +357,7 @@ jet_driver_core_interface_rows: fn(row: ^^JetDriverCoreInterfaceJob, catalog: Se
         ^open_parsed: open.parsed.move()
         open_names: open_parsed.names.move()
         open_parsed.names = name_table_compilation()
-        ready = jet_driver_core_ready_write(^codec_out, held_names.move(), open_names.move(), row, parsed.parsed.program.items, bodies, words.held, held_parse.move(), open_parsed.move()) !! {
+        ready = jet_driver_core_ready_write(^codec_out, ^^held_names, ^^open_names, row, parsed.parsed.program.items, bodies, words.held, ^^held_parse, ^^open_parsed) !! {
             made.problem = Val(err.message)
             return
         }
@@ -688,7 +688,7 @@ jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window
         records.push(JetDriverCoreReadyRecord{bytes: bytes.move(), found: found, owner: place.owner, slot: place.slot, pool: place.pool.move()})
     }
     workers: compiler_threads_admit(threads, records.len(), work, JET_DRIVER_CORE_READY_BYTES_PER_THREAD, 0, 0)
-    if workers <= 1 { return jet_driver_core_ready_part(records.move()) }
+    if workers <= 1 { return jet_driver_core_ready_part(^^records) }
     // Consecutive parts of the records, each moved out of `records`; the
     // parts are held last first.
     bounds: compiler_threads_partition(weights, workers)
@@ -698,10 +698,10 @@ jet_driver_core_ready_programs: fn(reader: JetDriverCoreInterfaceReader?, window
         ^rows: [JetDriverCoreReadyRecord]{}
         loop records.len() > from {
             record: records.pop() ?? break
-            rows.push(record.move())
+            rows.push(^^record)
         }
         rows.reverse()
-        parts.push(rows.move())
+        parts.push(^^rows)
     }
     decoded: jet_driver_core_ready_parts(^parts)!
     ^programs: [JetDriverCoreReadyRead]{}
@@ -719,11 +719,11 @@ jet_driver_core_ready_parts: fn(parts: ^[[JetDriverCoreReadyRecord]]) -> [[JetDr
     ^decoded: [[JetDriverCoreReadyRead]]{}
     part: parts.pop() ?? return decoded
     if parts.len() == 0 {
-        decoded.push(jet_driver_core_ready_part(part.move()))
+        decoded.push(jet_driver_core_ready_part(^^part))
         return decoded
     }
     task.group core_ready_threads {
-        head: task jet_driver_core_ready_part(part.move())
+        head: task jet_driver_core_ready_part(^^part)
         rest: jet_driver_core_ready_parts(^parts)!
         decoded.push(compiler_threads_joined(head))
         loop done in rest.move() { decoded.push(done) }
@@ -1575,7 +1575,7 @@ jet_driver_core_restore_bodies: fn(ast_names: NameTable, request: JetDriverCompi
     // The regions' ready parses in `places` order, each with its plan and
     // region; popped in that order.
     reads_before: window.reads
-    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, places.move(), request.compiler_threads)!
+    ^parts: jet_driver_core_ready_programs(request.core_interface, ^window, ^^places, request.compiler_threads)!
     done.fragment_reads = window.reads - reads_before
     parts.reverse()
     loop (owner, plan) in plans {
@@ -1599,9 +1599,9 @@ jet_driver_core_restore_bodies: fn(ast_names: NameTable, request: JetDriverCompi
         if done.problem != None { return done }
         if {
             row.item_ends.len() > 0 -> {
-                jet_driver_core_restore_regions(^modules[row.loaded].program, fresh.move(), row, row.item_ends, plan.read)
+                jet_driver_core_restore_regions(^modules[row.loaded].program, ^^fresh, row, row.item_ends, plan.read)
             }
-            else -> jet_driver_core_restore_whole(^modules[row.loaded].program, fresh.move(), row)
+            else -> jet_driver_core_restore_whole(^modules[row.loaded].program, ^^fresh, row)
         }
     }
     done

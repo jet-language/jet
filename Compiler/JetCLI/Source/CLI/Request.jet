@@ -276,7 +276,7 @@ jet_cli_runtime_library: fn(request: ^^JetDriverCompileRequest, prefix: String, 
             object: jet_cli_runtime_object(library, interface_text, threads, prefix, trace_sink)
             if object.problem != "" { return jet_driver_compile_escaped_failure(object.problem) }
             pack: jet_cli_runtime_pack_linked(prefix, object.bytes.move(), trace_sink)
-            jet_cli_runtime_packed(result, prefix, pack.move(), core_object.move(), compiler_threads, trace_sink)
+            jet_cli_runtime_packed(result, prefix, ^^pack, ^^core_object, compiler_threads, trace_sink)
         }
     }
 }
@@ -392,7 +392,7 @@ jet_cli_runtime_with_core: fn(request: ^^JetDriverCompileRequest, prefix: String
         }
     }
     compiler_threads_leave()
-    jet_cli_core_image_send(image, checked.move()).drop("a Core check that stopped reads no image")
+    jet_cli_core_image_send(image, ^^checked).drop("a Core check that stopped reads no image")
     // Start Core interface extraction after Core is unblocked so it does not
     // contend with the critical-path runtime compile; it still completes many
     // seconds before `interfacing.join()`.
@@ -480,7 +480,7 @@ jet_cli_runtime_made_built: fn(result: ^^JetDriverCompileResult, library: ^^IRLi
         image: pack.linked.bytes.move()
         pack.linked.bytes = [U8]{}
         if !carried {
-            checked = jet_cli_core_check_image(pack.path, image.move(), threads, trace_sink)
+            checked = jet_cli_core_check_image(pack.path, ^^image, threads, trace_sink)
         }
     }
     JetCLIRuntimeMade.Made{result: result.move(), object_problem: "", pack: Val(pack.move()), deferred: deferred}
@@ -494,7 +494,7 @@ jet_cli_runtime_made_built: fn(result: ^^JetDriverCompileResult, library: ^^IRLi
 // source, as the image holds none. None when the image doesn't link.
 jet_cli_core_check_image: fn(path: String, bytes: ^^[U8], threads: CompilerThreads, trace_sink: JetCLITraceSink?) -> X64ImageFile? {
     if trace_sink == .Val(sink) { sink.begin("runtime.core.image", "", -1, -1) }
-    linked: x64_link_runtime_image(path, bytes.move(), threads)
+    linked: x64_link_runtime_image(path, ^^bytes, threads)
     if trace_sink == .Val(sink) { sink.end("runtime.core.image", linked.bytes.len()) }
     if linked.errors.len() > 0 { return None }
     Val(X64ImageFile{bytes: linked.bytes.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
@@ -782,7 +782,7 @@ jet_cli_runtime_pack: fn(result: ^^JetDriverCompileResult, prefix: String, pack:
                 }
                 else -> {
                     prelinked: if made.written { cli_files.read_bytes(made.path) !! return jet_driver_compile_escaped_failure("cannot read the runtime pack back: {err}") } else { linked.bytes.move() }
-                    x64_link_runtime_image(made.path, prelinked.move(), threads)
+                    x64_link_runtime_image(made.path, ^^prelinked, threads)
                 }
             }
             if image.errors.len() > 0 {
@@ -2446,7 +2446,7 @@ jet_cli_core_image_carried: fn() -[Env]> String? {
 // None when it doesn't link.
 jet_cli_core_image_carried_link: fn(path: String, threads: CompilerThreads) -[Env]> X64ImageFile? {
     pack: jet_cli_runtime_part(JET_CLI_RUNTIME_PACK_FILE)
-    linked: x64_link_runtime_image(path, pack.move(), threads)
+    linked: x64_link_runtime_image(path, ^^pack, threads)
     if linked.errors.len() > 0 { return None }
     Val(X64ImageFile{bytes: linked.bytes.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
 }
@@ -3093,7 +3093,7 @@ jet_cli_core_bodies_lend: fn(request: ^JetDriverCompileRequest) -> String? {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return None }
     lent: jet_cli_runtime_part(JET_CLI_CORE_BODIES_FILE)
     size: lent.len()
-    bodies: sema_core_bodies_read(lent.move()) ?? return Val("this jet's Core bodies part `{JET_CLI_CORE_BODIES_FILE}` has no header a compile reads")
+    bodies: sema_core_bodies_read(^^lent) ?? return Val("this jet's Core bodies part `{JET_CLI_CORE_BODIES_FILE}` has no header a compile reads")
     part: x64_image_part_file("{JET_CLI_RUNTIME_PART_PREFIX}{JET_CLI_CORE_BODIES_FILE}")
     request.host_hooks.core_bodies = Val(bodies)
     if part == .Val(found) && found.size == size {

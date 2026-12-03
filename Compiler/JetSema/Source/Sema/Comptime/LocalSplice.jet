@@ -539,8 +539,8 @@ sema_local_splice_unlanded: fn(sources: ^[SemaComptimeBodySource], landed: SemaC
     loop held.len() > 0 {
         source: held.pop() ?? break
         if !sema_comptime_key_set_has(landed, source.module_identity, source.key) {
-            sources.push(source.move())
-        } else { aside.push(source.move()) }
+            sources.push(^^source)
+        } else { aside.push(^^source) }
     }
 }
 
@@ -600,7 +600,7 @@ SemaLocalSpliceSites: struct {
 // reasons are then taken here, owner modules last first, as one thread
 // would.
 sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, modules: [SemaGraphModuleResult], owner_modules: [Int], sites: SemaLocalSpliceSites, replayed: ^^[String], earlier: ^^[SemaModuleBodyRows], after: [SemaModuleBodyRows], into: SemaLocalSpliceInto, dropped: ^[[String]], aside: ^[SemaModuleBodyRows], threads: CompilerThreads) -> String? {
-    ^holds: sema_local_splice_hold_all(^type_delta, interner, modules, owner_modules, sites, earlier.move(), after, into, threads)
+    ^holds: sema_local_splice_hold_all(^type_delta, interner, modules, owner_modules, sites, ^^earlier, after, into, threads)
     ^unclaimed: replayed.move()
     ^settled_owners: 0
     loop holds.len() > 0 {
@@ -613,7 +613,7 @@ sema_local_splice_holds: fn(type_delta: ^[InternerDelta], interner: Interner, mo
             // comptime result brings; `diagnostics_module`: one the owner
             // module's rows do not hold.
             extra: sema_local_splice_texts_without(hold.old_texts.move(), hold.new_texts) ?? return Val("diagnostics_added")
-            unclaimed = sema_local_splice_texts_without(unclaimed.move(), extra) ?? return Val("diagnostics_unclaimed")
+            unclaimed = sema_local_splice_texts_without(^^unclaimed, extra) ?? return Val("diagnostics_unclaimed")
             if sema_local_splice_texts_without(hold.module_texts.move(), extra) == None {
                 return Val("diagnostics_module")
             }
@@ -701,13 +701,13 @@ sema_local_splice_hold_parts: fn(type_delta: ^[InternerDelta], interner: Interne
     ^rest: parts.move()
     last: rest.pop() ?? return rest
     if rest.len() == 0 {
-        rest.push(sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, last.move()))
+        rest.push(sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, ^^last))
         return rest
     }
     ^done: [SemaLocalSpliceHoldPart]{}
     task.group sema_local_splice_hold_threads {
-        head: task sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, last.move())
-        done = sema_local_splice_hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, rest.move())
+        head: task sema_local_splice_hold_part(interner, modules, owner_modules, sites, after, into, ^^last)
+        done = sema_local_splice_hold_parts(^type_delta, interner, modules, owner_modules, sites, after, into, ^^rest)
         done.push(compiler_threads_joined(head))
     }
     done
@@ -721,7 +721,7 @@ sema_local_splice_hold_part: fn(interner: Interner, modules: [SemaGraphModuleRes
     ^position: pending.first
     loop {
         old: pending.rows.pop() ?? break
-        pending.holds.push(sema_local_splice_hold(^type_delta, interner, modules[owner_modules[position]], sites, old.move(), after[position], into))
+        pending.holds.push(sema_local_splice_hold(^type_delta, interner, modules[owner_modules[position]], sites, ^^old, after[position], into))
         position += 1
     }
     pending
@@ -1203,7 +1203,7 @@ sema_local_splice_owners: fn(type_delta: ^[InternerDelta],
         loop checked.len() > 0 {
             ^function: checked.pop() ?? break
             if name_find(sites.owners, function.key) == None {
-                aside.functions.push(function.move())
+                aside.functions.push(^^function)
                 skip
             }
             slot: sema_comptime_key_row(slots, function.key) ?? -1
@@ -1225,7 +1225,7 @@ sema_local_splice_owners: fn(type_delta: ^[InternerDelta],
         }
         kept.reverse()
         modules[module_index].functions = kept.move()
-        aside.rows.push(rows.move())
+        aside.rows.push(^^rows)
         sema_local_splice_drop_diagnostics(^modules[module_index].diagnostics, dropped[row])
         sema_local_splice_unlanded(^modules[module_index].comptime_body_sources, sites.valued, ^aside.sources)
     }

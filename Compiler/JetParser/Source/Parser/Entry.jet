@@ -396,7 +396,7 @@ parser_parse_source_lines_threads: fn(source: [U8], allow_reserved_identifiers: 
     ^ready: [ParserChunkPrepared]{}
     ready.try_reserve(chunk_count) !! ()
     parser_prepare_direct_slots(source, slots, 0, ^inputs, ^ready)!
-    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, false, lexer_diagnostics, [FencedStatement]{}, join_effects)!
+    outcome: parser_finish_prepared_slots(^^ready, source, source_end, false, lexer_diagnostics, [FencedStatement]{}, join_effects)!
     if outcome.ok { return outcome.result.move() }
     if allow_reserved_identifiers { parse_generated_layout(source) } else { parse_source_layout(source) }
 }
@@ -431,13 +431,13 @@ parser_parse_runs_threads: fn(input: ^^[Token], tables_input: ^^TokenTables, lex
     count: tokens.len()
     workers: compiler_threads_admit(threads, count, count, PARSER_CHUNK_MIN_TOKENS, (source.len() /% 16 + 1) * PARSER_CHUNK_SCRATCH_PER_SOURCE_BYTE, 0)
     if workers <= 1 {
-        prepared: parser_prepare_tokens(tokens.move(), ^tables)
-        return parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, tables.move())
+        prepared: parser_prepare_tokens(^^tokens, ^tables)
+        return parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, ^^tables)
     }
     if runs.len() - 1 <= workers {
-        return parser_parse_run_chunks(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, runs, threads, allow_environment_reads: allow_environment_reads)!
+        return parser_parse_run_chunks(^^tokens, ^^tables, ^^diagnostics, source_end, line_starts, source, runs, threads, allow_environment_reads: allow_environment_reads)!
     }
-    parser_parse_run_chunks(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, parser_group_run_bounds(runs, workers), threads, allow_environment_reads: allow_environment_reads)!
+    parser_parse_run_chunks(^^tokens, ^^tables, ^^diagnostics, source_end, line_starts, source, parser_group_run_bounds(runs, workers), threads, allow_environment_reads: allow_environment_reads)!
 }
 
 // parser_parse_runs_threads over the chunk token `bounds` (`[0, b1, …,
@@ -447,7 +447,7 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
     ^tables: tables_input.move()
     diagnostics: lexer_diagnostics.move()
     if bounds.len() <= 2 {
-        return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)!
+        return parser_parse_tokens_threads(^^tokens, ^^tables, ^^diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
     }
     byte_bounds: parser_chunk_byte_bounds(tokens, bounds, source)
     chunk_count: bounds.len() - 1
@@ -461,13 +461,13 @@ parser_parse_run_chunks: fn(input: ^^[Token], tables_input: ^^TokenTables, lexer
     ^ready: [ParserChunkPrepared]{}
     ready.try_reserve(chunk_count) !! ()
     parser_prepare_sliced_slots(tokens, tables, source, line_starts, true, slots, 0, ^ready)!
-    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, allow_environment_reads, diagnostics, [FencedStatement]{})!
+    outcome: parser_finish_prepared_slots(^^ready, source, source_end, allow_environment_reads, diagnostics, [FencedStatement]{})!
     if outcome.ok { return outcome.result.move() }
     if outcome.fences {
-        return parser_parse_tokens_threads(tokens.move(), tables.move(), diagnostics.move(), source_end, line_starts, source, allow_environment_reads, threads)!
+        return parser_parse_tokens_threads(^^tokens, ^^tables, ^^diagnostics, source_end, line_starts, source, allow_environment_reads, threads)!
     }
-    prepared: parser_prepare_tokens(tokens.move(), ^tables)
-    parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, tables.move())
+    prepared: parser_prepare_tokens(^^tokens, ^tables)
+    parser_parse_prepared(prepared, diagnostics, source_end, line_starts, source, allow_environment_reads, ^^tables)
 }
 
 // The one-run route: colon declarations and whole-file fence expansion first,
@@ -1014,11 +1014,11 @@ parser_prepare_direct_slot: fn(source: [U8], slot: ParserChunkSlot, input: ^^Par
 parser_prepare_direct_slots: fn(source: [U8], slots: [ParserChunkSlot], from: Int, inputs: ^[ParserChunkPrepared], ready: ^[ParserChunkPrepared]) Err! {
     input: inputs.pop() ?? return
     if inputs.len() == 0 {
-        ready.push(parser_prepare_direct_slot(source, slots[from], input.move()))
+        ready.push(parser_prepare_direct_slot(source, slots[from], ^^input))
         return
     }
     task.group parser_prepare_direct_threads {
-        head: task parser_prepare_direct_slot(source, slots[from], input.move())
+        head: task parser_prepare_direct_slot(source, slots[from], ^^input)
         parser_prepare_direct_slots(source, slots, from + 1, ^inputs, ^ready)!
         ready.push(compiler_threads_joined(head))
     }
@@ -1158,11 +1158,11 @@ parser_parse_slot_part: fn(marker_scopes: [ParserMarkerScope], source_end: Int, 
 parser_parse_slot_parts: fn(marker_scopes: [ParserMarkerScope], source_end: Int, allow_environment_reads: Bool, chosen_by_chunk: [[Int]], ready: ^[ParserChunkPrepared], chunk: Int, parsed: ^[ParserChunkOutput]) Err! {
     input: ready.pop() ?? return
     if ready.len() == 0 {
-        parsed.push(parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, chunk, input.move()))
+        parsed.push(parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, chunk, ^^input))
         return
     }
     task.group parser_chunk_threads {
-        head: task parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, chunk, input.move())
+        head: task parser_parse_slot_part(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, chunk, ^^input)
         parser_parse_slot_parts(marker_scopes, source_end, allow_environment_reads, chosen_by_chunk, ^ready, chunk + 1, ^parsed)!
         parsed.push(compiler_threads_joined(head))
     }
@@ -1241,7 +1241,7 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
         compiler_transfer_rows<ParserMarkerScope>(^marker_scopes, ^ready[at].marker_scopes)
     }
     if fences || whole || (chunk_count > 1 && ready[0].tables.global_mask == 0) {
-        return ParserChunksOutcome{ok: false, fences: fences, result: parser_chunks_unjoined(fenced_statements.move())}
+        return ParserChunksOutcome{ok: false, fences: fences, result: parser_chunks_unjoined(^^fenced_statements)}
     }
     if marker_scopes.len() > 0 {
         file_end: source_end + 1
@@ -1303,10 +1303,10 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
             first_tables = Val(output.program.tables.move())
             output.program.tables = ast_tables()
         }
-        outputs.push(output.move())
+        outputs.push(^^output)
     }
     if failed {
-        return ParserChunksOutcome{ok: false, fences: false, result: parser_chunks_unjoined(fenced_statements.move())}
+        return ParserChunksOutcome{ok: false, fences: false, result: parser_chunks_unjoined(^^fenced_statements)}
     }
     ^program: ast_program()
     if first_tables == .Val(tables) { program.tables = tables.move() }
@@ -1427,13 +1427,13 @@ parser_parse_chunked: fn(input: ^^ParserFenceExpansion, bounds: [Int], lexer_dia
     ^ready: [ParserChunkPrepared]{}
     ready.try_reserve(chunk_count) !! ()
     parser_prepare_sliced_slots(tokens, owned_tables, source, line_starts, false, slots, 0, ^ready)!
-    outcome: parser_finish_prepared_slots(ready.move(), source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())!
+    outcome: parser_finish_prepared_slots(^^ready, source, source_end, allow_environment_reads, lexer_diagnostics, prepared.fenced_statements.move())!
     if outcome.ok { return outcome.result.move() }
     // Recovery after an error skips to the next plausible item, which can
     // lie past the chunk's end: the one-thread parse owns every diagnostic.
     prepared.fenced_statements = outcome.result.program.fenced_statements.move()
     prepared.tokens = tokens.move()
-    parser_parse_prepared(prepared, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, owned_tables.move())
+    parser_parse_prepared(prepared, lexer_diagnostics, source_end, line_starts, source, allow_environment_reads, ^^owned_tables)
 }
 
 // The module roots `imports` read, each once, into `used`, and the names the
