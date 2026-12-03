@@ -1,31 +1,56 @@
-// core.encoding.validate — the use-site rule builder.
+// core.encoding.validate — a type's field checks, and the builder that
+// writes them.
 //
-// `Validate.over(value)` is the builder for rules that need context a
-// struct's `validate { … }` block cannot see. It shares that block's
-// vocabulary: `.check(condition, at: field, "message")` adds one
-// `FieldError{path: "field", reason: message}` when the condition fails (Sema
-// checks that `at:` names a field of `T` and passes its name), and `.finish()`
-// returns the value or every collected failure. Each step consumes the builder
-// it is called on. The bare name `Validate` loads this module on demand, so a
-// program that never builds a rule set never loads it.
-Validate: struct<T> {
+// `impl T.Validate { validate: fn(self) ValidationError! { … } }` gives a
+// type its own checks. The trait bounds `validate` to `-[]>`, so a check
+// that logs or does I/O is refused at the impl. The generated decode of a
+// struct that implements `Validate` runs it on every value it decodes and
+// reports the failing fields as its own.
+//
+// `FieldChecks.over(value)` writes the checks, in `validate` or wherever a
+// check needs outside context: `.check(condition, at: .field, reason:
+// "message")` records one `FieldError{path: "field", reason: message}` when
+// the condition fails, and `.finish()` returns the value, or a
+// `ValidationError` holding every failure in check order. `at:` is a
+// `FieldRef`, so a name `T` doesn't declare is a build error at the dot.
+// Each step consumes the builder it is called on. The bare names
+// `Validate`, `FieldChecks` and `ValidationError` load this module on
+// demand, so a program that never checks a value never loads it.
+
+// A type's field checks: `validate` returns every failing field, in check
+// order, or nothing when the value is valid. Write the checks with
+// `FieldChecks`.
+Validate: trait {
+    validate: fn(self) -[]> ValidationError!,
+}
+
+// Every field a value failed, in check order.
+#Error
+ValidationError: struct {
+    fields: [FieldError],
+}
+
+// The checks on one value of `T`, collected until `finish`.
+FieldChecks: struct<T> {
     value: T,
     errors: [FieldError],
 
-    over: fn(value: T) -> Validate<T> {
+    over: fn(value: T) -> FieldChecks<T> {
         // copy: the builder owns the checked value; the caller keeps its own
-        Validate<T>{value: value.copy(), errors: [FieldError]{}}
+        FieldChecks<T>{value: value.copy(), errors: [FieldError]{}}
     }
 
-    check: fn(^^self, holds: Bool, at: String, reason: String) -> Validate<T> {
+    // Records `reason` against field `at` when `holds` is false.
+    check: fn<F>(^^self, holds: Bool, at: FieldRef<T, F>, reason: String) -> FieldChecks<T> {
         if holds { return self }
         ^errors: self.errors
-        errors.push(FieldError{path: at, reason: reason})
-        Validate<T>{value: self.value, errors: errors}
+        errors.push(FieldError{path: at.name(), reason: reason})
+        FieldChecks<T>{value: self.value, errors: errors}
     }
 
-    finish: fn(^^self) -> T [FieldError]! {
-        if !self.errors.is_empty() { return Err(self.errors) }
+    // The value when every check held; otherwise every failure, in order.
+    finish: fn(^^self) -> T ValidationError! {
+        if !self.errors.is_empty() { return Err(ValidationError{fields: self.errors}) }
         self.value
     }
 }

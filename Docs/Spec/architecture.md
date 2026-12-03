@@ -153,7 +153,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.encoding.binary` | Jet | `Core/Encoding/Binary.jet` owns integer packing and the named float packers. |
 | `core.encoding.eetf` | Jet | `Core/Encoding/Eetf.jet` owns the Erlang external term format codec. |
 | `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the INI codec. |
-| `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the use-site rule builder, sharing the `validate` block's vocabulary. |
+| `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the `Validate` trait, the `FieldChecks` builder and `ValidationError`. |
 | `core.files.data` | Host | `Core/Files/Data.jet` reads a file loader's payload and the CSV and JSON record cursors. |
 | `core.files.path` | Mixed | `Core/Files/Path.jet` owns path construction and string math; existence queries are file-bound. |
 | `core.files.sealed` | Host | `Core/Files/Sealed.jet` seals and opens whole files with `core.crypto`'s chunk engine, publishing through a private temporary. |

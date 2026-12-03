@@ -55,7 +55,6 @@ use {
         SerdeWireShape,
         Span,
         StateDecl,
-        StmtNode,
         StructDef,
         TestDef,
         TraitDef,
@@ -115,7 +114,7 @@ use {
 
 // One member of a struct or enum body, tagged with where the author wrote it.
 // The parser splits a type body into parallel vectors — `fields`,
-// `cli_bindings`, `trait_impls`, `methods`, `validate_block` — which erases
+// `cli_bindings`, `trait_impls`, `methods` — which erases
 // the authored interleaving. Printing those vectors back to back rewrites every
 // program that did not happen to use that order, and `emit_leading` would then
 // hand each comment to whichever member happens to be printing. Rethread the
@@ -131,8 +130,6 @@ JFMT_MEMBER_CLI_BINDING: 2
 JFMT_MEMBER_TRAIT_IMPL: 3
 
 JFMT_MEMBER_METHOD: 4
-
-JFMT_MEMBER_VALIDATE: 5
 
 JFMT_MEMBER_ASSOC_TYPE: 6
 
@@ -163,7 +160,6 @@ JetFmtTypeBody: struct {
     cli_bindings: [CLICommandBinding],
     trait_impls: [TraitImplBlock],
     methods: [Func],
-    validate_body: [StmtNode],
     marker: MarkerDecl?{None},
     marker_expand_span: Span?{None},
     effect_impl: EffectImpl?{None},
@@ -2371,17 +2367,6 @@ jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, mem
             jfmt_emit_leading_declaration(^f, method.name_span.start)
             jfmt_fmt_func(tables, own, ^f, method, false)
         }
-        member.kind == JFMT_MEMBER_VALIDATE -> {
-            jfmt_emit_leading(^f, member.start)
-            jfmt_write(^f, "validate")
-            jfmt_write(^f, " {{")
-            if body.validate_body.len() == 0 { jfmt_end_block(^f) } else {
-                // An authored `validate { }` is still a block the program
-                // contains; `fmt_body` would render it as a blank line between
-                // the braces.
-                jfmt_fmt_body(tables, own, ^f, body.validate_body)
-            }
-        }
         member.kind == JFMT_MEMBER_MARKER -> { jfmt_fmt_marker_line(tables, own, ^f, body.markers[member.index]) }
         member.kind == JFMT_MEMBER_MARKER_IMPL -> {
             declaration: body.marker ?? return
@@ -2628,11 +2613,6 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
         if s.methods[index].marker_check { skip }
         members.push(JetFmtMember{kind: JFMT_MEMBER_METHOD, index: index, start: s.methods[index].span.start})
     }
-    // (card #506): `validate { … }` is one more body member,
-    // printed where it was authored like every other one.
-    if s.validate_span == .Val(span) {
-        members.push(JetFmtMember{kind: JFMT_MEMBER_VALIDATE, index: 0, start: span.start})
-    }
     if s.marker_span == .Val(span) {
         members.push(JetFmtMember{kind: JFMT_MEMBER_MARKER_IMPL, index: 0, start: span.start})
     }
@@ -2659,7 +2639,7 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
     jfmt_write(^f, " {{")
     jfmt_newline(^f)
     f.indent += 1
-    body: JetFmtTypeBody{state: s.state, fields: s.fields, cli_bindings: s.cli_bindings, trait_impls: s.trait_impls, methods: s.methods, validate_body: s.validate_block, marker: s.marker, marker_expand_span: s.marker_expand_span, effect_impl: s.effect_impl, markers: s.type_markers}
+    body: JetFmtTypeBody{state: s.state, fields: s.fields, cli_bindings: s.cli_bindings, trait_impls: s.trait_impls, methods: s.methods, marker: s.marker, marker_expand_span: s.marker_expand_span, effect_impl: s.effect_impl, markers: s.type_markers}
     jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, false)
     f.indent -= 1
     jfmt_end_block(^f)
@@ -2800,7 +2780,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
             members.push(JetFmtMember{kind: JFMT_MEMBER_MARKER, index: index, start: e.type_markers[index].span.start})
         }
     }
-    body: JetFmtTypeBody{state: e.state, fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls, methods: e.methods, validate_body: [StmtNode]{}, effect_impl: e.effect_impl, markers: e.type_markers}
+    body: JetFmtTypeBody{state: e.state, fields: [Field]{}, cli_bindings: [CLICommandBinding]{}, trait_impls: e.trait_impls, methods: e.methods, effect_impl: e.effect_impl, markers: e.type_markers}
     jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, derives_decode, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     jfmt_end_block(^f)

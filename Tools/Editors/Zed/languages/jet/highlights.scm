@@ -51,7 +51,7 @@
   "return"
 ] @keyword.control
 
-; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe add as change client distinct enum extern fn impl migration module policy priv protocol remove rename rust server state struct trait use validate via wrap
+; keyword.declaration: Context Impure Reactive Scrub Test Todo Transact Unsafe add as change client distinct enum extern fn impl migration module policy priv protocol remove rename rust server state struct trait use via wrap
 [
   "enum"
   "extern"
@@ -95,7 +95,7 @@
   "U8"
 ] @type.builtin
 
-; builtin: assert assert_eq channel check freeze input join print
+; builtin: assert assert_eq channel freeze input join print
 ; marker.rule: ABI Allow Arg As Bindgen CLI CatchAll Close Codable Commutative Comparable Context ContextKey Credential Deadline Debug Defer Deprecated DevPanel Display Doc Effect Equatable Error EveryField FFI FX Frame HTML Impure Inline Input Interrupt Job Kernel Layout Live Local MaxDepth Memo Meta MoveOnly MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Post Pre Protocol Reactive Receipt Recorded Redact Region Rename Repeatable Replayable Root Runtime SQL Scalar Scrub Secret Shared Shield SingleUse Specified States Static StepLimit Target Test Through Todo Track Transact Undo UnitFamily Unsafe Waive
 ; take: ^^
 ; sigil: # $ ... : :> <: ^

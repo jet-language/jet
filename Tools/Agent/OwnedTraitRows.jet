@@ -8,7 +8,8 @@
 // text in one strict shape: `Name: trait {` blocks, with `Literal: module {`
 // around the literal capabilities, whose members are `column: Bool{true}` or
 // `column: String{"…"}` facts, `Name: type` associated types and
-// `name: fn(…)` requirements ending `Never!` or `Error!`. A requirement ending
+// `name: fn(…)` requirements ending `Never!` or `Error!`, after `->` or a
+// pure `-[]>`. A requirement ending
 // `Error! {` is a default: its body runs to the `}` at its own indent, and
 // its row carries the whole method as written. A trait with a
 // `declared_in: String{"core.encoding"}` fact is declared by that Core
@@ -131,6 +132,8 @@ TraitMethod: struct {
     error: String,
     // A default: the method, header and body, at no indent; "" for none.
     default_source: String{""},
+    // Written `-[]>`: every impl of the method must be pure.
+    pure: Bool{false},
 }
 
 // One `#Test name: fn(…) {` law as written, header and body, at no indent.
@@ -191,6 +194,7 @@ parse_method: fn(text: String, context: String) -> TraitMethod OwnedTraitRowsErr
     }
     ^returns: ""
     ^error: signature.tail.copy()
+    ^pure: false
     if signature.tail.starts_with("-> ") {
         result: signature.tail.remove_prefix("-> ").rpartition(" ")
         if result.sep == "" {
@@ -198,6 +202,18 @@ parse_method: fn(text: String, context: String) -> TraitMethod OwnedTraitRowsErr
         }
         returns = result.head.copy()
         error = result.tail.copy()
+    }
+    // `-[]>` bounds the requirement to no effects: its row marks the method
+    // pure and reads the rest as `->` or none.
+    if signature.tail.starts_with("-[]> ") {
+        pure = true
+        bounded: signature.tail.remove_prefix("-[]> ")
+        error = bounded.copy()
+        if bounded.contains(" ") {
+            result: bounded.rpartition(" ")
+            returns = result.head.copy()
+            error = result.tail.copy()
+        }
     }
     if error.contains(" ") || error == "" {
         return Err(rows_fail("{context}: expected one error type before `!`, found `{text}`"))
@@ -216,7 +232,7 @@ parse_method: fn(text: String, context: String) -> TraitMethod OwnedTraitRowsErr
         }
         params.push(TraitParam{name: param.head.copy(), ty: param.tail.copy()})
     }
-    Ok(TraitMethod{name: head.head.copy(), receiver: receiver, params: params, returns: returns, error: error})
+    Ok(TraitMethod{name: head.head.copy(), receiver: receiver, params: params, returns: returns, error: error, pure: pure})
 }
 
 read_traits: fn(source_text: String) -> [TraitSource] OwnedTraitRowsError! {
@@ -439,7 +455,8 @@ render_method: fn(method: TraitMethod, any_receiver: Bool, context: String) -> S
     }
     returns: render_returns(method, where) !! return Err(err)
     written: if method.default_source == "" { "" } else { ", default_source: Val(\"{jet_text(method.default_source)}\")" }
-    Ok("OwnedMethod{{name: \"{method.name}\", receiver: {receiver}, params: [OwnedParam]{{{params.join(", ")}}}, returns: {returns}{written}}}")
+    bounded: if method.pure { ", pure: true" } else { "" }
+    Ok("OwnedMethod{{name: \"{method.name}\", receiver: {receiver}, params: [OwnedParam]{{{params.join(", ")}}}, returns: {returns}{written}{bounded}}}")
 }
 
 // `text` as the inside of a Jet string literal.

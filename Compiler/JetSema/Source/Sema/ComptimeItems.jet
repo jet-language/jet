@@ -66,6 +66,8 @@ use jet_foundation.[
     owned_trait_codec,
     owned_trait_codec_marker,
     owned_trait_bounds_pure,
+    owned_trait,
+    symbol_builtin_declared,
     ImportDecl,
     ExprNode,
     ASTTables,
@@ -2039,21 +2041,24 @@ sema_effect_module_input: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
     }
 }
 
-// The owned trait each method of an `impl Owner.Add` or `impl
-// Owner.DSL` block, or of such an `impl Add { … }` block in a struct
-// or enum body, implements, by function symbol id (E0742 bounds those
+// The owned trait each method of an `impl Owner.Add`, `impl Owner.DSL` or
+// `impl Owner.Validate` block, or of such an `impl Add { … }` block in a
+// struct or enum body, implements, by function symbol id (E0742 bounds those
 // methods to `-[]>`). A block naming a user trait of the module is that trait's.
 sema_effect_owned_trait_hooks: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source: SemaRegistrationModule) -> [U32:String] {
     ^hooks: [U32:String]{}
     loop implementation in source.impls {
         trait_name: implementation.trait_name ?? skip
-        if implementation.trait_symbol != None || !owned_trait_bounds_pure(trait_name) { skip }
+        if !owned_trait_bounds_pure(trait_name) || (implementation.trait_symbol != None && !sema_effect_core_owned_trait(trait_name, implementation.trait_symbol)) { skip }
         loop function in implementation.methods { hooks[function.symbol.id.id] = trait_name.copy() }
     }
     loop nominal in source.nominals {
         if nominal.source == .SourceAST(item) {
             loop block in sema_registration_item_trait_blocks(item) {
-                if !owned_trait_bounds_pure(sema_graph_name_text(graph, block.trait_name)) || sema_type_graph_trait_symbol(^type_delta, graph, source.module_identity, sema_graph_name_text(graph, block.trait_name)) != None {
+                block_trait: sema_graph_name_text(graph, block.trait_name)
+                if !owned_trait_bounds_pure(block_trait) { skip }
+                written_trait: sema_type_graph_trait_symbol(^type_delta, graph, source.module_identity, block_trait)
+                if written_trait != None && !sema_effect_core_owned_trait(block_trait, written_trait) {
                     skip
                 }
                 loop method in nominal.methods {
@@ -2067,6 +2072,16 @@ sema_effect_owned_trait_hooks: fn(type_delta: ^[InternerDelta], graph: SemaRegis
         }
     }
     hooks
+}
+
+// Whether `symbol` is the declaration of the owned trait `trait_name` in its
+// Core module (OwnedTrait.declared_in), which takes the trait's builtin id,
+// rather than a user trait of the same name.
+sema_effect_core_owned_trait: fn(trait_name: String, symbol: Symbol?) -> Bool {
+    owned: owned_trait(trait_name) ?? return false
+    declared: symbol_builtin_declared(SymbolKind.Trait, owned.declared_in, trait_name) ?? return false
+    if symbol == .Val(written) { return written.id == declared }
+    false
 }
 
 sema_comptime_policy_for_package: fn(policies: [SemaRegistrationPackagePolicy], package_identity: String) -> SemaRegistrationPackagePolicy? {

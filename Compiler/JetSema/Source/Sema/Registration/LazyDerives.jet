@@ -110,6 +110,8 @@ use {
         name_table_merge,
         name_table_sized,
         owned_trait_codec,
+        owned_trait_for_role,
+        OWNED_ROLE_VALIDATE,
         symbol_table_key,
         type_is_none,
         type_name,
@@ -952,6 +954,9 @@ priv SemaLazyStructPlan: struct {
     allowed_keys: [String]?,
     stored_allowed_keys: [String]?,
     fields: [SemaLazyFieldPlan],
+    // The struct implements the trait that fills the Validate role, so its
+    // decode checks each value it decodes.
+    validates: Bool,
 }
 
 priv SemaLazyEnumPlan: struct {
@@ -1090,7 +1095,22 @@ priv sema_lazy_struct_plan: fn(type_table: Interner, type_delta: ^[InternerDelta
         default_spec: if !encode { sema_lazy_default_spec(type_table, ^type_delta, source_tables, field) } else { None }
         SemaLazyFieldPlan{drops: drops, drops_stored: drops_stored, skips: skips, flattens: flattens, key: key, default_spec: default_spec}
     }]
-    SemaLazyStructPlan{wire: wire, streams: streams, denies_unknown: denies_unknown, allowed_keys: allowed_keys, stored_allowed_keys: stored_allowed_keys, fields: fields}
+    SemaLazyStructPlan{wire: wire, streams: streams, denies_unknown: denies_unknown, allowed_keys: allowed_keys, stored_allowed_keys: stored_allowed_keys, fields: fields, validates: !encode && sema_lazy_struct_validates(ast_names, definition, items)}
+}
+
+// Whether the struct `definition` implements the trait that fills the
+// Validate role, in its body or in an `impl` item of `items`.
+priv sema_lazy_struct_validates: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> Bool {
+    validate: owned_trait_for_role(OWNED_ROLE_VALIDATE) ?? return false
+    loop block in definition.trait_impls {
+        if ast_name_text(ast_names, block.trait_name) == validate.name { return true }
+    }
+    loop item in items {
+        if item == .Impl(implementation) && implementation.type_name == definition.name && ast_name_text(ast_names, implementation.trait_name) == validate.name {
+            return true
+        }
+    }
+    false
 }
 
 priv sema_lazy_static_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> String? {
@@ -1521,7 +1541,7 @@ priv sema_lazy_struct_decode_info: fn(type_table: Interner, type_delta: ^[Intern
             NamedCtValue{name: "read_type_args", value: CtValue.List{values: read_type_args.move()}},
             NamedCtValue{name: "ctor_fields", value: CtValue.List{values: ctor_fields.move()}},
             NamedCtValue{name: "stored_ctor_fields", value: CtValue.List{values: stored_ctor_fields.move()}},
-            NamedCtValue{name: "has_validate", value: CtValue.Bool{value: definition.validate_block.len() > 0}},
+            NamedCtValue{name: "has_validate", value: CtValue.Bool{value: plan.validates}},
             NamedCtValue{name: "current_fn", value: CtValue.Str{value: sema_lazy_migration_current_name(ast_names, definition, false)}},
             NamedCtValue{name: "walk_fn", value: CtValue.Str{value: sema_lazy_migration_walk_name(ast_names, definition, false)}},
             NamedCtValue{name: "stored_current_fn", value: CtValue.Str{value: sema_lazy_migration_current_name(ast_names, definition, true)}},

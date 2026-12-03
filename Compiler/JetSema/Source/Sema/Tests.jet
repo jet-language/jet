@@ -24,12 +24,14 @@ use jet_foundation.[
     delta_name_intern,
     interner_fork_delta,
     delta_name_text,
+    OWNED_ROLE_VALIDATE,
+    owned_trait_for_role,
 ]
 
 // Why the property-test runner can't synthesize values of `ty`, written in
 // the module row `module_index`, or None when it can: the scalar value types,
 // `[T]`, `T?` and fixed lists of a generatable element, and a struct with no
-// type parameters and no `validate` block whose stored fields all are.
+// type parameters and no `Validate` impl whose stored fields all are.
 // `seen` are the structs being generated around this one; each call leaves
 // it as it found it.
 sema_property_param_ungeneratable: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, ty: TypeID, seen: ^[Int]) -> String? {
@@ -52,7 +54,7 @@ sema_property_struct_ungeneratable: fn(type_delta: ^[InternerDelta], graph: Sema
     if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
         if item == .Struct(definition) {
             if definition.type_params.len() > 0 { return Val("`{name}` has type parameters") }
-            if definition.validate_span != None { return Val("`{name}` validates its values") }
+            if sema_property_struct_validates(^type_delta, graph, graph.modules[row.module_index].nominals[row.row]) { return Val("`{name}` validates its values") }
             seen.push(key)
             loop field in definition.fields {
                 if field.computed != None { skip }
@@ -66,6 +68,13 @@ sema_property_struct_ungeneratable: fn(type_delta: ^[InternerDelta], graph: Sema
         }
     }
     Val("`{name}` is not a struct")
+}
+
+// Whether `nominal` implements the trait that fills the Validate role: a
+// generated value could fail its checks.
+sema_property_struct_validates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal) -> Bool {
+    validate: owned_trait_for_role(OWNED_ROLE_VALIDATE) ?? return false
+    sema_copy_nominal_has_impl(^type_delta, graph, nominal, validate.name).value
 }
 
 // E0613: one row per parameter of a parameterized `#Test fn` in the module row

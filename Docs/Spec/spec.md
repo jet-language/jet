@@ -1361,14 +1361,18 @@ text and from a parsed tree report the same list
 (`Examples/Data/Serde/CodecOverridePrecedence.jet`,
 `Examples/Data/Serde/CodecFieldErrors.jet`).
 
-A struct's `validate { … }` block declares checks in the exact form
-`check(condition, at: field, "message")`. `field` names a sibling field. Every
-failed check accumulates a `FieldError` with its `path` and `reason` in
-`[FieldError]` rather than failing fast. Sema requires this statement shape
-(E0353), a real field (E0354), and pure references (E3401).
-`Type.validate(value)` returns `value ![FieldError]`. A derived decoder validates
-through the same list; hand-written codecs opt in explicitly. `Validate.over(s)`
-builds outside-context checks and `finish()` returns `T ![FieldError]`.
+Validation is the Core `core.encoding.validate` library. A struct implements
+`Validate` with `impl T.Validate { validate: fn(self) ValidationError! { … } }`,
+usually built with `FieldChecks.over(self).check(condition, at: .field,
+reason: "message")…finish()!`. Every failed check accumulates a `FieldError`
+with its `path` and `reason` in `ValidationError.fields` rather than failing
+fast. `at:` is a `FieldRef`, so a name the struct does not declare is the
+ordinary unknown-field error, and the trait's empty effect row rejects an
+impure `validate` impl. A derived decoder runs `validate` on every value it
+decodes and returns its fields through the same `[FieldError]` list;
+hand-written codecs opt in explicitly. `FieldChecks.over(value)` used directly
+checks a value against outside context, and `finish()` returns
+`T ValidationError!` (`Examples/Data/Validate.jet`).
 
 ### Computed fields, tags, and applied rules
 
