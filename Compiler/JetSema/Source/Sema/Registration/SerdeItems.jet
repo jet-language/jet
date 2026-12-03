@@ -697,8 +697,31 @@ sema_serde_items_distinct_codec: fn(type_table: Interner, type_delta: ^[Interner
 // `return self.raw().encode()`, or the base read converted through the
 // type's own conversion (`Severity.from_int(base)`). A range type's
 // conversion refuses an out-of-range base with one root FieldError
-// (`return Ok(Severity.from_int(base) ?? return Err([…]))`).
-sema_serde_items_distinct_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: DistinctDef, encode: Bool, span: Span) -> [StmtNode] {
+// (`return Ok(Severity.from_int(base) ?? return Err([…]))`). A checked-text
+// distinct String type's `from_string` returns `Result<Self, String>` and
+// forwards the refusal reason as a root FieldError.
+sema_serde_items_distinct_has_dsl: fn(ast_names: NameTable, definition: DistinctDef, items: [Item]) -> Bool {
+    if definition.base != Type.String { return false }
+    loop derived in definition.derives {
+        if ast_name_text(ast_names, derived.name) == "DSL" { return true }
+    }
+    loop item in items {
+        if item == .Impl(imp) {
+            if imp.type_name == definition.name && ast_name_text(ast_names, imp.trait_name) == "DSL" {
+                ^has_build: false
+                ^has_parse: false
+                loop method in imp.methods {
+                    if ast_name_text(ast_names, method.name) == "build" { has_build = true }
+                    if ast_name_text(ast_names, method.name) == "parse" { has_parse = true }
+                }
+                if has_parse && !has_build { return true }
+            }
+        }
+    }
+    false
+}
+
+sema_serde_items_distinct_body: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: DistinctDef, encode: Bool, is_dsl: Bool, span: Span) -> [StmtNode] {
     if encode {
         ident: sema_serde_items_ident(^ast_names, ^tables, "self", span)
         raw: sema_serde_items_method_call(^ast_names, ^tables, ident, "raw", [ExprNode]{}, span)
@@ -709,12 +732,28 @@ sema_serde_items_distinct_body: fn(type_table: Interner, type_delta: ^[InternerD
     ident_2: sema_serde_items_ident(^ast_names, ^tables, ast_name_text(ast_names, name), span)
     exprs: [ExprNode]{sema_serde_items_ident(^ast_names, ^tables, "jet_serde_base_value", span)}
     conversion: sema_serde_items_method_call(^ast_names, ^tables, ident_2, sema_call_distinct_base_method(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, definition.base)), exprs, span)
-    refused: sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected {ast_name_text(ast_names, name)}, found out-of-range {type_name(definition.base)}", span)
-    err_value_2: ast_add_expr_list_lit(^tables, [ExprNode]{refused}, span, AST_NODE_GENERATED)
-    refusal: ast_add_expr_err(^tables, err_value_2, span, AST_NODE_GENERATED)
-    converted: if definition.range == None { conversion } else { ast_add_expr_or_fallback(^tables, conversion, OrFallback.Return{value: Val(refusal), span: span}, false, span, AST_NODE_GENERATED) }
-    ok_node: ast_add_expr_ok(^tables, converted, span, AST_NODE_GENERATED)
-    convert: [StmtNode]{sema_serde_items_return(^tables, ok_node, span)}
+    convert: if is_dsl {
+        dsl_ok_ident: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_dsl_ok", span)
+        dsl_ok_val: ast_add_expr_ok(^tables, dsl_ok_ident, span, AST_NODE_GENERATED)
+        dsl_ok_stmts: [StmtNode]{sema_serde_items_return(^tables, dsl_ok_val, span)}
+        dsl_err_path: sema_serde_items_string(^ast_names, ^tables, "", span)
+        dsl_err_reason: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_dsl_err", span)
+        dsl_err_fe: sema_serde_items_field_error_value(type_table, type_delta, ^ast_names, ^tables, dsl_err_path, dsl_err_reason, span)
+        dsl_err_list: ast_add_expr_list_lit(^tables, [ExprNode]{dsl_err_fe}, span, AST_NODE_GENERATED)
+        dsl_err_val: ast_add_expr_err(^tables, dsl_err_list, span, AST_NODE_GENERATED)
+        dsl_err_stmts: [StmtNode]{sema_serde_items_return(^tables, dsl_err_val, span)}
+        dsl_bind: sema_serde_items_binding(type_table, type_delta, ^ast_names, ^tables, "jet_serde_dsl", type_none(), conversion, false, span)
+        dsl_ident: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_dsl", span)
+        dsl_switch: sema_serde_items_result_switch(^ast_names, ^tables, dsl_ident, "jet_serde_dsl_ok", dsl_ok_stmts, "jet_serde_dsl_err", dsl_err_stmts, span)
+        [StmtNode]{dsl_bind, dsl_switch}
+    } else {
+        refused: sema_serde_items_field_error(type_table, type_delta, ^ast_names, ^tables, "", "expected {ast_name_text(ast_names, name)}, found out-of-range {type_name(definition.base)}", span)
+        err_value_2: ast_add_expr_list_lit(^tables, [ExprNode]{refused}, span, AST_NODE_GENERATED)
+        refusal: ast_add_expr_err(^tables, err_value_2, span, AST_NODE_GENERATED)
+        converted: if definition.range == None { conversion } else { ast_add_expr_or_fallback(^tables, conversion, OrFallback.Return{value: Val(refusal), span: span}, false, span, AST_NODE_GENERATED) }
+        ok_node: ast_add_expr_ok(^tables, converted, span, AST_NODE_GENERATED)
+        [StmtNode]{sema_serde_items_return(^tables, ok_node, span)}
+    }
     base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
     reader_read: sema_serde_items_reader_read(type_table, ^type_delta, ^ast_names, ^tables, base_id, span)
     ident_3: sema_serde_items_ident(^ast_names, ^tables, "jet_serde_base", span)
@@ -982,10 +1021,11 @@ sema_serde_items_codec_body_from_plan: fn(type_table: Interner, type_delta: ^[In
             wire: [Type]{definition.base}
             if encode {
                 wire_id: [loop each_type in wire { types_intern_syntax(type_table, ^type_delta, each_type) }]
-                return Val(SemaSerdeCodecBody{body: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, span), read: [StmtNode]{}, wire: wire_id})
+                return Val(SemaSerdeCodecBody{body: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, true, false, span), read: [StmtNode]{}, wire: wire_id})
             }
             wire_id2: [loop each_type in wire { types_intern_syntax(type_table, ^type_delta, each_type) }]
-            return Val(SemaSerdeCodecBody{body: sema_serde_items_tree_read_body(type_table, ^type_delta, ^ast_names, ^tables, ast_name_text(ast_names, definition.name), [TypeParam]{}, span), read: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, false, span), wire: wire_id2})
+            is_dsl: sema_serde_items_distinct_has_dsl(ast_names, definition, items)
+            return Val(SemaSerdeCodecBody{body: sema_serde_items_tree_read_body(type_table, ^type_delta, ^ast_names, ^tables, ast_name_text(ast_names, definition.name), [TypeParam]{}, span), read: sema_serde_items_distinct_body(type_table, ^type_delta, ^ast_names, ^tables, definition, false, is_dsl, span), wire: wire_id2})
         }
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }

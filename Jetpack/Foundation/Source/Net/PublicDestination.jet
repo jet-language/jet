@@ -118,23 +118,24 @@ foundation_fetch_build_request: fn(url_text: String) -> FoundationFetchRequest F
         return Err(foundation_fetch_scheme_error(url_text))
     }
     parsed: url.parse(url_text) !! return Err(FoundationFetchError.IO("invalid fetch URL: {err}"))
-    if parsed.host_text.is_empty() {
-        return Err(FoundationFetchError.IO("fetch URL has no host"))
-    }
-    if foundation_has_ctl(parsed.host_text) || foundation_has_ctl(parsed.path_text) || foundation_has_ctl(parsed.query_text) {
+    host: parsed.host() ?? return Err(FoundationFetchError.IO("fetch URL has no host"))
+    path_raw: parsed.path()
+    query_raw: parsed.query()
+    if foundation_has_ctl(host) || foundation_has_ctl(path_raw) || foundation_has_ctl(query_raw) {
         return Err(FoundationFetchError.IO("fetch URL contains control characters"))
     }
-    is_tls: parsed.scheme_text == "https"
-    port: if parsed.port_explicit { parsed.port_value } else if is_tls { 443 } else { 80 }
+    is_tls: parsed.scheme() == "https"
+    explicit_port: parsed.port()
+    port: explicit_port ?? (if is_tls { 443 } else { 80 })
     if port < 1 || port > 65535 {
         return Err(FoundationFetchError.IO("fetch URL port out of range"))
     }
-    path_part: if parsed.path_text.is_empty() { "/" } else { parsed.path_text }
-    target: if parsed.query_text.is_empty() { path_part } else { "{path_part}?{parsed.query_text}" }
-    host_header: foundation_fetch_host_header(parsed.host_text, port, parsed.port_explicit)
+    path_part: if path_raw.is_empty() { "/" } else { path_raw }
+    target: if query_raw.is_empty() { path_part } else { "{path_part}?{query_raw}" }
+    host_header: foundation_fetch_host_header(host, port, explicit_port != None)
     request: "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n"
     Ok(FoundationFetchRequest{
-        host: parsed.host_text,
+        host: host,
         port: port,
         is_tls: is_tls,
         host_header: host_header,

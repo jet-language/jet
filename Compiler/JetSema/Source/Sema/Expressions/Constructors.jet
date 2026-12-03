@@ -2321,6 +2321,13 @@ sema_expression_dsl_static_method_call: fn(type_delta: ^[InternerDelta], tables:
         }
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
+    if target.build != None && method_name == "raw" {
+        if check.context.unsafe_depth == 0 {
+            check.diagnostics.push(sema_error("E0387", method_span, "`{type_name_value}.raw` requires an audited `#Unsafe` region", "`{type_name_value}.raw(text)` bypasses compile-time `{type_name_value}` checking and is an audited escape", "Wrap the call in `#Unsafe(\"reason\") {{ … }}` with a non-empty reason, or use a checked `{type_name_value}{{...}}` literal"))
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+        return SemaMethodSpecialCheck{handled: false, value: None}
+    }
     // A type with `build` keeps its own static methods (e.g. `Path.from`, `URL.parse`,
     // `Regex.compile`, `Quaternion.new`), while `DSL` protocol methods dispatch to the impl.
     if target.build != None && method_name != "parse" && method_name != "grammar" && method_name != "scan_end" && method_name != "highlight" && method_name != "format" && method_name != "encode_hole" && method_name != "build" && method_name != "accepts" {
@@ -2534,6 +2541,42 @@ sema_dsl_fields_match_struct: fn(type_delta: ^[InternerDelta], head: TypeID, fie
     false
 }
 
+// Whether `fields` explicitly target a `priv` field of a DSL struct that this
+// site cannot write (e.g. `SQL{text: s, values: v}` or `HTML{markup: s}`
+// outside their defining module). Shorthand identifiers without a colon (such
+// as `Regex{needle}`) are ordinary DSL bodies and return None.
+sema_dsl_private_field_attempt: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, fields: [ExprField], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> String? {
+    name: if types_view(program.registration_graph.interner, type_delta, head) == .Named(n) { n } else { return None }
+    symbol: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, name) ?? return None
+    graph: program.registration_graph
+    row_ref: sema_type_graph_nominal_row(graph, symbol.id) ?? return None
+    nominal: graph.modules[row_ref.module_index].nominals[row_ref.row]
+    if nominal.kind != SemaRegistrationNominalKind.Struct { return None }
+    source: sema_registration_nominal_source_item(nominal.source) ?? return None
+    if source == .Struct(def) {
+        if fields.len() == 0 { return None }
+        ^hidden: String?{None}
+        loop field in fields {
+            if sema_name_is(program, check.context, field.name, "...") { skip }
+            val_span: ast_over_expr_span(tables, check.tables_own, field.value)
+            if val_span.start <= field.name_span.end { return None }
+            ^matched: false
+            loop declared in def.fields {
+                if declared.name == field.name {
+                    matched = true
+                    if !sema_expression_field_visible(declared.is_pub, declared.is_package_pub, symbol.module_identity, def.inline_module, field.name_span, sema_expr_sees_private_fields(check.context), environment, program) {
+                        if hidden == None { hidden = Val(sema_name_text(program, check.context, field.name)) }
+                    }
+                    break
+                }
+            }
+            if !matched { return None }
+        }
+        return hidden
+    }
+    None
+}
+
 // Raw text and source span extracted from a DSL literal body.
 SemaDSLRawBody: struct {
     raw: String,
@@ -2599,10 +2642,28 @@ sema_expression_dsl_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     target: target_opt
     // Struct types implementing `DSL` (e.g. `Complex{real: 3.0, imaginary: 4.0}`,
-    // `Quaternion{w: 1.0, x: 0.0, y: 0.0, z: 0.0}`, `HTML{markup: ...}`) still
-    // construct as ordinary struct literals when written with real field names.
-    if body == .Fields(fields) && sema_dsl_fields_match_struct(^type_delta, head, fields, program, environment, ^check) {
-        return SemaExpressionDSLLiteral{handled: false, value: None}
+    // `Quaternion{w: 1.0, x: 0.0, y: 0.0, z: 0.0}`) still construct as ordinary
+    // struct literals when written with visible field names. Targeting a `priv`
+    // field of a checked-text struct outside its defining module is a dedicated
+    // compile error rather than falling through to `DSL.parse`.
+    if body == .Fields(fields) {
+        if sema_dsl_fields_match_struct(^type_delta, head, fields, program, environment, ^check) {
+            return SemaExpressionDSLLiteral{handled: false, value: None}
+        }
+        if sema_dsl_private_field_attempt(^type_delta, tables, head, fields, program, environment, ^check) == .Val(hidden_field) {
+            head_leaf: sema_call_reflection_leaf_name(type_name_value)
+            has_raw: sema_type_graph_dsl_raw(^type_delta, program.registration_graph, head_leaf) ?? false
+            why: "`{head_leaf}` carries checked text built only from checked `{head_leaf}{{...}}` literals or its audited constructors, never by filling private fields directly"
+            fix: if head_leaf == "SQL" {
+                "use a checked literal `SQL{{\"...{{value}}\"}}` (or `SQL{{...{{value}}...}}`), or `SQL.raw(...)` inside `#Unsafe(\"reason\") {{ ... }}` if you have audited the text"
+            } else if has_raw {
+                "use a checked literal `{head_leaf}{{\"...{{value}}\"}}` (or `{head_leaf}{{...{{value}}...}}`), or `{head_leaf}.raw(...)` inside `#Unsafe(\"reason\") {{ ... }}` if you have audited the text"
+            } else {
+                "use a checked literal `{head_leaf}{{...}}`, or construct `{head_leaf}` through its checked constructors"
+            }
+            check.diagnostics.push(sema_error("E0149", span, "`{head_leaf}` cannot be constructed through private field `{hidden_field}` outside its defining module", why, fix))
+            return SemaExpressionDSLLiteral{handled: true, value: None}
+        }
     }
     graph: program.registration_graph
     extracted: sema_dsl_extract_raw(body, span, graph, environment.module_identity) ?? {

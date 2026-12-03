@@ -1,0 +1,89 @@
+use {
+    json: core.encoding.json
+    core.encoding.[Dyn]
+}
+
+#Codable
+Slug: distinct String
+
+impl Slug.DSL {
+    Hole: String,
+
+    parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
+        if raw.len() == 0 {
+            return DSLParseResult{
+                shape: [String]?{None},
+                holes: [DSLHoleSpec<DSLSlot>]{},
+                tokens: [DSLToken]{},
+                errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: 0}, message: "slug cannot be empty", why: "a slug must have at least one character", fix: "provide a non-empty slug"}},
+            }
+        }
+        loop byte in raw.bytes() {
+            b: Int{byte}
+            ok: (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+            if !ok {
+                return DSLParseResult{
+                    shape: [String]?{None},
+                    holes: [DSLHoleSpec<DSLSlot>]{},
+                    tokens: [DSLToken]{},
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: 0, end: raw.count_bytes()}, message: "slug must contain only lowercase letters, digits, or hyphens", why: "slugs are URL-safe lowercase identifiers", fix: "use only a-z, 0-9, and -"}},
+                }
+            }
+        }
+        DSLParseResult{shape: Val([String]{raw}), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: [DSLToken]{}, errors: [DSLError]{}}
+    }
+}
+
+refusal_from: fn(text: String) -> String {
+    if Slug.from(text) == {
+        .Ok(_) -> panic("expected Slug.from refusal")
+        .Err(reason) -> reason
+    }
+}
+
+refusal_from_string: fn(text: String) -> String {
+    if Slug.from_string(text) == {
+        .Ok(_) -> panic("expected Slug.from_string refusal")
+        .Err(reason) -> reason
+    }
+}
+
+refusal_json_decode: fn(encoded: String) -> String {
+    if json.decode<Slug>(encoded) == {
+        .Ok(_) -> panic("expected json.decode<Slug> refusal")
+        .Err(errors) -> errors[0].reason
+    }
+}
+
+refusal_dyn_decode: fn(text: String) -> String {
+    if Dyn.Text(text.copy()).decode<Slug>() == {
+        .Ok(_) -> panic("expected Dyn.decode<Slug> refusal")
+        .Err(errors) -> errors[0].reason
+    }
+}
+
+run: fn() {
+    a: Slug.from("hello-world") !! panic("valid from")
+    b: Slug.from_string("hello-world") !! panic("valid from_string")
+    c: json.decode<Slug>("\"hello-world\"") !! panic("valid json decode")
+    d: Dyn.Text("hello-world").decode<Slug>() !! panic("valid dyn decode")
+    print("ok={a.raw()}|{b.raw()}|{c.raw()}|{d.raw()}")
+
+    bad_from: refusal_from("Bad Slug!")
+    bad_from_string: refusal_from_string("Bad Slug!")
+    bad_json: refusal_json_decode("\"Bad Slug!\"")
+    bad_dyn: refusal_dyn_decode("Bad Slug!")
+    assert_eq(bad_from, bad_from_string)
+    assert_eq(bad_from, bad_json)
+    assert_eq(bad_from, bad_dyn)
+    print("bad={bad_from}")
+
+    empty_from: refusal_from("")
+    empty_from_string: refusal_from_string("")
+    empty_json: refusal_json_decode("\"\"")
+    empty_dyn: refusal_dyn_decode("")
+    assert_eq(empty_from, empty_from_string)
+    assert_eq(empty_from, empty_json)
+    assert_eq(empty_from, empty_dyn)
+    print("empty={empty_from}")
+}

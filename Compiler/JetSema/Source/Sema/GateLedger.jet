@@ -85,47 +85,66 @@ sema_gate_structure_name: fn(source: String, name: String, span: Span, ledger: ^
     }
 }
 
-// The `distinct String` types that implement `DSL`, whose `.raw` is a gate.
-// DSL is a declared local trait, not an automatic structural derive.
+// The checked-text types (Core checked-text structs and declared DSL types)
+// whose `.raw` is an audited escape gate.
 sema_gate_dsl_string_names: fn(ast_names: NameTable, programs: [Program]) -> NameTable {
-    ^names: name_table_sized(2)
+    ^names: name_table_sized(8)
+    ^_: name_intern(^names, "SQL")
+    ^_: name_intern(^names, "HTML")
+    ^_: name_intern(^names, "Sh")
+    ^_: name_intern(^names, "URL")
+    ^_: name_intern(^names, "Path")
+    ^_: name_intern(^names, "DateTime")
     loop program in programs {
-        ^distinct: name_table_sized(2)
+        ^candidates: name_table_sized(2)
         ^implementations: name_table_sized(2)
-        sema_gate_dsl_string_items(ast_names, program.items, ^distinct, ^implementations)
-        loop id in 1..<name_count(distinct) {
-            name: name_text(distinct, Name{id: U32{id}})
+        sema_gate_dsl_string_items(ast_names, program.items, ^candidates, ^implementations)
+        loop id in 1..<name_count(candidates) {
+            name: name_text(candidates, Name{id: U32{id}})
             if name_find(implementations, name) != None { ^_: name_intern(^names, name) }
         }
     }
     names
 }
 
-sema_gate_dsl_string_items: fn(ast_names: NameTable, items: [Item], distinct: ^NameTable, implementations: ^NameTable) {
+sema_gate_dsl_string_items: fn(ast_names: NameTable, items: [Item], candidates: ^NameTable, implementations: ^NameTable) {
     loop item in items {
         if item == {
             .Distinct(definition) -> {
-                if definition.base == Type.String { ^_: name_intern(^distinct, ast_name_text(ast_names, definition.name)) }
+                if definition.base == Type.String { ^_: name_intern(^candidates, ast_name_text(ast_names, definition.name)) }
                 loop derived in definition.derives {
                     if ast_name_is(ast_names, derived.name, "DSL") {
                         ^_: name_intern(^implementations, ast_name_text(ast_names, definition.name))
                     }
                 }
             }
+            .Struct(definition) -> {
+                ^_: name_intern(^candidates, ast_name_text(ast_names, definition.name))
+                loop derived in definition.derives {
+                    if ast_name_is(ast_names, derived.name, "DSL") {
+                        ^_: name_intern(^implementations, ast_name_text(ast_names, definition.name))
+                    }
+                }
+                loop trait_impl in definition.trait_impls {
+                    if ast_name_is(ast_names, trait_impl.trait_name, "DSL") {
+                        ^_: name_intern(^implementations, ast_name_text(ast_names, definition.name))
+                    }
+                }
+            }
             .Impl(implementation) -> {
-                if implementation.trait_name == (Val(name_intern(^implementations, "DSL"))) {
+                if ast_name_is(ast_names, implementation.trait_name, "DSL") {
                     ^_: name_intern(^implementations, ast_name_text(ast_names, implementation.type_name))
                 }
             }
             .CodeModule(row) -> {
                 if row.body == .Val(body) {
-                    sema_gate_dsl_string_items(ast_names, body, ^distinct, ^implementations)
+                    sema_gate_dsl_string_items(ast_names, body, ^candidates, ^implementations)
                 }
             }
             .GenericModule(row) -> {
-                sema_gate_dsl_string_items(ast_names, row.body, ^distinct, ^implementations)
+                sema_gate_dsl_string_items(ast_names, row.body, ^candidates, ^implementations)
             }
-            .Func(_) | .Struct(_) | .Enum(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Enum(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -329,15 +348,16 @@ sema_gate_expression_value: fn(ast_names: NameTable, tables: ASTTables, source: 
                     reason: if args.len() > 0 { sema_gate_literal_text(ast_names, tables, Val(args[0].expr)) } else { None }
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, ".drop", reason, "result duty explicitly discharged", "discharged"))
                 }
-                method == Name{id: U32{345}} && sema_gate_checked_receiver(ast_names, tables, receiver, context.dsl_string_types) -> {
-                    explicit_reason: if args.len() >= 2 { sema_gate_literal_text(ast_names, tables, Val(args[1].expr)) } else { None }
-                    gate_ledger_push(^ledger, sema_gate_checked_raw(source, span, explicit_reason, context))
+                ast_name_is(ast_names, method, "raw") -> {
+                    if sema_gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
+                        explicit_reason: if args.len() >= 2 { sema_gate_literal_text(ast_names, tables, Val(args[1].expr)) } else { None }
+                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, checked_type, explicit_reason, context))
+                    } else {
+                        gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
+                    }
                 }
                 ast_name_text(ast_names, method) == "detach" -> {
                     gate_ledger_push(^ledger, gate_source_entry(GateKind.DutyDrop, "duty", "expression", source, span, "detach", None, "join duty explicitly abandoned", "discharged"))
-                }
-                method == Name{id: U32{345}} -> {
-                    gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
                 }
                 else -> {}
             }
@@ -361,29 +381,42 @@ sema_gate_expression_value: fn(ast_names: NameTable, tables: ASTTables, source: 
     }
 }
 
-sema_gate_checked_receiver: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, names: NameTable) -> Bool {
+sema_gate_receiver_is_path: fn(tables: ASTTables, expr: ExprNode) -> Bool {
+    if ast_expr_kind(tables, expr) == {
+        .Ident -> true
+        .Field -> sema_gate_receiver_is_path(tables, ast_expr_field(tables, expr).base)
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
+    }
+}
+
+sema_gate_checked_receiver_name: fn(ast_names: NameTable, tables: ASTTables, receiver: ExprNode, names: NameTable) -> String? {
     ^candidate: String?{None}
     if ast_expr_kind(tables, receiver) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, receiver)
-            name: ident_view.name
-            candidate = Val(ast_name_text(ast_names, name))
+            candidate = Val(ast_name_text(ast_names, ident_view.name))
         }
         .Field -> {
             field_view: ast_expr_field(tables, receiver)
-            base: field_view.base
-            name: field_view.member
-            if ast_expr_kind(tables, base) == .Ident { candidate = Val(ast_name_text(ast_names, name)) }
+            if sema_gate_receiver_is_path(tables, field_view.base) {
+                candidate = Val(ast_name_text(ast_names, field_view.member))
+            }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
-    name: candidate ?? return false
-    if name_find(names, name) != None { return true }
-    parts: name.split(".").to_list()
-    name_find(names, parts[parts.len() - 1]) != None
+    name: candidate ?? return None
+    if name_find(names, name) != None { return Val(name) }
+    ^parts: name.split(".").to_list()
+    leaf: parts.pop() ?? return None
+    if name_find(names, leaf) != None { return Val(leaf) }
+    None
 }
 
 sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, context: SemaGateContext) -> GateEntry {
+    sema_gate_checked_raw_named(source, span, "Type", explicit_reason, context)
+}
+
+sema_gate_checked_raw_named: fn(source: String, span: Span, type_name: String, explicit_reason: String?, context: SemaGateContext) -> GateEntry {
     ^enclosing: UnsafeGateInspection?{None}
     loop gate in context.unsafe_gates {
         if gate.source != source || gate.span.start > span.start || span.end > gate.span.end { skip }
@@ -398,7 +431,7 @@ sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, 
     }
     enclosing_reason: if enclosing == .Val(enclosing_gate) { enclosing_gate.reason } else { String?{None} }
     reason: if explicit_reason == .Val(text) { Val(text) } else { enclosing_reason }
-    ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, "Type.raw", reason, "checked text raw construction requires an audited unsafe region", if reason != None { "recorded" } else { "missing" })
+    ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, "{type_name}.raw", reason, "checked text raw construction requires an audited unsafe region", if reason != None { "recorded" } else { "missing" })
     if enclosing == .Val(gate) {
         entry.provenance.push("unsafe gate {gate.source}:{gate.span.start}..{gate.span.end}")
     }
