@@ -9326,9 +9326,7 @@ jet_driver_held_eval_check: fn(held: ^JetDriverHeldEval, path: String, functions
     if parsed.program.items[0] == .Func(func) {
         ^td: [InternerDelta]{}
         candidate: sema_failure_inference_candidate(mut_interner, ^td, func)
-        going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), ^^symbols, ^^mut_interner, ^^types)
-        held.probe.program.registration_graph = going.graph.move()
-        held.probe.program.checked_types = going.types.move()
+        going: jet_driver_held_eval_lend(^held.probe.program, ^^symbols, ^^mut_interner, ^^types)
         // The module scope reads the symbol table, so the probe enters the
         // module while the table is lent.
         ^checked: SemaScriptProbeChecked{function: None, diagnostics: [Diagnostic]{}, complete: false}
@@ -9337,9 +9335,7 @@ jet_driver_held_eval_check: fn(held: ^JetDriverHeldEval, path: String, functions
                 checked = sema_script_probe_check_func(^td, ^held.probe, func)
             }
         }
-        back: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), going.symbols.move(), going.interner.move(), held.probe.program.checked_types.move())
-        held.probe.program.registration_graph = back.graph.move()
-        held.probe.program.checked_types = [TTypeDef]{}
+        back: jet_driver_held_eval_lend(^held.probe.program, going.symbols.move(), going.interner.move(), [TTypeDef]{})
         if checked.complete {
             held_function: checked.function.move()
             checked.function = None
@@ -9381,18 +9377,14 @@ JetDriverHeldChecked: struct {
 // None when no checked module has `path`, the text doesn't parse there, or
 // no function there answers.
 jet_driver_held_eval_answer: fn(held: ^JetDriverHeldEval, path: String, offset: Int, text: String, symbols: ^^SymbolTable, interner: ^^Interner, types: ^^[TTypeDef]) -> JetDriverHeldAnswer {
-    going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), ^^symbols, ^^interner, ^^types)
-    held.probe.program.registration_graph = going.graph.move()
-    held.probe.program.checked_types = going.types.move()
+    going: jet_driver_held_eval_lend(^held.probe.program, ^^symbols, ^^interner, ^^types)
     ^answer: SemaEvalProbeAnswer?{None}
     if jet_driver_held_eval_module(held, path) == .Val(module_identity) {
         if sema_script_probe_enter(^held.probe, module_identity) {
             answer = jet_driver_held_eval_answer_in(^held, path, offset, text)
         }
     }
-    back: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), going.symbols.move(), going.interner.move(), held.probe.program.checked_types.move())
-    held.probe.program.registration_graph = back.graph.move()
-    held.probe.program.checked_types = [TTypeDef]{}
+    back: jet_driver_held_eval_lend(^held.probe.program, going.symbols.move(), going.interner.move(), [TTypeDef]{})
     JetDriverHeldAnswer{answer: answer.move(), symbols: back.symbols.move(), interner: back.interner.move(), types: back.types.move()}
 }
 
@@ -9433,9 +9425,7 @@ jet_driver_held_eval_append: fn(held: ^JetDriverHeldEval, path: String, function
     }
     parsed.program = jet_driver_remap_parsed_program(^mut_interner.names, parsed.names.move(), parsed.program.move())
     item: parsed.program.items.pop() ?? return JetDriverHeldAppended{appended: None, symbols: symbols.move(), interner: mut_interner.move(), types: types.move()}
-    going: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), ^^symbols, ^^mut_interner, ^^types)
-    held.probe.program.registration_graph = going.graph.move()
-    held.probe.program.checked_types = going.types.move()
+    going: jet_driver_held_eval_lend(^held.probe.program, ^^symbols, ^^mut_interner, ^^types)
     // The module scope reads the symbol table, so the probe enters the
     // module while the table is lent.
     ^appended: SemaScriptProbeAppended?{None}
@@ -9445,9 +9435,7 @@ jet_driver_held_eval_append: fn(held: ^JetDriverHeldEval, path: String, function
             appended = sema_script_probe_append(^td, ^held.probe, ^^item, functions, held.rows)
         }
     }
-    back: jet_driver_held_eval_lend(held.probe.program.registration_graph.move(), going.symbols.move(), going.interner.move(), held.probe.program.checked_types.move())
-    held.probe.program.registration_graph = back.graph.move()
-    held.probe.program.checked_types = [TTypeDef]{}
+    back: jet_driver_held_eval_lend(^held.probe.program, going.symbols.move(), going.interner.move(), [TTypeDef]{})
     JetDriverHeldAppended{appended: appended.move(), symbols: back.symbols.move(), interner: back.interner.move(), types: back.types.move()}
 }
 
@@ -9460,24 +9448,19 @@ JetDriverHeldAppended: struct {
     types: [TTypeDef],
 }
 
-// The registration `graph` with `symbols` as its symbol table, the table it
-// held, and `types`, handed through: each check lends the program's symbol
-// table and checked types to the probe and takes them back
-// (jet_driver_held_eval_check).
+// The previous symbol table, interner, and checked types swapped out of a held
+// probe's program tables (jet_driver_held_eval_check).
 JetDriverHeldLend: struct {
-    graph: SemaRegistrationGraph,
     symbols: SymbolTable,
     interner: Interner,
     types: [TTypeDef],
 }
 
-jet_driver_held_eval_lend: fn(graph: ^^SemaRegistrationGraph, symbols: ^^SymbolTable, interner: ^^Interner, types: ^^[TTypeDef]) -[!Panic]> JetDriverHeldLend {
-    ^lent: graph.move()
-    previous: lent.symbols.move()
-    lent.symbols = symbols.move()
-    previous_interner: lent.interner.move()
-    lent.interner = interner.move()
-    JetDriverHeldLend{graph: lent.move(), symbols: previous.move(), interner: previous_interner.move(), types: types.move()}
+jet_driver_held_eval_lend: fn(program: ^SemaProgramTables, symbols: ^^SymbolTable, interner: ^^Interner, types: ^^[TTypeDef]) -> JetDriverHeldLend {
+    previous_symbols: replace(^program.registration_graph.symbols, ^^symbols)
+    previous_interner: replace(^program.registration_graph.interner, ^^interner)
+    previous_types: replace(^program.checked_types, ^^types)
+    JetDriverHeldLend{symbols: previous_symbols.move(), interner: previous_interner.move(), types: previous_types.move()}
 }
 
 // Drops `facts` on a detached task, as jet_driver_release_aside drops a

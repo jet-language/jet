@@ -329,6 +329,7 @@ SemaOwnershipMovedPlace: struct {
     borrowed_gap: Bool{false},
     holder_id: SymbolID?{None},
     unbalanced_gap: Bool{false},
+    detached_span: Span?{None},
 }
 
 SemaOwnershipLoan: struct {
@@ -451,6 +452,8 @@ SemaOwnershipState: struct {
     // The list write parameters proven length-preserving
     // (sema_fixed_length_write_params).
     fixed_length_write_params: [SemaWindowParam],
+    // True when the enclosing function forbids `Panic` (`-[!Panic]>`).
+    denies_panic: Bool{false},
     // E0420: `Type{ uninit }` bindings not yet
     // definitely written on every path reaching this point.
     uninit: [SemaOwnershipUninitFact],
@@ -790,6 +793,7 @@ sema_ownership_moved_snapshot: fn(source: SemaOwnershipMovedPlace) -> SemaOwners
         borrowed_gap: source.borrowed_gap,
         holder_id: if source.holder_id == .Val(id) { Val(SymbolID{id: id.id}) } else { None },
         unbalanced_gap: source.unbalanced_gap,
+        detached_span: if source.detached_span == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None },
     }
 }
 
@@ -4470,6 +4474,19 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
                 state.moved[gap_index].borrowed_gap = true
             }
         }
+        detach_span: ast_over_expr_span(tables, own, expr)
+        loop gap_index in 0..<before_count {
+            if !state.moved[gap_index].borrowed_gap { skip }
+            if state.moved[gap_index].holder_id == .Val(holder) {
+                loop place in places {
+                    if place.root_id.id == holder.id {
+                        state.moved[gap_index].holder_id = None
+                        state.moved[gap_index].detached_span = Val(detach_span)
+                        break
+                    }
+                }
+            }
+        }
     }
     // An exact move out of a part of a `^` parameter empties that part, a
     // write the mark allowed.
@@ -5156,12 +5173,83 @@ sema_ownership_has_overlapping_gap: fn(list: [SemaOwnershipMovedPlace], place: S
     false
 }
 
-sema_ownership_attach_gap_holder: fn(state: ^SemaOwnershipState, init_span: Span, holder: SymbolID) {
+sema_ownership_gap_holders_match: fn(a: SymbolID?, b: SymbolID?) -> Bool {
+    if a == .Val(lhs) && b == .Val(rhs) { return lhs.id == rhs.id }
+    a == None && b == None
+}
+
+sema_ownership_has_matching_gap: fn(list: [SemaOwnershipMovedPlace], place: SemaOwnershipPlace, holder_id: SymbolID?, denies_panic: Bool) -> Bool {
+    loop candidate in list {
+        if candidate.borrowed_gap && sema_ownership_places_overlap(candidate.place, place) {
+            if denies_panic || sema_ownership_gap_holders_match(candidate.holder_id, holder_id) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+sema_ownership_attach_gap_holder: fn(ast_names: NameTable, context: SemaCheckContext, tables: ASTTables, own: ASTTables, state: ^SemaOwnershipState, init: ExprNode, holder: SymbolID) {
+    kind: ast_over_expr_kind(tables, own, init)
+    ^is_take: false
+    ^whole_ident: false
+    ^inner_span: Span{start: 0, end: 0}
+    ^outer_span: Span{start: 0, end: 0}
+    if kind == .Place {
+        place_view: ast_over_expr_place(tables, own, init)
+        if place_view.access != PlaceAccess.Take { return }
+        is_take = true
+        whole_ident = ast_over_expr_kind(tables, own, place_view.value) == .Ident
+        inner_span = ast_over_expr_span(tables, own, place_view.value)
+        outer_span = place_view.span
+    } else if kind == .MethodCall {
+        mc: ast_over_expr_method_call(tables, own, init)
+        if sema_check_name_text(ast_names, context, mc.method) != "move" || mc.args.len() != 0 { return }
+        is_take = true
+        whole_ident = ast_over_expr_kind(tables, own, mc.receiver) == .Ident
+        inner_span = ast_over_expr_span(tables, own, mc.receiver)
+        outer_span = ast_over_expr_span(tables, own, init)
+    } else if kind == .Ident {
+        whole_ident = true
+        inner_span = ast_over_expr_span(tables, own, init)
+        outer_span = inner_span
+    } else {
+        return
+    }
     loop index in 0..<state.moved.len() {
         if !state.moved[index].borrowed_gap || state.moved[index].holder_id != None { skip }
-        label: sema_ownership_origin_span(state.moved[index].origin)
-        if (label.start >= init_span.start && label.end <= init_span.end) || (state.moved[index].origin.span.start >= init_span.start && state.moved[index].origin.span.end <= init_span.end) {
-            state.moved[index].holder_id = Val(SymbolID{id: holder.id})
+        if state.moved[index].detached_span == .Val(ds) {
+            if whole_ident && (sema_ownership_span_same(ds, inner_span) || sema_ownership_span_same(ds, outer_span)) {
+                state.moved[index].holder_id = Val(SymbolID{id: holder.id})
+                state.moved[index].detached_span = None
+            }
+        } else if is_take {
+            label: sema_ownership_origin_span(state.moved[index].origin)
+            if sema_ownership_span_same(label, outer_span) || sema_ownership_span_same(state.moved[index].origin.span, inner_span) {
+                state.moved[index].holder_id = Val(SymbolID{id: holder.id})
+            }
+        }
+    }
+}
+
+sema_ownership_check_unbacked_gaps: fn(state: ^SemaOwnershipState, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    if state.denies_panic { return }
+    loop index in 0..<state.moved.len() {
+        if !state.moved[index].borrowed_gap || state.moved[index].holder_id != None { skip }
+        move_span: sema_ownership_origin_span(state.moved[index].origin)
+        report_span: if state.moved[index].detached_span == .Val(ds) { ds } else { move_span }
+        if !sema_ownership_gap_reported(diagnostics, report_span) {
+            place_name: sema_ownership_place_name(state.moved[index].place)
+            swap_name: if sema_call_gate_is_unshadowed("swap", scopes) { "swap" } else { "mem.swap" }
+            replace_name: if sema_call_gate_is_unshadowed("replace", scopes) { "replace" } else { "mem.replace" }
+            what: "borrowed place `{place_name}` has no local backup to restore if this function stops"
+            why: "the caller still owns `{place_name}`, so moving its value into another place, composite, or call (or moving its holder away) leaves no local backup to restore on a stop"
+            fix: "keep the moved-out value in a local binding until `{place_name}` is refilled, mark the function `-[!Panic]>`, or use `{replace_name}(^{place_name}, replacement)` or `{swap_name}(^{place_name}, ^other)`"
+            ^diagnostic: sema_error("E0201", report_span, what, why, fix)
+            if move_span.start != report_span.start || move_span.end != report_span.end {
+                diagnostic = diagnostic_with_label(^^diagnostic, move_span, "value moved out here")
+            }
+            diagnostics.push(^^diagnostic)
         }
     }
 }
@@ -8781,9 +8869,9 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
             ^entry: moved.copy()
             if entry.borrowed_gap {
                 on_other: if has_else {
-                    sema_ownership_has_overlapping_gap(else_path.moved, entry.place)
+                    sema_ownership_has_matching_gap(else_path.moved, entry.place, entry.holder_id, index.denies_panic)
                 } else {
-                    sema_ownership_has_overlapping_gap(fork.moved, entry.place)
+                    sema_ownership_has_matching_gap(fork.moved, entry.place, entry.holder_id, index.denies_panic)
                 }
                 if !on_other { entry.unbalanced_gap = true }
             }
@@ -8794,7 +8882,7 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
         if !sema_ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
             sema_ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
             ^entry: moved.copy()
-            if entry.borrowed_gap && !sema_ownership_has_overlapping_gap(then_path.moved, entry.place) {
+            if entry.borrowed_gap && !sema_ownership_has_matching_gap(then_path.moved, entry.place, entry.holder_id, index.denies_panic) {
                 entry.unbalanced_gap = true
             }
             merged_moves.push(^^entry)
@@ -8805,7 +8893,7 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
             if !sema_ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
                 sema_ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
                 ^entry: sema_ownership_moved_snapshot(moved)
-                if entry.borrowed_gap && !sema_ownership_has_overlapping_gap(then_path.moved, entry.place) {
+                if entry.borrowed_gap && !sema_ownership_has_matching_gap(then_path.moved, entry.place, entry.holder_id, index.denies_panic) {
                     entry.unbalanced_gap = true
                 }
                 merged_moves.push(^^entry)

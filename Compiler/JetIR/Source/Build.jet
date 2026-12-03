@@ -3729,6 +3729,23 @@ ir_gap_place_key: fn(p: IRProgram, b: IRBuilder, place: Int) -> {root: Int, path
 }
 
 ir_gap_open: fn(b: ^IRBuilder, root: Int, path: ^^String, address: Int, row: Int, holder: Int) {
+    ^found: -1
+    loop index in 0..<b.gap_restores.len() {
+        if b.gap_restores[index].root_slot == root && b.gap_restores[index].field_path == path {
+            found = index
+            break
+        }
+    }
+    if found >= 0 {
+        if b.gap_restores[found].address != address {
+            ir_emit(^b.f, IROp.Copy, b.gap_restores[found].address, address, -1, -1, b.line)
+        }
+        b.gap_restores[found].row = row
+        b.gap_restores[found].holder = holder
+        b.gap_restores[found].catch_depth = b.catches.len()
+        b.gap_restores[found].active = true
+        return
+    }
     b.gap_restores.push(IRGapRestore{
         root_slot: root,
         field_path: path.move(),
@@ -3745,6 +3762,15 @@ ir_gap_bind_holder: fn(b: ^IRBuilder, old_holder: Int, new_holder: Int) {
     loop index in 0..<b.gap_restores.len() {
         if b.gap_restores[index].active && b.gap_restores[index].holder == old_holder {
             b.gap_restores[index].holder = new_holder
+        }
+    }
+}
+
+ir_gap_clear_holder: fn(b: ^IRBuilder, holder: Int) {
+    if holder < 0 { return }
+    loop index in 0..<b.gap_restores.len() {
+        if b.gap_restores[index].active && b.gap_restores[index].holder == holder {
+            b.gap_restores[index].holder = -1
         }
     }
 }
@@ -3828,7 +3854,7 @@ ir_gap_close_and_drop_intact: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, addr
 
 ir_has_active_gaps: fn(b: IRBuilder) -> Bool {
     loop gap in b.gap_restores {
-        if gap.active { return true }
+        if gap.active && gap.holder >= 0 { return true }
     }
     false
 }
@@ -3839,7 +3865,7 @@ ir_restore_gaps_from: fn(m: ^IRModule, b: ^IRBuilder, min_catch_depth: Int) {
     loop index > 0 {
         index -= 1
         gap: b.gap_restores[index]
-        if !gap.active || gap.catch_depth < min_catch_depth { skip }
+        if !gap.active || gap.holder < 0 || gap.catch_depth < min_catch_depth { skip }
         if m.types[gap.row].kind == .Aggregate {
             size: m.types[gap.row].size
             if size > 0 {
