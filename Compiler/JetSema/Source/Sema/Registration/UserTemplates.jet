@@ -9,7 +9,6 @@ use {
         NameTable,
         NAME_BUILD,
         NAME_CAP_SELF,
-        NAME_MARKER_CODABLE,
         Name,
         name_empty,
         CallLabel,
@@ -709,7 +708,42 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
         // copy: the literal holds its own `declaring.source_file`; `declaring` is used again below; the literal holds its own `marker.name`; the caller keeps `marker`.
         origin = Val(SemaTemplateOrigin{file: declaring.source_file.copy(), line_starts: parser_line_starts(declaring.source.bytes()), rule: sema_graph_name_text(graph, marker.name.copy())})
     }
-    Val(SemaUserRule{module_index: index, key: "rule:{index}:{sema_graph_name_text(graph, declaration.name)}:{declaration.name_span.start}", body: body, reports: reports, generates: sema_user_rule_row_generates(declaration.row), receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, tables, graph.modules[index].program.tables, declaration, marker), definition_module: definition_module, origin: origin, reserved_pastes: module_is_core(resolved.declaring_module_identity)})
+    reserved_pastes: module_is_core(resolved.declaring_module_identity)
+    base: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, tables, graph.modules[index].program.tables, declaration, marker)
+    receiver: sema_user_rule_core_receiver(^^base, marker, reserved_pastes)
+    Val(SemaUserRule{module_index: index, key: "rule:{index}:{sema_graph_name_text(graph, declaration.name)}:{declaration.name_span.start}", body: body, reports: reports, generates: sema_user_rule_row_generates(declaration.row), receiver: receiver, definition_module: definition_module, origin: origin, reserved_pastes: reserved_pastes})
+}
+
+// A Core rule's receiver also carries its use site under reserved `__` names
+// (sema_derive_paste_refused): how many arguments were written, whether any
+// is labeled, and the marker's span. The record `.reflect().uses` and `check`
+// read (sema_user_rule_receiver) holds only the marker's parameters.
+priv sema_user_rule_core_receiver: fn(receiver: ^^CtValue, marker: Marker, reserved_pastes: Bool) -> CtValue {
+    if !reserved_pastes { return receiver.move() }
+    if receiver.move() == .Struct(type_name, fields) {
+        ^has_labeled: false
+        loop index in 0..<marker.args.len() {
+            if index < marker.arg_labels.len() && marker.arg_labels[index] != None {
+                has_labeled = true
+                break
+            }
+        }
+        ^out: fields
+        out.push(NamedCtValue{name: "__arg_count", value: CtValue.Int{value: marker.args.len()}})
+        out.push(NamedCtValue{name: "__has_labeled_arg", value: CtValue.Bool{value: has_labeled}})
+        out.push(NamedCtValue{
+            name: "__site_span",
+            value: CtValue.Struct{
+                type_name: "Span",
+                fields: [NamedCtValue]{
+                    NamedCtValue{name: "start", value: CtValue.Int{value: marker.name_span.start}},
+                    NamedCtValue{name: "end", value: CtValue.Int{value: marker.span.end}},
+                },
+            },
+        })
+        return CtValue.Struct{type_name: type_name, fields: out.move()}
+    }
+    CtValue.Unit
 }
 
 // The body of `rule` expanded over `info` in `tables`, a module's chunk:
@@ -814,20 +848,6 @@ sema_user_rule_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             wrapped: opt_default && !(value == .Present(_) || value == .Failed(_))
             fields.push(NamedCtValue{name: pname, value: if wrapped { CtValue.Present{value: value.move()} } else { value.move() }})
         }
-    }
-    if declaration.name == NAME_MARKER_CODABLE {
-        fields.push(NamedCtValue{name: "__arg_count", value: CtValue.Int{value: marker.args.len()}})
-        fields.push(NamedCtValue{name: "__has_labeled_arg", value: CtValue.Bool{value: has_labeled}})
-        fields.push(NamedCtValue{
-            name: "__site_span",
-            value: CtValue.Struct{
-                type_name: "Span",
-                fields: [NamedCtValue]{
-                    NamedCtValue{name: "start", value: CtValue.Int{value: marker.name_span.start}},
-                    NamedCtValue{name: "end", value: CtValue.Int{value: marker.span.end}},
-                },
-            },
-        })
     }
     CtValue.Struct{type_name: ast_name_text(ast_names, declaration.name), fields: fields}
 }
@@ -1164,16 +1184,22 @@ priv sema_user_template_with_wire_issues: fn(info: ^^CtValue, issues: ^^[CtValue
 
 // A struct's or enum's own rules see its TypeInfo, built once for the type
 // and the rules on its members (`type_info`); a function written directly
-// in such a rule is a member of `owner` (written at `owner_span`).
+// in such a rule is a member of `owner` (written at `owner_span`). Core's
+// rules see that TypeInfo with the type's wire issues (`wire_issues`), also
+// built once.
 sema_user_rule_collect_type: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, owner: String, owner_span: Span, markers: [Marker], type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {
     items: graph.modules[module_index].program.items
+    ^core_info: CtValue?{None}
     loop marker in markers {
         if marker.negated { skip }
         rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
-        info: if rule.reserved_pastes && marker.name == NAME_MARKER_CODABLE {
-            fresh: sema_user_template_type_info(graph, module_index, owner) ?? skip
-            issues: sema_lazy_derive_wire_issues(graph, module_index, owner)
-            sema_user_template_with_wire_issues(^^fresh, ^^issues)
+        info: if rule.reserved_pastes {
+            if core_info == None {
+                fresh: sema_user_template_type_info(graph, module_index, owner) ?? skip
+                issues: sema_lazy_derive_wire_issues(graph, module_index, owner)
+                core_info = Val(sema_user_template_with_wire_issues(^^fresh, ^^issues))
+            }
+            core_info ?? skip
         } else {
             if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
             type_info ?? skip
