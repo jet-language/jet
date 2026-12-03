@@ -602,12 +602,12 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
 sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, callee: String, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, element))
     refused: sema_error("E1133", span, "`{callee}` needs a Set stored as bits, and `Set<{element_name}>` is not one", "only a Set of an enum with 1 to 64 cases, no payloads and no type parameters is stored as one bit per case", "use such an enum as the element, or read the Set with `to_list()`")
-    definition: (if types_view(program.registration_graph.interner, type_delta, element) == .Named(name) && name != "" { sema_serde_type_definition(^type_delta, environment, program, name) } else { None }) ?? {
+    row: (if types_view(program.registration_graph.interner, type_delta, element) == .Named(name) && name != "" { sema_checked_type_row(^type_delta, environment, program, name) } else { None }) ?? {
         check.diagnostics.push(refused)
         return false
     }
-    ^ready: definition.generic_params.len() == 0 && definition.enum_fields.len() == 0
-    if definition.kind == .Enum(variants, _) {
+    ^ready: program.checked_types[row].generic_params.len() == 0 && program.checked_types[row].enum_fields.len() == 0
+    if program.checked_types[row].kind == .Enum(variants, _) {
         if variants.len() == 0 || variants.len() > 64 { ready = false }
         loop variant in variants {
             if variant.payload == {
@@ -615,7 +615,7 @@ sema_call_set_bits_ready: fn(type_delta: ^[InternerDelta], element: TypeID, call
                 .Single(_) | .Named(_) -> ready = false
             }
         }
-        if ready && definition.specified {
+        if ready && program.checked_types[row].specified {
             reported: check.diagnostics.len()
             loop variant in variants {
                 value: variant.discriminant ?? 0

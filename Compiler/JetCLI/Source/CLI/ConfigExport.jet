@@ -35,11 +35,18 @@ use {
         Type,
         TypeAliasDef,
         Variant,
-        codable_denies_unknown,
-        codable_flattens,
-        codable_skips,
-        codable_tag_field,
-        codable_untagged,
+        marker_find,
+        marker_option_variant_string,
+        marker_option_word,
+        marker_unlabeled_word,
+        NAME_MARKER_CODABLE,
+        NAME_CODABLE_TAG,
+        NAME_CODABLE_UNKNOWN,
+        NAME_DENY,
+        NAME_FIELD,
+        NAME_FLATTEN,
+        NAME_KW_NONE,
+        NAME_SKIP,
         diagnostic_from_registry,
         jet_config_value_absent,
         symbol_key_leaf,
@@ -403,10 +410,11 @@ jet_config_export_wire_name: fn(ast_names: NameTable, tables: ASTTables, definit
 jet_config_export_ct_struct_fields: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, ct_fields: [NamedCtValue], items: [Item], format: String, out: ^[JetCLIStatusField]) -> Bool {
     loop index in 0..<definition.fields.len() {
         field: definition.fields[index]
-        if field.computed != None || codable_skips(tables, field.serde_markers) { skip }
+        field_form: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, field.serde_markers[cm]) } else { None }
+        if field.computed != None || field_form == Val(NAME_SKIP) { skip }
         raw: jet_config_export_find_ct_field(ct_fields, ast_name_text(ast_names, field.name)) ?? skip
         if jet_config_value_absent(raw) { skip }
-        if codable_flattens(tables, field.serde_markers) {
+        if field_form == Val(NAME_FLATTEN) {
             if raw == .Struct(flat_name, flat_fields) && jet_config_export_find_struct(ast_names, items, flat_name) == .Val(flat_def) {
                 if !jet_config_export_ct_struct_fields(ast_names, tables, flat_def, flat_fields, items, format, ^out) {
                     return false
@@ -428,8 +436,10 @@ jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name
     ^variant_def: Variant?{None}
     if jet_config_export_find_enum(ast_names, items, type_name) == .Val(definition) {
         style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-        tag_field = codable_tag_field(ast_names, tables, definition.type_markers)
-        untagged = codable_untagged(tables, definition.type_markers)
+        if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
+            tag_field = marker_option_variant_string(ast_names, tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD)
+            untagged = marker_option_word(tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+        }
         loop variant in definition.variants {
             if ast_name_text(ast_names, variant.name) == variant_name {
                 wire_name = sema_checked_variant_wire_name(ast_names, tables, tables, variant, style)
@@ -647,8 +657,9 @@ jet_config_export_schema_named: fn(ast_names: NameTable, tables: ASTTables, name
 
 jet_config_export_append_struct_fields: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], active: [String], props: ^[JetCLIStatusField], required: ^[String]) {
     loop field in definition.fields {
-        if field.computed != None || codable_skips(tables, field.serde_markers) { skip }
-        if codable_flattens(tables, field.serde_markers) {
+        field_form: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, field.serde_markers[cm]) } else { None }
+        if field.computed != None || field_form == Val(NAME_SKIP) { skip }
+        if field_form == Val(NAME_FLATTEN) {
             if field.ty == .Named(flat_name) && jet_config_export_find_struct(ast_names, items, flat_name) == .Val(flat_def) {
                 jet_config_export_append_struct_fields(ast_names, tables, flat_def, items, active, ^props, ^required)
                 skip
@@ -674,7 +685,7 @@ jet_config_export_schema_struct: fn(ast_names: NameTable, tables: ASTTables, def
     if required.len() > 0 {
         fields.push(jet_cli_status_field("required", jet_cli_status_texts(required)))
     }
-    if codable_denies_unknown(tables, definition.type_markers) {
+    if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) && marker_option_word(tables, definition.type_markers[cm], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY) {
         fields.push(jet_cli_status_field("additionalProperties", jet_cli_status_bool(false)))
     }
     jet_cli_status_object(fields)
@@ -696,8 +707,9 @@ jet_config_export_schema_enum: fn(ast_names: NameTable, tables: ASTTables, defin
             },
         )
     }
-    tag_field: codable_tag_field(ast_names, tables, definition.type_markers)
-    untagged: codable_untagged(tables, definition.type_markers)
+    cm: marker_find(definition.type_markers, NAME_MARKER_CODABLE)
+    tag_field: if cm == .Val(m) { marker_option_variant_string(ast_names, tables, definition.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) } else { None }
+    untagged: if cm == .Val(m) { marker_option_word(tables, definition.type_markers[m], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) } else { false }
     ^branches: [JetCLIStatusValue]{}
     loop variant in definition.variants {
         wire_name: sema_checked_variant_wire_name(ast_names, tables, tables, variant, style)

@@ -1205,19 +1205,26 @@ sema_liveness_landed_value: fn(tree: BodyTree, id: Int) -> Bool {
 sema_liveness_user_markers: fn(graph: SemaRegistrationGraph) -[Mem.Alloc]> NameTable {
     ^markers: name_table()
     loop module_row in graph.modules {
+        is_core: module_is_core(module_row.module_identity)
         loop nominal in module_row.nominals {
             if nominal.kind == SemaRegistrationNominalKind.Struct && nominal.source == .SourceAST(item) && item == .Struct(definition) && definition.marker != None {
-                ^_: name_intern(^markers, sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name)))
+                marker_name: sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name))
+                if !(is_core && marker_name == "Codable") {
+                    ^_: name_intern(^markers, marker_name)
+                }
             }
         }
-        if !module_is_core(module_row.module_identity) {
+        if !is_core {
             loop declared in sema_marker_module_declarations(graph.interner.names, module_row.program.items, "", false) {
                 ^_: name_intern(^markers, sema_call_reflection_leaf_name(declared.name))
             }
         }
         loop implementation in module_row.impls {
             if implementation.trait_name == .Val(trait_name) && sema_call_reflection_leaf_name(trait_name) == "Derive" {
-                ^_: name_intern(^markers, sema_call_reflection_leaf_name(implementation.target_type_name))
+                derive_name: sema_call_reflection_leaf_name(implementation.target_type_name)
+                if !(is_core && (derive_name == "Encode" || derive_name == "Decode")) {
+                    ^_: name_intern(^markers, derive_name)
+                }
             }
         }
     }

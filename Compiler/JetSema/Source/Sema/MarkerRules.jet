@@ -1179,25 +1179,24 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
             }
             .None -> { source_type = signature.variadic_source_type ?? "" }
         }
-        if !declared && !owns_menu {
+        list_menu: source_type.starts_with("[") && source_type.ends_with("]")
+        menu_type: if list_menu { source_type.slice(1, source_type.len() - 1) } else { source_type }
+        menu_index_opt: if !owns_menu { sema_marker_rules_menu_index(registry.argument_menus, menu_type) } else { None }
+        if menu_index_opt == .Val(menu_index) {
             // A `[Menu]` parameter checks each written element against the menu.
-            list_menu: source_type.starts_with("[") && source_type.ends_with("]")
-            menu_type: if list_menu { source_type.slice(1, source_type.len() - 1) } else { source_type }
-            if sema_marker_rules_menu_index(registry.argument_menus, menu_type) == .Val(menu_index) {
-                menu: registry.argument_menus[menu_index]
-                if menu.variants.len() > 0 {
-                    if list_menu {
-                        if ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit {
-                            list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, argument)
-                            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                            items: ast_view_owned(list_lit_view.elements)
-                            loop element in items {
-                                if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, element, ^check) { return false }
-                            }
+            menu: registry.argument_menus[menu_index]
+            if menu.variants.len() > 0 {
+                if list_menu {
+                    if ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit {
+                        list_lit_view: ast_over_expr_list_lit(tables, check.tables_own, argument)
+                        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+                        items: ast_view_owned(list_lit_view.elements)
+                        loop element in items {
+                            if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, element, ^check) { return false }
                         }
-                    } else if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, argument, ^check) {
-                        return false
                     }
+                } else if !sema_marker_rules_check_menu_element(program.registration_graph.interner.names, tables, marker, menu, menu_type, argument, ^check) {
+                    return false
                 }
             }
         }
@@ -1213,11 +1212,16 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
                 observation_checked = sema_marker_rules_names_item(program.registration_graph.interner.names, tables, check.tables_own, argument, source_type)
                 observe = false
             }
+            menu_index_opt != None -> {
+                observation_checked = if list_menu { ast_over_expr_kind(tables, check.tables_own, argument) == .ListLit } else { sema_marker_rules_names_item(program.registration_graph.interner.names, tables, check.tables_own, argument, source_type) }
+                observe = false
+            }
             !declared && (binding.kind == TAppliedRuleArgKind.Ident || binding.kind == TAppliedRuleArgKind.Any || (binding.kind == TAppliedRuleArgKind.DurationOrString && unit_argument) || (binding.kind == TAppliedRuleArgKind.StringOrMenu && sema_marker_rules_names_menu_word(tables, check.tables_own, argument)) || binding.kind == TAppliedRuleArgKind.EffectRoots) -> {
                 observe = false
             }
-            !declared && binding.kind == TAppliedRuleArgKind.Bool && sema_marker_rules_bare_flag(program.registration_graph.interner.names, tables, check.tables_own, argument, binding.parameter_index, signature) -> {
+            binding.kind == TAppliedRuleArgKind.Bool && sema_marker_rules_bare_flag(program.registration_graph.interner.names, tables, check.tables_own, argument, binding.parameter_index, signature) -> {
                 observation_ty = Val(type_syntax(program.registration_graph.interner, TYPE_ID_BOOL))
+                observation_checked = true
                 observe = false
             }
         }

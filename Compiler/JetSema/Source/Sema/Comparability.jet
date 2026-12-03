@@ -120,17 +120,18 @@ sema_comparability_sealed_crypto_plan: fn(leaf: String) -> Bool {
 sema_comparability_definition: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, name: String) -> TTypeDef? {
     graph: program.registration_graph
     // Snapshot: a lone program's definitions are its checked types.
-    if graph.mode == .Snapshot { return sema_serde_type_definition(^type_delta, environment, program, name) }
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
-    if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return None }
-    if program.checked_types.len() > 0 {
-        index: sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) ?? return None
-        return Val(program.checked_types[index])
+    index: if graph.mode == .Snapshot { sema_checked_type_row_named(program, name) ?? return None } else {
+        resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) ?? return None
+        if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return None }
+        if program.checked_types.len() == 0 {
+            row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
+            // Its diagnostics are the program check's to report.
+            ^ignored: [Diagnostic]{}
+            return sema_checked_type_def(^type_delta, tables, own, graph, program.boxed_edges, graph.modules[row.module_index], None, graph.modules[row.module_index].nominals[row.row], ^ignored)
+        }
+        sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) ?? return None
     }
-    row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return None
-    // Its diagnostics are the program check's to report.
-    ^ignored: [Diagnostic]{}
-    sema_checked_type_def(^type_delta, tables, own, graph, program.boxed_edges, graph.modules[row.module_index], None, graph.modules[row.module_index].nominals[row.row], ^ignored)
+    Val(program.checked_types[index])
 }
 
 // A registered `trait_name` implementation, generic bound, or derive. An
@@ -141,7 +142,7 @@ sema_comparability_implements: fn(type_delta: ^[InternerDelta], environment: Sem
     // ...) are registered in the trait registry, so the trait check answers by
     // name.
     if types_view(program.registration_graph.interner, type_delta, ty) == .Named(carrier) {
-        if sema_derive_builtin_supports(sema_serde_named_leaf(carrier), trait_name) { return true }
+        if sema_derive_builtin_supports(symbol_key_leaf(carrier), trait_name) { return true }
     }
     graph: program.registration_graph
     bound: sema_type_bound_satisfied_at(^type_delta, graph, ty, trait_name, sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
@@ -150,7 +151,7 @@ sema_comparability_implements: fn(type_delta: ^[InternerDelta], environment: Sem
     resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, sema_scope_caller_row(environment, graph), name) ?? return false
     if sema_resolved_kind(graph, resolved) != SymbolKind.Type { return false }
     if sema_scope_checked_type_row(environment, program, resolved.target_module_identity, sema_resolved_name(graph, resolved)) == .Val(checked_row) {
-        if sema_serde_has_name(program.checked_types[checked_row].derives, trait_name) {
+        if program.checked_types[checked_row].derives.contains(trait_name) {
             return true
         }
     }
@@ -423,7 +424,7 @@ sema_comparability_native_ordering: fn(type_delta: ^[InternerDelta], tables: AST
         }
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            leaf: sema_serde_named_leaf(name)
+            leaf: symbol_key_leaf(name)
             if leaf == "U8" || leaf == "Ordering" { return true }
             definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() > 0 { return false }
@@ -468,14 +469,14 @@ sema_comparability_structural: fn(type_delta: ^[InternerDelta], tables: ASTTable
         }
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            leaf: sema_serde_named_leaf(name)
+            leaf: symbol_key_leaf(name)
             if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) {
                 return true
             }
             sema_comparability_named_fields(^type_delta, tables, own, environment, program, module_identity, name, ^query)
         }
         .Apply(name, args) -> {
-            leaf: sema_serde_named_leaf(name)
+            leaf: symbol_key_leaf(name)
             if leaf == "KeyRef" { return true }
             if sema_comparability_sealed_crypto_plan(leaf) { return false }
             loop arg in args {
@@ -600,7 +601,7 @@ sema_comparability_stored_parameter: fn(type_table: Interner, type_delta: ^[Inte
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                if field.computed == None && sema_serde_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), name) {
+                if field.computed == None && sema_type_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), name) {
                     return true
                 }
             }
@@ -609,11 +610,11 @@ sema_comparability_stored_parameter: fn(type_table: Interner, type_delta: ^[Inte
             loop variant in definition.variants {
                 if variant.payload == {
                     .Single(ty, _) -> {
-                        if sema_serde_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), name) { return true }
+                        if sema_type_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), name) { return true }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if sema_serde_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), name) { return true }
+                            if sema_type_mentions_parameter(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty), name) { return true }
                         }
                     }
                     .Unit -> {}
@@ -665,7 +666,7 @@ sema_type_equatable: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvi
         .Result(ok, err) | .Map(ok, _, err) -> sema_type_equatable(^type_delta, environment, program, ok) && sema_type_equatable(^type_delta, environment, program, err)
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            leaf: sema_serde_named_leaf(name)
+            leaf: symbol_key_leaf(name)
             if leaf == "U8" || leaf == "Ordering" || sema_comparability_encoding_value(leaf) || sema_comparability_data_equatable_value(leaf) {
                 return true
             }
@@ -677,7 +678,7 @@ sema_type_equatable: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvi
             sema_comparability_implements(^type_delta, environment, program, ty, "Equatable")
         }
         .Apply(name, args) -> {
-            leaf: sema_serde_named_leaf(name)
+            leaf: symbol_key_leaf(name)
             if leaf == "KeyRef" { return true }
             // An `ID<T>` is a plain index and generation that
             // never touches `T`, so ids compare whatever `T` is.
@@ -707,7 +708,7 @@ sema_type_equatable: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvi
 // payload, so it is equatable when every payload type is. None when the name
 // is no Core enum, or names a declaration in scope.
 sema_comparability_bare_core_enum: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, name: String) -> Bool? {
-    leaf: sema_serde_named_leaf(name)
+    leaf: symbol_key_leaf(name)
     cases: core_enum_cases(leaf) ?? core_enum_payload_variants(leaf) ?? return None
     graph: program.registration_graph
     named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: name})
@@ -718,7 +719,7 @@ sema_comparability_bare_core_enum: fn(type_delta: ^[InternerDelta], environment:
         payload: core_enum_variant_payload(leaf, case_name) ?? return Val(false)
         loop ty in payload {
             bare_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
-            if types_view(program.registration_graph.interner, type_delta, bare_ty_id) == .Named(inner) && sema_serde_named_leaf(inner) == leaf { skip }
+            if types_view(program.registration_graph.interner, type_delta, bare_ty_id) == .Named(inner) && symbol_key_leaf(inner) == leaf { skip }
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, ty)
             if !sema_type_equatable(^type_delta, environment, program, ty_id) { return Val(false) }
         }
@@ -862,7 +863,7 @@ sema_comparability_map_key: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         }
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            if sema_serde_named_leaf(name) == "U8" { return true }
+            if symbol_key_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
             sema_comparability_record(^query, definition.key, false)
@@ -1077,7 +1078,7 @@ sema_comparability_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         }
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, ty))
-            if sema_serde_named_leaf(name) == "U8" { return true }
+            if symbol_key_leaf(name) == "U8" { return true }
             definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
             sema_comparability_record(^query, definition.key, false)
@@ -1086,7 +1087,7 @@ sema_comparability_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             eligible
         }
         .Apply(name, args) -> {
-            leaf: sema_serde_named_leaf(name)
+            leaf: symbol_key_leaf(name)
             if leaf == "ID" { return sema_type_equatable(^type_delta, environment, program, ty) }
             if leaf == "Task" || leaf == "Sender" || leaf == "Receiver" || leaf == "SharedGuard" || leaf == "Slots" || leaf == "Set" {
                 return false

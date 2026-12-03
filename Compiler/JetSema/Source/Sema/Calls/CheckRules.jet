@@ -45,8 +45,13 @@ use {
         Type,
         TypedLitBody,
         ast_func,
-        codable_tag_field,
-        codable_untagged,
+        marker_find,
+        marker_option_word,
+        marker_option_variant_string,
+        NAME_MARKER_CODABLE,
+        NAME_CODABLE_TAG,
+        NAME_FIELD,
+        NAME_KW_NONE,
         core_decl_utf8,
         decl_table_key,
         diagnostic_from_registry,
@@ -1299,9 +1304,9 @@ SEMA_CALL_RULE_F32_MAX: Float{340282346638528859811704183484516925440.0}
 // items, but a byte list is None (Encode writes Bytes). A struct or enum
 // counts only when its Encode is the derived one with no codec option
 // (sema_rule_value_derives_encode): a struct is the Object of its encoded
-// fields in declaration order under sema_serde_items_field_key, leaving out
-// the fields Encode leaves out (sema_serde_items_drops); a case without a
-// payload is the Text of sema_serde_items_variant_key, and a case with one
+// fields in declaration order under sema_field_wire_key, leaving out
+// the fields Encode leaves out (sema_field_wire_drops); a case without a
+// payload is the Text of its wire variant key, and a case with one
 // value the one-entry Object under that key. Anything else is None: an
 // optional field, a case with named fields, a generic type, a written codec,
 // a Map.
@@ -1415,7 +1420,7 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     if definition.serde_markers.len() > 0 { return None }
     if value == .Struct(_, written) {
         entries: [loop field in definition.fields {
-            if field.computed != None || sema_serde_items_drops(graph.interner.names, graph.modules[module_index].program.tables, field, false) { skip }
+            if field.computed != None || sema_field_wire_drops(graph.interner.names, graph.modules[module_index].program.tables, field, false) { skip }
             if field.serde_markers.len() > 0 { return None }
             ^found: -1
             loop (index, candidate) in written {
@@ -1424,7 +1429,7 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
             if found < 0 { return None }
             ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
             tree: sema_rule_value_dyn(^type_delta, graph, module_index, ty_id, written[found].value, depth + 1) ?? return None
-            sema_rule_dyn_entry(sema_serde_items_field_key(graph.interner.names, graph.modules[module_index].program.tables, definition, field), tree)
+            sema_rule_dyn_entry(sema_field_wire_key(graph.interner.names, graph.modules[module_index].program.tables, definition, field), tree)
         }]
         return Val(sema_rule_dyn("Object", TComptimeValue.List{values: entries}))
     }
@@ -1435,7 +1440,10 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
 // None for an enum or case with a codec option or a case with named fields.
 sema_rule_value_enum_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: EnumDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
     mod_tables: graph.modules[module_index].program.tables
-    if definition.serde_markers.len() > 0 || codable_tag_field(graph.interner.names, mod_tables, definition.type_markers) != None || codable_untagged(mod_tables, definition.type_markers) {
+    has_tag_opt: if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
+        marker_option_variant_string(graph.interner.names, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_word(mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+    } else { false }
+    if definition.serde_markers.len() > 0 || has_tag_opt {
         return None
     }
     if value == .Enum(_, written, args) {

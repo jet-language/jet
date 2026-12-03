@@ -76,10 +76,16 @@ use {
         ast_over_pattern_variant,
         ast_over_stmt_expr,
         ast_over_stmt_kind,
-        codable_flattens,
-        codable_skips,
-        codable_tag_field,
-        codable_untagged,
+        marker_find,
+        marker_option_variant_string,
+        marker_option_word,
+        marker_unlabeled_word,
+        NAME_MARKER_CODABLE,
+        NAME_CODABLE_TAG,
+        NAME_FIELD,
+        NAME_FLATTEN,
+        NAME_KW_NONE,
+        NAME_SKIP,
         foundation_byte_text,
         owned_trait_requested,
         type_written_head,
@@ -482,11 +488,13 @@ jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, items: [
                     if !(jfmt_decode_asked(names, tables, def.derives, def.type_markers) ?? def.auto_derive_default) {
                         return None
                     }
-                    if codable_tag_field(names, tables, def.type_markers) != None {
+                    cm: marker_find(def.type_markers, NAME_MARKER_CODABLE)
+                    if cm == .Val(m) && marker_option_variant_string(names, tables, def.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) != None {
                         return Val([SerdeWireShape]{SerdeWireShape.Object})
                     }
                     ^shapes: [SerdeWireShape]{}
-                    if !codable_untagged(tables, def.type_markers) {
+                    untagged: if cm == .Val(m) { marker_option_word(tables, def.type_markers[m], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) } else { false }
+                    if !untagged {
                         loop variant in def.variants {
                             if variant.payload == {
                                 .Unit -> shapes.push(SerdeWireShape.Text)
@@ -2343,7 +2351,7 @@ jfmt_fmt_type_body_member: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, mem
         member.kind == JFMT_MEMBER_FIELD -> {
             field: body.fields[member.index]
             jfmt_emit_leading_declaration(^f, field.name_span.start)
-            skipped: codable_skips(tables, field.serde_markers) || codable_flattens(tables, field.serde_markers)
+            skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
             jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
             jfmt_write(^f, ",")
             jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))
@@ -2642,7 +2650,7 @@ jfmt_fmt_struct: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s: StructDef)
         loop (position, member) in jfmt_sort_members(members) {
             if position > 0 { jfmt_write(^f, ", ") }
             field: s.fields[member.index]
-            skipped: codable_skips(tables, field.serde_markers) || codable_flattens(tables, field.serde_markers)
+            skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
             jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
         }
         jfmt_write(^f, " }}")
@@ -2724,7 +2732,7 @@ jfmt_fmt_enum: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, e: EnumDef) {
             if index > 0 { jfmt_newline(^f) }
             field: e.fields[index]
             jfmt_emit_leading_declaration(^f, field.name_span.start)
-            skipped: codable_skips(tables, field.serde_markers) || codable_flattens(tables, field.serde_markers)
+            skipped: if marker_find(field.serde_markers, NAME_MARKER_CODABLE) == .Val(cm) { marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_SKIP) || marker_unlabeled_word(tables, field.serde_markers[cm]) == Val(NAME_FLATTEN) } else { false }
             jfmt_fmt_field(tables, own, ^f, field, derives_decode && !skipped)
             jfmt_write(^f, ",")
             jfmt_emit_trailing(^f, jfmt_field_source_end(tables, own, field))

@@ -7,9 +7,9 @@ sema_schema_published: fn(definition: StructDef) -> Bool { definition.is_publish
 
 sema_schema_codec: fn(type_delta: ^[InternerDelta], definition: StructDef, codec: String, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
     if environment == .Val(scope) {
-        checked: sema_serde_type_definition(^type_delta, scope, program, sema_program_name_text(program, definition.name)) ?? return false
-        direction: if codec == "Decode" { SemaSerdeDirection.Decode } else { SemaSerdeDirection.Encode }
-        return sema_serde_implementation(scope, program, checked, direction)
+        row: sema_checked_type_row(^type_delta, scope, program, sema_program_name_text(program, definition.name)) ?? return false
+        direction: if codec == "Decode" { SemaCodecDirection.Decode } else { SemaCodecDirection.Encode }
+        return sema_codec_trait_implementation(scope, program, program.checked_types[row], direction)
     }
     loop derivation in definition.derives {
         if sema_program_name_text(program, derivation.name) == codec { return true }
@@ -19,7 +19,7 @@ sema_schema_codec: fn(type_delta: ^[InternerDelta], definition: StructDef, codec
 
 sema_schema_decodable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> Bool {
     if environment == .Val(scope) {
-        return sema_serde_type_is_admissible(^type_delta, scope, program, ty, SemaSerdeDirection.Decode)
+        return sema_codec_trait_satisfied(^type_delta, scope, program, ty, SemaCodecDirection.Decode)
     }
     // Empty TraitRegistry trusts named types, but still rejects structural
     // types for which no decoder exists (advisory contract).
@@ -98,7 +98,7 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
             span: definition.published_schema_span ?? definition.name_span
             ^current: [SnapshotField]{}
             loop field in definition.fields {
-                if sema_serde_items_is_wire_field(sema_program_name_text(program, field.name)) { skip }
+                if sema_wire_field_is_synthetic(sema_program_name_text(program, field.name)) { skip }
                 current.push(SnapshotField{name: sema_program_name_text(program, field.name), ty: type_name(field.ty)})
             }
             old: baseline.fields
@@ -238,7 +238,7 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                 }
             }
             loop field in definition.fields {
-                if sema_serde_items_is_wire_field(sema_program_name_text(program, field.name)) { skip }
+                if sema_wire_field_is_synthetic(sema_program_name_text(program, field.name)) { skip }
                 if sema_schema_field_type(old, sema_program_name_text(program, field.name)) != None { skip }
                 ^supplied: false
                 if migrated_row == .Val(row) {

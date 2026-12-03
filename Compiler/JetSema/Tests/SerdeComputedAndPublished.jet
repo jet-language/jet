@@ -16,7 +16,7 @@ use {
         jet_driver_has_errors,
         jet_driver_runtime_interface_sources,
     ]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, Item]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, InternerDelta, Item, ast_name_text, interner]
     jet_parser.[parse_source]
     jet_sema.[
         SchemaSnapshot,
@@ -26,7 +26,7 @@ use {
         check_schema_migrations,
         sema_program_tables_snapshot,
         sema_schema_snapshots_put,
-        sema_serde_expand_builtin_items,
+        sema_lazy_derive_register_module,
         snapshot_from_struct,
     ]
 }
@@ -198,12 +198,14 @@ serde_compile_clean: fn(label: String, source: String) Err! {
     ^parsed: parse_source(migrated_source.bytes())
     assert(parsed.diagnostics.len() == 0, "migrated_source parsed")
     ^items: parsed.program.items.move()
-    sema_serde_expand_builtin_items(^parsed.program.tables, ^items, SemaCodecNames{})
+    ty_interner: interner()
+    ^td: [InternerDelta]{}
+    sema_lazy_derive_register_module(ty_interner, ^td, ^parsed.names, ^parsed.program.tables, ^items, SemaCodecNames{})
     ^found_account: false
     loop item in items {
-        if item == .Struct(definition) && definition.name == "Account" {
+        if item == .Struct(definition) && ast_name_text(parsed.names, definition.name) == "Account" {
             found_account = true
-            snap: snapshot_from_struct(definition, "1.0.0")
+            snap: snapshot_from_struct(parsed.names, definition, "1.0.0")
             assert_eq(snap.fields.len(), 4)
         }
     }
@@ -224,7 +226,9 @@ serde_compile_clean: fn(label: String, source: String) Err! {
             },
         },
     )
-    mig_diags: check_schema_migrations(items, baseline, None, sema_program_tables_snapshot())
+    ^snap_program: sema_program_tables_snapshot(^td)
+    snap_program.registration_graph.interner.names = parsed.names.move()
+    mig_diags: check_schema_migrations(^td, items, baseline, None, snap_program)
     mig_problems: [loop d in mig_diags { "{d.code}: {d.what}" }]
     assert(mig_diags.len() == 0, "unexpected migration diagnostics: {mig_problems.join("; ")}")
 }

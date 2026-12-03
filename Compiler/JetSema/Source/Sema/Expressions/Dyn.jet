@@ -249,7 +249,7 @@ sema_data_label: fn(ast_names: NameTable, argument: CallArg) -> String? {
 
 sema_data_check_label: fn(ast_names: NameTable, name: String, argument: CallArg, allowed: [String], span: Span, diagnostics: ^[Diagnostic]) {
     label: sema_data_label(ast_names, argument) ?? return
-    if sema_serde_has_name(allowed, label) { return }
+    if allowed.contains(label) { return }
     diagnostics.push(sema_error("E0104", argument.span, "`{name}` does not accept the argument label `{label}`", "this builtin has a fixed argument-label contract", "remove the label or use one of the documented labels"))
 }
 
@@ -291,9 +291,9 @@ sema_data_check_encode: fn(type_delta: ^[InternerDelta], tables: ASTTables, rece
     if stored && sema_data_stored_codec_hidden(type_delta, receiver_value.ty, method, span, program, environment, ^check) {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    admitted: if stored { sema_serde_stored_is_admissible(^type_delta, program, environment, check, receiver_value.ty, SemaSerdeDirection.Encode) } else { sema_serde_type_is_admissible(^type_delta, environment, program, receiver_value.ty, SemaSerdeDirection.Encode) }
+    admitted: if stored { sema_codec_trait_stored_satisfied(^type_delta, program, environment, check, receiver_value.ty, SemaCodecDirection.Encode) } else { sema_codec_trait_satisfied(^type_delta, environment, program, receiver_value.ty, SemaCodecDirection.Encode) }
     if !admitted {
-        fix: sema_serde_shape_fix(program.registration_graph.interner, type_delta, receiver_value.ty, "Encode") ?? "derive `Encode` on this type, or write its Encode implementation"
+        fix: sema_codec_trait_shape_fix(program.registration_graph.interner, type_delta, receiver_value.ty, "Encode") ?? "derive `Encode` on this type, or write its Encode implementation"
         check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))}` does not implement `Encode`", "`.{method}()` can only call the value's Encode contract", fix))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
@@ -506,8 +506,8 @@ sema_call_try_data_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         sema_data_check_labels(program.registration_graph.interner.names, "Dyn.from", args, [String]{}, span, ^check.diagnostics)
         value: sema_check_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
         // `Dyn.from`: the unencodable value is the error, at that value.
-        if !sema_serde_type_is_admissible(^type_delta, environment, program, value.ty, SemaSerdeDirection.Encode) {
-            fix: sema_serde_shape_fix(program.registration_graph.interner, type_delta, value.ty, "Encode") ?? "derive or implement `Encode` on this type"
+        if !sema_codec_trait_satisfied(^type_delta, environment, program, value.ty, SemaCodecDirection.Encode) {
+            fix: sema_codec_trait_shape_fix(program.registration_graph.interner, type_delta, value.ty, "Encode") ?? "derive or implement `Encode` on this type"
             check.diagnostics.push(sema_error("E0905", args[0].span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, value.ty))}` does not implement `Encode`", "`Dyn.from` calls the value's Encode contract", fix))
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
@@ -597,9 +597,9 @@ sema_dyn_try_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receive
                     ^target: type_args[0]
                     graph: program.registration_graph
                     target = sema_type_resolve_declared_with_generics(^type_delta, graph, target, environment.module_identity, environment.generic_params)
-                    admitted: if stored { sema_serde_stored_is_admissible(^type_delta, program, environment, check, target, SemaSerdeDirection.Decode) } else { sema_serde_type_is_admissible(^type_delta, environment, program, target, SemaSerdeDirection.Decode) }
+                    admitted: if stored { sema_codec_trait_stored_satisfied(^type_delta, program, environment, check, target, SemaCodecDirection.Decode) } else { sema_codec_trait_satisfied(^type_delta, environment, program, target, SemaCodecDirection.Decode) }
                     if !admitted {
-                        fix: sema_serde_shape_fix(program.registration_graph.interner, type_delta, target, "Decode") ?? "derive `Decode` on `{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}`, or write `impl {type_name(types_syntax(program.registration_graph.interner, type_delta, target))}.Decode`"
+                        fix: sema_codec_trait_shape_fix(program.registration_graph.interner, type_delta, target, "Decode") ?? "derive `Decode` on `{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}`, or write `impl {type_name(types_syntax(program.registration_graph.interner, type_delta, target))}.Decode`"
                         check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}` does not implement `Decode`", "`Dyn.{method}<{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}>()` can only call the type's Decode contract", fix))
                     }
                     if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {

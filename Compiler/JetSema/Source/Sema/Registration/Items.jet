@@ -10,7 +10,6 @@ use {
         ast_copy_expr,
         AccessConvention,
         CModule,
-        CODABLE_TAG,
         CORE_BUILTINS_MODULE,
         CORE_SOURCE_OWNED_ROWS,
         CallContractRow,
@@ -46,7 +45,6 @@ use {
         MARKER_DEPRECATED,
         MARKER_DOC,
         MARKER_OPEN,
-        MARKER_RENAME,
         Marker,
         Measure,
         ModuleCap,
@@ -68,7 +66,6 @@ use {
         QuantityKind,
         SYMBOL_LOCAL_BOUND,
         SerdeCodec,
-        SerdeWireShape,
         Span,
         StmtNode,
         StructDef,
@@ -119,10 +116,6 @@ use {
         ast_tables,
         builtin_codec_trait_ref,
         checked_test_artifact_key,
-        codable_form,
-        codable_marker,
-        codable_option,
-        codable_tag_field,
         compiler_threads_admit,
         compiler_threads_heaviest_first,
         compiler_threads_joined,
@@ -216,7 +209,6 @@ use {
         lexed_sweep_names,
     ]
     jet_parser.[
-        jfmt_decode_shapes,
         parse_generated_source,
         parse_lexed_with_source,
         parse_type_text,
@@ -1335,7 +1327,7 @@ SemaRegistrationGraph: struct {
     core_seal_pending: Bool{false},
     core_stand_ins: SemaCoreSeal?{None},
     core_stand_in_wave: Bool{false},
-    // This rule demand (sema_serde_index_codec_methods): every generated
+    // This rule demand (sema_codec_index_methods): every generated
     // codec impl registers its header only. `codec_method_rows` maps the
     // SymbolID of each generated codec method to its impl row; `codec_demand` collects the
     // Encode/Decode requirements the checks reach (bound checks, codec calls,
@@ -4461,9 +4453,9 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     sema_derive_expand_builtin_items_with(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, ^diagnostics, ^derive_memo, ^module_row.derive_imports)
     module_row.derive_unread = derive_memo.unread
     sema_derive_memo_capture(^^derive_memo, ^module_row.derive_captures)
-    // Explicit and structurally selected codecs
-    // enter as ordinary generated `impl T.Encode`/`impl T.Decode` items.
-    sema_serde_expand_builtin_items(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs)
+    // Explicit and structurally selected lazy-derive codecs
+    // enter as header-only generated `impl T.Encode`/`impl T.Decode` items.
+    sema_lazy_derive_register_module(type_table, ^type_delta, ^ast_names, ^module_row.program.tables, ^module_row.program.items, codecs)
     // A user type that holds itself and a Clock gains its generated fork
     // function, the copy that forks each Clock it holds (ForkMethods.jet).
     if !module_is_core(module_row.module_identity) {
@@ -4495,10 +4487,6 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
         // The first declaration remains the lookup winner after a collision.
     }
     module_row.program.items = items.move()
-    // (E2408, E2415): serde field markers and anonymous-union decode shapes
-    // are checked on the registered items, after the trait registry is built.
-    sema_registration_serde_items(type_table, ^type_delta, ast_names, module_row.program.tables, module_row.program.items, ^diagnostics)
-    sema_registration_codable_options(^ast_names, module_row.program.tables, module_row.program.items, ^diagnostics)
     // Only foreign-handle rows change; every other row is read in place (a
     // copied row would carry its whole source declaration).
     loop nominal_index in 0..<module_row.nominals.len() {
@@ -5088,261 +5076,6 @@ sema_expr_without_parens: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) 
     current
 }
 
-// On every type that derives a codec explicitly, a container `#Rename(.Case)`
-// names one of the closed casing styles (E2409), `#Codable(.Flatten)` needs a
-// struct-typed field (E2408), every encoded or decoded field or payload needs a
-// wire form (E2411), and every decoded anonymous union needs one distinct outer
-// wire shape per member (E2415, or E2411 for a member with no known shape).
-// Automatic codecs are selected only for declarations whose fields already
-// qualify.
-sema_registration_serde_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
-    if !sema_registration_serde_any_explicit(ast_names, items) {
-        return
-    }
-    // Keyed wire-form questions: one index per module, not a rescan per field.
-    facts: sema_derive_item_index(ast_names, items)
-    no_auto: name_table_sized(4)
-    loop item in items {
-        if item == .Struct(definition) {
-            encode: sema_registration_serde_derives(ast_names, definition.derives, "Encode")
-            decode: sema_registration_serde_derives(ast_names, definition.derives, "Decode")
-            if !encode && !decode { skip }
-            sema_registration_serde_rename_all(ast_names, tables, definition.serde_markers, ^diagnostics)
-            loop field in definition.fields {
-                flatten: sema_serde_items_flattens(tables, field)
-                if flatten && !sema_registration_serde_struct_named(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) {
-                    diagnostics.push(sema_error("E2408", field.name_span, "`#Codable(.Flatten)` on `{ast_name_text(ast_names, field.name)}` needs a struct-typed field", "flatten splices another struct's keys into this object, so the field must be a `#[Codable]` struct — not a primitive, list, or map", "give `{ast_name_text(ast_names, field.name)}` a `#[Codable]` struct type, or drop `#Codable(.Flatten)`"))
-                    skip
-                }
-                if flatten || sema_serde_items_skips(ast_names, tables, field) { skip }
-                if encode {
-                    ty_id: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    ty_id2: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    sema_registration_serde_wire_report(type_table, type_delta, sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id2, SemaSerdeDirection.Encode), ty_id, SemaSerdeDirection.Encode, field.name_span, ^diagnostics)
-                }
-                if decode {
-                    ty_id3: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    ty_id4: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    sema_registration_serde_wire_report(type_table, type_delta, sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id4, SemaSerdeDirection.Decode), ty_id3, SemaSerdeDirection.Decode, field.name_span, ^diagnostics)
-                }
-                if decode {
-                    ty_id5: types_intern_syntax(type_table, ^type_delta, field.ty)
-                    sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, ty_id5, field.name_span, ^diagnostics)
-                }
-            }
-        }
-        if item == .Enum(definition) {
-            encode: sema_registration_serde_derives(ast_names, definition.derives, "Encode")
-            decode: sema_registration_serde_derives(ast_names, definition.derives, "Decode")
-            if !encode && !decode { skip }
-            sema_registration_serde_rename_all(ast_names, tables, definition.serde_markers, ^diagnostics)
-            loop variant in definition.variants {
-                if variant.payload == {
-                    .Unit -> {}
-                    .Single(ty, _) -> {
-                        if encode {
-                            ty_id6: types_intern_syntax(type_table, ^type_delta, ty)
-                            ty_id7: types_intern_syntax(type_table, ^type_delta, ty)
-                            sema_registration_serde_wire_report(type_table, type_delta, sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id7, SemaSerdeDirection.Encode), ty_id6, SemaSerdeDirection.Encode, variant.name_span, ^diagnostics)
-                        }
-                        if decode {
-                            ty_id8: types_intern_syntax(type_table, ^type_delta, ty)
-                            ty_id9: types_intern_syntax(type_table, ^type_delta, ty)
-                            sema_registration_serde_wire_report(type_table, type_delta, sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id9, SemaSerdeDirection.Decode), ty_id8, SemaSerdeDirection.Decode, variant.name_span, ^diagnostics)
-                        }
-                        if decode {
-                            ty_id10: types_intern_syntax(type_table, ^type_delta, ty)
-                            sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, ty_id10, variant.name_span, ^diagnostics)
-                        }
-                    }
-                    .Named(fields) -> {
-                        loop field in fields {
-                            if encode {
-                                ty_id11: types_intern_syntax(type_table, ^type_delta, field.ty)
-                                ty_id12: types_intern_syntax(type_table, ^type_delta, field.ty)
-                                sema_registration_serde_wire_report(type_table, type_delta, sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id12, SemaSerdeDirection.Encode), ty_id11, SemaSerdeDirection.Encode, variant.name_span, ^diagnostics)
-                            }
-                            if decode {
-                                ty_id13: types_intern_syntax(type_table, ^type_delta, field.ty)
-                                ty_id14: types_intern_syntax(type_table, ^type_delta, field.ty)
-                                sema_registration_serde_wire_report(type_table, type_delta, sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, ty_id14, SemaSerdeDirection.Decode), ty_id13, SemaSerdeDirection.Decode, variant.name_span, ^diagnostics)
-                            }
-                            if decode {
-                                ty_id15: types_intern_syntax(type_table, ^type_delta, field.ty)
-                                sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, ty_id15, variant.name_span, ^diagnostics)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// E0930: `#Codable` takes its type options on a type and one form on a
-// field. `.Skip` and `.Flatten` belong on a field and the type options on
-// the type; `tag:` applies to an enum, whose `.Field(…)` names its key as one
-// string.
-sema_registration_codable_options: fn(ast_names: ^NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
-    loop item in items {
-        if item == .Struct(definition) {
-            sema_registration_codable_type(^ast_names, tables, item, definition.type_markers, ^diagnostics)
-            loop field in definition.fields {
-                sema_registration_codable_field(tables, field.serde_markers, ^diagnostics)
-            }
-        }
-        if item == .Enum(definition) {
-            sema_registration_codable_type(^ast_names, tables, item, definition.type_markers, ^diagnostics)
-        }
-        if item == .Distinct(definition) {
-            sema_registration_codable_type(^ast_names, tables, item, definition.type_markers, ^diagnostics)
-        }
-    }
-}
-
-// `item` is the struct, enum or distinct type `markers` mark.
-sema_registration_codable_type: fn(ast_names: ^NameTable, tables: ASTTables, item: Item, markers: [Marker], diagnostics: ^[Diagnostic]) {
-    marker: codable_marker(markers) ?? return
-    is_enum: item == .Enum(_)
-    is_distinct: item == .Distinct(_)
-    shown: if {
-        is_enum -> "an enum"
-        is_distinct -> "a distinct type"
-        else -> "a struct"
-    }
-    if codable_form(tables, marker) == .Val(form) {
-        diagnostics.push(sema_registration_codable_error(marker, "`.{ast_name_text(ast_names, form)}` is a field form of `#Codable`", "`.Skip` and `.Flatten` say how one field rides on the wire, so they go on a field, not on {shown}", "move `#Codable(.{ast_name_text(ast_names, form)})` onto the field"))
-    }
-    interned_name_5422_0: name_intern(^ast_names, CODABLE_TAG)
-    if !is_enum && codable_option(marker, interned_name_5422_0) != None {
-        diagnostics.push(sema_registration_codable_error(marker, "`tag:` applies to enums only", "`tag:` sets how an enum names its case on the wire, and {shown} has no cases", "remove `tag:`"))
-    }
-    if is_enum && codable_tag_field(ast_names, tables, markers) == Val("") {
-        diagnostics.push(sema_registration_codable_error(marker, "`tag: .Field(…)` needs its key as one string", "the case name rides under this key in the encoded object", "write the key, as in `tag: .Field(\"kind\")`"))
-    }
-}
-
-sema_registration_codable_field: fn(tables: ASTTables, markers: [Marker], diagnostics: ^[Diagnostic]) {
-    marker: codable_marker(markers) ?? return
-    ^labeled: false
-    loop label in marker.arg_labels {
-        if label != None { labeled = true }
-    }
-    if labeled || marker.args.len() != 1 || codable_form(tables, marker) == None {
-        diagnostics.push(sema_registration_codable_error(marker, "`#Codable` on a field takes `.Skip` or `.Flatten`", "a field rides on the wire as written, skipped, or flattened; the options `only:`, `unknown:`, `tag:` and `published` belong on the type", "write `#Codable(.Skip)` or `#Codable(.Flatten)` on the field, and the options on the type"))
-    }
-}
-
-sema_registration_codable_error: fn(marker: Marker, what: String, why: String, fix: String) -> Diagnostic {
-    sema_error("E0930", Span{start: marker.name_span.start, end: marker.span.end}, what, why, fix)
-}
-
-// E2409: the container casing menu on a type. `#Rename` there takes a
-// NamingCase word; an unknown word, a plain name or a string there is refused.
-// An argument that is neither a name nor text is the marker signature's problem
-// (E0930).
-sema_registration_serde_rename_all: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker], diagnostics: ^[Diagnostic]) {
-    loop marker in markers {
-        if ast_name_text(ast_names, marker.name) != MARKER_RENAME || marker.negated || marker.args.len() == 0 { skip }
-        if marker.args[0] == .Expr(argument) {
-            if ast_expr_kind(tables, argument) == {
-                .EnumLit -> {
-                    enum_lit_view: ast_expr_enum_lit(tables, argument)
-                    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-                    name: enum_lit_view.variant
-                    if sema_checked_wire_style_valid(sema_checked_rename_case_word(ast_names, tables, tables, marker)) { skip }
-                    sema_registration_push_rename_style_error(".{ast_name_text(ast_names, name)}", ast_expr_span(tables, argument), ^diagnostics)
-                }
-                .Ident -> {
-                    ident_view: ast_expr_ident(tables, argument)
-                    name: ident_view.name
-                    sema_registration_push_rename_style_error(ast_name_text(ast_names, name), ast_expr_span(tables, argument), ^diagnostics)
-                }
-                .Str -> {
-                    text: sema_checked_marker_text(ast_names, tables, tables, marker) ?? skip
-                    sema_registration_push_rename_style_error("\"{text}\"", ast_expr_span(tables, argument), ^diagnostics)
-                }
-                .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> {}
-            }
-        }
-    }
-}
-
-priv sema_registration_push_rename_style_error: fn(written: String, span: Span, diagnostics: ^[Diagnostic]) {
-    row: sema_diagnostic_row("E2409")
-    diagnostics.push(sema_error("E2409", span, row.what.replace("{{style}}", written), row.why.replace("{{style}}", written), row.fix.replace("{{style}}", written)))
-}
-
-// Whether any struct or enum derives a codec explicitly (the only
-// declarations sema_registration_serde_items checks).
-sema_registration_serde_any_explicit: fn(ast_names: NameTable, items: [Item]) -> Bool {
-    loop item in items {
-        if item == {
-            .Struct(definition) -> {
-                if sema_registration_serde_derives_codec(ast_names, definition.derives) { return true }
-            }
-            .Enum(definition) -> {
-                if sema_registration_serde_derives_codec(ast_names, definition.derives) { return true }
-            }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
-        }
-    }
-    false
-}
-
-// E2411 over encodability and decodability: the generated and written codecs
-// are already items here, so no automatic set is needed.
-// None when `ty` has the `direction` codec; otherwise the type on its path
-// that has none, innermost first (an element, a map value, a wire-reaching
-// type argument or a union member, else `ty` itself), with that type's own
-// fix. A distinct type this module declares codes as its base: when the base
-// has a codec the type was refused one, otherwise the fix is the base's.
-sema_registration_serde_wire_form: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], facts: SemaDeriveItemIndex, no_auto: NameTable, ty: TypeID, direction: SemaSerdeDirection) -> SemaSerdeLack? {
-    trait_name: sema_serde_codec_name(direction)
-    if sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, ty, trait_name, no_auto) { return None }
-    if types_view(type_table, type_delta, ty) == {
-        .List(element) | .Option(element) | .Shared(element) | .FixedList(element, _) -> return sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, element, direction)
-        .Map(key, _, value) -> {
-            if key == TYPE_ID_STRING {
-                return sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, value, direction)
-            }
-        }
-        .Apply(name, args) -> {
-            if sema_serde_items_nominal_codable(ast_names, items, facts, name, trait_name, no_auto) {
-                wire: sema_serde_items_wire_params(type_table, ^type_delta, ast_names, tables, items, facts, name)
-                loop (index, arg) in args {
-                    if wire == .Val(flags) && index < flags.len() && !flags[index] { skip }
-                    lack: sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, arg, direction) ?? skip
-                    return Val(lack)
-                }
-            }
-        }
-        .Union(members) -> {
-            loop member in members {
-                lack: sema_registration_serde_wire_form(type_table, ^type_delta, ast_names, tables, items, facts, no_auto, member, direction) ?? skip
-                return Val(lack)
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .Named(_) | .Never | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-    shown: sema_type_show_quoted(type_table, type_delta, ty)
-    if types_view(type_table, type_delta, ty) == .Named(name) && sema_derive_nominal_row(facts, name) == .Val(position) && items[position] == .Distinct(definition) {
-        base_id: types_intern_syntax(type_table, ^type_delta, definition.base)
-        fix: if sema_serde_items_codable(type_table, ^type_delta, ast_names, tables, items, facts, base_id, trait_name, no_auto) { sema_serde_distinct_wire_fix(shown, direction) } else { sema_serde_distinct_base_wire_fix(shown, sema_type_show_quoted(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, definition.base))) }
-        return Val(SemaSerdeLack{shown: shown, fix: fix})
-    }
-    fix: sema_serde_wire_fix(shown, direction)
-    Val(SemaSerdeLack{shown: shown, fix: fix})
-}
-
-// E2411 on `span` for `ty`, whose path holds `lack`, when there is one.
-sema_registration_serde_wire_report: fn(type_table: Interner, type_delta: [InternerDelta], lack: SemaSerdeLack?, ty: TypeID, direction: SemaSerdeDirection, span: Span, diagnostics: ^[Diagnostic]) {
-    found: lack ?? return
-    shown: sema_type_show_quoted(type_table, type_delta, ty)
-    verb: if direction == SemaSerdeDirection.Encode { "serialized" } else { "decoded" }
-    diagnostics.push(sema_error("E2411", span, "{shown} can't be {verb}", sema_serde_lack_why(found.shown, shown), found.fix))
-}
-
 // E0932: a `#Deprecated` marker needs a public (not package-public) item.
 // Functions, type markers, inherent and trait-impl methods, distinct types, and
 // impl methods are checked; an inline module body is walked as its own item
@@ -5506,158 +5239,6 @@ sema_registration_reject_open_marker: fn(ast_names: NameTable, markers: [Marker]
             fix: if is_private_enum { "remove `#Open`, or make `{name}` public by removing `priv`" } else { "remove `#Open` from `{name}`" }
             diagnostics.push(sema_error("E1137", marker.span, "`#Open` is on {kind} `{name}`, not a public enum", why, fix))
         }
-    }
-}
-
-sema_registration_serde_derives: fn(ast_names: NameTable, derives: [NamedSpan], name: String) -> Bool {
-    loop derive_item in derives {
-        if ast_name_text(ast_names, derive_item.name) == name { return true }
-    }
-    false
-}
-
-sema_registration_serde_derives_codec: fn(ast_names: NameTable, derives: [NamedSpan]) -> Bool {
-    loop derive_item in derives {
-        if owned_trait_codec(ast_name_text(ast_names, derive_item.name)) { return true }
-    }
-    false
-}
-
-// A named type that is not a data-tree type.
-sema_registration_serde_struct_named: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Named(name) { return !sema_data_is_json_name(name) }
-    false
-}
-
-// Union decode shapes. The parser writes every union in canonical member order
-// (type_union_sort); a nested union is flattened into its members here first.
-sema_registration_serde_union_shapes: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], ty: TypeID, span: Span, diagnostics: ^[Diagnostic]) {
-    if types_view(type_table, type_delta, ty) == .Union(written) {
-        canonical: sema_failure_union_canonical(type_table, ^type_delta, written)
-        if types_view(type_table, type_delta, canonical) == .Union(members) {
-            sema_registration_serde_union_members(type_table, type_delta, ast_names, tables, items, canonical, members, span, ^diagnostics)
-            loop member in members {
-                sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, member, span, ^diagnostics)
-            }
-            return
-        }
-        sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, canonical, span, ^diagnostics)
-        return
-    }
-    if types_view(type_table, type_delta, ty) == {
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .FixedList(inner, _) -> {
-            sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, inner, span, ^diagnostics)
-        }
-        .Map(key, _, value) | .Result(key, value) -> {
-            sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, key, span, ^diagnostics)
-            sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, value, span, ^diagnostics)
-        }
-        .Apply(_, args) -> {
-            loop arg in args { sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, arg, span, ^diagnostics) }
-        }
-        .Tuple(fields) -> {
-            loop field in fields {
-                sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, field.ty, span, ^diagnostics)
-            }
-        }
-        .Fn(params, ret, _, _, _, _) -> {
-            loop param in params {
-                sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, param, span, ^diagnostics)
-            }
-            if !type_is_none(ret) {
-                value: ret
-                sema_registration_serde_union_shapes(type_table, ^type_delta, ast_names, tables, items, value, span, ^diagnostics)
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-    }
-}
-
-// One canonical union: each member's sorted outer wire shapes; a shape two
-// members share is E2415 once per member pair.
-sema_registration_serde_union_members: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], union_ty: TypeID, members: [TypeID], span: Span, diagnostics: ^[Diagnostic]) {
-    union_shown: sema_type_show(type_table, type_delta, union_ty)
-    ^seen_shapes: [SerdeWireShape]{}
-    // The row in `members` of each seen shape's first member.
-    ^seen_members: [Int]{}
-    // The member pairs reported, first member's row in the high half.
-    ^reported: [Int]{}
-    loop (member_row, member) in members {
-        ^visited: [String]{}
-        resolved: jfmt_decode_shapes(ast_names, tables, items, types_syntax(type_table, type_delta, member), ^visited)
-        member_label: sema_registration_serde_label(type_table, type_delta, member)
-        if resolved == None {
-            diagnostics.push(sema_error("E2411", span, "union `{union_shown}` can't be decoded — `{member_label}` has no compiler-known wire shape", "`{member_label}` uses a custom or imported decoder; anonymous unions need each member's outer wire shape before codegen", "use a compiler-derived codec, a configured tagged enum, or a `#Codable` distinct type"))
-            skip
-        }
-        loop shape in sema_registration_serde_sorted_shapes(resolved) {
-            ^previous: -1
-            loop (index, known) in seen_shapes {
-                if known == shape {
-                    previous = index
-                    break
-                }
-            }
-            if previous < 0 {
-                seen_shapes.push(shape)
-                seen_members.push(member_row)
-                skip
-            }
-            first_label: sema_registration_serde_label(type_table, type_delta, members[seen_members[previous]])
-            pair: (seen_members[previous] << 32) | member_row
-            if reported.contains(pair) { skip }
-            reported.push(pair)
-            diagnostics.push(sema_error("E2415", span, "Union `{union_shown}` can't be decoded — `{first_label}` and `{member_label}` share wire shape `{sema_registration_serde_shape_name(shape)}`", "anonymous-union decode picks a member by wire shape; two members with the same shape would force an arbitrary order", "use a named enum with an explicit tag, or change the members so each has a distinct wire shape"))
-        }
-    }
-}
-
-// The member's `Type.show` with surrounding backticks trimmed.
-sema_registration_serde_label: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
-    ^label: sema_type_show(type_table, type_delta, ty)
-    loop label.starts_with("`") { label = label.slice(1, label.len()) }
-    loop label.ends_with("`") { label = label.slice(0, label.len() - 1) }
-    label
-}
-
-// The wire shape order (each resolved shape set is sorted).
-sema_registration_serde_shape_rank: fn(shape: SerdeWireShape) -> Int {
-    if shape == {
-        .Null -> 0
-        .Int -> 1
-        .Float -> 2
-        .Bool -> 3
-        .Text -> 4
-        .Array -> 5
-        .Object -> 6
-        .Number -> 7
-    }
-}
-
-sema_registration_serde_sorted_shapes: fn(shapes: [SerdeWireShape]) -> [SerdeWireShape] {
-    ^sorted: shapes
-    loop index in 1..<sorted.len() {
-        current: sorted[index]
-        ^insertion: index - 1
-        loop insertion >= 0 && sema_registration_serde_shape_rank(sorted[insertion]) > sema_registration_serde_shape_rank(current) {
-            sorted[insertion + 1] = sorted[insertion]
-            insertion -= 1
-        }
-        sorted[insertion + 1] = current
-    }
-    sorted
-}
-
-sema_registration_serde_shape_name: fn(shape: SerdeWireShape) -> String {
-    if shape == {
-        .Null -> "Null"
-        .Int -> "Int"
-        .Float -> "Float"
-        .Bool -> "Bool"
-        .Text -> "Text"
-        .Array -> "Array"
-        .Object -> "Object"
-        .Number -> "Number"
     }
 }
 
@@ -6711,7 +6292,7 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
         if graph.core_seal { graph_names_fp: graph.interner.names; sema_footprint_populate_module(graph.interner, ^type_delta, graph_names_fp, ^graph.modules[module_index_value]) }
     }
     sema_registration_flush_delta(^graph, ^type_delta)
-    sema_serde_index_codec_methods(^graph)
+    sema_codec_index_methods(^graph)
     sema_derive_index_methods(^graph)
     sema_registration_index_namespaces(^graph)
     if !module_is_none(entry_module_identity) && sema_registration_module_index(graph, entry_module_identity) == None {

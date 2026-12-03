@@ -47,6 +47,7 @@ use jet_foundation.[
     compiler_threads_limit,
     compiler_threads_joined,
     compiler_threads_slot_taken,
+    ast_expr_ident,
     ast_expr_int,
     ast_expr_kind,
     ast_expr_span,
@@ -1041,8 +1042,37 @@ sema_comptime_add_marker_source: fn(sources: ^SemaComptimeSourceList, graph: Sem
     }
     resolved_marker: sema_marker_module_resolve_application(graph, module_identity, marker)
     if resolved_marker.status == "found" && resolved_marker.declaration == .Val(decl) {
-        if decl.params.len() > 0 && (decl.params[0].ty == Val(Type.Named{name: "Ident"}) || decl.params[0].ty == Val(Type.Option{inner: Type.Named{name: "Ident"}})) {
-            return
+        tables: graph.modules[module_index_value].program.tables
+        ^bound_param: -1
+        if marker.arg_labels.len() > 0 && marker.arg_labels[0] == .Val(written_label) {
+            loop (p_idx, param) in decl.params {
+                if param.name == written_label.name {
+                    bound_param = p_idx
+                    break
+                }
+            }
+        } else {
+            if marker.args[0] == .Expr(arg_expr) && ast_expr_kind(tables, arg_expr) == .Ident {
+                bare_name: ast_expr_ident(tables, arg_expr).name
+                loop param in decl.params {
+                    if param.name == bare_name && param.ty == Val(Type.Bool) {
+                        return
+                    }
+                }
+            }
+            if decl.params.len() > 0 { bound_param = 0 }
+        }
+        if bound_param >= 0 && bound_param < decl.params.len() {
+            if decl.params[bound_param].ty == .Val(param_ty) {
+                if param_ty == .Named("Ident") || param_ty == .Option(.Named("Ident")) {
+                    return
+                }
+                source_ty: type_name(param_ty)
+                menu_ty: if source_ty.starts_with("[") && source_ty.ends_with("]") { source_ty.slice(1, source_ty.len() - 1) } else { source_ty }
+                if graph.marker_catalog == .Val(registry) && sema_marker_rules_menu_index(registry.argument_menus, menu_ty) != None {
+                    return
+                }
+            }
         }
     }
     if marker.args[0] == {
@@ -1128,7 +1158,10 @@ sema_comptime_add_module_item_sources: fn(type_delta: ^[InternerDelta], sources:
                     // A baked default (`#Codable`, `#Decode`, `#CLI`) must
                     // evaluate (E2414). Non-baked defaults lower at construction
                     // and are only read by Doc/Inspect (`graph.retain_programs`).
-                    if field.default_ct == None && field.default == .Val(expression) {
+                    // A marker parameter's `{none}` default marks the parameter
+                    // optional and holds no value (sema_user_rule_default_is_none).
+                    marker_absent: definition.marker != None && sema_user_rule_default_is_none(graph.interner.names, source_module.program.tables, field.default)
+                    if field.default_ct == None && field.default == .Val(expression) && !marker_absent {
                         baked: sema_comptime_struct_bakes_defaults(graph.interner.names, definition.derives)
                         if baked || graph.retain_programs {
                             destination_key: symbol_table_key(graph.symbols, symbol.id)
@@ -1857,9 +1890,9 @@ sema_check_comptime_item_in: fn(tables: ASTTables, environment: SemaScopeEnviron
     sema_comptime_drop_close_keys(resolved_graph, ^type_delta, published.tree, source.module_identity, ^reachable)
     request: SemaComptimeItemRequest{
         module_identity: source.module_identity,
-        key: source.key,
-        destination_key: source.destination_key,
-        source_file: source.source_file,
+        key: "{source.key}",
+        destination_key: "{source.destination_key}",
+        source_file: "{source.source_file}",
         kind: source.kind,
         expression: published,
         expected_type: checked_expected,

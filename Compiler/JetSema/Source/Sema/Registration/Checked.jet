@@ -55,10 +55,15 @@ use {
         TComptimeEnumArg,
         TComptimeField,
         TComptimeKey,
-        codable_denies_unknown,
-        codable_marker,
-        codable_tag_field,
-        codable_untagged,
+        marker_find,
+        marker_option_variant_string,
+        marker_option_word,
+        NAME_MARKER_CODABLE,
+        NAME_CODABLE_UNKNOWN,
+        NAME_CODABLE_TAG,
+        NAME_DENY,
+        NAME_FIELD,
+        NAME_KW_NONE,
         checked_comptime_integer_key,
         TComptimeKeyField,
         TComptimeMapEntry,
@@ -465,15 +470,15 @@ sema_checked_serde_attributes: fn(ast_names: NameTable, tables: ASTTables, own: 
         if marker.negated || ast_over_name_text(ast_names, own, marker.name) != MARKER_RENAME { skip }
         attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.RenameAll, value: sema_checked_rename_case_word(ast_names, tables, own, marker), span: marker.span})
     }
-    codable: codable_marker(type_markers) ?? return attributes
-    if codable_denies_unknown(tables, type_markers) {
-        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.DenyUnknownFields, value: None, span: codable.span})
+    ci: marker_find(type_markers, NAME_MARKER_CODABLE) ?? return attributes
+    if marker_option_word(tables, type_markers[ci], NAME_CODABLE_UNKNOWN) == Val(NAME_DENY) {
+        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.DenyUnknownFields, value: None, span: type_markers[ci].span})
     }
-    if codable_tag_field(ast_names, tables, type_markers) == .Val(key) {
-        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Tag, value: Val(key), span: codable.span})
+    if marker_option_variant_string(ast_names, tables, type_markers[ci], NAME_CODABLE_TAG, NAME_FIELD) == .Val(key) {
+        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Tag, value: Val(key), span: type_markers[ci].span})
     }
-    if codable_untagged(tables, type_markers) {
-        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Untagged, value: None, span: codable.span})
+    if marker_option_word(tables, type_markers[ci], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) {
+        attributes.push(TSerdeAttribute{kind: TSerdeAttributeKind.Untagged, value: None, span: type_markers[ci].span})
     }
     attributes
 }
@@ -2330,7 +2335,7 @@ sema_checked_field: fn(ast_names: NameTable, tables: ASTTables, field: Field, ty
     TField{
         name: ast_name_text(ast_names, field.name),
         shape_names: shape_names,
-        skip: sema_serde_items_skips(ast_names, tables, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
+        skip: sema_field_wire_skips(ast_names, tables, field) || sema_checked_marker(ast_names, field.serde_markers, "skip") != None,
         ty: ty,
         span: field.name_span,
         public: field.is_pub,
