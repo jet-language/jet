@@ -52,6 +52,7 @@ PackageEffectSummary: struct {
     direct: [String],
     edges: [String],
     maximal: Bool,
+    pass_through: [String]{[String]{}},
 }
 
 // Sema's summary and solved effects of each program function by its key
@@ -146,6 +147,8 @@ PackageEffects: struct {
     panic_sites: [String],
     // Root-side source location where a dependency crosses the boundary.
     boundary_span: Span?,
+    // Pass-through parameter positions reached inside this package.
+    pass_through_positions: [String]{[String]{}},
 }
 
 // `Sema::memory_allocation_bound(name).is_some()` or `Mem.Rc`: memory rights
@@ -232,6 +235,7 @@ pkg_compute_package_effects: fn(program: EffectBudgetProgram, functions: EffectB
         ^entry: by_package[name]
         entry.effects = authority_holds(entry.effects)
         entry.panic_sites = authority_holds(entry.panic_sites)
+        entry.pass_through_positions = pkg_overlay_sorted_unique(entry.pass_through_positions)
         loop chain in entry.effect_chains.values() {
             if chain.len() == 0 { skip }
             site: chain[chain.len() - 1]
@@ -317,6 +321,11 @@ pkg_effect_key_is_reachable: fn(key: String, reachable: [String:Bool]) -> Bool {
 pkg_collect_effects_for_key: fn(key: String, reachable: [String:Bool], functions: EffectBudgetFunctions, owners: [String:String], aggregate: ^PackageEffects) {
     if !pkg_effect_key_is_reachable(key, reachable) {
         return
+    }
+    if pkg_effect_summary_of(functions, key) == .Val(summary) {
+        loop pos in summary.pass_through {
+            aggregate.pass_through_positions.push("{pos}")
+        }
     }
     set: pkg_effect_solved_of(functions, key) ?? return
     loop effect_name in set {
@@ -575,8 +584,16 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
             reaches.push(PackageEffectReach{effect_name: effect_name.copy(), chain: chain, witness: witness})
         }
         first: package.effect_authority == None
-        if !first && gained.len() == 0 { skip }
-        if !first { gains.push(PackageEffectGain{name: package.name.copy(), reaches: reaches}) }
+        ^pass_added: false
+        ^merged_pass: [loop p in package.pass_through_positions { "{p}" }]
+        loop pos in entry.pass_through_positions {
+            if !merged_pass.contains(pos) {
+                merged_pass.push("{pos}")
+                pass_added = true
+            }
+        }
+        if !first && gained.len() == 0 && !pass_added { skip }
+        if !first && gained.len() > 0 { gains.push(PackageEffectGain{name: package.name.copy(), reaches: reaches}) }
         ^row: recorded.copy()
         loop effect_name in gained { row.push(effect_name) }
         ^granted: [String]{}
@@ -588,6 +605,7 @@ pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects],
         package.required_effects = package.effects.copy()
         package.granted_effects = granted.copy()
         package.effect_grants = granted
+        package.pass_through_positions = pkg_overlay_sorted_unique(merged_pass)
         lock.packages[index] = package
         changed = true
     }

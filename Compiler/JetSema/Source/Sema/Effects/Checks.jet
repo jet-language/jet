@@ -254,7 +254,6 @@ SemaEffectFunctionSource: struct {
     unsafe_reason: String?,
     unsafe_span: Span?,
     replayable_span: Span?,
-    effect_via: NamedSpan?,
     // The body's `#FX(…)` regions with valid cap lists (E0712).
     fx_regions: [SemaEffectFxRegion]{[SemaEffectFxRegion]{}},
     // Loop statement spans; memory work inside one has no
@@ -341,11 +340,25 @@ SemaEffectModuleInput: struct {
     owned_trait_hooks: [U32:String]{[U32:String]{}},
     // The library effect names this module may write (sema_library_effect_view).
     library_effects: [SemaLibraryEffectName]{[SemaLibraryEffectName]{}},
+    // Unrowed trait methods and struct `fn` fields for E0743 fixes.
+    row_fix_targets: [SemaEffectRowFixTarget]{[SemaEffectRowFixTarget]{}},
+    // Public struct/enum leaf names defined in this module.
+    public_types: [String]{[String]{}},
+}
+
+SemaEffectRowFixTarget: struct {
+    owner_name: String,
+    member_name: String,
+    is_private: Bool,
+    is_trait: Bool,
+    edit_span: Span,
+    replaces_arrow: Bool,
 }
 
 SemaEffectDispatchSite: struct {
     dispatch: TEffectSpan,
     module_index: Int,
+    node_index: Int{-1},
 }
 
 // One bounded trait method: an impl of `trait_name.method` may use only the
@@ -633,10 +646,6 @@ SemaEffectNode: struct {
     is_unsafe: Bool,
     unsafe_reason: String?,
     unsafe_span: Span?,
-    effect_via: NamedSpan?,
-    // The parameter whose unrowed callback `-[via f]>` passes through: each
-    // call site pays for what it passes (sema_effect_record_via_arguments).
-    via_pass: SymbolID?{None},
     // Calls through a trait value with no bound: the trait method declares
     // no row, the trait has no `#FX(…)` ceiling, and the program's
     // implementations can't be summed. A ceiling above them is E0743.
@@ -785,6 +794,12 @@ SemaEffectNodeRare: struct {
     // Enclosing `#FX(…)` regions of this body, used to capture restrictions on
     // pass-through invocations.
     fx_regions: [SemaEffectFxRegion]{[SemaEffectFxRegion]{}},
+    // Escaped unrowed `fn` parameters of this body, used to point E0743 at the
+    // parameter and suggest the rows callers pass.
+    escaped_fn_params: [SemaEffectEscapedParam]{[SemaEffectEscapedParam]{}},
+    // Rich dispatch metadata and pre-resolved E0743 fix details.
+    dispatch_meta: [SemaEffectDispatchMeta]{[SemaEffectDispatchMeta]{}},
+    dispatch_resolved: [SemaEffectDispatchResolved]{[SemaEffectDispatchResolved]{}},
 }
 
 SemaEffectDischargedCall: struct {
@@ -860,7 +875,6 @@ sema_effect_source_from_header: fn(type_table: Interner, type_delta: ^[InternerD
         unsafe_reason: if func.unsafe_reason != name_empty() { Val(ast_name_text(ast_names, func.unsafe_reason)) } else { None },
         unsafe_span: func.unsafe_span,
         replayable_span: func.replayable_span,
-        effect_via: func.effect_via,
         fx_regions: owned.fx_regions.move(),
         loop_spans: owned.loop_spans.move(),
         assume_det_spans: owned.assume_det_spans.move(),
@@ -1740,83 +1754,6 @@ sema_effect_require_unsafe_call: fn(callee: String, callee_is_unsafe: Bool, audi
 sema_effect_check_tfunc_unsafe: fn(function: FnBody, diagnostics: ^[Diagnostic]) -> Bool {
     if !function.is_unsafe { return true }
     sema_effect_check_unsafe_function_reason(function.unsafe_gate.map(fn(gate) { gate.reason }), function.source_span, ^diagnostics)
-}
-
-sema_effect_via_unknown_parameter: fn(function: FnBody, parameter: String, span: Span) -> Diagnostic {
-    sema_error("E0748", span, "`-[via {parameter}]>` on `{function.name}` names no such parameter", "`-[via f]>` publishes the effects of a callback parameter `f`; `{function.name}` has no parameter called `{parameter}`", "name one of `{function.name}`'s callback parameters after `via`")
-}
-
-sema_effect_via_not_callback: fn(type_table: Interner, type_delta: [InternerDelta], function: FnBody, parameter: String, ty: TypeID, span: Span) -> Diagnostic {
-    sema_error("E0748", span, "`-[via {parameter}]>` on `{function.name}` names a parameter that isn't a callback", "`{parameter}` has type `{type_name(types_syntax(type_table, type_delta, ty))}`, not a function type with an effect row", "point `via` at a function parameter, or remove the `via` annotation")
-}
-
-sema_effect_apply_via: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, node: ^SemaEffectNode, function: FnBody, library: [SemaLibraryEffectName], diagnostics: ^[Diagnostic]) {
-    via: node.effect_via ?? return
-    ^parameter_type: Type?{None}
-    loop parameter_index in 0..<function.params.len() {
-        if function.params[parameter_index].name == ast_name_text(ast_names, via.name) {
-            parameter_type = Val(types_syntax(type_table, type_delta, function.params[parameter_index].ty))
-            break
-        }
-    }
-    callback_type: parameter_type ?? {
-        diagnostics.push(sema_effect_via_unknown_parameter(function, ast_name_text(ast_names, via.name), via.span))
-        return
-    }
-    if callback_type == {
-        .Fn(_, _, effect_bound, _, _, _) -> {
-            if effect_bound == {
-                .Val(effect_row) -> {
-                    loop index in 0..<effect_row.len() {
-                        entry: effect_row[index]
-                        if entry.name.starts_with("..") { skip }
-                        ^raw: entry.name
-                        if raw.starts_with("!") {
-                            pieces: raw.split("!").to_list()
-                            if pieces.len() > 1 { raw = pieces[1] }
-                        }
-                        effect_name: sema_effect_parse_name(raw) ?? {
-                            // A library effect stands for what its `#FX(…)` lists.
-                            if sema_library_effect_find(library, raw) == .Val(listed) {
-                                if !entry.name.starts_with("!") {
-                                    loop kernel in listed.kernel {
-                                        if sema_effect_set_add(^node.direct, kernel) { node.direct_spans.push(TEffectSpan{name: kernel, span: entry.span}) }
-                                    }
-                                }
-                                skip
-                            }
-                            diagnostics.push(sema_effect_unknown_entry(raw, entry.span, sema_effect_row_sources(effect_row), index))
-                            skip
-                        }
-                        if sema_effect_root(effect_name) == "Panic" {
-                            diagnostics.push(sema_effect_positive_panic(entry.span))
-                            skip
-                        }
-                        if sema_effect_set_add(^node.direct, effect_name) {
-                            node.direct_spans.push(TEffectSpan{name: effect_name, span: entry.span})
-                        }
-                    }
-                }
-                .None -> {
-                    // Each call site pays for the callback it passes
-                    // (sema_effect_record_via_arguments); a `^fn` parameter
-                    // the body may swap, or one with no symbol, reaches anything.
-                    parameter: loop candidate in function.params {
-                        if candidate.name == ast_name_text(ast_names, via.name) { break candidate }
-                    } ?? return
-                    if parameter.convention != AccessConvention.Write && parameter.local.symbol_id != None {
-                        node.via_pass = parameter.local.symbol_id
-                    } else {
-                        node.maximal = true
-                        node.maximal_span = Val(via.span)
-                    }
-                }
-            }
-        }
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
-            diagnostics.push(sema_effect_via_not_callback(type_table, type_delta, function, ast_name_text(ast_names, via.name), types_intern_syntax(type_table, ^type_delta, callback_type), via.span))
-        }
-    }
 }
 
 // `e0740`: the span is the row's first entry. A scoped need that a bare
@@ -4116,7 +4053,6 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         is_unsafe: function.is_unsafe,
         unsafe_reason: None,
         unsafe_span: None,
-        effect_via: None,
         dispatches: [TEffectSpan]{},
     }
     loop effect_name in function.effects.direct {
@@ -4168,7 +4104,6 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
     node.is_guest_export = actual.is_guest_export
     node.replayable_span = actual.replayable_span
     node.unsafe_reason = actual.unsafe_reason
-    node.effect_via = actual.effect_via
     node.unsafe_span = actual.unsafe_span
     node.loop_spans = actual.loop_spans
     if actual.assume_det_spans.len() > 0 || actual.module_caps.len() > 0 || actual.fx_regions.len() > 0 || actual.repeatable != None || actual.job_retry != None {
@@ -4257,7 +4192,6 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         }
     }
     sema_effect_record_callback_libraries(type_table, type_delta, ^node, function, library)
-    if actual.effect_via != None { sema_effect_apply_via(type_table, ^type_delta, ast_names, ^node, function, library, ^diagnostics) }
     node
 }
 
@@ -4514,9 +4448,6 @@ SemaEffectCallIndex: struct {
     // `published_texts` row at the key's id in the node keys' table.
     published_rows: [Int]{name_column()},
     published_texts: [String]{[String]{}},
-    // The nodes whose unrowed `-[via f]>` callback each call site pays for,
-    // by node index (sema_effect_record_via_arguments).
-    via_nodes: [Int:Bool]{[Int:Bool]{}},
 }
 
 // The node key of the implementation of method row `method_row` by the type
@@ -4852,48 +4783,6 @@ sema_effect_record_function_arguments: fn(type_table: Interner, nodes: ^[SemaEff
     }
 }
 
-// Whether the node at `value` reads `via`, the parameter whose unrowed
-// callback `-[via f]>` passes through: the parameter, a borrow of it, or a
-// `:` local bound to it (a call that pins its arguments reads its callee
-// through a generated binder).
-sema_effect_via_param_read: fn(tree: BodyTree, value: Int, via: SymbolID?) -> Bool {
-    parameter: via ?? return false
-    node: body_node(tree, value)
-    if node.kind == .Borrow(place, _) { return sema_effect_via_param_read(tree, place, via) }
-    if node.kind == .Local(local) {
-        if local.mutable { return false }
-        symbol: local.symbol_id ?? return false
-        if symbol == parameter { return true }
-        loop statement in tree.stmts {
-            if statement == .Let(bound, _, init, _) {
-                if bound.symbol_id != local.symbol_id { skip }
-                return sema_effect_via_param_read(tree, init, via)
-            }
-        }
-    }
-    false
-}
-
-// A call to a function whose unrowed callback parameter `-[via f]>` passes
-// through runs what the call hands it, so the call site pays for it. A
-// lambda written here is already this body's (sema_effect_merge_lambda), a
-// named function is an edge (sema_effect_record_function_arguments), and
-// this body's own pass-through parameter passes on to its callers; any other
-// function value is unknown, so this body reaches anything.
-sema_effect_record_via_arguments: fn(type_table: Interner, nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, node_index: Int, tree: BodyTree, callee: DeclID, args: [BodyCallArg]) {
-    target: sema_effect_decl_node(facts, callee)
-    if target < 0 || facts.via_nodes.get(target) != Val(true) { return }
-    loop argument in args {
-        if type_kind(type_table, body_type_id(tree, argument.value)) != TypeKind.Fn { skip }
-        if sema_effect_written_lambda(tree, argument.value) { skip }
-        value: body_node(tree, argument.value)
-        if value.kind == .ConstRef(_) { skip }
-        if sema_effect_via_param_read(tree, argument.value, nodes[node_index].via_pass) { skip }
-        nodes[node_index].maximal = true
-        nodes[node_index].maximal_span = Val(value.span)
-    }
-}
-
 // The library effect a callback parameter's row names as `written`
 // (SemaEffectNodeRare.callback_libraries).
 sema_effect_callback_library: fn(node: SemaEffectNode, written: String) -> SemaLibraryEffectName? {
@@ -5121,7 +5010,9 @@ sema_effect_record_dispatch: fn(type_table: Interner, type_delta: [InternerDelta
                     return
                 }
             }
+            dispatch_idx: nodes[node_index].dispatches.len()
             nodes[node_index].dispatches.push(TEffectSpan{name: "{symbol_key_leaf(owner_key)}.{method.name}", span: fact.span})
+            sema_effect_record_dispatch_meta(^nodes[node_index], SemaEffectDispatchMeta{dispatch_index: dispatch_idx, kind: SEMA_DISPATCH_KIND_TRAIT, owner_key: owner_key.move(), owner_sym_id: Int{trait_owner.id}, member_name: "{method.name}", method_row: sema_effect_method_row(facts.impls, symbol_key(facts.symbols, tree.symbols, trait_owner), method.name)})
             nodes[node_index].maximal = true
             nodes[node_index].maximal_span = Val(fact.span)
         }
@@ -5137,12 +5028,6 @@ sema_effect_record_value_reads: fn(type_table: Interner, nodes: ^[SemaEffectNode
         .ConstRef(symbol) -> {
             if type_kind(type_table, body_type_id(tree, expression)) == TypeKind.Fn {
                 key: symbol_key(facts.symbols, tree.symbols, symbol)
-                // A function value of an unrowed `-[via f]>` function runs
-                // callbacks no call site here names, so it reaches anything.
-                if sema_effect_node_index(facts.node_by_key, key) == .Val(target) && facts.via_nodes.get(target) == Val(true) {
-                    nodes[node_index].maximal = true
-                    nodes[node_index].maximal_span = Val(node.span)
-                }
                 sema_effect_node_add_value_edge(^nodes, facts.node_by_key, node_index, key)
             }
         }
@@ -5246,7 +5131,9 @@ sema_effect_add_unbounded_trait_dispatch: fn(nodes: ^[SemaEffectNode], facts: Se
         }
     }
     label: if trait_key != "" { "{symbol_key_leaf(trait_key)}.{method_name}" } else { "{method_name}" }
+    dispatch_idx: nodes[node_index].dispatches.len()
     nodes[node_index].dispatches.push(TEffectSpan{name: label, span: span})
+    sema_effect_record_dispatch_meta(^nodes[node_index], SemaEffectDispatchMeta{dispatch_index: dispatch_idx, kind: SEMA_DISPATCH_KIND_TRAIT, owner_key: "{trait_key}", owner_sym_id: trait_owner_id, member_name: "{method_name}", method_row: sema_effect_method_row(facts.impls, trait_key, method_name)})
     nodes[node_index].maximal = true
     nodes[node_index].maximal_span = Val(span)
 }
@@ -6015,7 +5902,6 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
                 }
             }
             sema_effect_record_function_arguments(type_table, ^nodes, facts, node_index, tree, args)
-            sema_effect_record_via_arguments(type_table, ^nodes, facts, node_index, tree, callee, args)
             call_target: sema_effect_decl_node(facts, callee)
             if call_target >= 0 {
                 sema_effect_pass_record_forwards(^nodes, facts, node_index, tree, facts.node_keys[call_target], None, args, node.span)
@@ -6045,11 +5931,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             local_lambda: sema_effect_local_lambda_call(tree, node.kind)
             if !local_lambda {
                 nodes[node_index].context_open = true
-                if sema_effect_via_param_read(tree, callee, nodes[node_index].via_pass) {
-                    // An unrowed `-[via f]>` callback: each caller pays for
-                    // the function it passes (sema_effect_record_via_arguments).
-                    sema_effect_record_memory_open(^nodes, node_index, node.span, "a callback passed through `-[via f]>` runs code its caller chooses")
-                } else if sema_effect_pass_record_indirect(type_table, type_delta, ^nodes, facts, node_index, tree, callee, node.span) {
+                if sema_effect_pass_record_indirect(type_table, type_delta, ^nodes, facts, node_index, tree, callee, node.span) {
                     // Handled as a pass-through parameter, struct `#FX` cap,
                     // or unbounded stored fn-field dispatch (E0743).
                 } else if !sema_effect_in_assume_det(nodes[node_index], node.span) && sema_effect_walk_record_call_node(type_table, ^type_delta, ^nodes, node_index, tree, node, facts, module_facts, ^diagnostics, caller) {
@@ -6242,11 +6124,13 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
 
 sema_effect_collect_function: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, function: FnBody, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     caller: sema_effect_caller_slot(facts, module_index, function.key)
-    pass_params: sema_effect_pass_collect_params(type_table, type_delta, function, facts)
-    if pass_params.len() > 0 {
+    ^escaped_fn_params: [SemaEffectEscapedParam]{}
+    pass_params: sema_effect_pass_collect_params(type_table, type_delta, function, facts, ^escaped_fn_params)
+    if pass_params.len() > 0 || escaped_fn_params.len() > 0 {
         sema_effect_node_rare_open(^nodes[node_index])
         if nodes[node_index].rare.in_place() == .Val(rare) {
             rare.pass_params = pass_params.move()
+            rare.escaped_fn_params = escaped_fn_params.move()
         }
     }
     ^pushed_stream_emit: false
@@ -6563,6 +6447,17 @@ sema_effect_callback_denied_diagnostic: fn(denied: [String], row: SemaEffectCall
     ^entries: row.bound.copy()
     loop name in row.denied { entries.push("!{name}") }
     diagnostic: sema_error("E0747", span, "this callback uses the effect `{denied_list}`, which the parameter doesn't allow", "the parameter is `fn(…) -[{sema_effect_show(entries)}]>`, which denies `{denied_list}`", "pass a callback that can't reach `{denied_list}`, or remove the denial from the parameter's row")
+    diagnostic_with_rights(diagnostic, "invocation", [String]{}, [String]{}, None)
+}
+
+// `e0747` for a helper's own denial (`-[!IO]>`) blocking a pass-through
+// callback supplied by a caller.
+sema_effect_helper_denied_callback_diagnostic: fn(helper_name: String, denied: [String], prohibited: [String], span: Span) -> Diagnostic {
+    denied_list: sema_effect_show(denied)
+    ^entries: [String]{}
+    loop name in prohibited { entries.push("!{name}") }
+    owner_text: if helper_name != "" { "`{helper_name}`" } else { "the enclosing helper" }
+    diagnostic: sema_error("E0747", span, "this callback uses the effect `{denied_list}`, which {owner_text} denies", "{owner_text} declares `-[{sema_effect_show(entries)}]>`, and a helper's denial applies to every callback it invokes", "pass a callback that can't reach `{denied_list}`, or remove `!{denied_list}` from {owner_text}'s effect row")
     diagnostic_with_rights(diagnostic, "invocation", [String]{}, [String]{}, None)
 }
 
@@ -6963,7 +6858,7 @@ sema_effect_secret_reach: fn(nodes: [SemaEffectNode], callers: [[Int]]) -> [Bool
 
 sema_effect_tfacts: fn(node: SemaEffectNode, solved: [String], solved_module_write: String?) -> TEffectFacts {
     rare: node.rare ?? SEMA_EFFECT_NODE_NO_RARE
-    TEffectFacts{direct: node.direct, solved: solved, call_edges: node.call_edges, maximal: node.maximal, direct_spans: node.direct_spans, maximal_span: node.maximal_span, value_edges: rare.value_edges, module_writes: rare.module_writes, module_reads: rare.module_reads, solved_module_write: solved_module_write}
+    TEffectFacts{direct: node.direct, solved: solved, call_edges: node.call_edges, maximal: node.maximal, direct_spans: node.direct_spans, maximal_span: node.maximal_span, value_edges: rare.value_edges, module_writes: rare.module_writes, module_reads: rare.module_reads, solved_module_write: solved_module_write, pass_through_positions: sema_effect_pass_positions(node)}
 }
 
 // The span is the first entry of the declared effect row, or the function's
@@ -6986,6 +6881,22 @@ sema_effect_locate_dispatch: fn(site: SemaEffectDispatchSite, inputs: [SemaEffec
     )
     if located.source_path == None { located.span = None }
     located.move()
+}
+
+sema_effect_locate_dispatch_on: fn(nodes: [SemaEffectNode], site: SemaEffectDispatchSite, inputs: [SemaEffectModuleInput]) -> Diagnostic {
+    if site.node_index >= 0 && site.node_index < nodes.len() {
+        if nodes[site.node_index].rare == .Val(rare) && rare.dispatch_resolved.len() > 0 {
+            resolved: rare.dispatch_resolved[0]
+            ^base: sema_error("E0743", resolved.span, "{resolved.what}", "{resolved.why}", "{resolved.fix}")
+            if resolved.edit == .Val(edit) {
+                base = diagnostic_with_edit(base, TextEdit{span: edit.span, new_text: "{edit.new_text}"})
+            }
+            ^located: sema_diagnostic_with_source_location(^^base, inputs[site.module_index].source_segments)
+            if located.source_path == None { located.span = None }
+            return located.move()
+        }
+    }
+    sema_effect_locate_dispatch(site, inputs)
 }
 
 // Nodes from which some unbounded trait dispatch is reachable through the
@@ -7021,7 +6932,7 @@ sema_effect_find_dispatch: fn(nodes: [SemaEffectNode], reach: [Bool], index: Int
     seen[index] = true
     visited.push(index)
     if nodes[index].dispatches.len() > 0 {
-        return Val(SemaEffectDispatchSite{dispatch: nodes[index].dispatches[0], module_index: nodes[index].module_index})
+        return Val(SemaEffectDispatchSite{dispatch: nodes[index].dispatches[0], module_index: nodes[index].module_index, node_index: index})
     }
     loop target in nodes[index].call_targets {
         if target < 0 || !reach[target] { skip }
@@ -8837,12 +8748,6 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     ^unsafe_name_texts: [String]{}
     ^published_rows: name_column(node_by_key.nodes.len())
     ^published_texts: [String]{}
-    // The nodes whose unrowed `-[via f]>` callback each call site pays for
-    // (sema_effect_record_via_arguments), read off the nodes before the walks.
-    ^via_nodes: [Int:Bool]{}
-    loop (index, node) in nodes {
-        if node.via_pass != None { via_nodes[index] = true }
-    }
     loop _ in 1..<node_by_key.nodes.len() {
         unsafe_rows.push(NAME_COLUMN_UNBOUND)
         published_rows.push(NAME_COLUMN_UNBOUND)
@@ -8864,7 +8769,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     }
     node_by_decl: sema_effect_nodes_by_decl(node_by_key, owned_prepared.node_decls, decls.rows.len())
     node_modules: [loop node in nodes { node.module_identity }]
-    calls: SemaEffectCallIndex{modules: owned_prepared.calls.move(), node_by_key: node_by_key.move(), impls: impls.move(), trait_caps: trait_caps.copy(), type_caps: type_caps.move(), close_method_names: close_method_names.move(), close_method_rows: close_method_rows.move(), close_method_lists: close_method_lists.move(), unsafe_rows: unsafe_rows.move(), unsafe_name_texts: unsafe_name_texts.move(), node_by_decl: node_by_decl.move(), node_keys: node_keys.move(), node_modules: node_modules.move(), published_rows: published_rows.move(), published_texts: published_texts.move(), via_nodes: via_nodes.move(), symbols: symbols.move()}
+    calls: SemaEffectCallIndex{modules: owned_prepared.calls.move(), node_by_key: node_by_key.move(), impls: impls.move(), trait_caps: trait_caps.copy(), type_caps: type_caps.move(), close_method_names: close_method_names.move(), close_method_rows: close_method_rows.move(), close_method_lists: close_method_lists.move(), unsafe_rows: unsafe_rows.move(), unsafe_name_texts: unsafe_name_texts.move(), node_by_decl: node_by_decl.move(), node_keys: node_keys.move(), node_modules: node_modules.move(), published_rows: published_rows.move(), published_texts: published_texts.move(), symbols: symbols.move()}
     sema_effect_trace_step(trace_sink, "sema.effects.tables", "sema.effects.collect")
     module_has_unsafe: sema_effect_modules_have_unsafe(modules, inputs, calls)
     function_nodes: sema_effect_function_nodes(modules, inputs, calls, threads)
@@ -8922,6 +8827,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     dispatch_reach: reaches.dispatch
     ^pure_nodes: [Int]{}
     ^pure_rows: [[String]]{}
+    sema_effect_prepare_dispatch_diagnostics(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved)
     sema_effect_trace_step(trace_sink, "sema.effects.solve", "sema.effects.nodes")
     sema_effect_check_nodes_parallel(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, threads, ^diagnostics, ^pure_nodes, ^pure_rows)!
     sema_effect_check_repeatable_and_retries(nodes, inputs, calls.node_by_key, solved, ^diagnostics)
@@ -9275,7 +9181,7 @@ sema_effect_check_nodes_range: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMo
             ^visited: [Int]{}
             site: sema_effect_find_dispatch(nodes, dispatch_reach, node_index, ^dispatch_seen, ^visited)
             loop row in visited { dispatch_seen[row] = false }
-            if site == .Val(found) { dispatch = Val(sema_effect_locate_dispatch(found, inputs)) }
+            if site == .Val(found) { dispatch = Val(sema_effect_locate_dispatch_on(nodes, found, inputs)) }
         }
         ^panic_steps: [String]{}
         ^unsafe_reach: SemaEffectUnsafeReach?{None}
@@ -10090,10 +9996,7 @@ sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], w
                 .Lambda(value) -> {
                     sema_effect_record_lambda_bound(type_table, ^type_delta, ^nodes, node_index, facts, caller, tree, value, body_type(type_table, tree, expression), node.span)
                 }
-                .Call(callee, _, args) -> {
-                    sema_effect_record_via_arguments(type_table, ^nodes, facts, node_index, tree, callee, args)
-                }
-                .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+                .Call(_, _, _) | .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
             }
             Val(walk)
         }

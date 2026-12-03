@@ -1612,8 +1612,9 @@ under the cursor. `jet fmt` keeps the placement and prints one simple argument
 without parentheses; a module's markers above it go on its `module` line,
 since a lone `#Policy(…)` line is the file's policy (D-MARKER-INBODY1,
 D-MARKER-MOVE1). Markers above or inside a trait, impl, or module attach to
-that declaration's own site (`.Trait`, `.Impl`, `.Module`); no Prelude marker
-accepts `.Trait`, so a marker on a trait is E0355.
+that declaration's own site (`.Trait`, `.Impl`, `.Module`); `#FX` is the
+Prelude marker accepted on `.Trait` (capping every implementation of the trait),
+while other Prelude markers on a trait are E0355.
 
 `#Off <stmt>` parses and type-checks one statement but emits no code in any
 build. `#Off(.Release) <stmt>` type-checks in every build and is erased only in
@@ -3489,21 +3490,20 @@ only narrow it. Only the package and the run grant; every other rung only
 restricts.
 
 The spellings are one list syntax in two places. A function and a function
-type carry the row in the arrow: `-[FS.Read]> String`, `-[]>` for pure,
-`fn(T) -[Net]> U`, and `-[via f]>` to pass a function parameter's row
-through. Every other rung writes `#FX(...)`: above a module, a struct, an
-enum, a trait or a file's `use` lines, as an `#FX: (...)` line in a body, or
-around a block as `#FX(...) { ... }`. Inside the list, `!E` denies and
-`Mem.Alloc(above: N)` bounds a denial; a bare `#FX` is pure. The package
-writes `authority: { allow, deny, grants }`, and the run takes `--allow`,
-`--deny` and `-A`.
+type carry the row in the arrow: `-[FS.Read]> String`, `-[]>` for pure, and
+`fn(T) -[Net]> U`. Every other rung writes `#FX(...)`: above a module, a
+struct, an enum, a trait or a file's `use` lines, as an `#FX: (...)` line in a
+body, or around a block as `#FX(...) { ... }`. Inside the list, `!E` denies and
+`Mem.Alloc(above: N)` bounds a denial; a bare `#FX` or `#FX()` is pure. The
+package writes `authority: { allow, deny, grants }`, and the run takes
+`--allow`, `--deny` and `-A`.
 
 A row nobody writes is inferred: a function's from everything its body
-reaches, a type's from its methods, function fields and held types, a
-trait's from its implementations, and a dependency's from its code, recorded
-in the lock. So a program with no rows checks and runs, and an error appears
-only where someone wrote a limit or a grant is exceeded. Each such error has
-one registered code, with its what, why and fix text and a worked example,
+reaches, a type's from its methods, function fields and held types, and a
+dependency's from its code (along with pass-through parameter positions),
+recorded in the lock. So a program with no rows checks and runs, and an error
+appears only where someone wrote a limit or a grant is exceeded. Each such error
+has one registered code, with its what, why and fix text and a worked example,
 in the [diagnostics registry](../../Compiler/Prelude/Diagnostics.jet)
 (`jet explain E0749`). The examples in
 [`Examples/ErrorsAndEffects/Effects`](../../Examples/ErrorsAndEffects/Effects/)
@@ -4102,10 +4102,9 @@ checked at build time only.
 A type's inferred row is everything a value of it can reach: its methods'
 solved rows, the rows written on its function-typed fields, and the inferred
 rows of the types its fields and enum payloads hold, through lists, maps,
-optionals, results, tuples and type arguments. A trait's row is the union of
-its implementing types' rows. The rows are solved to a fixed point, so a
-recursive type, or a cycle of types that hold each other, settles on the
-union of every member's own effects.
+optionals, results, tuples and type arguments. The rows are solved to a fixed
+point, so a recursive type, or a cycle of types that hold each other, settles
+on the union of every member's own effects.
 
 `jet explain effects <file>:<line>` prints every cap in force at a site,
 nearest first: its `#FX` blocks and lambdas, the enclosing function's row, the
@@ -4120,16 +4119,15 @@ and the call chain to each effect, every name as the source spells it.
 
 ### Higher-order and trait effects
 
-A higher-order function's row includes its own body and the effects of function
-values passed at each call. A lambda is walked inline, so its effects are the
-function's where it is written. Calling a lambda written in the function's
-body, through a `:` local bound to it, adds nothing more: a `-[IO]>` function
-may call a local lambda that prints. The same call from inside another
-lambda's body adds the called lambda's effects to that lambda's own row, so a
-callback that calls a local lambda that prints fits a `-[IO]>` parameter. A
-directly named function contributes its known row. A changeable local, a parameter,
-a returned, stored, or otherwise unknown function value contributes the
-maximal set, which is conservative and sound.
+A higher-order function's written effect row covers its own work, while a
+non-escaping rowless `fn` parameter that the helper only calls or forwards
+passes its effects through to each caller automatically (D-VIA-FATE1,
+D-ROW-CALLBACK1). A lambda is walked inline, so its effects are charged where
+it is written. Calling a lambda written in the function's body, through a `:`
+local bound to it, adds nothing more: a `-[IO]>` function may call a local
+lambda that prints. A directly named function contributes its known row.
+Writing `-[via f]>` is retired and diagnosed with E0748 (with a Safe fix to
+`-[]>`).
 
 ```jet
 apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x) }
@@ -4148,12 +4146,20 @@ If `log_it` reaches `Net`, the call in `run` violates the `IO` ceiling. A
 function-typed parameter can carry its own bound, such as `fn(Int) -[Net]> Int`;
 passing a callback outside that bound is E0747. The bound may name a library
 effect (`fn() -[Assets]> Int`): a call through the parameter does what the
-`#FX(…)` above `Assets` lists.
-`-[via f]>` publishes a tight pass-through for a named function-valued
-parameter, including when the value escapes. When `f`'s type has no row, each
-call pays for the callback it passes: a lambda written at the call or a named
-function adds its own effects to the caller, the caller's own `via` parameter
-passes through again, and any other function value reaches every effect.
+`#FX(…)` above `Assets` lists. Every enclosing `#FX(…)` / `#FX()` cap or
+`-[!E]>` denial inside a helper still binds every pass-through callback it
+invokes (E0712 / E0747). A callback parameter that escapes pass-through (stored,
+reassigned, or captured) requires a written row under an enclosing ceiling
+(E0743).
+
+Struct function fields follow the same rule (D-FNFIELD-ROW1): a lambda inside a
+struct literal is charged where written, and a non-escaping struct parameter
+passes through the fields it calls so each caller pays only for the lambdas it
+supplies. Once a struct value comes from storage or a function return, calling
+a function field uses the field's written row, else the struct's `#FX(…)` cap;
+with neither under an enclosing ceiling, E0743 reports the missing bound (with
+a Safe auto-fix when the struct and every store to the field are local and
+private).
 
 A trait method may declare an upper bound:
 
@@ -4170,31 +4176,35 @@ impl Square.Shape {
 Every implementation must fit the bound or E0742 is reported. An impl method
 that writes no row takes the trait's bound as its ceiling, so
 `area: fn(self) -> Int { … }` is pure here; this holds for the Prelude's
-`DSL.parse` and `encode_hole` too. A call through a trait value counts
-with the trait method's declared row. With no row, it counts with the ceiling
-of the trait's `#FX(...)` cap, and with neither, with the union of every
-implementation of the method in the program, in any package. A dynamic call
-of a row-less method that has no implementation to bound it, under an
-enclosing ceiling, receives the annotate-the-method diagnostic E0743 (D-EFF2,
-D-EFF3).
+`DSL.parse` and `encode_hole` too.
 
-Written above a trait, `#FX(...)` caps every implementation of the trait's
-methods, in any package, with the same list, including what each reaches
-through a call. An `impl Trait` block written in a struct's body and one
-written apart from the type are both bound. Reaching outside the cap is
-E0754 at the offending method, with the cap as the secondary label:
+Trait values follow the same pass-through and storage-bound rule without
+whole-program implementer unions (D-DYN-CEILING1): a non-escaping trait-value
+parameter passes through so each caller pays for the concrete type it boxes. A
+trait value read from storage uses the trait method's declared row, else the
+trait's `#FX(…)` cap; with neither under an enclosing ceiling, E0743 reports
+the missing bound (with a Safe auto-fix only when the trait and all
+implementations are local and private).
+
+Written above a trait, `#FX(...)` (or bare `#FX` / `#FX()` for pure) caps every
+implementation of the trait's methods, in any package, with the same list,
+including what each reaches through a call. An `impl Trait` block written in a
+struct's body and one written apart from the type are both bound. Reaching
+outside the cap is E0754 at the offending method, with the cap as the secondary
+label:
 
 ```jet
 #FX(!FS)
 Source: trait { text: fn(self) -> String }
 ```
 
-A call through a type parameter belongs to the caller that binds it. Inside
+A call through a type parameter (`<T: Worker>`) is resolved statically against
+each concrete implementing type at each call site, so unrelated impure
+implementers in other modules never pollute pure callers. Inside
 `Traced: struct<T: Worker>`, `self.inner.work()` is not part of `Traced`'s
 rows or its cap; `Traced<Loud>` does `Traced`'s work plus `Loud`'s, charged
 where `Traced<Loud>` is written. A report there names the instantiation and
-the implementation it runs. A binding the compiler cannot see takes every
-implementation, as an unbound generic call does.
+the implementation it runs.
 
 ### Opaque cryptographic values
 

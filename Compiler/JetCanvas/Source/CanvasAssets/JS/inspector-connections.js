@@ -562,7 +562,6 @@
   }
 
   function functionEffectSuffix(fnMeta, signature) {
-    if (fnMeta && fnMeta.effect_via) return " -[via " + fnMeta.effect_via + "]>";
     if (fnMeta && Array.isArray(fnMeta.effects) && fnMeta.effects.length) return " -[" + fnMeta.effects.join(", ") + "]>";
     if (fnMeta && fnMeta.pure) return " -[]>";
     const row = signatureEffectRow(String(signature || ""));

@@ -172,6 +172,41 @@ exists. **D-ONCE-UITREE1=C**: the
 ratified-but-unbuilt `.Button{ }` UI-tree spelling stays unbuilt; the spelling
 decision reopens with card #1588's architecture result.
 
+**D-VIA-FATE1=A — Delete `-[via f]>`** *(ratified 2026-11-28, card #7060)*:
+`-[via f]>` is removed (parser E0748 with a Safe edit to `-[]>`). Any rowless
+immutable `fn` parameter that a helper only calls or forwards passes its effects
+through automatically so each caller pays for the callback it supplies; an
+escaping callback parameter requires a written row (E0743).
+
+**D-ROW-CALLBACK1=A — Helper own-work lists and lexical limits** *(ratified
+2026-11-29, card #7060)*: a helper's written effect row covers its own work,
+while the caller's chosen callback is charged at the supplying call. Explicit
+parameter bounds (`fn(…) -[…]>`) and every enclosing `#FX(…)` / `#FX()` cap or
+`-[!E]>` denial inside the helper still bind every callback the helper invokes.
+
+**D-DYN-CEILING1=A — Trait-value pass-through and storage bounds** *(ratified
+2026-11-28, card #7060)*: a non-escaping trait-value parameter passes through so
+each caller pays for the concrete type it boxes, replacing whole-program
+implementer unions. A trait value read from storage uses its trait method row,
+else the trait's `#FX(…)` cap; with neither under a ceiling, E0743 reports the
+missing bound (auto-fixing only when the trait and all implementations are local
+and private).
+
+**D-FNFIELD-ROW1=A — Struct function-field pass-through and storage bounds**
+*(ratified 2026-11-28, card #7060)*: a lambda in a struct literal is charged
+where written, and a non-escaping struct parameter passes through the fields it
+calls. A struct read from storage or returned by a function uses its field's
+written row, else its type's `#FX(…)` cap; with neither under a ceiling, E0743
+reports the missing bound (auto-fixing only when the struct and every store to
+the field are local and private).
+
+**D-DEBUG-DENY1=A — Development `debug(...)` probe lifecycle** *(ratified
+2026-11-28, card #7060)*: `debug(value)` carries zero effect in dev builds and
+stays quiet in `jet run`, `jet dev`, and `jet test`. `jet check` emits lint
+`L3405` (`debug_trace`) with a Safe unwrap edit for the package's own files;
+`--deny-warnings` refuses it in `check`, `build`, and `test`; shipped/release
+builds keep `E3405`; and `jet registry publish` refuses it even with `--force`.
+
 ## Enforcement
 
 `Tests/Guards/decisions.jet` keeps decision IDs out of Compiler, Core and

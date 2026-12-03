@@ -73,6 +73,8 @@ use {
 ParsedType: struct {
     ty: Type,
     span: Span,
+    fn_effect_span: Span?{None},
+    fn_effect_replaces_arrow: Bool{false},
 }
 
 parser_parse_type: fn(state: ^JetParserState, depth: Int) -> ParsedType {
@@ -887,6 +889,8 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
     if canonical { effect_bound = Val(parser_parse_effect_arrow_row(^state)) }
     ^arrow_return: false
     ^result: ParsedType?{None}
+    ^fn_effect_span: Span?{None}
+    ^fn_effect_replaces_arrow: false
     if {
         canonical -> {
             result = parser_parse_unit_fallible_return(^state)
@@ -896,14 +900,19 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
             }
         }
         parser_at_unified_arrow(^state) -> {
-            parser_bump(^state)
+            arrow_tok: parser_bump(^state)
+            fn_effect_span = Val(arrow_tok.span)
+            fn_effect_replaces_arrow = true
             arrow_return = true
             result = parser_parse_unit_fallible_return(^state)
             if !parser_has_type(result) && (parser_type_starts_here(^state) || parser_record_type_end_at(^state, 0) != None) {
                 result = Val(parser_parse_type(^state, depth + 1))
             }
         }
-        else -> result = parser_parse_unit_fallible_return(^state)
+        else -> {
+            fn_effect_span = Val(Span{start: close.span.end, end: close.span.end})
+            result = parser_parse_unit_fallible_return(^state)
+        }
     }
     ^returned: Type?{None}
     ^end: close.span
@@ -937,7 +946,7 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
         })
     }
     ty: Type.Fn{params: params, ret: returned, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view}
-    ParsedType{ty: ty, span: parser_cover(start, end)}
+    ParsedType{ty: ty, span: parser_cover(start, end), fn_effect_span: fn_effect_span, fn_effect_replaces_arrow: fn_effect_replaces_arrow}
 }
 
 parser_has_type: fn(value: ParsedType?) -> Bool {

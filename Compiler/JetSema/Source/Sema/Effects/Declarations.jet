@@ -622,3 +622,74 @@ sema_effect_trait_implementers: fn(ast_names: NameTable, items: [Item]) -> [Sema
     }
     rows
 }
+
+// Unrowed trait methods and unrowed struct `fn` fields in one module, with
+// visibility and exact effect-row edit spans for E0743 fixes.
+sema_effect_row_fix_targets: fn(ast_names: NameTable, items: [Item]) -> [SemaEffectRowFixTarget] {
+    ^targets: [SemaEffectRowFixTarget]{}
+    loop item in items {
+        if item == {
+            .Trait(definition) -> {
+                owner: ast_name_text(ast_names, definition.name)
+                priv_owner: !definition.is_pub && !definition.is_package_pub
+                loop method in definition.methods {
+                    if method.is_pure || method.declared_effects != None { skip }
+                    if method.effect_edit_span == .Val(edit_span) {
+                        targets.push(SemaEffectRowFixTarget{
+                            owner_name: "{owner}",
+                            member_name: ast_name_text(ast_names, method.name),
+                            is_private: priv_owner,
+                            is_trait: true,
+                            edit_span: edit_span,
+                            replaces_arrow: method.effect_edit_replaces_arrow,
+                        })
+                    }
+                }
+            }
+            .Struct(definition) -> {
+                owner: ast_name_text(ast_names, definition.name)
+                priv_owner: !definition.is_pub && !definition.is_package_pub
+                loop field in definition.fields {
+                    if field.ty == .Fn(_, _, None, _, _, _) {
+                        if field.effect_edit_span == .Val(edit_span) {
+                            targets.push(SemaEffectRowFixTarget{
+                                owner_name: "{owner}",
+                                member_name: ast_name_text(ast_names, field.name),
+                                is_private: priv_owner,
+                                is_trait: false,
+                                edit_span: edit_span,
+                                replaces_arrow: field.effect_edit_replaces_arrow,
+                            })
+                        }
+                    }
+                }
+            }
+            .Func(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    targets
+}
+
+// Leaf names of public (`is_pub` or `is_package_pub`) structs and enums in one
+// module, so private trait auto-fixes reject any trait with a public implementer.
+sema_effect_public_types: fn(ast_names: NameTable, items: [Item]) -> [String] {
+    ^out: [String]{}
+    loop item in items {
+        if item == {
+            .Struct(definition) -> {
+                if definition.is_pub || definition.is_package_pub {
+                    leaf: symbol_key_leaf(ast_name_text(ast_names, definition.name))
+                    if !out.contains(leaf) { out.push(^^leaf) }
+                }
+            }
+            .Enum(definition) -> {
+                if definition.is_pub || definition.is_package_pub {
+                    leaf: symbol_key_leaf(ast_name_text(ast_names, definition.name))
+                    if !out.contains(leaf) { out.push(^^leaf) }
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    out
+}
