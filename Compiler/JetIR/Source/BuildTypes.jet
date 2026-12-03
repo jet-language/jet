@@ -1332,6 +1332,79 @@ ir_handle_field: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base:
     copied
 }
 
+// A lent runtime handle List field header: `slot` is the non-fresh Aggregate
+// view backed by the handle in `base` (which may be a fresh temporary that
+// must stay alive while `slot` is read and be released afterward).
+IRLentHandleField: struct {
+    slot: Int,
+    base: Int,
+}
+
+// Reads a lent List runtime handle field (`List.Byte` or `List.Text`, e.g.
+// `MappedFile.bytes`, `UDPPacket.data`, `ProcessPlan.argv`) without cloning
+// its backing storage. Returns None without evaluating `node` when `node` is
+// not a lent handle List field. The returned `slot` is non-fresh and borrows
+// `base`'s storage; the caller must keep `base` alive while `slot` (or any
+// View derived from it) is read, and release a fresh `base` afterward.
+ir_handle_field_lent: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int, span: Span) -> IRLentHandleField? {
+    ^target: node
+    if ir_body_node(p, b, target).kind == .Borrow(inner, access) && access == .Read {
+        target = inner
+    }
+    ^receiver: -1
+    ^field_name: ""
+    if ir_body_node(p, b, target).kind == .Field(rec, field) {
+        receiver = rec
+        field_name = field.name
+    } else {
+        return None
+    }
+    receiver_ty: ir_ty(^m, p, b, receiver)
+    if ir_reactive_type(m, p, receiver_ty) || ir_default_err(m, p, receiver_ty) { return None }
+    if !type_is_none(ir_pin_target(m, p, receiver_ty)) { return None }
+    receiver_row: ir_value_type(^m, p, receiver_ty) ?? return None
+    if !ir_is_handle(m, receiver_row) { return None }
+    nominal: ir_nominal_name(m, p, ir_untag(m, p, receiver_ty)) ?? return None
+    handle: ir_handle_runtime(p, nominal) ?? return None
+    lent: ir_runtime_handle_field(handle.runtime, field_name) ?? return None
+    if lent.header_bytes <= 0 || (lent.kind != "List.Byte" && lent.kind != "List.Text") { return None }
+    field_ty: ir_ty(^m, p, b, target)
+    row: ir_value_type(^m, p, field_ty) ?? return None
+    if m.types[row].kind != .Aggregate { return None }
+    base: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || base < 0 { return Val(IRLentHandleField{slot: -1, base: -1}) }
+    if ir_kind_of(m, b, base) != .Pointer || !ir_is_handle(m, b.f.slot_type[base]) {
+        ir_release(m, ^b, base)
+        return None
+    }
+    symbol: "jet_rt_handle_field_{runtime_abi_atom(handle.runtime)}_{runtime_abi_atom(field_name)}"
+    pointer_row: ir_pointer_row(^m)
+    out: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, out, lent.header_bytes, 8, -1, b.line)
+    _: ir_runtime(^m, ^b, symbol, [Int]{base, out}, -1)
+    view: ir_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.Offset, view, out, 0, -1, b.line)
+    Val(IRLentHandleField{slot: view, base: base})
+}
+
+// Holds a fresh handle `base` backing a borrowed `View` until the enclosing
+// statement finishes (or exits early), so the view's pointer stays valid.
+ir_hold_lent_handle_base: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, span: Span) {
+    if base < 0 || !b.fresh[base] || b.views.get(base) != None || ir_lent(b, base) {
+        return
+    }
+    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[base], false, span)
+    if ir_failed(b) {
+        return
+    }
+    drops: ir_has_drop(m, b, base)
+    if glue < 0 && !drops {
+        return
+    }
+    b.fresh[base] = false
+    ir_hold_statement_guard(^b, base, glue, drops)
+}
+
 // The runtime record a value of `ty` crosses a route as: a struct or payload
 // enum the program lays out itself whose runtime handle row has a record
 // schema.

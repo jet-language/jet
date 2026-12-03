@@ -1,0 +1,116 @@
+// Verifies zero-copy MappedFile operations (len, is_empty, window, window_len,
+// lines, indexed reads, View slices, and View.new) on a multi-megabyte mapping,
+// owned bytes cloning surviving map drop, and nested View<U8>? Missing!
+// carriers borrowed from both MappedFile and SharedGuard<MappedFile>.
+use files: core.files
+
+#Error
+Missing: struct {
+    offset: Int,
+}
+
+PAGE: 4096
+
+PAGES: 1024
+
+slice_mapped: fn(mapped: files.MappedFile, offset: Int, count: Int) -> View<U8>? Missing! from mapped {
+    if offset < 0 { return Err(Missing{offset: offset}) }
+    if offset >= mapped.len() { return Ok(None) }
+    w: mapped.window_len(offset, count) !! return Err(Missing{offset: offset})
+    Ok(Val(w))
+}
+
+slice_guard: fn(guard: SharedGuard<files.MappedFile>, offset: Int, count: Int) -> View<U8>? Missing! from guard {
+    if offset < 0 { return Err(Missing{offset: offset}) }
+    if offset >= guard.value.len() { return Ok(None) }
+    w: guard.value.window_len(offset, count) !! return Err(Missing{offset: offset})
+    Ok(Val(w))
+}
+
+peek_slice_view: fn(mapped: files.MappedFile, start: Int, end: Int) -> View<U8> from mapped {
+    mapped.bytes[start..<end]
+}
+
+owned_copy_after_drop: fn(path: String) -> [U8] {
+    m: files.map(path) !! panic("map owned copy")
+    m.bytes
+}
+
+write_big_file: fn(path: String) -[FS.Write, Time.Wait]> IOError! {
+    ^page: [U8]{}
+    loop i in 0..<PAGE { page.push(U8{i % 251}) }
+    ^w: files.create(path)!
+    loop p in 0..<PAGES {
+        page[0] = U8{p % 251}
+        w.write_all(page)!
+    }
+    w.flush()!
+}
+
+run: fn() {
+    scratch: files.temp_dir("map-zerocopy")!
+
+    // 1. Write a 4 MiB file (1024 x 4 KiB pages) with page-tagged sentinel bytes.
+    big_path: files.join(scratch.path, "four_mib.bin")
+    write_big_file(big_path)!
+
+    mapped: files.map(big_path)!
+    print("mapped len={mapped.len()} empty={mapped.is_empty()}")
+
+    // 256 zero-copy reads across the 4 MiB mapping without cloning the buffer.
+    ^checksum: 0
+    loop step in 0..<256 {
+        page_idx: step * 4
+        offset: page_idx * PAGE
+        w1: mapped.window(offset, offset + 16) !! panic("window")
+        w2: mapped.window_len(offset, 16) !! panic("window_len")
+        v1: peek_slice_view(mapped, offset, offset + 16)
+        direct: mapped.bytes[offset]
+        expected: U8{page_idx % 251}
+        assert(w1[0] == expected && w2[0] == expected && v1[0] == expected && direct == expected)
+        assert(mapped.len() == PAGE * PAGES && !mapped.is_empty())
+        checksum += Int{w1[0]}
+    }
+    print("zero-copy 256x4MiB checksum={checksum}")
+
+    // 2. Nested View<U8>? Missing! carrier from MappedFile.
+    m_some: slice_mapped(mapped, PAGE * 10, 8) !! panic("slice_mapped some")
+    m_some_ok: if m_some == {
+        .Val(v) -> v.len() == 8 && v[0] == (U8{10})
+        .None -> false
+    }
+    m_none: slice_mapped(mapped, PAGE * PAGES, 4) !! panic("slice_mapped none")
+    m_err: if slice_mapped(mapped, -1, 4) == {
+        .Ok(_) -> false
+        .Err(e) -> e.offset == -1
+    }
+    print("nested mapped carrier: some={m_some_ok} none={m_none == None} err={m_err}")
+
+    // 3. Nested View<U8>? Missing! carrier from SharedGuard<MappedFile>.
+    shared: Shared{mapped.move()}
+    guard: shared.guard_read()
+    g_some: slice_guard(guard, PAGE * 20, 8) !! panic("slice_guard some")
+    g_some_ok: if g_some == {
+        .Val(v) -> v.len() == 8 && v[0] == (U8{20})
+        .None -> false
+    }
+    g_none: slice_guard(guard, PAGE * PAGES + 1, 4) !! panic("slice_guard none")
+    g_err: if slice_guard(guard, -7, 4) == {
+        .Ok(_) -> false
+        .Err(e) -> e.offset == -7
+    }
+    print("nested guard carrier: some={g_some_ok} none={g_none == None} err={g_err}")
+
+    // 4. Zero-copy lines() over LF and CRLF lines, and owned .bytes surviving drop.
+    lines_path: files.join(scratch.path, "lines.txt")
+    files.write(lines_path, "one\r\ntwo\nthree")!
+    lines_map: files.map(lines_path)!
+    lines: lines_map.lines()
+    l0: String.from_bytes(lines[0].copy()) !! ""
+    l1: String.from_bytes(lines[1].copy()) !! ""
+    l2: String.from_bytes(lines[2].copy()) !! ""
+    print("lines count={lines.len()} first={l0} second={l1} third={l2}")
+
+    owned: owned_copy_after_drop(lines_path)
+    print("owned bytes after drop: {String.from_bytes(owned) !! ""}")
+}

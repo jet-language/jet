@@ -1277,6 +1277,21 @@ ir_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: 
     // A text piece's receiver that is itself a piece (`line.after("=").trim()`)
     // is a frame view (BuildExpr.jet ir_text_chain_subject).
     mutates: checked_builtin_mutates_receiver(operation)
+    if !mutates && (operation == .LenList || operation == .IsEmpty) {
+        if ir_handle_field_lent(^m, p, ^b, receiver, span) == .Val(lent) {
+            if ir_failed(b) || lent.slot < 0 { return -1 }
+            result: if operation == .LenList {
+                ir_load_at(m, ^b, lent.slot, 0, ir_type_row(^m, TYPE_ID_INT) ?? 0)
+            } else {
+                length: ir_load_word(p, ^m, ^b, lent.slot, 0)
+                zero: ir_word_const(^m, ^b, 0)
+                ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero)
+            }
+            ir_close_temporary(^m, p, ^b, lent.base, span)
+            ir_release(m, ^b, lent.base)
+            return result
+        }
+    }
     subject: if mutates { ir_write_base(^m, p, ^b, receiver, span) } else if ir_text_chain_maker(operation, args.len()) != "" { ir_text_chain_subject(^m, p, ^b, receiver) } else { ir_expr(^m, p, ^b, receiver) }
     if ir_failed(b) { return -1 }
     if subject < 0 {

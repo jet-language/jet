@@ -8367,13 +8367,21 @@ ir_list_spread: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, parts:
 
 ir_list_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: Int, span: Span) -> Int {
     base_ty: ir_ty(^m, p, b, base)
-    list: ir_expr(^m, p, ^b, base)
-    if ir_failed(b) || list < 0 { return -1 }
+    ^list: -1
+    ^lent_base: -1
+    if ir_handle_field_lent(^m, p, ^b, base, span) == .Val(lent) {
+        if ir_failed(b) || lent.slot < 0 { return -1 }
+        list = lent.slot
+        lent_base = lent.base
+    } else {
+        list = ir_expr(^m, p, ^b, base)
+        if ir_failed(b) || list < 0 { return -1 }
+    }
     row: ir_list_item(^m, p, b, list) ?? return ir_fail_slot(^b, span, "index read of {ir_type_name(m, p, base_ty)}")
     address: ir_checked_element(^m, p, ^b, list, index, row, span)
     if ir_failed(b) { return -1 }
     read: ir_load_at(m, ^b, address, 0, row)
-    ir_end_read_base(^m, p, ^b, list, read, span)
+    ir_end_read_base(^m, p, ^b, if lent_base >= 0 { lent_base } else { list }, read, span)
 }
 
 // `list[index] (op)= value`: the element's old value ends when replaced; an
@@ -8901,8 +8909,16 @@ ir_slice: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base: Int, s
         }
     }
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    source: ir_expr(^m, p, ^b, base)
-    if ir_failed(b) || source < 0 { return -1 }
+    ^source: -1
+    ^lent_base: -1
+    if ir_handle_field_lent(^m, p, ^b, base, span) == .Val(lent) {
+        if ir_failed(b) || lent.slot < 0 { return -1 }
+        source = lent.slot
+        lent_base = lent.base
+    } else {
+        source = ir_expr(^m, p, ^b, base)
+        if ir_failed(b) || source < 0 { return -1 }
+    }
     text: ir_untag(m, p, base_ty) == TYPE_ID_STRING
     bounds: ir_slice_bounds(^m, p, ^b, start, end, range, text, span)
     if ir_failed(b) || bounds.len() != 3 { return -1 }
@@ -8918,10 +8934,18 @@ ir_slice: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base: Int, s
     element_row: ir_list_item(^m, p, b, source) ?? return ir_fail_slot(^b, span, "slice of {ir_type_name(m, p, base_ty)}")
     view: ir_is_view(m, p, ty)
     window: ir_list_window(p, ^m, ^b, row, source, element_row, bounds, location.line, view)
-    if view { return window }
+    if view {
+        if lent_base >= 0 { ir_hold_lent_handle_base(^m, p, ^b, lent_base, span) }
+        return window
+    }
     // A window borrows the source's buffer, so the List gets one of its own.
     owned: ir_list_clone(^m, p, ^b, window, element_row, row)
-    ir_release(m, ^b, source)
+    if lent_base >= 0 {
+        ir_close_temporary(^m, p, ^b, lent_base, span)
+        ir_release(m, ^b, lent_base)
+    } else {
+        ir_release(m, ^b, source)
+    }
     owned
 }
 
@@ -8980,8 +9004,16 @@ ir_view_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver:
         return ir_fail_slot(^b, span, "a view of type {ir_type_name(m, p, ty)}")
     }
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    source: ir_expr(^m, p, ^b, receiver)
-    if ir_failed(b) || source < 0 { return -1 }
+    ^source: -1
+    ^lent_base: -1
+    if ir_handle_field_lent(^m, p, ^b, receiver, span) == .Val(lent) {
+        if ir_failed(b) || lent.slot < 0 { return -1 }
+        source = lent.slot
+        lent_base = lent.base
+    } else {
+        source = ir_expr(^m, p, ^b, receiver)
+        if ir_failed(b) || source < 0 { return -1 }
+    }
     element_row: ir_list_item(^m, p, b, source) ?? return ir_fail_slot(^b, span, "a view of {ir_type_name(m, p, receiver_ty)}")
     bounds: if args.len() == {
         1 -> ir_slice_bounds(^m, p, ^b, args[0], args[0], Val(args[0]), false, span)
@@ -8992,7 +9024,9 @@ ir_view_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver:
     }
     if ir_failed(b) || bounds.len() != 3 { return -1 }
     if line > 0 { b.line = line }
-    ir_list_window(p, ^m, ^b, row, source, element_row, bounds, line, true)
+    window: ir_list_window(p, ^m, ^b, row, source, element_row, bounds, line, true)
+    if lent_base >= 0 { ir_hold_lent_handle_base(^m, p, ^b, lent_base, span) }
+    window
 }
 
 ir_is_view: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
