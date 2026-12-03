@@ -140,7 +140,7 @@ at: fn(root: String, path: String) -> String {
 }
 
 sha256_file: fn(path: String) -> String {
-    crypto.sha256(files.read_bytes(path) !! fail("cannot read `{path}`: {err}")).hex()
+    crypto.sha256(files.read_bytes(path) !! fail("cannot read `{path}`: {err:Debug}")).hex()
 }
 
 // The sorted unique checkout paths, each file's sha256, and one sha256 over
@@ -153,7 +153,7 @@ inventory: fn(paths: [String], where: fn(String) -> String) -> Inventory {
     ^rows: [InventoryFile]{}
     loop path in sorted {
         if rows.len() > 0 && rows[rows.len() - 1].path == path { skip }
-        bytes: files.read_bytes(where(path)!) !! fail("cannot read `{path}`: {err}")
+        bytes: files.read_bytes(where(path)!) !! fail("cannot read `{path}`: {err:Debug}")
         total.update("{path.count_bytes()}:{path}:{bytes.len()}:".bytes())
         total.update(bytes)
         rows.push(InventoryFile{path: path.copy(), sha256: crypto.sha256(bytes).hex()})
@@ -164,7 +164,7 @@ inventory: fn(paths: [String], where: fn(String) -> String) -> Inventory {
 // Every file under `directory` that `keep` accepts, relative to it, sorted.
 tree_files: fn(directory: String, keep_value: fn(String) -> Bool) -> [String] {
     ^found: [String]{}
-    entries: files.walk_files(directory).list() !! fail("cannot list `{directory}`: {err}")
+    entries: files.walk_files(directory).list() !! fail("cannot list `{directory}`: {err:Debug}")
     loop entry in entries {
         if keep_value(files.basename(entry.relative))! { found.push(entry.relative.copy()) }
     }
@@ -322,14 +322,14 @@ FileDigest: struct {
 }
 
 file_digest: fn(path: String) -> FileDigest {
-    bytes: files.read_bytes(path) !! return FileDigest{sha256: "", problem: "cannot read `{path}`: {err}"}
+    bytes: files.read_bytes(path) !! return FileDigest{sha256: "", problem: "cannot read `{path}`: {err:Debug}"}
     FileDigest{sha256: crypto.sha256(bytes).hex(), problem: ""}
 }
 
 // The digest of the object the step built at `path`, which holds no Rust
 // symbol: its bytes are read once for both.
 built_object_digest: fn(path: String) -> FileDigest {
-    bytes: files.read_bytes(path) !! return FileDigest{sha256: "", problem: "cannot read `{path}`: {err}"}
+    bytes: files.read_bytes(path) !! return FileDigest{sha256: "", problem: "cannot read `{path}`: {err:Debug}"}
     problem: rust_symbols(bytes, path)
     if problem != "" { return FileDigest{sha256: "", problem: problem} }
     FileDigest{sha256: crypto.sha256(bytes).hex(), problem: ""}
@@ -365,7 +365,7 @@ inventory_value: fn(found: Inventory) -> Dyn {
     Dyn.Object([String:Dyn]{"sha256": Dyn.Text(found.sha256.copy()), "files": Dyn.Array(rows)})
 }
 
-compact: fn(value: Dyn) -> String { json.dumps(value) !! fail("cannot render JSON: {err}") }
+compact: fn(value: Dyn) -> String { json.dumps(value) !! fail("cannot render JSON: {err:Debug}") }
 
 sha256_json: fn(value: Dyn) -> String { crypto.sha256(compact(value).bytes()).hex() }
 
@@ -447,7 +447,7 @@ export_names: fn(text: String) -> [String] {
 }
 
 copy_into: fn(from: String, to: String) {
-    files.copy(from, to) !! fail("cannot copy `{from}` to `{to}`: {err}")
+    files.copy(from, to) !! fail("cannot copy `{from}` to `{to}`: {err:Debug}")
 }
 
 // Publishes the work file `from` at `to`: renamed, so no byte is copied,
@@ -489,7 +489,7 @@ flag: fn(flags: Flags, name: String) -> String {
 
 // The step's absolute path of `path`.
 absolute: fn(path: String) -> String {
-    files.absolute(path) !! fail("cannot resolve `{path}`: {err}")
+    files.absolute(path) !! fail("cannot resolve `{path}`: {err:Debug}")
 }
 
 pack: fn(args: [String]) {
@@ -504,15 +504,15 @@ pack: fn(args: [String]) {
     root: absolute(".")
     identity: flag(flags, "identity")
     jet: absolute(flag(flags, "jet"))
-    info: files.stat(jet) !! fail("cannot inspect `{jet}`: {err}")
+    info: files.stat(jet) !! fail("cannot inspect `{jet}`: {err:Debug}")
     if (info.mode /% 64) % 2 == 0 {
-        files.set_mode(jet, 493) !! fail("cannot make `{jet}` executable: {err}")
+        files.set_mode(jet, 493) !! fail("cannot make `{jet}` executable: {err:Debug}")
     }
     // The step's folder, not /tmp: the runtime build's files outgrow a small
     // temporary file system.
     work: files.join(root, ".runtime-pack")
     files.remove_all(work) !! ()
-    files.create_dir_all(work) !! fail("cannot create `{work}`: {err}")
+    files.create_dir_all(work) !! fail("cannot create `{work}`: {err:Debug}")
     library: files.join(work, "library")
     ^compiler_digests: [FileDigest]{}
     ^versions: [String]{}
@@ -529,7 +529,7 @@ pack: fn(args: [String]) {
     tool: Toolchain{root: root, jet: jet.copy(), version: "jet@{version}", out: absolute(flag(flags, "out")), source_key: flag(flags, "source-key"), core_from: core_from}
     build(tool, work, library, flags, compiler_sha256)!
     files.remove_all(work) !! ()
-    files.write(identity, "{tool.version}#{compiler_sha256}\n") !! fail("cannot write `{identity}`: {err}")
+    files.write(identity, "{tool.version}#{compiler_sha256}\n") !! fail("cannot write `{identity}`: {err:Debug}")
 }
 
 // The inventories of the runtime's sources, the trees `flags` name and the
@@ -541,7 +541,7 @@ PackInventories: struct {
 }
 
 pack_inventories: fn(root: String, flags: Flags) -> PackInventories {
-    manifest: files.read(at(root, RUNTIME_SOURCES)) !! fail("cannot read `{RUNTIME_SOURCES}`: {err}")
+    manifest: files.read(at(root, RUNTIME_SOURCES)) !! fail("cannot read `{RUNTIME_SOURCES}`: {err:Debug}")
     sources: runtime_sources(manifest)
     // Each source's package.jet names its memory kernel, which the unit's
     // check reads (unit_kernel), so it is part of the pack's source.
@@ -567,7 +567,7 @@ pack_inventories: fn(root: String, flags: Flags) -> PackInventories {
 // `--version --json`.
 built_version: fn(jet: String) -> String {
     text: output_of(process.cmd([String]{jet.copy(), "--version", "--json"}).env_remove("JET_TOOLCHAIN_ROOT"), "{jet} --version --json")
-    facts: json.parse(text.trim()) !! fail("`{jet} --version --json` is not JSON: {err}")
+    facts: json.parse(text.trim()) !! fail("`{jet} --version --json` is not JSON: {err:Debug}")
     version: text_of(field(facts, "release"))
     if version == "" || version.contains(" ") || version.contains("#") || version.contains("@") {
         fail("`{jet} --version --json` names no release version")
@@ -577,7 +577,7 @@ built_version: fn(jet: String) -> String {
 
 // A command that must exit 0; its stdout.
 output_of: fn(spec: ^^ProcessSpec, what: String) -> String {
-    receipt: spec.output_limit(268435456).run() !! fail("{what} could not start: {err}")
+    receipt: spec.output_limit(268435456).run() !! fail("{what} could not start: {err:Debug}")
     if receipt.code != 0 || receipt.signal != None {
         fail("{what} failed ({receipt.code}):\n{receipt.errors}")
     }
@@ -625,7 +625,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     // The child's own files stay in the step's folder.
     home: files.join(work, "home")
     temporary: files.join(work, "tmp")
-    files.create_dir_all(temporary) !! fail("cannot create `{temporary}`: {err}")
+    files.create_dir_all(temporary) !! fail("cannot create `{temporary}`: {err:Debug}")
     // The runtime-library seam in the hosted source loader (Request.jet
     // jet_cli_compile_prepared) under `jet doc`: the checked program stopped
     // before lowering, then built as IR; under the seam `jet doc` builds no
@@ -659,7 +659,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
                     fail("Jet runtime production failed ({receipt.code})")
                 }
             }
-            .Err(error) -> fail("Jet runtime production could not start: {error}")
+            .Err(error) -> fail("Jet runtime production could not start: {error:Debug}")
         }
         inventories.push(t_inv.join() !! fail("the pack's input inventories stopped"))
     }
@@ -677,16 +677,16 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     ^stops_sha256: ""
     task.group verify_and_hash {
         t_hash: task digests([String]{"{prefix}.o", pack_value, image, "{core}.o"}, [String]{"{core}.exports", "{core}.facts", "{core}.seal", "{core}.threads", "{core}.interface", "{core}.bodies", "{web}.wasm"})!
-        abi_text: files.read("{prefix}.abi.json") !! fail("cannot read the runtime ABI inventory: {err}")
+        abi_text: files.read("{prefix}.abi.json") !! fail("cannot read the runtime ABI inventory: {err:Debug}")
         symbols: abi_symbols(abi_text)
         if symbols.len() == 0 { fail("runtime ABI inventory is empty") }
-        exports: export_names(files.read("{prefix}.exports") !! fail("cannot read the runtime exports: {err}"))
+        exports: export_names(files.read("{prefix}.exports") !! fail("cannot read the runtime exports: {err:Debug}"))
         if symbols != exports { fail("runtime ABI and checked exports disagree") }
         abi_sha256 = crypto.sha256(abi_text.bytes()).hex()
         // The stops receipt (Request.jet ir_stop_exports): the exports whose
         // call can publish a stop. The runtime's scheduler always has some, so an
         // empty one means the stop publisher it is read from was renamed away.
-        stops: files.read("{prefix}.stops") !! fail("cannot read the runtime stops receipt: {err}")
+        stops: files.read("{prefix}.stops") !! fail("cannot read the runtime stops receipt: {err:Debug}")
         if stops.trim() == "" {
             fail("the runtime stops receipt is empty: no export reaches the stop publisher (JetIR BuildLibrary.jet IR_STOP_PUBLISH)")
         }
@@ -697,7 +697,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         }
         // The thread receipt (Request.jet ir_thread_exports): the exports that can
         // start a second thread, or `*` when a lifecycle hook can.
-        threads: files.read("{prefix}.threads") !! fail("cannot read the runtime thread receipt: {err}")
+        threads: files.read("{prefix}.threads") !! fail("cannot read the runtime thread receipt: {err:Debug}")
         thread_rows: threads.split("\n").to_list()
         thread_names: [loop name in thread_rows.move() if name != "" { name }]
         if !(thread_names.len() == 1 && thread_names[0] == "*") && thread_names.any(fn(name) { !exports.contains(name) }) {
@@ -707,8 +707,8 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         // The jet.runtime interface the runtime source renders (Request.jet
         // jet_cli_runtime_library) must be the copy jet embeds; a stale copy fails
         // the pack with the rendered file beside the outputs.
-        rendered: files.read("{prefix}.interface.jet") !! fail("cannot read the rendered runtime interface: {err}")
-        embedded: files.read(at(tool.root, RUNTIME_INTERFACE)) !! fail("cannot read `{RUNTIME_INTERFACE}`: {err}")
+        rendered: files.read("{prefix}.interface.jet") !! fail("cannot read the rendered runtime interface: {err:Debug}")
+        embedded: files.read(at(tool.root, RUNTIME_INTERFACE)) !! fail("cannot read `{RUNTIME_INTERFACE}`: {err:Debug}")
         if rendered != embedded {
             files.create_dir_all(tool.out) !! ()
             stale: files.join(tool.out, "runtime.interface.jet")
@@ -733,7 +733,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     core_sha256: "{core_object_sha256} {core_exports_sha256} {core_facts_sha256} {core_seal_sha256} {core_threads_sha256} {core_interface_sha256} {core_bodies_sha256}"
     key: pack_identity(source.sha256, abi_sha256, threads_sha256, stops_sha256, backend.sha256, lifecycle.sha256, core_sha256)
     out: tool.out
-    files.create_dir_all(out) !! fail("cannot create `{out}`: {err}")
+    files.create_dir_all(out) !! fail("cannot create `{out}`: {err:Debug}")
     web_sha256: digest_of(hashed[10])
     move_into("{prefix}.o", files.join(out, "jet_runtime_jet.o"))
     move_into("{prefix}.abi.json", files.join(out, "runtime.abi.json"))
@@ -757,7 +757,7 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
     move_into("{web}.wasm.tsv", files.join(out, "jet_runtime.wasm.tsv"))
     // The tree the Core library was built from (JetCLI Host.jet
     // JET_CLI_CORE_IDENTITY_FILE): this one, built or carried.
-    files.write(files.join(out, "core.identity"), "{tool.source_key}\n") !! fail("cannot write core.identity: {err}")
+    files.write(files.join(out, "core.identity"), "{tool.source_key}\n") !! fail("cannot write core.identity: {err:Debug}")
     fields: [String:Dyn]{
         "backend": Dyn.Text("jet-native"),
         "runtimeKey": Dyn.Text(key.copy()),
@@ -784,18 +784,18 @@ build: fn(tool: Toolchain, work: String, library: String, flags: Flags, compiler
         "coreBodiesSha256": Dyn.Text(core_bodies_sha256),
     }
     provenance: Dyn.Object(fields)
-    text: "{json.to_string_pretty(provenance) !! fail("cannot render the provenance: {err}")}\n"
-    files.write(files.join(out, "provenance.json"), text) !! fail("cannot write the provenance: {err}")
-    files.write(files.join(out, "native.key"), "{key}\n") !! fail("cannot write native.key: {err}")
+    text: "{json.to_string_pretty(provenance) !! fail("cannot render the provenance: {err:Debug}")}\n"
+    files.write(files.join(out, "provenance.json"), text) !! fail("cannot write the provenance: {err:Debug}")
+    files.write(files.join(out, "native.key"), "{key}\n") !! fail("cannot write native.key: {err:Debug}")
 }
 
 // The Core library's export list (JetIR BuildCore.jet ir_core_exports_text:
 // symbol, key and IR signature per line) and its thread receipt, which names
 // Core exports, or is `*`.
 check_core_library: fn(core: String, out: String) {
-    core_text: files.read("{core}.exports") !! fail("cannot read the Core exports: {err}")
+    core_text: files.read("{core}.exports") !! fail("cannot read the Core exports: {err:Debug}")
     if !core_text.split("\n").any(fn(row) { row != "" }) { fail("the Core export list is empty") }
-    core_threads: files.read("{core}.threads") !! fail("cannot read the Core thread receipt: {err}")
+    core_threads: files.read("{core}.threads") !! fail("cannot read the Core thread receipt: {err:Debug}")
     if core_threads_unexported(core_text, core_threads) {
         fail("Core thread receipt names a symbol the Core exports lack")
     }
@@ -803,7 +803,7 @@ check_core_library: fn(core: String, out: String) {
     // `{prefix}.skipped` row per failure) fails the pack, the rows kept in OUT
     // as core.skipped: a skipped root would make its callers fall back
     // silently.
-    skipped_text: files.read("{core}.skipped") !! fail("cannot read the skipped Core roots: {err}")
+    skipped_text: files.read("{core}.skipped") !! fail("cannot read the skipped Core roots: {err:Debug}")
     skipped: [loop row in skipped_text.split("\n") if row.trim() != "" { row.copy() }]
     if skipped.len() > 0 {
         files.create_dir_all(out) !! ()
@@ -924,7 +924,7 @@ unit_packages: fn(root: String, paths: [String]) -> [String] {
 unit_kernel: fn(root: String, paths: [String]) -> [String] {
     ^kernel: [String]{}
     loop directory in unit_packages(root, paths) {
-        manifest: files.read(at(root, "{directory}/package.jet")) !! fail("`{directory}/package.jet` cannot be read: {err}")
+        manifest: files.read(at(root, "{directory}/package.jet")) !! fail("`{directory}/package.jet` cannot be read: {err:Debug}")
         field_value: MEMORY_KERNEL_FIELD.match(manifest) ?? skip
         loop found in QUOTED_PATH.matches(field_value.groups[0]) {
             entry: found.groups[0].removeprefix("./").removesuffix("/")
@@ -953,7 +953,7 @@ unit_manifest: fn(manifest: String, kernel: [String]) -> String {
 
 // A test unit's package.jet: the one language edition the driver accepts.
 test_package: fn(root: String) -> String {
-    loader: files.read(at(root, DRIVER_LOADER)) !! fail("`{DRIVER_LOADER}` cannot be read: {err}")
+    loader: files.read(at(root, DRIVER_LOADER)) !! fail("`{DRIVER_LOADER}` cannot be read: {err:Debug}")
     loop line in loader.split("\n") {
         value: line.removeprefix("JET_DRIVER_EDITION: \"")
         if value.len() < line.len() && value.len() > 1 && value.ends_with("\"") && !value.removesuffix("\"").contains("\"") {
@@ -966,26 +966,26 @@ test_package: fn(root: String) -> String {
 // The runtime's one-namespace unit with the files `fragments` appended, in
 // order, written to OUT/unit.jet beside its package.jet; returns OUT/unit.jet.
 compose_unit: fn(root: String, out: String, fragments: [String]) -> String {
-    listed: files.read(at(root, RUNTIME_SOURCES)) !! fail("`{RUNTIME_SOURCES}` cannot be read: {err}")
+    listed: files.read(at(root, RUNTIME_SOURCES)) !! fail("`{RUNTIME_SOURCES}` cannot be read: {err:Debug}")
     ^paths: runtime_sources(listed)
     paths.extend(fragments.copy())
     ^uses: [String]{}
     ^bodies: [String]{}
     loop path in paths {
-        text: files.read(at(root, path)) !! fail("`{path}` cannot be read: {err}")
+        text: files.read(at(root, path)) !! fail("`{path}` cannot be read: {err:Debug}")
         bodies.push("{UNIT_SOURCE_MARK}{path}]\n{unit_body(text, ^uses)}")
     }
     // Any fragment makes a test package; either answers to its sources'
     // memory kernels.
-    manifest: if fragments.len() > 0 { test_package(root) } else { files.read(at(root, RUNTIME_PACKAGE)) !! fail("`{RUNTIME_PACKAGE}` cannot be read: {err}") }
+    manifest: if fragments.len() > 0 { test_package(root) } else { files.read(at(root, RUNTIME_PACKAGE)) !! fail("`{RUNTIME_PACKAGE}` cannot be read: {err:Debug}") }
     package: unit_manifest(manifest, unit_kernel(root, paths))
-    files.create_dir_all(out) !! fail("`{out}` cannot be created: {err}")
+    files.create_dir_all(out) !! fail("`{out}` cannot be created: {err:Debug}")
     ^unit: uses.move()
     unit.push("")
     unit.extend(bodies)
     unit_path: files.join(out, "unit.jet")
-    files.write(unit_path, unit.join("\n")) !! fail("`{unit_path}` cannot be written: {err}")
-    files.write(files.join(out, "package.jet"), package) !! fail("`{out}/package.jet` cannot be written: {err}")
+    files.write(unit_path, unit.join("\n")) !! fail("`{unit_path}` cannot be written: {err:Debug}")
+    files.write(files.join(out, "package.jet"), package) !! fail("`{out}/package.jet` cannot be written: {err:Debug}")
     unit_path
 }
 
@@ -1013,7 +1013,7 @@ unit_tests: fn(args: [String]) -> [String]? {
 // type-checked by $JET (default `jet`) with `--keep-going`; the exit status.
 unit_check: fn(root: String, out: String) -> Int {
     dir: at(root, RUNTIME_FRAGMENTS)
-    listed: files.list_dir(dir) !! fail("`{RUNTIME_FRAGMENTS}` cannot be listed: {err}")
+    listed: files.list_dir(dir) !! fail("`{RUNTIME_FRAGMENTS}` cannot be listed: {err:Debug}")
     ^fragments: [String]{}
     loop entry in listed {
         if entry.name.ends_with(".jet") && entry.name != "package.jet" {
@@ -1023,9 +1023,9 @@ unit_check: fn(root: String, out: String) -> Int {
     fragments.sort()
     if fragments.len() == 0 { fail("`{RUNTIME_FRAGMENTS}` holds no fragment") }
     unit_path: compose_unit(root, out, fragments)
-    unit: files.read(unit_path) !! fail("`{unit_path}` cannot be read: {err}")
+    unit: files.read(unit_path) !! fail("`{unit_path}` cannot be read: {err:Debug}")
     jet: process.env_get("JET") ?? "jet"
-    receipt: process.cmd([String]{jet.copy(), "check", "--keep-going", unit_path.move()}).cwd(out).output_limit(1073741824).run() !! fail("{jet} check cannot run: {err}")
+    receipt: process.cmd([String]{jet.copy(), "check", "--keep-going", unit_path.move()}).cwd(out).output_limit(1073741824).run() !! fail("{jet} check cannot run: {err:Debug}")
     ^sources: [String]{}
     ^owners: [String]{}
     ^current: ""
@@ -1183,16 +1183,16 @@ elf_with_symbols: fn(names: [String]) -> [U8] {
 }
 
 #Test("a unit's kernel reads each source's own package, not the Compiler package") {
-    root: files.mkdtemp("runtime-pack-kernel") !! panic("scratch: {err}")
-    files.create_dir_all(files.join(root, "JetRuntime/Source")) !! panic("runtime folder: {err}")
-    files.create_dir_all(files.join(root, "JetBackend/Source/OS")) !! panic("backend folder: {err}")
-    files.write(files.join(root, "package.jet"), "name: \"compiler\"\n") !! panic("compiler manifest: {err}")
-    files.write(files.join(root, "JetRuntime/package.jet"), "name: \"jet_runtime\"\npolicy: {{\n    memory: .Kernel([\"Source/Alloc.jet\"]),\n}}\n") !! panic("runtime manifest: {err}")
-    files.write(files.join(root, "JetBackend/package.jet"), "name: \"jet_backend\"\npolicy: {{\n    memory: .Kernel([\"./Source/OS/\"]),\n}}\n") !! panic("backend manifest: {err}")
+    root: files.mkdtemp("runtime-pack-kernel") !! panic("scratch: {err:Debug}")
+    files.create_dir_all(files.join(root, "JetRuntime/Source")) !! panic("runtime folder: {err:Debug}")
+    files.create_dir_all(files.join(root, "JetBackend/Source/OS")) !! panic("backend folder: {err:Debug}")
+    files.write(files.join(root, "package.jet"), "name: \"compiler\"\n") !! panic("compiler manifest: {err:Debug}")
+    files.write(files.join(root, "JetRuntime/package.jet"), "name: \"jet_runtime\"\npolicy: {{\n    memory: .Kernel([\"Source/Alloc.jet\"]),\n}}\n") !! panic("runtime manifest: {err:Debug}")
+    files.write(files.join(root, "JetBackend/package.jet"), "name: \"jet_backend\"\npolicy: {{\n    memory: .Kernel([\"./Source/OS/\"]),\n}}\n") !! panic("backend manifest: {err:Debug}")
     paths: [String]{"Compiler/JetBackend/Source/OS/Linux.jet", "Compiler/JetRuntime/Source/Alloc.jet", "Compiler/JetRuntime/Source/Host.jet"}
     assert_eq(unit_packages(root, paths), [String]{"Compiler/JetBackend", "Compiler/JetRuntime"})
     assert_eq(unit_kernel(root, paths), [String]{"Compiler/JetBackend/Source/OS", "Compiler/JetRuntime/Source/Alloc.jet"})
-    files.remove_all(root) !! panic("scratch cleanup: {err}")
+    files.remove_all(root) !! panic("scratch cleanup: {err:Debug}")
 }
 
 #Test("the Rust check reads ELF symbol tables itself") {
@@ -1209,14 +1209,14 @@ elf_with_symbols: fn(names: [String]) -> [U8] {
 }
 
 #Test("the step's digests keep their files' order and each file's own problem") {
-    root: files.mkdtemp("runtime-pack-digests") !! panic("scratch: {err}")
+    root: files.mkdtemp("runtime-pack-digests") !! panic("scratch: {err:Debug}")
     clean_bytes: elf_with_symbols([String]{"jet_main"})
     clean: files.join(root, "c.o")
-    files.write_bytes(clean, clean_bytes) !! panic("clean object: {err}")
+    files.write_bytes(clean, clean_bytes) !! panic("clean object: {err:Debug}")
     rusty: files.join(root, "r.o")
-    files.write_bytes(rusty, elf_with_symbols([String]{"__rust_alloc"})) !! panic("Rust object: {err}")
+    files.write_bytes(rusty, elf_with_symbols([String]{"__rust_alloc"})) !! panic("Rust object: {err:Debug}")
     plain: files.join(root, "plain")
-    files.write(plain, "abc") !! panic("plain file: {err}")
+    files.write(plain, "abc") !! panic("plain file: {err:Debug}")
     missing: files.join(root, "missing")
     found: digests([String]{clean, rusty}, [String]{plain, missing})!
     assert_eq(found.len(), 4)
@@ -1224,5 +1224,5 @@ elf_with_symbols: fn(names: [String]) -> [U8] {
     assert_eq(found[1].problem, "Rust symbols in {rusty}:\n__rust_alloc")
     assert_eq(digest_of(found[2]), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert(found[3].problem.starts_with("cannot read `{missing}`"))
-    files.remove_all(root) !! panic("scratch cleanup: {err}")
+    files.remove_all(root) !! panic("scratch cleanup: {err:Debug}")
 }

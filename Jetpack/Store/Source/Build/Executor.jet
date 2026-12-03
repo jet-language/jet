@@ -346,14 +346,14 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
                     if receipts[index] == {
                         .Ok(receipt) -> { results.push(Ok(receipt)) }
                         .Err(error) -> {
-                            results.push(Err(build_abandon_action(runs[index], NativeSandboxError.IO("{error}"))))
+                            results.push(Err(build_abandon_action(runs[index], NativeSandboxError.IO("{error:Debug}"))))
                         }
                     }
                 }
             }
             .Err(error) -> {
                 loop index in 0..<runs.len() {
-                    results.push(Err(build_abandon_action(runs[index], NativeSandboxError.IO("{error}"))))
+                    results.push(Err(build_abandon_action(runs[index], NativeSandboxError.IO("{error:Debug}"))))
                 }
             }
         }
@@ -377,7 +377,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
                     running += 1
                 }
                 .Err(error) -> {
-                    finished[started] = Val(Err(build_abandon_action(runs[started], NativeSandboxError.IO("{error}"))))
+                    finished[started] = Val(Err(build_abandon_action(runs[started], NativeSandboxError.IO("{error:Debug}"))))
                 }
             }
             started += 1
@@ -417,7 +417,7 @@ build_run_actions: fn(runs: [BuildActionRun], jobs: Int) -[FS, Env, Exec, Time, 
 // receipt counts the children the child waited for; the last sample also
 // counts descendants that were live then.
 build_wait_action: fn(run_value: BuildActionRun, child: ProcessChild, watch: BuildActionWatch, cores: Int) -[FS, Exec, Time.Wait]> ProcessReceipt BuildExecutionError! {
-    receipt: child.wait() !! return Err(build_abandon_action(run_value, NativeSandboxError.IO("{err}")))
+    receipt: child.wait() !! return Err(build_abandon_action(run_value, NativeSandboxError.IO("{err:Debug}")))
     if !watch.stopped { return Ok(receipt) }
     files.remove_all(run_value.sandbox).drop("the action sandbox is removed best-effort; the CPU limit is reported")
     waited: (receipt.user_cpu_ns ?? 0) + (receipt.system_cpu_ns ?? 0)
@@ -805,16 +805,16 @@ build_receipt_code: fn(receipt: ProcessReceipt) -> Int {
 // then the root removed. The run has the same finite wall-clock budget as an
 // action: a probe past `timeout` is killed and fails the build.
 build_run_probe_sandboxed: fn(executable: String, args: [String], source: {path: String, contents: String}?, timeout: Duration) -[FS, Env, Exec, Time.Wait, Rand]> ProcessReceipt BuildExecutionError! {
-    nonce: random.bytes(8) !! return Err(BuildExecutionError.IO{action: "build probe sandbox", detail: "{err}"})
+    nonce: random.bytes(8) !! return Err(BuildExecutionError.IO{action: "build probe sandbox", detail: "{err:Debug}"})
     root: files.join(sys.temp_dir(), "jet-build-probe-{sys.pid()}-{build_hex_encode(nonce)}")
     if files.create_dir_all(root) == .Err(error) {
         files.remove_all(root).drop("the probe root is removed best-effort; the create error is reported")
-        return Err(BuildExecutionError.IO{action: "build probe sandbox", detail: "{error}"})
+        return Err(BuildExecutionError.IO{action: "build probe sandbox", detail: "{error:Debug}"})
     }
     if source == .Val(probe_source) {
         if files.write(files.join(root, probe_source.path), probe_source.contents) == .Err(error) {
             files.remove_all(root).drop("the probe root is removed best-effort; the write error is reported")
-            return Err(BuildExecutionError.IO{action: "build probe input", detail: "{error}"})
+            return Err(BuildExecutionError.IO{action: "build probe input", detail: "{error:Debug}"})
         }
     }
     if foundation_run_native_sandboxed_with_timeout_and_mounts(executable, args, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(timeout)) == {
@@ -1055,16 +1055,16 @@ build_debug_provenance: fn(provenance: BuildProvenance) -> String {
 }
 
 #Test("a sparse file over 1 GiB is staged and published without buffering it in memory") {
-    root: files.tmpdir("jet-build-sparse-") !! panic("create tmpdir: {err}")
+    root: files.tmpdir("jet-build-sparse-") !! panic("create tmpdir: {err:Debug}")
     sandbox: files.join(root, "sandbox")
-    files.create_dir_all(sandbox) !! panic("create sandbox: {err}")
+    files.create_dir_all(sandbox) !! panic("create sandbox: {err:Debug}")
     big_size: 1100000000
     in_path: files.join(root, "big.in")
-    files.write_bytes(in_path, [U8]{}) !! panic("create big.in: {err}")
-    files.truncate(in_path, big_size) !! panic("truncate big.in: {err}")
+    files.write_bytes(in_path, [U8]{}) !! panic("create big.in: {err:Debug}")
+    files.truncate(in_path, big_size) !! panic("truncate big.in: {err:Debug}")
     out_sandbox: files.join(sandbox, "big.out")
-    files.write_bytes(out_sandbox, [U8]{}) !! panic("create big.out: {err}")
-    files.truncate(out_sandbox, big_size) !! panic("truncate big.out: {err}")
+    files.write_bytes(out_sandbox, [U8]{}) !! panic("create big.out: {err:Debug}")
+    files.truncate(out_sandbox, big_size) !! panic("truncate big.out: {err:Debug}")
     action: HermeticBuildAction{
         id: 0,
         name: "big-step",
@@ -1091,13 +1091,13 @@ build_debug_provenance: fn(provenance: BuildProvenance) -> String {
     assert_eq(inputs.len(), 1)
     assert_eq(inputs[0].snapshot.byte_len, big_size)
     build_stage_inputs(sandbox, inputs) !! panic("stage sparse input failed: {err.message}")
-    staged: files.stat(files.join(sandbox, "big.in")) !! panic("stat staged big.in: {err}")
+    staged: files.stat(files.join(sandbox, "big.in")) !! panic("stat staged big.in: {err:Debug}")
     assert_eq(staged.size, big_size)
     if build_publish_sandbox_outputs(sandbox, root, action) == {
         .Ok(edited) -> { assert(edited == None) }
         .Err(error) -> panic("publish failed: {error.message}")
     }
-    published: files.stat(files.join(root, "big.out")) !! panic("stat published big.out: {err}")
+    published: files.stat(files.join(root, "big.out")) !! panic("stat published big.out: {err:Debug}")
     assert_eq(published.size, big_size)
     files.remove_all(root).drop("cleanup sparse test dir")
 }

@@ -594,7 +594,7 @@ IRProgram: struct {
     constants_keys: NameTable,
     constants: [Int],
     constant_defs: [TConstantDef],
-    // A selected Display (`display`), Printable (`show`) or user Comparable
+    // A selected Display (`display`) or user Comparable
     // (`compare`) implementation method by "<trait>|<rendered type key>"
     // (at the key's id in `render_impls_keys`).
     render_impls_keys: NameTable,
@@ -609,7 +609,7 @@ IRProgram: struct {
     // The host target's trait implementations, read once by
     // ir_program_declared: the traits each implementing method serves, by
     // "<module>|<owner key>|<method>" (`impl_slots` rows of `impl_traits`),
-    // and the Display, Printable, Close and user Comparable implementations
+    // and the Display, Close and user Comparable implementations
     // (`impl_methods`) whose methods ir_program_bind selects among the bound
     // functions.
     impl_slots_keys: NameTable,
@@ -736,7 +736,7 @@ IRProgram: struct {
     checks: IRChecks{IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}},
 }
 
-// A Display, Printable, Close or user Comparable implementation: the
+// A Display, Close or user Comparable implementation: the
 // method it selects, its trait's short name and its owner's rendered type key.
 IRImplMethod: struct {
     method: String,
@@ -1100,7 +1100,7 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
             name_column_set_first(^constants_keys, ^constants, definition.symbol_key, index)
         }
     }
-    // The Display, Printable, Close and KeyBy implementations of the host
+    // The Display, Close and KeyBy implementations of the host
     // target, and the user Comparable ones (a derived Comparable orders
     // structurally). Every trait implementation's type, with the first
     // candidate payload key of its identity, is one of `implementers`
@@ -1139,7 +1139,6 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
         }
         method: if trait_short == {
             "Display" -> "display"
-            "Printable" -> "show"
             "Close" -> "close"
             "Comparable" -> if implementation.compiler_generated { "" } else { "compare" }
             "KeyBy" -> "key"
@@ -1208,7 +1207,7 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
         t_scan: task ir_body_scan_collect(owned, check_boxed, interner_ref, threads)
         loop (index, function) in owned {
             if function.role != "" { core_roles.push(index) }
-            if function.name != "display" && function.name != "show" && function.name != "close" && function.name != "compare" && function.name != "key" {
+            if function.name != "display" && function.name != "close" && function.name != "compare" && function.name != "key" {
                 skip
             }
             if function.kind == {
@@ -1222,7 +1221,7 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
                     owner_key: ir_render_type_key_in(interner_ref, type_rows_keys_ref, type_rows_ref, types_ref, owner_type)
                     key: "{function.name}|{trait_short}|{owner_key}"
                     name_column_set_first(^owner_methods_keys, ^owner_methods, key, index)
-                    selected: (trait_short == "Display" && function.name == "display") || (trait_short == "Printable" && function.name == "show")
+                    selected: trait_short == "Display" && function.name == "display"
                     if selected {
                         render_key: "{trait_short}|{owner_key}"
                         name_column_set_first(^render_impls_keys, ^render_impls, render_key, index)
@@ -1318,7 +1317,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
     ^render_impls_keys: name_column_table()
     ^render_impls: name_column()
     loop (index, function) in owned {
-        if function.name != "display" && function.name != "show" && function.name != "close" && function.name != "compare" && function.name != "key" {
+        if function.name != "display" && function.name != "close" && function.name != "compare" && function.name != "key" {
             skip
         }
         if function.kind == {
@@ -1332,7 +1331,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
                 owner_key: ir_render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
                 key: "{function.name}|{trait_short}|{owner_key}"
                 name_column_set_first(^owner_methods_keys, ^owner_methods, key, index)
-                selected: (trait_short == "Display" && function.name == "display") || (trait_short == "Printable" && function.name == "show")
+                selected: trait_short == "Display" && function.name == "display"
                 if selected {
                     render_key: "{trait_short}|{owner_key}"
                     name_column_set_first(^render_impls_keys, ^render_impls, render_key, index)
@@ -2809,7 +2808,7 @@ ir_entry_unknown_job: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, declared: [S
 // result row `row` (-1: none) of type `ty`, and handles its failure carrier:
 // an `Err` ends the process with the error's report and exit status 1 (the
 // default `Err` through jet_rt_entry_error_exit_err, any other error through
-// its Printable text and jet_rt_entry_error_exit), a `None` with "entry
+// its Display text and jet_rt_entry_error_exit), a `None` with "entry
 // returned no value"; success drops the result.
 ir_entry_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, row: Int, ty: TypeID, span: Span) {
     result: if row >= 0 { ir_fresh_temp(m, ^b, row) } else { -1 }
@@ -2829,7 +2828,7 @@ ir_entry_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee: Int, row: I
                 if ir_default_err(m, p, err_ty) {
                     _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit_err", [Int]{error}, -1)
                 } else {
-                    text: ir_render(^m, p, ^b, err_ty, error, IRRender.Show, span)
+                    text: ir_render(^m, p, ^b, err_ty, error, IRRender.Debug, span)
                     _: ir_runtime(^m, ^b, "jet_rt_entry_error_exit", [Int]{text}, -1)
                 }
                 ir_emit(^b.f, IROp.Unreachable, -1, -1, -1, -1, b.line)

@@ -1232,8 +1232,8 @@ orphan rule the owner of either the trait or the type may write the impl. An
 built-in type in a type the module declares instead.
 
 The same module may implement its trait for every value of a built-in shape:
-`impl [T].Describe` for every list, `impl [T#N].Describe` for every fixed
-array, `impl T?.Describe` for every optional and `impl [K: V].Describe` for
+`impl [T].Summary` for every list, `impl [T#N].Summary` for every fixed
+array, `impl T?.Summary` for every optional and `impl [K: V].Summary` for
 every map. Each position of the head is a new parameter name: inside the
 methods `T`, `K` and `V` are the receiver's types and `N` is its length as an
 `Int`. A head name that resolves to a type in scope, a repeated name or a
@@ -1241,12 +1241,12 @@ nested shape such as `[[T]]` is E0003. The head carries no bounds, so the
 methods ask nothing of `T` that every type does not offer.
 
 An impl of a generic type may apply only under conditions on the type's
-parameters: `impl Pair<T: Priced>.Describe { … }` makes a
-`Pair<T>` `Describe` only where `T` is `Priced`, and inside its methods `T` is
+parameters: `impl Pair<T: Priced>.Summary { … }` makes a
+`Pair<T>` `Summary` only where `T` is `Priced`, and inside its methods `T` is
 `Priced`. The head lists the type's parameters in their declared order, each
 with its bounds (E0003 otherwise); a list with no bound at all is the plain
-`impl Pair.Describe` spelled with parameters and is E0003 too. A call on a
-`Pair<Int>`, or a `Pair<Int>` where a `Describe` bound is wanted, is E0905.
+`impl Pair.Summary` spelled with parameters and is E0003 too. A call on a
+`Pair<Int>`, or a `Pair<Int>` where a `Summary` bound is wanted, is E0905.
 Inside a function with `U: Priced`, a `Pair<U>` meets the condition, because
 the check reads `U`'s declared bounds. Two impls of one trait for one type
 overlap and are E0908, conditions or not. A conditional impl stays outside
@@ -1267,13 +1267,15 @@ Generic bounds use `f: fn<T: Bound>(…)` and `Pair: struct<T> { … }`. Inside
 such a function `T.name(…)` calls a static method a bound declares (one
 without `self`, such as `zero: fn() -> Self`): `Self` reads as `T`, and each
 instance calls the implementation its concrete type has. Built-in
-`Printable`, `Equatable`, `Debug`, `Comparable`, `Encode`, and `Decode` derive
+`Display`, `Equatable`, `Debug`, `Comparable`, `Encode`, and `Decode` derive
 when every field qualifies. The
 package default can deny `auto_derive` through
 `policy: { lints: { deny: [auto_derive] } }`. A signed type marker opts one
-trait in or out (`#Debug`, `#!Debug`), while a hand-written implementation wins.
-A `Display` implementation also satisfies a `Printable` bound, and a list,
-fixed list or option is `Printable` when its element is.
+trait in or out (`#Display`, `#!Display`, `#Debug`, `#!Debug`), while a
+hand-written implementation wins. A list, fixed list, option or map is
+`Display` when its elements are; for `#Error` types, satisfying a `Display`
+bound requires an explicit `impl Display` so caller-facing error boundaries
+never leak internal fields through structural auto-derivation.
 `#Codable` requests both codec directions; `#Codable(only: .Encode)` and `#Codable(only: .Decode)` request one.
 
 A trait takes type parameters as a struct does: `Holds: trait<T> { first:
@@ -1302,7 +1304,7 @@ map or a function has no order, so an explicit `#Comparable` over a type that
 holds one is E0905 at the marker.
 
 A distinct type forwards the traits it names from its base:
-`#[Comparable, Printable] Score: distinct Int` orders and prints a `Score`
+`#[Comparable, Display] Score: distinct Int` orders and prints a `Score`
 exactly as its `Int`. Its wire form needs no marker:
 a distinct type whose base has a codec codes as that base value, as a field,
 an element or a top-level value, and decodes through its own conversion, so a
@@ -2261,55 +2263,55 @@ for the complete report shape and fixes.
 type expected at that expression. Native adapters pass those facts to the
 shared stop renderer; backend carrier names are not source type names.
 
-### Errors with two audiences (`Describe`)
+### Errors with two audiences (`Display` and `Debug`)
 
 Every error crosses boundaries with two distinct audiences: external callers
 (HTTP clients, CLI users, job status pollers, MCP tool callers) and operators
-(logs, telemetry, incident records). The ambient Prelude trait `Describe`
-(`Core/Prelude/Prelude.jet`) separates the two texts:
+(logs, telemetry, incident records). Error types separate the two texts using
+the two built-in formatting traits `Display` and `Debug`:
 
-```jet
-Describe: trait {
-    public: fn(self) -> String,
-    detail: fn(self) -> String,
-}
-```
+- `Display` (`display(self) -> String`, `"{error}"`) returns safe,
+  caller-facing text. For an `#Error` type, it must never include causes,
+  filesystem paths, stack or guest trap frames, SQL queries, internal host
+  addresses, OS error codes, or secret values. Unlike ordinary structs and
+  enums, an `#Error` type never satisfies a `Display` trait bound via
+  structural auto-derivation — it must write an explicit `impl Display` so
+  caller-facing boundaries cannot silently leak internal fields.
+- `Debug` (`debug(self) -> String`, `"{error:Debug}"`) returns the full
+  operator-facing diagnostic description, including any cause chain. When a
+  `#Error` type defines an explicit `impl Debug`, auto-lifting into `Err`
+  preserves that curated operator detail.
 
-- `public(self) -> String` returns safe, caller-facing text. It must
-  never include causes, filesystem paths, stack or guest trap frames, SQL
-  queries, internal host addresses, OS error codes, or secret values.
-- `detail(self) -> String` returns the full operator-facing diagnostic
-  description, including any cause chain.
-
-The default `Err` implements `Describe` with safe defaults: `Err.public()`
-never echoes `self.message` or `self.cause`; if `self.code` matches a safe
-opaque identifier token (`[A-Za-z0-9_-]`, 1 to 64 bytes), it returns
-`"Request failed (<code>)."`, otherwise `"An internal error occurred."`.
-`Err.detail()` returns `self.message` (prefixed with `[<code>] ` when present)
+The default `Err` implements `Display` and `Debug` with safe defaults:
+`Err.display()` never echoes `self.message` or `self.cause`; if `self.code`
+matches a safe opaque identifier token (`[A-Za-z0-9_-]`, 1 to 64 bytes), it
+returns `"Request failed (<code>)."`, otherwise `"An internal error occurred."`.
+`Err.debug()` returns `self.message` (prefixed with `[<code>] ` when present)
 followed by every nested `self.cause` as `\ncaused by: ...`.
 
 Core error types (`IOError`, `DBError`, `HTTPError`, `NetError`, `AuthError`,
 `ServiceError`, `PluginError`, `EncodingError`, `DataError`, `TaskFailure`,
 `ParseError`, `SendError`, `RangeError`, `AllocError`, and siblings) implement
-`Describe` so `public()` reports only a safe failure category while `detail()`
-retains full diagnostics. Core's external boundaries separate caller and operator
-audiences through `Describe`:
+`Display` so caller text reports only a safe failure category while `Debug`
+retains full diagnostics. Core's external boundaries accept `<E: [Display, Debug]>`
+and separate caller and operator audiences:
 
 - **HTTP (`core.http.server`, `core.web`):** `HTTPMux` and `web.App` answer
   failed routes, actions, mounts, error boundaries, uploads, and `respond_error`
-  calls with `error.public()` while recording `HTTPErrorRecord` (carrying
-  `error.detail()`, request ID, method, path, and status) to operator `on_error`
+  calls with `"{error}"` (`Display`) while recording `HTTPErrorRecord` (carrying
+  `"{error:Debug}"`, request ID, method, path, and status) to operator `on_error`
   sinks and `error_records()`.
 - **CLI (`core.args`):** `CLIErrorReport.from_error` and `ArgsSpec.report_error`
-  / `fail_described` write `error.public()` to stderr for the caller and
-  preserve/log `error.detail()` for operators.
+  / `fail_described` write `"{error}"` (`Display`) to stderr for the caller and
+  preserve/log `"{error:Debug}"` (`Debug`) for operators.
 - **Jobs (`core.jobs`):** `JobError.from_describe` and
-  `JobQueue.fail_described` / `fail_described_logged` store `error.public()` on
-  caller-visible `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`, and
-  `error.detail()` on operator-visible `JobQueueRecord.error.detail`.
+  `JobQueue.fail_described` / `fail_described_logged` store `"{error}"`
+  (`Display`) on caller-visible `JobQueueReceipt.error_reason` and
+  `JobQueueEvent.reason`, and `"{error:Debug}"` (`Debug`) on operator-visible
+  `JobQueueRecord.error.detail`.
 - **MCP / tool results (`core.service`):** `ToolErrorReport.from_error` renders
-  caller JSON (`caller_json()`) strictly from `error.public()` while keeping
-  `error.detail()` on `operator_detail` for operator logging.
+  caller JSON (`caller_json()`) strictly from `"{error}"` (`Display`) while
+  keeping `"{error:Debug}"` (`Debug`) on `operator_detail` for operator logging.
 
 See `Examples/ErrorsAndEffects/Errors/TwoAudienceErrors.jet`.
 
@@ -5332,7 +5334,7 @@ labels when `field_names` is false: `Point { 3, 4 }`. Core.text.fmt's radix
 and decimal formatting makes the text, so `print(255)` shows `00ff` where
 `fmt.hex(255, 4)` gives it. A String argument is already text and prints
 unchanged, so `print("x = {255}")` shows `x = 255`; interpolation, Debug,
-`to_string`, `eprint` and the text of a Display or Printable implementation
+`to_string`, `eprint` and the text of a Display implementation
 do not read the style. The defaults print as a program without a block
 does. A program that spells either form loads core.term.
 

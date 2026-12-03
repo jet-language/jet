@@ -127,10 +127,10 @@ env_shell_nix_projection_command_at: fn(env: ShellEnv, program: String, caller_d
     binary: env_shell_resolve_projected_binary(env, projection_sources, program, caller_dir, stable_program)!
     ^scratch: ShellScratch.empty()
     mounts: env_shell_projection_fstab(projection_sources, ^scratch)!
-    unshare_file: files.open(unshare) !! return Err(EnvironmentError.Unsupported("could not open `unshare` for descriptor handoff: {err}"))
-    mount_file: files.open(mount) !! return Err(EnvironmentError.Unsupported("could not open `mount` for descriptor handoff: {err}"))
-    shell_file: files.open(shell) !! return Err(EnvironmentError.Unsupported("could not open `sh` for descriptor handoff: {err}"))
-    fstab_file: files.open(mounts.fstab_path) !! return Err(EnvironmentError.InvalidData("could not open projection fstab: {err}"))
+    unshare_file: files.open(unshare) !! return Err(EnvironmentError.Unsupported("could not open `unshare` for descriptor handoff: {err:Debug}"))
+    mount_file: files.open(mount) !! return Err(EnvironmentError.Unsupported("could not open `mount` for descriptor handoff: {err:Debug}"))
+    shell_file: files.open(shell) !! return Err(EnvironmentError.Unsupported("could not open `sh` for descriptor handoff: {err:Debug}"))
+    fstab_file: files.open(mounts.fstab_path) !! return Err(EnvironmentError.InvalidData("could not open projection fstab: {err:Debug}"))
     unshare_fd: store_lease_reserve_child_fd()
     mount_fd: store_lease_reserve_child_fd()
     shell_fd: store_lease_reserve_child_fd()
@@ -192,7 +192,7 @@ ShellProjectionMounts: struct {
 // namespace; symlink roots are created directly in the projected store.
 env_shell_projection_fstab: fn(projections: [String:String], scratch: ^ShellScratch) -[FS, Env, Time]> ShellProjectionMounts EnvironmentError! {
     empty_store: env_shell_unique_tmp("jetpack-nix-store")
-    files.create_dir_all(empty_store) !! return Err(EnvironmentError.InvalidData("{err}"))
+    files.create_dir_all(empty_store) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
     scratch.scratch_dirs.push(empty_store.copy())
     ^fstab: "jetpack-nix-store /nix tmpfs mode=0755,x-mount.mkdir 0 0\n"
     fstab = "{fstab}{env_shell_fstab_field(empty_store)} /nix/store none bind,ro,x-mount.mkdir 0 0\n"
@@ -206,31 +206,31 @@ env_shell_projection_fstab: fn(projections: [String:String], scratch: ^ShellScra
         // another store path that may not exist on this host; the link itself
         // must resolve against the projected closure, so it is recreated
         // verbatim.
-        link: files.stat(source) !! return Err(EnvironmentError.InvalidData("{err}"))
+        link: files.stat(source) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
         if link.is_symlink {
-            target: files.read_link(source) !! return Err(EnvironmentError.InvalidData("{err}"))
-            files.symlink(target, mountpoint) !! return Err(EnvironmentError.InvalidData("{err}"))
+            target: files.read_link(source) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
+            files.symlink(target, mountpoint) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
             skip
         }
-        canonical: files.canonicalize(source) !! return Err(EnvironmentError.InvalidData("{err}"))
+        canonical: files.canonicalize(source) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
         if env_shell_strip_path_prefix(canonical, ENV_SHELL_NIX_STORE) != None {
             return Err(EnvironmentError.InvalidData("Nix projection source `{canonical}` is the host store"))
         }
-        node: files.stat(canonical) !! return Err(EnvironmentError.InvalidData("{err}"))
+        node: files.stat(canonical) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
         if !node.is_dir && !node.is_file {
             return Err(EnvironmentError.InvalidData("canonical Nix projection source `{canonical}` is not a regular node"))
         }
         if node.is_dir {
-            files.create_dir_all(mountpoint) !! return Err(EnvironmentError.InvalidData("{err}"))
-        } else { files.create(mountpoint) !! return Err(EnvironmentError.InvalidData("{err}")) }
+            files.create_dir_all(mountpoint) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
+        } else { files.create(mountpoint) !! return Err(EnvironmentError.InvalidData("{err:Debug}")) }
         fstab = "{fstab}{env_shell_fstab_field(canonical)} {env_shell_fstab_field(logical)} none bind,ro 0 0\n"
         bound_logicals.push(logical)
     }
     fstab_path: env_shell_unique_tmp("jetpack-nix-fstab")
-    ^writer: files.create(fstab_path, if_exists: .Refuse) !! return Err(EnvironmentError.InvalidData("{err}"))
+    ^writer: files.create(fstab_path, if_exists: .Refuse) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
     scratch.scratch_files.push(fstab_path.copy())
-    writer.write_bytes(fstab.bytes()) !! return Err(EnvironmentError.InvalidData("{err}"))
-    writer.flush() !! return Err(EnvironmentError.InvalidData("{err}"))
+    writer.write_bytes(fstab.bytes()) !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
+    writer.flush() !! return Err(EnvironmentError.InvalidData("{err:Debug}"))
     close(writer)
     Ok(ShellProjectionMounts{fstab_path: fstab_path, bound_logicals: bound_logicals})
 }
@@ -254,7 +254,7 @@ env_shell_check_rootless_namespace: fn(unshare: String, shell: String) -[Exec, T
     loop flag in ENV_SHELL_NAMESPACE_FLAGS { argv.push(flag) }
     probe: [String]{shell, "-c", ":"}
     loop part in probe { argv.push(part) }
-    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(EnvironmentError.Unsupported("rootless user and mount namespaces are unavailable: {err}"))
+    receipt: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Err(EnvironmentError.Unsupported("rootless user and mount namespaces are unavailable: {err:Debug}"))
     if !receipt.success {
         return Err(EnvironmentError.Unsupported("rootless user and mount namespaces were refused ({env_shell_exit_status_text(receipt)})"))
     }

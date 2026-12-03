@@ -44,7 +44,7 @@ cli_task_cache_key: fn(project_dir: String, entry: String, job: String, compiler
     identity = "{identity}compiler={JET_VERSION}\n"
     identity = "{identity}compiler-build={compiler_build}\n"
     identity = "{identity}platform={pkg_host_platform()}\n"
-    entry_hash: foundation_sha256_file_hex(entry) !! return Err(CLIError.Other("couldn't hash job entry: {err}"))
+    entry_hash: foundation_sha256_file_hex(entry) !! return Err(CLIError.Other("couldn't hash job entry: {err:Debug}"))
     identity = "{identity}{entry_hash}\n"
     identity = "{identity}args={cli_debug_str_list(task_args)}\n"
     identity = "{identity}environment={environment_hash}\n"
@@ -65,21 +65,21 @@ cli_task_cache_key: fn(project_dir: String, entry: String, job: String, compiler
     loop relative in project_inputs {
         path: files.join(project_dir, relative)
         if files.is_file(path) {
-            digest: foundation_sha256_file_hex(path) !! return Err(CLIError.Other("couldn't hash `{relative}`: {err}"))
+            digest: foundation_sha256_file_hex(path) !! return Err(CLIError.Other("couldn't hash `{relative}`: {err:Debug}"))
             identity = "{identity}project-input={relative}:{digest}\n"
         }
     }
     if metadata.inputs.len() == 0 { identity = "{identity}inputs=<none>\n" }
     loop input in metadata.inputs {
         path: cli_job_path(project_dir, Val(input), "input", false)!
-        info: files.stat(path) !! return Err(CLIError.Other("couldn't inspect job input `{input}`: {err}"))
+        info: files.stat(path) !! return Err(CLIError.Other("couldn't inspect job input `{input}`: {err:Debug}"))
         if info.is_symlink { return Err(CLIError.Other("job input `{input}` may not be a symlink")) }
         if !info.is_dir && !info.is_file {
             return Err(CLIError.Other("job input `{input}` is not a regular file or directory"))
         }
         ^digest: ""
         if info.is_dir { digest = foundation_tree_hash(path) } else {
-            digest = foundation_sha256_file_hex(path) !! return Err(CLIError.Other("couldn't hash job input `{input}`: {err}"))
+            digest = foundation_sha256_file_hex(path) !! return Err(CLIError.Other("couldn't hash job input `{input}`: {err:Debug}"))
         }
         identity = "{identity}input={input}:{digest}\n"
     }
@@ -189,7 +189,7 @@ cli_reject_cache_sensitive_path: fn(relative: String, field: String) CLIError! {
 }
 
 cli_reject_cache_sensitive_resolved_path: fn(project_dir: String, path: String, declared: String, field: String) -[FS, Env]> CLIError! {
-    root: files.canonicalize(project_dir) !! return Err(CLIError.Other("couldn't resolve cached job project root: {err}"))
+    root: files.canonicalize(project_dir) !! return Err(CLIError.Other("couldn't resolve cached job project root: {err:Debug}"))
     if !cli_path_starts_with(path, root) {
         return Err(CLIError.Other("cached job {field} `{declared}` escapes the project"))
     }
@@ -203,13 +203,13 @@ cli_reject_cache_sensitive_descendants: fn(root: String, relative: String, field
     if !files.is_dir(root) {
         return
     }
-    entries: files.list_dir(root) !! return Err(CLIError.Other("couldn't inspect cached job {field} `{relative}`: {err}"))
+    entries: files.list_dir(root) !! return Err(CLIError.Other("couldn't inspect cached job {field} `{relative}`: {err:Debug}"))
     loop item in entries {
         child: files.join(relative, item.name)
         if cli_is_cache_sensitive_path(child) {
             return Err(CLIError.Other("cached job {field} `{relative}` contains secret-bearing or Jet state `{child}`"))
         }
-        info: files.stat(item.path) !! return Err(CLIError.Other("{err}"))
+        info: files.stat(item.path) !! return Err(CLIError.Other("{err:Debug}"))
         if info.is_symlink {
             return Err(CLIError.Other("strict cached job {field} `{relative}` contains unsupported symlink `{child}`"))
         }
@@ -230,18 +230,18 @@ cli_task_project_scope_fingerprint: fn(project_dir: String, metadata: JobMetadat
 }
 
 cli_collect_job_scope_files: fn(root: String, directory: String, metadata: JobMetadata, found: ^[{path: String, digest: String}]) -[FS]> CLIError! {
-    entries: files.list_dir(directory) !! return Err(CLIError.Other("couldn't read job cache scope `{directory}`: {err}"))
+    entries: files.list_dir(directory) !! return Err(CLIError.Other("couldn't read job cache scope `{directory}`: {err:Debug}"))
     loop item in entries {
         relative: item.path.removeprefix(root).removeprefix("/")
         first: relative.split("/").to_list()[0]
         if cli_is_cache_sensitive_path(relative) || first == ".git" || first == "target" { skip }
         if cli_path_covered(relative, metadata.outputs) { skip }
-        info: files.stat(item.path) !! return Err(CLIError.Other("{err}"))
+        info: files.stat(item.path) !! return Err(CLIError.Other("{err:Debug}"))
         if {
             info.is_symlink -> return Err(CLIError.Other("strict cached job scope contains unsupported symlink `{relative}`"))
             info.is_dir -> cli_collect_job_scope_files(root, item.path, metadata, ^found)!
             info.is_file -> {
-                digest: foundation_sha256_file_hex(item.path) !! return Err(CLIError.Other("couldn't hash job scope `{relative}`: {err}"))
+                digest: foundation_sha256_file_hex(item.path) !! return Err(CLIError.Other("couldn't hash job scope `{relative}`: {err:Debug}"))
                 found.push({path: relative.replace("\\", "/"), digest: digest})
             }
             else -> {}
@@ -319,8 +319,8 @@ cli_write_job_cache: fn(project_dir: String, roots: HangarRoots, metadata: JobMe
     path: cli_job_cache_path(project_dir, roots, metadata, key)
     parent: files.dirname(path)
     if parent == "" { return Err(CLIError.Other("job cache has no parent directory")) }
-    files.create_dir_all(parent) !! return Err(CLIError.Other("{err}"))
+    files.create_dir_all(parent) !! return Err(CLIError.Other("{err:Debug}"))
     temporary: files.join(parent, ".{key}.{sys.pid()}.tmp")
-    files.write(temporary, "{key}\n") !! return Err(CLIError.Other("{err}"))
-    files.rename(temporary, path) !! return Err(CLIError.Other("{err}"))
+    files.write(temporary, "{key}\n") !! return Err(CLIError.Other("{err:Debug}"))
+    files.rename(temporary, path) !! return Err(CLIError.Other("{err:Debug}"))
 }

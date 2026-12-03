@@ -184,23 +184,17 @@ DBError: enum {
     }
 
     impl Display {
-        display: fn(self) -> String { self.message() }
-    }
-
-    impl Debug {
-        debug: fn(^^self) -> String { self.message() }
-    }
-
-    impl Describe {
-        public: fn(self) -> String {
+        display: fn(self) -> String {
             if self == {
                 .Failed(_) -> "A database error occurred."
                 .Exists -> "The record already exists."
                 .Denied -> "Permission denied."
             }
         }
+    }
 
-        detail: fn(self) -> String { self.message() }
+    impl Debug {
+        debug: fn(self) -> String { self.message() }
     }
 }
 
@@ -783,7 +777,7 @@ impl SQL.DSL {
     // A SQLName splices as a double-quoted identifier; a DBValue binds as-is;
     // Int, Float, Bool and `[U8]` bind as their own variant; anything else
     // binds its display text.
-    encode_hole: fn<T: Printable>(value: T, _slot: SQLSlot) -[]> SQLHole {
+    encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole {
         if T == {
             SQLName -> SQLHole.Name(value.copy())
             DBValue -> SQLHole.Value(value.copy())
@@ -2027,7 +2021,7 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
             text: row_text(stored, TABLE_ROW_COLUMN) !! return Err(err)
             row: table_decode<T>(stored) !! return Err(err)
             cells: table_cells(self.name, self.key_of(row.copy()).encode()) !! return Err(err)
-            encoded: json.to_string(row.encode_stored()) !! return Err(db_error("the row for table `{self.name}` does not encode: {err}"))
+            encoded: json.to_string(row.encode_stored()) !! return Err(db_error("the row for table `{self.name}` does not encode: {err:Debug}"))
             terms: if self.search_of == .Val(text_of) { Val(search_terms(text_of(row.copy()))) } else { None }
             if encoded == text && terms == .None { skip }
             ^guard: self.state.guard_edit()
@@ -2597,7 +2591,7 @@ priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     key: table.key_of(row.copy())
     cells: table_cells(table.name, key.encode()) !! return Err(err)
     stored: row.encode_stored()
-    encoded: json.to_string(stored) !! return Err(db_error("the row for table `{table.name}` does not encode: {err}"))
+    encoded: json.to_string(stored) !! return Err(db_error("the row for table `{table.name}` does not encode: {err:Debug}"))
     fields: table_fields(stored)
     ^columns: [String]{}
     loop cell in cells { columns.push("\"{cell.column}\"") }
@@ -2774,7 +2768,7 @@ priv table_read: fn(driver: ^DBDriver, name: String, sql: String, values: [DBVal
 // A stored row, read back through its type's storage codec.
 priv table_decode: fn<T: Decode>(stored: [String:DBValue]) -> T DBError! {
     text: row_text(stored, TABLE_ROW_COLUMN) !! return Err(err)
-    tree: json.parse(text) !! return Err(db_error("a stored row is not JSON: {err}"))
+    tree: json.parse(text) !! return Err(db_error("a stored row is not JSON: {err:Debug}"))
     if tree.decode_stored<T>() == {
         .Ok(value) -> Ok(value)
         .Err(failures) -> Err(db_error("a stored row does not decode: {failures[0].reason}"))
@@ -3895,7 +3889,7 @@ priv live_test_ids: fn(binding: Live<[Int], DBError>, runs: Shared<Int>) -> Stri
         .Loaded(list) -> {
             loop id in list { shown.push("{id}") }
         }
-        .Failed(failure) -> shown.push("failed: {failure}")
+        .Failed(failure) -> shown.push("failed: {failure:Debug}")
         .Idle | .Loading -> shown.push("pending")
     }
     "[{shown.join(",")}] runs={runs.guard_read().value}"
@@ -3920,7 +3914,7 @@ priv live_test_team: fn(chores: Table<Int, LiveTestChore>, team: String, narrowe
 #Test("a live query narrowed by a filter written as SQL re-runs only for a write that changes a row it holds for, before or after") {
     store: open_memory()
     chores: store.table("live_test_chores", key: fn(row: LiveTestChore) { row.id })
-    _: chores.add(LiveTestChore{id: 1, team: "jet"}) !! panic("add 1: {err}")
+    _: chores.add(LiveTestChore{id: 1, team: "jet"}) !! panic("add 1: {err:Debug}")
     narrow_runs: Shared{0}
     whole_runs: Shared{0}
     narrow_query: live_test_team(chores, "jet", true)
@@ -3994,7 +3988,7 @@ priv look_test_policy: fn(row: LookTestTask, _op: Op, who: Who, store: Store) -[
 priv look_test_read: fn(store: Store, tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> {rows: Int, statements: Int} {
     before: store.statements()
     held: tasks.again()
-    rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { look_test_count(held)! }) !! panic("the tasks read: {err}")
+    rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { look_test_count(held)! }) !! panic("the tasks read: {err:Debug}")
     {rows: rows, statements: store.statements() - before}
 }
 
@@ -4009,18 +4003,18 @@ priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> I
     members: look_test_members(store)
     plain: store.table("look_test_tasks", key: fn(row: LookTestTask) { row.id })
     tasks: plain.guard(look_test_policy)
-    _: members.add(LookTestMember{project: 1, account: "mia"}) !! panic("add the member: {err}")
-    _: plain.add(LookTestTask{id: 1, project: 1}) !! panic("add task 1: {err}")
+    _: members.add(LookTestMember{project: 1, account: "mia"}) !! panic("add the member: {err:Debug}")
+    _: plain.add(LookTestTask{id: 1, project: 1}) !! panic("add task 1: {err:Debug}")
     unjudged: look_test_read(store, plain)
     one: look_test_read(store, tasks)
     assert_eq(one.rows, 1)
     loop id in 2..<5 {
-        _: plain.add(LookTestTask{id: id, project: 1}) !! panic("add task {id}: {err}")
+        _: plain.add(LookTestTask{id: id, project: 1}) !! panic("add task {id}: {err:Debug}")
     }
     four: look_test_read(store, tasks)
     assert_eq(four.rows, 4)
     assert_eq(four.statements, one.statements)
-    _: plain.add(LookTestTask{id: 5, project: 2}) !! panic("add task 5: {err}")
+    _: plain.add(LookTestTask{id: 5, project: 2}) !! panic("add task 5: {err:Debug}")
     two_keys: look_test_read(store, tasks)
     assert_eq(two_keys.rows, 4)
     assert_eq(two_keys.statements - one.statements, one.statements - unjudged.statements)
@@ -4029,7 +4023,7 @@ priv look_test_count: fn(tasks: Table<Int, LookTestTask>) -[DB.Read, FS.Read]> I
     assert_eq(first.statements, two_keys.statements)
     again: look_test_read(store, tasks)
     assert_eq(again.statements, unjudged.statements)
-    members.delete(LookTestKey{project: 1, account: "mia"}) !! panic("remove the member: {err}")
+    members.delete(LookTestKey{project: 1, account: "mia"}) !! panic("remove the member: {err:Debug}")
     after: look_test_read(store, tasks)
     assert_eq(after.rows, 0)
     assert_eq(after.statements, two_keys.statements)
@@ -4042,7 +4036,7 @@ priv look_test_many: fn(store: Store, tasks: Table<Int, LookTestTask>, keys: [In
     before: store.statements()
     held: tasks.again()
     wanted: keys.copy()
-    rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { held.get_many(wanted)! }) !! panic("the tasks read: {err}")
+    rows: app.as_caller(auth.AccountID.from_string("mia"), fn() { held.get_many(wanted)! }) !! panic("the tasks read: {err:Debug}")
     ^ids: [Int]{}
     loop row in rows { ids.push(row.id) }
     {ids: ids, statements: store.statements() - before}
@@ -4053,10 +4047,10 @@ priv look_test_many: fn(store: Store, tasks: Table<Int, LookTestTask>, keys: [In
     members: look_test_members(store)
     plain: store.table("look_test_tasks", key: fn(row: LookTestTask) { row.id })
     tasks: plain.guard(look_test_policy)
-    _: members.add(LookTestMember{project: 1, account: "mia"}) !! panic("add the member: {err}")
+    _: members.add(LookTestMember{project: 1, account: "mia"}) !! panic("add the member: {err:Debug}")
     loop id in 1..<7 {
         project: if id <= 4 { 1 } else { 2 }
-        _: plain.add(LookTestTask{id: id, project: project}) !! panic("add task {id}: {err}")
+        _: plain.add(LookTestTask{id: id, project: project}) !! panic("add task {id}: {err:Debug}")
     }
     one: look_test_many(store, tasks, [Int]{3})
     assert_eq(one.ids, [Int]{3})
@@ -4075,32 +4069,32 @@ priv live_test_titles: fn(binding: Live<[[String:DBValue]], DBError>) -> String 
             loop row in rows { shown.push(row_text(row, "title") !! "?") }
             "[{shown.join(",")}]"
         }
-        .Failed(failure) -> "failed: {failure}"
+        .Failed(failure) -> "failed: {failure:Debug}"
         .Idle | .Loading -> "pending"
     }
 }
 
 #Test("a write another server commits to a database file re-runs this server's live bindings over its table at the next poll, and this server's own write is not counted twice") {
-    dir: core.files.temp_dir("jet-db-live-") !! panic("temp dir: {err}")
+    dir: core.files.temp_dir("jet-db-live-") !! panic("temp dir: {err:Debug}")
     path: "{dir.path}/board.db"
     store: open(path)
-    tasks: policy("tasks", "owner == user") !! panic("policy: {err}")
+    tasks: policy("tasks", "owner == user") !! panic("policy: {err:Debug}")
     alice: store.with_policy(tasks, "alice")
-    _: migrate(alice, "tasks-v1", [SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("migrate: {err}")
+    _: migrate(alice, "tasks-v1", [SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("migrate: {err:Debug}")
     one: "one"
-    _: alice.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({"alice"}, {one})}) !! panic("insert one: {err}")
-    mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live: {err}")
+    _: alice.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({"alice"}, {one})}) !! panic("insert one: {err:Debug}")
+    mine: alice.live(SQL{SELECT title FROM tasks ORDER BY title}) !! panic("live: {err:Debug}")
     assert_eq(live_test_titles(mine), "[one]")
     // This server's own write re-ran its binding already; the poll skips it.
     two: "two"
-    _: alice.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({"alice"}, {two})}) !! panic("insert two: {err}")
+    _: alice.execute(SQL{INSERT INTO tasks (owner, title) VALUES ({"alice"}, {two})}) !! panic("insert two: {err:Debug}")
     assert_eq(live_test_titles(mine), "[one,two]")
     assert_eq(db_live_polled(path) ?? panic("the poll"), [String]{})
     // Another server writes through a connection of its own, which this
     // process's live registry never hears, and bumps the table's version.
     ^other: __driver_open(path) ?? panic("the other server opens")
-    _: __driver_execute(^other, "INSERT INTO tasks (owner, title) VALUES ('alice', 'three')", [DBValue]{}) !! panic("the other server writes: {err}")
-    _: __driver_execute(^other, "UPDATE {LIVE_VERSIONS} SET version = version + 1 WHERE name = 'tasks'", [DBValue]{}) !! panic("the other server bumps: {err}")
+    _: __driver_execute(^other, "INSERT INTO tasks (owner, title) VALUES ('alice', 'three')", [DBValue]{}) !! panic("the other server writes: {err:Debug}")
+    _: __driver_execute(^other, "UPDATE {LIVE_VERSIONS} SET version = version + 1 WHERE name = 'tasks'", [DBValue]{}) !! panic("the other server bumps: {err:Debug}")
     _: __driver_shutdown(^other)
     assert_eq(live_test_titles(mine), "[one,two]")
     // The poll (this one, or the background one if it came first) re-runs it.
@@ -5424,12 +5418,12 @@ priv driver_cache_parity_probe: fn() {
 
 #Test("a policy scope reaches no table outside its own") {
     store: open_memory()
-    _: migrate(store.all_rows(), "scope-v1", [SQL]{sql_raw("CREATE TABLE tasks (id INTEGER, owner TEXT, title TEXT)"), sql_raw("CREATE TABLE other (id INTEGER, owner TEXT, title TEXT)")}) !! panic("migrate: {err}")
-    _: store.execute(sql_raw("INSERT INTO tasks (id, owner, title) VALUES (1, 'alice', 'a'), (2, 'bob', 'b')")) !! panic("tasks: {err}")
-    _: store.execute(sql_raw("INSERT INTO other (id, owner, title) VALUES (1, 'bob', 'x')")) !! panic("other: {err}")
+    _: migrate(store.all_rows(), "scope-v1", [SQL]{sql_raw("CREATE TABLE tasks (id INTEGER, owner TEXT, title TEXT)"), sql_raw("CREATE TABLE other (id INTEGER, owner TEXT, title TEXT)")}) !! panic("migrate: {err:Debug}")
+    _: store.execute(sql_raw("INSERT INTO tasks (id, owner, title) VALUES (1, 'alice', 'a'), (2, 'bob', 'b')")) !! panic("tasks: {err:Debug}")
+    _: store.execute(sql_raw("INSERT INTO other (id, owner, title) VALUES (1, 'bob', 'x')")) !! panic("other: {err:Debug}")
     scope: store.with_policy(RowPolicy{table: "tasks", owner: true}, "alice")
-    assert_eq((scope.query(sql_raw("SELECT 1 AS one")) !! panic("select 1: {err}")).len(), 1)
-    assert_eq((scope.query(sql_raw("SELECT title FROM tasks")) !! panic("tasks: {err}")).len(), 1)
+    assert_eq((scope.query(sql_raw("SELECT 1 AS one")) !! panic("select 1: {err:Debug}")).len(), 1)
+    assert_eq((scope.query(sql_raw("SELECT title FROM tasks")) !! panic("tasks: {err:Debug}")).len(), 1)
     outside: "Jet.ScopedQueryOutsideScope: a scope over `tasks` cannot reach `other`; query it through the store or a scope over it"
     reads: [{sql: String, message: String}]{
         {sql: "SELECT title FROM other", message: outside},
@@ -5448,7 +5442,7 @@ priv driver_cache_parity_probe: fn() {
             panic("wrote `{text}`")
         }
     }
-    kept: store.query(sql_raw("SELECT title FROM other")) !! panic("other: {err}")
+    kept: store.query(sql_raw("SELECT title FROM other")) !! panic("other: {err:Debug}")
     assert_eq(kept.len(), 1)
     assert_eq(row_text(kept[0], "title") !! panic("title"), "x")
     assert(store.close())
@@ -5456,11 +5450,11 @@ priv driver_cache_parity_probe: fn() {
 
 #Test("an opened connection queries every row with no row policy, and schema changes stay in db.migrate") {
     store: open_memory()
-    _: migrate(store.all_rows(), "notes-v1", [SQL]{sql_raw("CREATE TABLE notes (id INTEGER, owner TEXT)"), sql_raw("CREATE TABLE tags (note INTEGER, tag TEXT)")}) !! panic("migrate: {err}")
-    assert_eq(store.execute(sql_raw("INSERT INTO notes (id, owner) VALUES (1, 'ann'), (2, 'ben')")) !! panic("notes: {err}"), 2)
-    _: store.execute(sql_raw("INSERT INTO tags (note, tag) VALUES (2, 'home')")) !! panic("tags: {err}")
-    assert_eq((store.query(sql_raw("SELECT id FROM notes")) !! panic("every note: {err}")).len(), 2)
-    joined: store.query(sql_raw("SELECT notes.owner, tags.tag FROM notes JOIN tags ON tags.note = notes.id")) !! panic("join: {err}")
+    _: migrate(store.all_rows(), "notes-v1", [SQL]{sql_raw("CREATE TABLE notes (id INTEGER, owner TEXT)"), sql_raw("CREATE TABLE tags (note INTEGER, tag TEXT)")}) !! panic("migrate: {err:Debug}")
+    assert_eq(store.execute(sql_raw("INSERT INTO notes (id, owner) VALUES (1, 'ann'), (2, 'ben')")) !! panic("notes: {err:Debug}"), 2)
+    _: store.execute(sql_raw("INSERT INTO tags (note, tag) VALUES (2, 'home')")) !! panic("tags: {err:Debug}")
+    assert_eq((store.query(sql_raw("SELECT id FROM notes")) !! panic("every note: {err:Debug}")).len(), 2)
+    joined: store.query(sql_raw("SELECT notes.owner, tags.tag FROM notes JOIN tags ON tags.note = notes.id")) !! panic("join: {err:Debug}")
     assert_eq(joined.len(), 1)
     assert_eq(row_text(joined[0], "owner") !! panic("owner"), "ben")
     one: (store.query_one(sql_raw("SELECT 1 AS one")) !! None) ?? panic("select 1 reads one row")
@@ -5469,7 +5463,7 @@ priv driver_cache_parity_probe: fn() {
         panic("a connection dropped a table outside db.migrate")
     }
     owned: RowPolicy{table: "notes", owner: true}
-    assert_eq((store.with_policy(owned, "ann").query(sql_raw("SELECT id FROM notes")) !! panic("ann: {err}")).len(), 1)
+    assert_eq((store.with_policy(owned, "ann").query(sql_raw("SELECT id FROM notes")) !! panic("ann: {err:Debug}")).len(), 1)
     assert(store.close())
 }
 
@@ -5813,11 +5807,11 @@ priv materialize_image: fn(base_files: [DiskFile], events: [VfsEvent], boundary:
 // Returns Ok(state_index) in 0..<allowed.len(), or Err(failure_reason).
 priv reopen_and_check: fn(crash_dir: String, db_name: String, disk: [DiskFile], allowed: [String]) -[DB, FS]> Int Err! {
     if files.exists(crash_dir) { files.remove_all(crash_dir) !! () }
-    files.create_dir_all(crash_dir) !! return Err("could not create crash dir: {err}")
+    files.create_dir_all(crash_dir) !! return Err("could not create crash dir: {err:Debug}")
     loop f in disk {
         if !f.exists { skip }
         full: "{crash_dir}/{f.name}"
-        files.write_bytes(full, f.data) !! return Err("could not write crash file {f.name}: {err}")
+        files.write_bytes(full, f.data) !! return Err("could not write crash file {f.name}: {err:Debug}")
     }
     db_path: "{crash_dir}/{db_name}"
     store: open(db_path)
@@ -5920,32 +5914,32 @@ priv build_schedules: fn(base_files: [DiskFile], events: [VfsEvent], seed: Int) 
 // in each transaction) and return base disk snapshot + recorded VFS events.
 priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mode: String) -[DB, FS]> {base: [DiskFile], events: [VfsEvent]} {
     if files.exists(work_dir) { files.remove_all(work_dir) !! () }
-    files.create_dir_all(work_dir) !! panic("mkdir work_dir: {err}")
+    files.create_dir_all(work_dir) !! panic("mkdir work_dir: {err:Debug}")
     db_path: "{work_dir}/ledger.db"
     trace_path: "{work_dir}/vfs.trace"
     init_store: open(db_path)
     _: migrate(init_store.all_rows(), "ledger-v1", [
         SQL{CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, balance INTEGER NOT NULL)},
         SQL{CREATE TABLE transfers (id INTEGER PRIMARY KEY, amount INTEGER NOT NULL, note TEXT NOT NULL)},
-    ]) !! panic("migrate: {err}")
-    _: init_store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (1, 'alice', 1000), (2, 'bob', 1000)}) !! panic("seed accounts: {err}")
-    _: init_store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (1, 0, 'opening')}) !! panic("seed transfers: {err}")
+    ]) !! panic("migrate: {err:Debug}")
+    _: init_store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (1, 'alice', 1000), (2, 'bob', 1000)}) !! panic("seed accounts: {err:Debug}")
+    _: init_store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (1, 0, 'opening')}) !! panic("seed transfers: {err:Debug}")
     ^jm_sql: SQL{SELECT 1}
     #Unsafe("configure journal_mode pragma for crash-reopen test") {
-        jm_sql = SQL.raw("PRAGMA journal_mode = {journal_mode}", "configure journal_mode") !! panic("raw pragma: {err}")
+        jm_sql = SQL.raw("PRAGMA journal_mode = {journal_mode}", "configure journal_mode") !! panic("raw pragma: {err:Debug}")
     }
-    jm_rows: scope_query(init_store.all_rows(), jm_sql, true) !! panic("journal_mode: {err}")
+    jm_rows: scope_query(init_store.all_rows(), jm_sql, true) !! panic("journal_mode: {err:Debug}")
     assert_eq(jm_rows.len(), 1)
     _: init_store.close()
     store: open(db_path)
     ^sync_sql: SQL{SELECT 1}
     #Unsafe("configure synchronous pragma for crash-reopen test") {
-        sync_sql = SQL.raw("PRAGMA synchronous = {sync_mode}", "configure synchronous") !! panic("raw pragma: {err}")
+        sync_sql = SQL.raw("PRAGMA synchronous = {sync_mode}", "configure synchronous") !! panic("raw pragma: {err:Debug}")
     }
-    _: store.execute_schema(sync_sql) !! panic("synchronous: {err}")
+    _: store.execute_schema(sync_sql) !! panic("synchronous: {err:Debug}")
     // Snapshot every durable DB file present at the moment tracing begins
     // (in WAL mode, opening the store already creates the empty 0-byte -wal file).
-    ^base_files: [DiskFile]{DiskFile{name: "ledger.db", exists: true, data: files.read_bytes(db_path) !! panic("read base db: {err}")}}
+    ^base_files: [DiskFile]{DiskFile{name: "ledger.db", exists: true, data: files.read_bytes(db_path) !! panic("read base db: {err:Debug}")}}
     wal_path: "{work_dir}/ledger.db-wal"
     if files.exists(wal_path) {
         base_files.push(DiskFile{name: "ledger.db-wal", exists: true, data: files.read_bytes(wal_path) !! [U8]{}})
@@ -5956,22 +5950,22 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
     }
     assert(store.trace_vfs(Val(trace_path)))
     // Transaction 1: S0 -> S1 (mutates both `accounts` and `transfers` pages).
-    tx1: store.begin() !! panic("tx1 begin: {err}")
-    _: store.execute(SQL{UPDATE accounts SET balance = 750 WHERE id = 1}) !! panic("tx1 u1: {err}")
-    _: store.execute(SQL{UPDATE accounts SET balance = 1250 WHERE id = 2}) !! panic("tx1 u2: {err}")
-    _: store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (2, 250, 'tx1')}) !! panic("tx1 ins: {err}")
-    tx1.commit() !! panic("tx1 commit: {err}")
+    tx1: store.begin() !! panic("tx1 begin: {err:Debug}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 750 WHERE id = 1}) !! panic("tx1 u1: {err:Debug}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 1250 WHERE id = 2}) !! panic("tx1 u2: {err:Debug}")
+    _: store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (2, 250, 'tx1')}) !! panic("tx1 ins: {err:Debug}")
+    tx1.commit() !! panic("tx1 commit: {err:Debug}")
     // Transaction 2: S1 -> S2 (mutates both `accounts` and `transfers` pages).
-    tx2: store.begin() !! panic("tx2 begin: {err}")
-    _: store.execute(SQL{UPDATE accounts SET balance = 850 WHERE id = 1}) !! panic("tx2 u1: {err}")
-    _: store.execute(SQL{UPDATE accounts SET balance = 1150 WHERE id = 2}) !! panic("tx2 u2: {err}")
-    _: store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (3, 'carol', 500)}) !! panic("tx2 ins acc: {err}")
-    _: store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (3, 100, 'tx2')}) !! panic("tx2 ins tx: {err}")
-    tx2.commit() !! panic("tx2 commit: {err}")
+    tx2: store.begin() !! panic("tx2 begin: {err:Debug}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 850 WHERE id = 1}) !! panic("tx2 u1: {err:Debug}")
+    _: store.execute(SQL{UPDATE accounts SET balance = 1150 WHERE id = 2}) !! panic("tx2 u2: {err:Debug}")
+    _: store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (3, 'carol', 500)}) !! panic("tx2 ins acc: {err:Debug}")
+    _: store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (3, 100, 'tx2')}) !! panic("tx2 ins tx: {err:Debug}")
+    tx2.commit() !! panic("tx2 commit: {err:Debug}")
     assert(store.trace_vfs(None))
     _: store.close()
-    trace_text: files.read(trace_path) !! panic("read trace: {err}")
-    raw_events: parse_trace(trace_text) !! panic("parse trace: {err}")
+    trace_text: files.read(trace_path) !! panic("read trace: {err:Debug}")
+    raw_events: parse_trace(trace_text) !! panic("parse trace: {err:Debug}")
     events: assign_inodes(base_files, raw_events)
     {base: base_files, events: events}
 }
@@ -6193,7 +6187,7 @@ priv assert_mode_passes: fn(root: String, tag: String, journal_mode: String, syn
 }
 
 #Test("db_crash_reopen") {
-    root: files.mkdtemp("db_crash_reopen") !! panic("mkdtemp: {err}")
+    root: files.mkdtemp("db_crash_reopen") !! panic("mkdtemp: {err:Debug}")
     s0: "1:alice:1000,2:bob:1000|1:0:opening"
     s1: "1:alice:750,2:bob:1250|1:0:opening,2:250:tx1"
     s2: "1:alice:850,2:bob:1150,3:carol:500|1:0:opening,2:250:tx1,3:100:tx2"
@@ -6459,7 +6453,7 @@ priv validate_trace: fn(trace_text: String) -> TraceStats Err! {
 priv evaluate_crash_run: fn(storage: StorageSpec, oracle: OracleSpec, trace_text: String, cfg: ScheduleConfig) -> CrashRefusalVerdict {
     if validate_storage(storage) == .Val(reason) { return .Refused(reason) }
     if validate_oracle(oracle) == .Val(reason) { return .Refused(reason) }
-    stats: validate_trace(trace_text) !! return .Refused("{err}")
+    stats: validate_trace(trace_text) !! return .Refused("{err:Debug}")
     if !cfg.include_dropped {
         return .Refused("incomplete schedule: dropped unsynced write schedules were disabled")
     }
@@ -6493,24 +6487,24 @@ priv evaluate_crash_run: fn(storage: StorageSpec, oracle: OracleSpec, trace_text
 
 priv record_real_trace: fn(work_dir: String) -[DB, FS]> String {
     if files.exists(work_dir) { files.remove_all(work_dir) !! () }
-    files.create_dir_all(work_dir) !! panic("mkdir: {err}")
+    files.create_dir_all(work_dir) !! panic("mkdir: {err:Debug}")
     db_path: "{work_dir}/refusal.db"
     trace_path: "{work_dir}/vfs.trace"
     s0: open(db_path)
-    _: migrate(s0.all_rows(), "v1", [SQL{CREATE TABLE kv (k INTEGER PRIMARY KEY, v INTEGER NOT NULL)}]) !! panic("migrate: {err}")
-    _: s0.execute(SQL{INSERT INTO kv (k, v) VALUES (1, 10)}) !! panic("seed: {err}")
+    _: migrate(s0.all_rows(), "v1", [SQL{CREATE TABLE kv (k INTEGER PRIMARY KEY, v INTEGER NOT NULL)}]) !! panic("migrate: {err:Debug}")
+    _: s0.execute(SQL{INSERT INTO kv (k, v) VALUES (1, 10)}) !! panic("seed: {err:Debug}")
     _: s0.close()
     s1: open(db_path)
     assert(s1.trace_vfs(Val(trace_path)))
-    tx1: s1.begin() !! panic("tx1: {err}")
-    _: s1.execute(SQL{UPDATE kv SET v = 20 WHERE k = 1}) !! panic("u1: {err}")
-    tx1.commit() !! panic("c1: {err}")
-    tx2: s1.begin() !! panic("tx2: {err}")
-    _: s1.execute(SQL{UPDATE kv SET v = 30 WHERE k = 1}) !! panic("u2: {err}")
-    tx2.commit() !! panic("c2: {err}")
+    tx1: s1.begin() !! panic("tx1: {err:Debug}")
+    _: s1.execute(SQL{UPDATE kv SET v = 20 WHERE k = 1}) !! panic("u1: {err:Debug}")
+    tx1.commit() !! panic("c1: {err:Debug}")
+    tx2: s1.begin() !! panic("tx2: {err:Debug}")
+    _: s1.execute(SQL{UPDATE kv SET v = 30 WHERE k = 1}) !! panic("u2: {err:Debug}")
+    tx2.commit() !! panic("c2: {err:Debug}")
     assert(s1.trace_vfs(None))
     _: s1.close()
-    files.read(trace_path) !! panic("read trace: {err}")
+    files.read(trace_path) !! panic("read trace: {err:Debug}")
 }
 
 priv assert_refused: fn(v: CrashRefusalVerdict, expected_substr: String, label: String) {
@@ -6522,7 +6516,7 @@ priv assert_refused: fn(v: CrashRefusalVerdict, expected_substr: String, label: 
 }
 
 #Test("crash_harness_refuses_incomplete") {
-    work_dir: files.mkdtemp("db_crash_refusal") !! panic("mkdtemp: {err}")
+    work_dir: files.mkdtemp("db_crash_refusal") !! panic("mkdtemp: {err:Debug}")
     real_trace: record_real_trace(work_dir)
     valid_storage: StorageSpec{fs_type: "ext4", journal_mode: "DELETE", synchronous: "FULL", honors_fsync: true, honors_dirsync: true}
     valid_oracle: OracleSpec{require_integrity_check: true, allowed_states: [String]{"s0", "s1", "s2"}}

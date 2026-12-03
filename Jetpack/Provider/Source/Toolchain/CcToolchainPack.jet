@@ -228,9 +228,9 @@ provider_cc_pack_ensure: fn(verification: StoreVerification, roots: HangarRoots,
     hangar: roots.hangar_dir()
     provider_cc_ensure_real_directory(hangar) !! return Err(ProviderError.BadOutput(err.message()))
     area: files.join(hangar, "{STORE_BUILD_SCRATCH_DIR}/cc-pack")
-    files.create_dir_all(area) !! return Err(ProviderError.BadOutput("create C toolchain pack lock directory: {err}"))
+    files.create_dir_all(area) !! return Err(ProviderError.BadOutput("create C toolchain pack lock directory: {err:Debug}"))
     short: provider_cc_pack_short(asset.sha256)
-    _held: files.lock(files.join(area, "{CC_PACK_PACKAGE}-{short}.lock")) !! return Err(ProviderError.BadOutput("lock C toolchain pack install: {err}"))
+    _held: files.lock(files.join(area, "{CC_PACK_PACKAGE}-{short}.lock")) !! return Err(ProviderError.BadOutput("lock C toolchain pack install: {err:Debug}"))
     if provider_cc_pack_lookup(verification, roots, asset) == {
         .Ok(value) -> found = value
         .Err(error) -> return Err(ProviderError.BadOutput(error.message()))
@@ -316,15 +316,15 @@ provider_cc_pack_fetch: fn(url: String, asset: CcPackAsset, release: String?, of
 // that install verifies and deletes, so it is never flushed.
 provider_cc_pack_download: fn(url: String, destination: String, asset: CcPackAsset) -[FS, Env, Net, Time.Wait]> CcToolchainError! {
     response: provider_native_get_within(url, "C toolchain pack", CC_PACK_FETCH_TIMEOUT_MS) !! return Err(CcToolchainError.Invalid(err.message()))
-    ^output: files.create(destination, if_exists: .Refuse) !! return Err(CcToolchainError.Invalid("create C toolchain pack staging file: {err}"))
+    ^output: files.create(destination, if_exists: .Refuse) !! return Err(CcToolchainError.Invalid("create C toolchain pack staging file: {err:Debug}"))
     ^total: 0
     loop part in response.body().chunks(CC_PACK_READ_CHUNK) {
-        chunk: part !! return Err(CcToolchainError.Invalid("download C toolchain pack: {err}"))
+        chunk: part !! return Err(CcToolchainError.Invalid("download C toolchain pack: {err:Debug}"))
         total += chunk.len()
         if total > asset.size {
             return Err(CcToolchainError.Invalid("C toolchain pack at {url} is larger than the {asset.size} bytes this jet expects"))
         }
-        output.write_bytes(chunk) !! return Err(CcToolchainError.Invalid("write C toolchain pack staging file: {err}"))
+        output.write_bytes(chunk) !! return Err(CcToolchainError.Invalid("write C toolchain pack staging file: {err:Debug}"))
     }
 }
 
@@ -334,7 +334,7 @@ provider_cc_pack_verify_archive: fn(file: ^files.FileReader, asset: CcPackAsset,
     ^hasher: StreamingSHA256.new()
     ^total: 0
     loop {
-        chunk: file.read_bytes(CC_PACK_READ_CHUNK) !! return Err(CcToolchainError.Invalid("read C toolchain pack from {origin}: {err}"))
+        chunk: file.read_bytes(CC_PACK_READ_CHUNK) !! return Err(CcToolchainError.Invalid("read C toolchain pack from {origin}: {err:Debug}"))
         if chunk.len() == 0 { break }
         total += chunk.len()
         if total > asset.size {
@@ -346,16 +346,16 @@ provider_cc_pack_verify_archive: fn(file: ^files.FileReader, asset: CcPackAsset,
     if actual != asset.sha256 {
         return Err(CcToolchainError.PackHashMismatch{origin: origin, expected: asset.sha256, actual: actual})
     }
-    file.seek(0) !! return Err(CcToolchainError.Invalid("rewind C toolchain pack from {origin}: {err}"))
+    file.seek(0) !! return Err(CcToolchainError.Invalid("rewind C toolchain pack from {origin}: {err:Debug}"))
 }
 
 // Verify, unpack, seal and record a pack archive as the pack entry. One
 // open handle is hashed and then unpacked, so the bytes unpacked are the
 // bytes verified.
 provider_cc_pack_install: fn(verification: StoreVerification, roots: HangarRoots, asset: CcPackAsset, archive: CcPackArchive, staging: String) -[FS, Env, Time]> CcPackTools CcToolchainError! {
-    ^file: files.open(archive.path, links: .Refuse) !! return Err(CcToolchainError.Invalid("open C toolchain pack from {archive.origin}: {err}"))
+    ^file: files.open(archive.path, links: .Refuse) !! return Err(CcToolchainError.Invalid("open C toolchain pack from {archive.origin}: {err:Debug}"))
     provider_cc_pack_verify_archive(^file, asset, archive.origin)!
-    files.create_dir_all(staging) !! return Err(CcToolchainError.Invalid("create C toolchain pack staging directory: {err}"))
+    files.create_dir_all(staging) !! return Err(CcToolchainError.Invalid("create C toolchain pack staging directory: {err:Debug}"))
     provider_cc_pack_untar(file, staging)!
     manifest: provider_cc_pack_read_manifest(staging, asset)!
     // Untar creates only fresh regular files and directories in private
@@ -441,9 +441,9 @@ provider_cc_pack_digests: fn(staging: String) -[FS, Env]> CcPackDigests CcToolch
 
 // Every regular file below `path`, with its size.
 provider_cc_pack_collect_files: fn(path: String, paths: ^[String], sizes: ^[Int]) -[FS]> CcToolchainError! {
-    entries: files.list_dir(path) !! return Err(CcToolchainError.Invalid("list C toolchain pack directory `{path}`: {err}"))
+    entries: files.list_dir(path) !! return Err(CcToolchainError.Invalid("list C toolchain pack directory `{path}`: {err:Debug}"))
     loop entry in entries {
-        info: files.stat(entry.path) !! return Err(CcToolchainError.Invalid("inspect C toolchain pack entry `{entry.path}`: {err}"))
+        info: files.stat(entry.path) !! return Err(CcToolchainError.Invalid("inspect C toolchain pack entry `{entry.path}`: {err:Debug}"))
         if info.is_symlink { skip }
         if info.is_dir { provider_cc_pack_collect_files(entry.path, ^paths, ^sizes)! } else if info.is_file {
             paths.push(entry.path)
@@ -455,7 +455,7 @@ provider_cc_pack_collect_files: fn(path: String, paths: ^[String], sizes: ^[Int]
 // The SHA-256 of one non-empty pack tool, taken from the pack's file digests.
 provider_cc_pack_tool_sha256: fn(root: String, relative: String, digests: [String:String]) -[FS]> String CcToolchainError! {
     path: provider_cc_checked_relative_path(root, relative, "pack tool `{relative}`")!
-    metadata: files.stat(path) !! return Err(CcToolchainError.Invalid("C toolchain pack tool `{relative}` is unavailable: {err}"))
+    metadata: files.stat(path) !! return Err(CcToolchainError.Invalid("C toolchain pack tool `{relative}` is unavailable: {err:Debug}"))
     if metadata.is_symlink || !metadata.is_file || metadata.size == 0 {
         return Err(CcToolchainError.Invalid("C toolchain pack tool `{relative}` is not a non-empty regular file"))
     }
@@ -554,7 +554,7 @@ CcPackTarStream: struct {
     // At least `need` unread bytes buffered; false at the end of the stream.
     fill: fn(^self, need: Int) -[FS.Read]> Bool CcToolchainError! {
         loop self.buffer.len() - self.at < need {
-            chunk: self.reader.read_bytes(CC_PACK_READ_CHUNK) !! return Err(CcToolchainError.Invalid("decompress C toolchain pack: {err}"))
+            chunk: self.reader.read_bytes(CC_PACK_READ_CHUNK) !! return Err(CcToolchainError.Invalid("decompress C toolchain pack: {err:Debug}"))
             if chunk.len() == 0 { return Ok(false) }
             ^rest: self.buffer.slice(self.at, self.buffer.len())
             rest.extend(chunk)
@@ -590,7 +590,7 @@ CcPackTarStream: struct {
 
     // Write the next `count` bytes to a new file at `path`.
     copy_to: fn(^self, path: String, count: Int) -[FS]> CcToolchainError! {
-        ^output: files.create(path, if_exists: .Refuse) !! return Err(CcToolchainError.Invalid("create `{path}`: {err}"))
+        ^output: files.create(path, if_exists: .Refuse) !! return Err(CcToolchainError.Invalid("create `{path}`: {err:Debug}"))
         ^remaining: count
         loop remaining > 0 {
             if !(self.fill(1)!) {
@@ -598,7 +598,7 @@ CcPackTarStream: struct {
             }
             available: self.buffer.len() - self.at
             step: if available < remaining { available } else { remaining }
-            output.write_bytes(self.buffer.slice(self.at, self.at + step)) !! return Err(CcToolchainError.Invalid("write `{path}`: {err}"))
+            output.write_bytes(self.buffer.slice(self.at, self.at + step)) !! return Err(CcToolchainError.Invalid("write `{path}`: {err:Debug}"))
             self.at += step
             remaining -= step
         }
@@ -646,7 +646,7 @@ provider_cc_pack_untar: fn(file: ^^files.FileReader, destination: String) -[FS]>
         if target == {
             .Val(path) -> {
                 stream.copy_to(path, size)!
-                files.set_mode(path, mode & 0o755) !! return Err(CcToolchainError.Invalid("set the mode of `{name}`: {err}"))
+                files.set_mode(path, mode & 0o755) !! return Err(CcToolchainError.Invalid("set the mode of `{name}`: {err:Debug}"))
             }
             .None -> stream.skip(size)!
         }
@@ -663,7 +663,7 @@ provider_cc_realize_pack: fn(verification: StoreVerification, spec: RefSpec, ctx
     tools: provider_cc_pack_ensure(verification, roots, asset, provider_cc_pack_default_sources(), ctx.offline)!
     provider_cc_ensure_real_directory(ctx.store_dir) !! return Err(ProviderError.BadOutput(err.message()))
     area: files.join(ctx.store_dir, "{STORE_BUILD_SCRATCH_DIR}/cc-target")
-    files.create_dir_all(area) !! return Err(ProviderError.BadOutput("create C toolchain target staging directory: {err}"))
+    files.create_dir_all(area) !! return Err(ProviderError.BadOutput("create C toolchain target staging directory: {err:Debug}"))
     stem: "{CC_TOOLCHAIN_PACKAGE}-{covered.triple}-{provider_cc_pack_short(tools.digest)}-{process.current_pid()}"
     staging: files.join(area, ".{stem}.partial")
     output: files.join(area, stem)
@@ -688,7 +688,7 @@ provider_cc_pack_publish_target: fn(spec: RefSpec, ctx: ProviderCtx, tools: CcPa
         provider_cc_pack_copy_tree(provider_cc_pack_musl_libraries(tools, target, ctx.store_dir)!, files.join(usr, "lib"))!
     }
     store_seal_local_output(staging) !! return Err(CcToolchainError.Invalid("seal C toolchain target `{target.triple}`: {err.message()}"))
-    files.rename(staging, output) !! return Err(CcToolchainError.Invalid("publish C toolchain target `{target.triple}`: {err}"))
+    files.rename(staging, output) !! return Err(CcToolchainError.Invalid("publish C toolchain target `{target.triple}`: {err:Debug}"))
     bundle_sha256: pkg_try_output_hash_of(output) !! return Err(CcToolchainError.Invalid("hash C toolchain target: {err.message()}"))
     sysroot_sha256: pkg_try_output_hash_of(files.join(output, "sysroot")) !! return Err(CcToolchainError.Invalid("hash C toolchain sysroot: {err.message()}"))
     libc_version: if target.libc == "glibc" { tools.manifest.glibc } else { tools.manifest.musl }
@@ -789,13 +789,13 @@ provider_cc_pack_descriptor: fn(entry_id: String, root: String, pack_root: Strin
 // Copy a pack subtree into a writable staging tree, refusing symlinks and
 // special files.
 provider_cc_pack_copy_tree: fn(source: String, destination: String) -[FS]> CcToolchainError! {
-    metadata: files.stat(source) !! return Err(CcToolchainError.Invalid("read C toolchain pack `{source}`: {err}"))
+    metadata: files.stat(source) !! return Err(CcToolchainError.Invalid("read C toolchain pack `{source}`: {err:Debug}"))
     if metadata.is_symlink {
         return Err(CcToolchainError.Invalid("C toolchain pack contains symlink `{source}`"))
     }
     if metadata.is_dir {
-        files.create_dir_all(destination) !! return Err(CcToolchainError.Invalid("create `{destination}`: {err}"))
-        children: files.list_dir(source) !! return Err(CcToolchainError.Invalid("read C toolchain pack directory `{source}`: {err}"))
+        files.create_dir_all(destination) !! return Err(CcToolchainError.Invalid("create `{destination}`: {err:Debug}"))
+        children: files.list_dir(source) !! return Err(CcToolchainError.Invalid("read C toolchain pack directory `{source}`: {err:Debug}"))
         loop child in children {
             provider_cc_pack_copy_tree(files.join(source, child.name), files.join(destination, child.name))!
         }
@@ -804,8 +804,8 @@ provider_cc_pack_copy_tree: fn(source: String, destination: String) -[FS]> CcToo
     if !metadata.is_file {
         return Err(CcToolchainError.Invalid("C toolchain pack contains unsupported node `{source}`"))
     }
-    files.copy2(source, destination) !! return Err(CcToolchainError.Invalid("copy C toolchain pack file `{source}`: {err}"))
-    files.set_mode(destination, ((metadata.mode) | 0o200) & 0o755) !! return Err(CcToolchainError.Invalid("set the mode of `{destination}`: {err}"))
+    files.copy2(source, destination) !! return Err(CcToolchainError.Invalid("copy C toolchain pack file `{source}`: {err:Debug}"))
+    files.set_mode(destination, ((metadata.mode) | 0o200) & 0o755) !! return Err(CcToolchainError.Invalid("set the mode of `{destination}`: {err:Debug}"))
 }
 
 // The directory holding musl's libraries for `target`, built from the pack
@@ -824,8 +824,8 @@ provider_cc_pack_musl_libraries: fn(tools: CcPackTools, target: CcPackTarget, ha
     built: files.join(area, name)
     lib: files.join(built, "lib")
     if provider_cc_node_exists(lib) { return Ok(lib) }
-    files.create_dir_all(area) !! return Err(CcToolchainError.Invalid("create the shared musl build directory: {err}"))
-    _held: files.lock(files.join(area, "{name}.lock")) !! return Err(CcToolchainError.Invalid("lock the shared musl build: {err}"))
+    files.create_dir_all(area) !! return Err(CcToolchainError.Invalid("create the shared musl build directory: {err:Debug}"))
+    _held: files.lock(files.join(area, "{name}.lock")) !! return Err(CcToolchainError.Invalid("lock the shared musl build: {err:Debug}"))
     if provider_cc_node_exists(lib) { return Ok(lib) }
     staging: files.join(area, ".{name}-{process.current_pid()}.partial")
     scratch: files.join(area, ".{name}-{process.current_pid()}.build")
@@ -842,7 +842,7 @@ provider_cc_pack_musl_libraries: fn(tools: CcPackTools, target: CcPackTarget, ha
     provider_cc_remove_tree(scratch)
     files.rename(staging, built) !! {
         provider_cc_remove_tree(staging)
-        return Err(CcToolchainError.Invalid("publish the shared musl build for {target.triple}: {err}"))
+        return Err(CcToolchainError.Invalid("publish the shared musl build for {target.triple}: {err:Debug}"))
     }
     Ok(lib)
 }
@@ -854,9 +854,9 @@ provider_cc_pack_build_musl: fn(tools: CcPackTools, target: CcPackTarget, lib: S
     term.eprint("building musl for {target.short} (first time only)")
     source_root: files.join(tools.root, "musl/src")
     internal: files.join(scratch, "internal")
-    files.create_dir_all(internal) !! return Err(CcToolchainError.Invalid("create musl build directory: {err}"))
-    files.create_dir_all(lib) !! return Err(CcToolchainError.Invalid("create musl library directory: {err}"))
-    files.write(files.join(internal, "version.h"), "#define VERSION \"{tools.manifest.musl}\"\n") !! return Err(CcToolchainError.Invalid("write musl version header: {err}"))
+    files.create_dir_all(internal) !! return Err(CcToolchainError.Invalid("create musl build directory: {err:Debug}"))
+    files.create_dir_all(lib) !! return Err(CcToolchainError.Invalid("create musl library directory: {err:Debug}"))
+    files.write(files.join(internal, "version.h"), "#define VERSION \"{tools.manifest.musl}\"\n") !! return Err(CcToolchainError.Invalid("write musl version header: {err:Debug}"))
     clang: files.join(tools.root, CC_PACK_CLANG)
     flags: [String]{
         "--target={target.triple}",
@@ -902,21 +902,21 @@ provider_cc_pack_build_musl: fn(tools: CcPackTools, target: CcPackTarget, lib: S
         source: if provider_cc_is_regular_file(arch_source) { arch_source } else { files.join(source_root, "crt/{name}.c") }
         specs.push(provider_cc_pack_compile(clang, flags, source, files.join(lib, "{name}.o"), name == "Scrt1" || name == "rcrt1"))
     }
-    receipts: process.run_all(specs, sys.cpu_count()) !! return Err(CcToolchainError.Invalid("run the pack compiler: {err}"))
+    receipts: process.run_all(specs, sys.cpu_count()) !! return Err(CcToolchainError.Invalid("run the pack compiler: {err:Debug}"))
     loop result in receipts {
-        receipt: result !! return Err(CcToolchainError.Invalid("run the pack compiler: {err}"))
+        receipt: result !! return Err(CcToolchainError.Invalid("run the pack compiler: {err:Debug}"))
         if !receipt.success {
             return Err(CcToolchainError.Invalid("building musl for {target.triple} failed ({provider_cc_pack_ended(receipt)}): {provider_cc_pack_clip(receipt.errors)}"))
         }
     }
     ^archive: [String]{files.join(tools.root, CC_PACK_AR), "rcs", files.join(lib, "libc.a")}
     archive.extend(objects)
-    linked: process.cmd(archive).cwd(scratch).env_clear().stdout(.Capture).stderr(.Capture).run() !! return Err(CcToolchainError.Invalid("run the pack archiver: {err}"))
+    linked: process.cmd(archive).cwd(scratch).env_clear().stdout(.Capture).stderr(.Capture).run() !! return Err(CcToolchainError.Invalid("run the pack archiver: {err:Debug}"))
     if !linked.success {
         return Err(CcToolchainError.Invalid("archiving musl for {target.triple} failed ({provider_cc_pack_ended(linked)}): {provider_cc_pack_clip(linked.errors)}"))
     }
     loop name in CC_PACK_MUSL_EMPTY_LIBS {
-        files.write(files.join(lib, "lib{name}.a"), CC_PACK_EMPTY_ARCHIVE) !! return Err(CcToolchainError.Invalid("write empty musl archive `lib{name}.a`: {err}"))
+        files.write(files.join(lib, "lib{name}.a"), CC_PACK_EMPTY_ARCHIVE) !! return Err(CcToolchainError.Invalid("write empty musl archive `lib{name}.a`: {err:Debug}"))
     }
 }
 

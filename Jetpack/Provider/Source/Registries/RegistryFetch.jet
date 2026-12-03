@@ -86,42 +86,42 @@ impl ProviderError -> RegistryError { RegistryError.Provider(self) }
 provider_registry_read_bytes: fn(path: String, context: String) -[FS]> [U8] RegistryError! {
     if files.read_bytes(path) == {
         .Ok(bytes) -> Ok(bytes)
-        .Err(error) -> Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
 provider_registry_read_text: fn(path: String, context: String) -[FS]> String RegistryError! {
     if files.read(path) == {
         .Ok(text) -> Ok(text)
-        .Err(error) -> return Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> return Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
 provider_registry_write_text: fn(path: String, text: String, context: String) -[FS]> RegistryError! {
     if files.write(path, text) == {
         .Ok(_) -> {}
-        .Err(error) -> return Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> return Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
 provider_registry_create_dir_all: fn(path: String, context: String) -[FS]> RegistryError! {
     if files.create_dir_all(path) == {
         .Ok(_) -> {}
-        .Err(error) -> return Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> return Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
 provider_registry_copy: fn(from: String, to: String, context: String) -[FS]> RegistryError! {
     if files.copy2(from, to) == {
         .Ok(_) -> {}
-        .Err(error) -> return Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> return Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
 provider_registry_set_mode: fn(path: String, mode: Int, context: String) -[FS]> RegistryError! {
     if files.set_mode(path, mode) == {
         .Ok(_) -> {}
-        .Err(error) -> return Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> return Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
@@ -143,7 +143,7 @@ provider_registry_archive_root: fn(unpack: String) -[FS]> String RegistryError! 
     entries: if files.list_dir(unpack) == {
         .Ok(listed) -> listed
         .Err(error) -> {
-            return Err(RegistryError.Reason("could not inspect unpacked source: {error}"))
+            return Err(RegistryError.Reason("could not inspect unpacked source: {error:Debug}"))
         }
     }
     if entries.len() == 1 && files.is_dir(entries[0].path) { return Ok(entries[0].path) }
@@ -158,7 +158,7 @@ provider_registry_scratch: fn(store: String, label: String, context: String) -[F
     provider_registry_create_dir_all(parent, context)!
     if provider_exclusive_temp_dir(parent, "{label}-{process.current_pid()}-") == {
         .Ok(path) -> Ok(path)
-        .Err(error) -> Err(RegistryError.Reason("{context}: {error}"))
+        .Err(error) -> Err(RegistryError.Reason("{context}: {error:Debug}"))
     }
 }
 
@@ -199,7 +199,7 @@ provider_registry_which: fn(tool: String) -[FS, Env]> String? { files.which(tool
 // Run one provisioned tool and require success: `could not {action}: {error}`
 // when it cannot start, `failure` when it exits unsuccessfully.
 provider_registry_run: fn(spec: ProcessSpec, action: String, failure: String) -[Exec, Time.Wait]> RegistryError! {
-    receipt: spec.run() !! return Err(RegistryError.Reason("could not {action}: {err}"))
+    receipt: spec.run() !! return Err(RegistryError.Reason("could not {action}: {err:Debug}"))
     if !receipt.success { return Err(RegistryError.Reason(failure)) }
 }
 
@@ -495,12 +495,12 @@ RegistryAuthority: struct {
         out: if files.create(body_path) == {
             .Ok(writer) -> writer
             .Err(error) -> {
-                return Err(RegistryError.Reason("could not stage fetched bytes: {error}"))
+                return Err(RegistryError.Reason("could not stage fetched bytes: {error:Debug}"))
             }
         }
         if response.body().copy_to(out, PROVIDER_MAX_DOWNLOAD_BYTES) == {
             .Ok(_) -> {}
-            .Err(error) -> { return Err(RegistryError.Reason("could not fetch `{url}`: {error}")) }
+            .Err(error) -> { return Err(RegistryError.Reason("could not fetch `{url}`: {error:Debug}")) }
         }
         provider_registry_ensure_download_budget(body_path)!
         if files.rename(body_path, destination) == {
@@ -529,7 +529,7 @@ RegistryAuthority: struct {
             response: if http_client.send(request) == {
                 .Ok(sent) -> sent
                 .Err(error) -> {
-                    return Err(RegistryError.Reason("could not fetch `{url}`: {error}"))
+                    return Err(RegistryError.Reason("could not fetch `{url}`: {error:Debug}"))
                 }
             }
             status: response.status()
@@ -653,7 +653,7 @@ provider_registry_ensure_download_budget: fn(path: String) -[FS]> RegistryError!
     stat: if files.stat(path) == {
         .Ok(found) -> found
         .Err(error) -> {
-            return Err(RegistryError.Reason("could not inspect fetched bytes: {error}"))
+            return Err(RegistryError.Reason("could not inspect fetched bytes: {error:Debug}"))
         }
     }
     if stat.size > PROVIDER_MAX_DOWNLOAD_BYTES {
@@ -1063,7 +1063,7 @@ provider_registry_extract_tar: fn(path: String, gzipped: Bool, destination: Stri
         ^out: if files.create(target, if_exists: .Replace, mode: (member.mode) & 0o777) == {
             .Ok(writer) -> writer
             .Err(error) -> {
-                return Err(RegistryError.Reason("could not create `{entry.name}`: {error}"))
+                return Err(RegistryError.Reason("could not create `{entry.name}`: {error:Debug}"))
             }
         }
         out.write_bytes(stream[member.start..<(member.start + entry.size)]) !! return Err(RegistryError.Reason("could not write `{entry.name}`"))

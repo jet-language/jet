@@ -251,7 +251,7 @@ repo_root: fn() -[Env, Exec, FS, IO]> String {
 }
 
 absolute: fn(path: String) -[Env, Exec, FS, IO]> String {
-    files.absolute(path) !! fail("`{path}` cannot be resolved: {err}")
+    files.absolute(path) !! fail("`{path}` cannot be resolved: {err:Debug}")
 }
 
 parse_options: fn(args: [String]) -[Env, Exec, FS, IO]> Options {
@@ -290,8 +290,8 @@ parse_options: fn(args: [String]) -[Env, Exec, FS, IO]> Options {
 
 manifest_head: fn(path: String) -[Env, Exec, FS, IO]> String {
     if path == "" { return "" }
-    text: files.read(path) !! return fail("`{path}` cannot be read: {err}")
-    tree: json.parse(text) !! return fail("`{path}` is not JSON: {err}")
+    text: files.read(path) !! return fail("`{path}` cannot be read: {err:Debug}")
+    tree: json.parse(text) !! return fail("`{path}` is not JSON: {err:Debug}")
     text_field(tree, "head")
 }
 
@@ -304,7 +304,7 @@ proof_path: fn(repo: String) -> String { "{files.dirname(repo)}/source.manifest.
 // SOURCE's pinned commit, once Tools/Agent/ProofSource.jet confirms it still
 // holds the bytes its sibling source.manifest.json records.
 pinned: fn(source: String, head: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem! {
-    ran: process.cmd([String]{jet_cli(), "{source}/Tools/Agent/ProofSource.jet", "check", source, head}).cwd(source).run() !! return Err(problem("the proof source check cannot start: {err}"))
+    ran: process.cmd([String]{jet_cli(), "{source}/Tools/Agent/ProofSource.jet", "check", source, head}).cwd(source).run() !! return Err(problem("the proof source check cannot start: {err:Debug}"))
     if ran.code != 0 || ran.signal != None {
         reason: ran.errors.trim()
         return Err(problem(if reason != "" { reason.copy() } else { "proof source check failed for {source}" }))
@@ -314,8 +314,8 @@ pinned: fn(source: String, head: String) -[Env, Exec, FS, IO, Time, Time.Wait]> 
 
 current_head: fn(repo: String) -[Env, Exec, FS, IO, Time, Time.Wait]> String Problem! {
     path: proof_path(repo)
-    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
-    tree: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err}"))
+    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
+    tree: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err:Debug}"))
     pinned(repo, text_field(tree, "commit")) !! return Err(err)
 }
 
@@ -325,7 +325,7 @@ use_pinned_source: fn(repo: String, head: String, args: [String]) -[Env, Exec, F
         pinned(repo, head) !! return fail(err.message)
         return
     }
-    exported: process.cmd([String]{jet_cli(), "{repo}/Tools/Agent/ProofSource.jet", head, repo}).cwd(repo).output_limit(8388608).run() !! return fail("the source export cannot start: {err}")
+    exported: process.cmd([String]{jet_cli(), "{repo}/Tools/Agent/ProofSource.jet", head, repo}).cwd(repo).output_limit(8388608).run() !! return fail("the source export cannot start: {err:Debug}")
     if exported.code != 0 || exported.signal != None {
         return fail("the source export of {head} failed: {exported.errors.trim()}")
     }
@@ -333,7 +333,7 @@ use_pinned_source: fn(repo: String, head: String, args: [String]) -[Env, Exec, F
     pinned(source, head) !! return fail(err.message)
     ^argv: [String]{jet_cli(), "{source}{TOOL}"}
     loop arg in args { argv.push(arg.copy()) }
-    child: process.cmd(argv).cwd(source).stdout(.Inherit).stderr(.Inherit).run() !! return fail("the pinned copy cannot start: {err}")
+    child: process.cmd(argv).cwd(source).stdout(.Inherit).stderr(.Inherit).run() !! return fail("the pinned copy cannot start: {err:Debug}")
     process.exit(if child.signal != None { 1 } else { child.code })
 }
 
@@ -363,12 +363,12 @@ collate: fn(left: String, right: String) -> Ordering {
 // The files ending in `extension` under `directory` (repository-relative),
 // in collation order; package.jet is a manifest, never a member.
 files_under: fn(repo: String, directory: String, extension: String) -[Env, Exec, FS, IO]> [String] {
-    ^listed: files.list_dir("{repo}/{directory}") !! return fail("`{directory}` cannot be listed: {err}")
+    ^listed: files.list_dir("{repo}/{directory}") !! return fail("`{directory}` cannot be listed: {err:Debug}")
     listed.sort_by(fn(left: DirEntry, right: DirEntry) { collate(left.name, right.name) })
     ^out: [String]{}
     loop entry in listed {
         path: "{directory}/{entry.name}"
-        meta: files.stat("{repo}/{path}") !! return fail("`{path}` cannot be read: {err}")
+        meta: files.stat("{repo}/{path}") !! return fail("`{path}` cannot be read: {err:Debug}")
         if meta.is_symlink {
             return fail("registry inventory must not follow symlinks: {repo}/{path}")
         }
@@ -493,7 +493,7 @@ tests_in: fn(text: String) -> [String] Problem! {
         }
         if !closed { return Err(problem("registry Test must have an exact literal name")) }
         literal: String.from_bytes(raw.slice(quote, end + 1)) !! return Err(problem("registry Test must have an exact literal name"))
-        parsed: json.parse(literal) !! return Err(problem("registry Test name {literal} is not a JSON string literal: {err}"))
+        parsed: json.parse(literal) !! return Err(problem("registry Test name {literal} is not a JSON string literal: {err:Debug}"))
         if parsed == .Text(name) { names.push(name.copy()) } else {
             return Err(problem("registry Test must have an exact literal name"))
         }
@@ -509,25 +509,25 @@ Patterns: struct {
 
 patterns: fn() -[Exec, IO]> Patterns {
     Patterns{
-        entry: regex.compile_with("^run:\\s*fn\\s*\\(", regex.flags(false, true, false)) !! fail("entry pattern: {err}"),
-        abi: regex.compile_with("\\bfn\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\(|^\\s*(?:#[A-Za-z]+(?:\\([^)\\n]*\\))?\\s+)*(?:pub\\s+)?[A-Za-z_][A-Za-z0-9_.]*:\\s*fn\\s*[(<]", regex.flags(false, true, false)) !! fail("ABI pattern: {err}"),
-        nested: regex.compile("/Tests/(?:[A-Za-z0-9]+\\.fixture/)?(?:fixtures|Fixtures)/") !! fail("fixture pattern: {err}"),
+        entry: regex.compile_with("^run:\\s*fn\\s*\\(", regex.flags(false, true, false)) !! fail("entry pattern: {err:Debug}"),
+        abi: regex.compile_with("\\bfn\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\(|^\\s*(?:#[A-Za-z]+(?:\\([^)\\n]*\\))?\\s+)*(?:pub\\s+)?[A-Za-z_][A-Za-z0-9_.]*:\\s*fn\\s*[(<]", regex.flags(false, true, false)) !! fail("ABI pattern: {err:Debug}"),
+        nested: regex.compile("/Tests/(?:[A-Za-z0-9]+\\.fixture/)?(?:fixtures|Fixtures)/") !! fail("fixture pattern: {err:Debug}"),
     }
 }
 
 sha256_file: fn(repo: String, path: String) -[Env, Exec, FS, IO]> String {
-    crypto.sha256(files.read_bytes("{repo}/{path}") !! return fail("`{path}` cannot be read: {err}")).hex()
+    crypto.sha256(files.read_bytes("{repo}/{path}") !! return fail("`{path}` cannot be read: {err:Debug}")).hex()
 }
 
 inventory: fn(repo: String) -[Env, Exec, FS, IO]> [Census] {
     ^found: [Census]{}
     shapes: patterns()
-    ^packages: files.list_dir("{repo}/Compiler") !! return fail("Compiler cannot be listed: {err}")
+    ^packages: files.list_dir("{repo}/Compiler") !! return fail("Compiler cannot be listed: {err:Debug}")
     packages.sort_by(fn(left: DirEntry, right: DirEntry) { collate(left.name, right.name) })
     loop item in packages {
         if !item.is_dir || !files.is_dir("{repo}/Compiler/{item.name}/Tests") { skip }
         loop source in files_under(repo, "Compiler/{item.name}/Tests", ".jet") {
-            text: files.read("{repo}/{source}") !! return fail("`{source}` cannot be read: {err}")
+            text: files.read("{repo}/{source}") !! return fail("`{source}` cannot be read: {err:Debug}")
             masked: String.from_bytes(code_mask(text.bytes())) !! return fail("`{source}` masks to invalid UTF-8")
             names: tests_in(text) !! return fail(err.message)
             entry: shapes.entry.is_match(masked)
@@ -579,12 +579,12 @@ registry_rows: fn(census: [Census]) -> [Registry] {
 testkit_inventory: fn(repo: String) -[Env, Exec, FS, IO]> Kit {
     sources: [String]{"{KIT_PACKAGE}/package.jet"}
     cases: files_under(repo, "Tests/Cases", ".case")
-    requirement: regex.compile("^(?:requires: tool:|when tool |step(?: [^:]+)?: )") !! return fail("requirement pattern: {err}")
-    rust: regex.compile("\\b(?:cargo|rustc|rustup)\\b") !! return fail("Rust tool pattern: {err}")
+    requirement: regex.compile("^(?:requires: tool:|when tool |step(?: [^:]+)?: )") !! return fail("requirement pattern: {err:Debug}")
+    rust: regex.compile("\\b(?:cargo|rustc|rustup)\\b") !! return fail("Rust tool pattern: {err:Debug}")
     ^requirements: [Dyn]{}
     ^case_rows: [Dyn]{}
     loop path in cases {
-        bytes: files.read_bytes("{repo}/{path}") !! return fail("`{path}` cannot be read: {err}")
+        bytes: files.read_bytes("{repo}/{path}") !! return fail("`{path}` cannot be read: {err:Debug}")
         case_rows.push(Dyn.Object([String:Dyn]{"path": Dyn.Text(path.copy()), "sha256": Dyn.Text(crypto.sha256(bytes).hex())}))
         text: String.from_bytes(bytes) !! return fail("`{path}` is not UTF-8")
         ^number: 0
@@ -660,8 +660,8 @@ blank_match: fn(found: Match) -> String {
 // Package imports blanked; a repeated single-line Core import blanked.
 strip_imports: fn(text: String) -[Exec, IO]> String {
     // `(?:\n|\z)`, not a multiline `$`: Core regex's `$` matches only at the end of the text.
-    package_import: regex.compile_with("^use (?:jet_\\w+|compiler_bootstrap)\\.(?:\\[[^\\]]*\\]|[A-Za-z_][A-Za-z0-9_]*[ \\t]*(?:\\n|\\z))", regex.flags(false, true, false)) !! return fail("import pattern: {err}")
-    core_import: regex.compile("use (?:[A-Za-z_][A-Za-z0-9_]*: )?core\\.[^\\[\\n]*") !! return fail("Core import pattern: {err}")
+    package_import: regex.compile_with("^use (?:jet_\\w+|compiler_bootstrap)\\.(?:\\[[^\\]]*\\]|[A-Za-z_][A-Za-z0-9_]*[ \\t]*(?:\\n|\\z))", regex.flags(false, true, false)) !! return fail("import pattern: {err:Debug}")
+    core_import: regex.compile("use (?:[A-Za-z_][A-Za-z0-9_]*: )?core\\.[^\\[\\n]*") !! return fail("Core import pattern: {err:Debug}")
     blanked: package_import.replace_all_with(unblock_uses(text), blank_match)
     ^seen: [String]{}
     ^lines: [String]{}
@@ -985,7 +985,7 @@ spec_dyn: fn(found: Spec, runner_sha256: String) -> Dyn {
 // A registry fragment lives in its Tests package's fixture directory; its
 // identity and C witness are named from the Tests package itself.
 transport_home: fn(source: String) -[Exec, IO]> String {
-    fragment: regex.compile("/[A-Za-z0-9]+\\.fixture/") !! return fail("fixture pattern: {err}")
+    fragment: regex.compile("/[A-Za-z0-9]+\\.fixture/") !! return fail("fixture pattern: {err:Debug}")
     fragment.replace_first(source, "/")
 }
 
@@ -1040,7 +1040,7 @@ prepare_transport: fn(repo: String, registry: Registry, out: String, adapter: St
         "kind": Dyn.Text("transport"),
         "path": Dyn.Text(adapter.copy()),
         "cwd": Dyn.Text("{out}/{id}"),
-        "sha256": Dyn.Text(crypto.sha256(files.read_bytes(adapter) !! return fail("`{adapter}` cannot be read: {err}")).hex()),
+        "sha256": Dyn.Text(crypto.sha256(files.read_bytes(adapter) !! return fail("`{adapter}` cannot be read: {err:Debug}")).hex()),
         "testCount": Dyn.Int(1),
         "stdout": Dyn.Text("JET_COMPILER_REGISTRY PASS {id} tests=1\n"),
         "sources": texts(sources),
@@ -1133,7 +1133,7 @@ c_driver: fn(name: String, repo: String) -> String? {
 // The bytes of the first `rt_static_text("…")` literal in `source`, undoing
 // the generators' escapes (Tools/Agent/RuntimeGenerators.jet static_text).
 static_text_literal: fn(source: String, what: String) -> String Problem! {
-    literal: regex.compile("rt_static_text\\(\"((?:[^\"\\\\]|\\\\.)*)\"\\)") !! return Err(problem("static text pattern: {err}"))
+    literal: regex.compile("rt_static_text\\(\"((?:[^\"\\\\]|\\\\.)*)\"\\)") !! return Err(problem("static text pattern: {err:Debug}"))
     loop found in literal.matches(source) {
         body: (found.group(1) ?? "").bytes()
         ^bytes: [U8]{}
@@ -1172,7 +1172,7 @@ static_text_literal: fn(source: String, what: String) -> String Problem! {
 // (`<name>_text`), or its little-endian signed word rows. No runtime
 // manufactures the expected report.
 trap_literal: fn(repo: String, name: String) -[FS]> String Problem! {
-    text: files.read("{repo}/Compiler/JetRuntime/Source/TrapMessages.jet") !! return Err(problem("TrapMessages.jet cannot be read: {err}"))
+    text: files.read("{repo}/Compiler/JetRuntime/Source/TrapMessages.jet") !! return Err(problem("TrapMessages.jet cannot be read: {err:Debug}"))
     raw: "\n{text}".bytes()
     static_head: "\n{name}_text: fn() -> I64 {{"
     line: index_of(raw, static_head, 0)
@@ -1189,7 +1189,7 @@ trap_literal: fn(repo: String, name: String) -[FS]> String Problem! {
     close: index_of(raw, "\n}}", start - 1)
     if close < 0 { return Err(problem("missing frozen trap literal {name}")) }
     body: String.from_bytes(raw.slice(start, close + 1)) !! return Err(problem("trap literal {name} is not UTF-8"))
-    row: regex.compile("trap_write_word\\(I64\\{{(-?\\d+)\\}}, I64\\{{(\\d+)\\}}\\)") !! return Err(problem("trap pattern: {err}"))
+    row: regex.compile("trap_write_word\\(I64\\{{(-?\\d+)\\}}, I64\\{{(\\d+)\\}}\\)") !! return Err(problem("trap pattern: {err:Debug}"))
     ^bytes: [U8]{}
     loop found in row.matches(body) {
         word: Int.parse(found.group(1) ?? "") !! return Err(problem("trap literal {name} has an invalid word"))
@@ -1206,14 +1206,14 @@ trap_literal: fn(repo: String, name: String) -[FS]> String Problem! {
 // The committed owned text `name` of SchedulerMessages.jet: its static text,
 // which must be exactly as long as the text it sizes.
 scheduler_literal: fn(repo: String, name: String) -[FS]> String Problem! {
-    text: files.read("{repo}/Compiler/JetRuntime/Source/SchedulerMessages.jet") !! return Err(problem("SchedulerMessages.jet cannot be read: {err}"))
+    text: files.read("{repo}/Compiler/JetRuntime/Source/SchedulerMessages.jet") !! return Err(problem("SchedulerMessages.jet cannot be read: {err:Debug}"))
     raw: "\n{text}".bytes()
     open: index_of(raw, "\n{name}: fn() -> I64 {{\n", 0)
     if open < 0 { return Err(problem("missing frozen scheduler literal {name}")) }
     close: index_of(raw, "\n}}", open + 1)
     if close < 0 { return Err(problem("missing frozen scheduler literal {name}")) }
     body: String.from_bytes(raw.slice(open, close)) !! return Err(problem("scheduler literal {name} is not UTF-8"))
-    sized: regex.compile("scheduler_text_new\\(I64\\{{(\\d+)\\}}\\)") !! return Err(problem("scheduler pattern: {err}"))
+    sized: regex.compile("scheduler_text_new\\(I64\\{{(\\d+)\\}}\\)") !! return Err(problem("scheduler pattern: {err:Debug}"))
     ^length: -1
     loop found in sized.matches(body) {
         length = Int.parse(found.group(1) ?? "") !! -1
@@ -1274,13 +1274,13 @@ execute: fn(lane: ^Lane, command: String, args: [String], cwd: String, extra: [S
     loop setting in extra { spec = spec.env(setting.name, setting.value) }
     prefix: "{lane.log_dir}/{lane.id.replace("/", "_")}-{lane.evidence.len()}"
     receipt: spec.run() !! {
-        files.write("{prefix}.stdout", "") !! return Err(problem("`{prefix}.stdout` cannot be written: {err}"))
-        files.write("{prefix}.stderr", "") !! return Err(problem("`{prefix}.stderr` cannot be written: {err}"))
-        lane.evidence.push(evidence_row(command, args, cwd, Dyn.Null, Dyn.Null, Dyn.Text("{err}"), prefix))
-        return Err(problem("{command}: {err}; see {prefix}"))
+        files.write("{prefix}.stdout", "") !! return Err(problem("`{prefix}.stdout` cannot be written: {err:Debug}"))
+        files.write("{prefix}.stderr", "") !! return Err(problem("`{prefix}.stderr` cannot be written: {err:Debug}"))
+        lane.evidence.push(evidence_row(command, args, cwd, Dyn.Null, Dyn.Null, Dyn.Text("{err:Debug}"), prefix))
+        return Err(problem("{command}: {err:Debug}; see {prefix}"))
     }
-    files.write("{prefix}.stdout", receipt.output) !! return Err(problem("`{prefix}.stdout` cannot be written: {err}"))
-    files.write("{prefix}.stderr", receipt.errors) !! return Err(problem("`{prefix}.stderr` cannot be written: {err}"))
+    files.write("{prefix}.stdout", receipt.output) !! return Err(problem("`{prefix}.stdout` cannot be written: {err:Debug}"))
+    files.write("{prefix}.stderr", receipt.errors) !! return Err(problem("`{prefix}.stderr` cannot be written: {err:Debug}"))
     code: if receipt.signal != None || receipt.timed_out { Dyn.Null } else { Dyn.Int(receipt.code) }
     failure: if receipt.timed_out { Dyn.Text("timed out after {timeout_ms} ms") } else { Dyn.Null }
     lane.evidence.push(evidence_row(command, args, cwd, code, signal_dyn(receipt.signal), failure, prefix))
@@ -1326,13 +1326,13 @@ exact: fn(ran: Ran, stdout: String, stderr: String) Problem! {
 
 // One front-end command of the production CLI, with its log and record.
 front: fn(lane: ^Lane, args: [String], prefix: String, cwd: String, extra: [Setting]) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
-    files.create_dir_all(files.dirname(prefix)) !! return Err(problem("`{prefix}` cannot be prepared: {err}"))
+    files.create_dir_all(files.dirname(prefix)) !! return Err(problem("`{prefix}` cannot be prepared: {err:Debug}"))
     binary: lane.jet.copy()
     ran: execute(^lane, binary, args, cwd, extra, 0, front_timeout_ms()) !! return Err(err)
-    files.write("{prefix}.front.log", "{ran.stdout}{ran.stderr}") !! return Err(problem("`{prefix}.front.log` cannot be written: {err}"))
+    files.write("{prefix}.front.log", "{ran.stdout}{ran.stderr}") !! return Err(problem("`{prefix}.front.log` cannot be written: {err:Debug}"))
     record: Dyn.Object([String:Dyn]{"command": Dyn.Text(lane.jet.copy()), "args": texts(args), "cwd": Dyn.Text(cwd.copy()), "status": Dyn.Int(ran.code), "signal": Dyn.Null, "error": Dyn.Null, "stdout": Dyn.Text(ran.stdout.copy()), "stderr": Dyn.Text(ran.stderr.copy())})
-    text: json.to_string_pretty(record) !! return Err(problem("the front record cannot be encoded: {err}"))
-    files.write("{prefix}.front.run.json", "{text}\n") !! return Err(problem("`{prefix}.front.run.json` cannot be written: {err}"))
+    text: json.to_string_pretty(record) !! return Err(problem("the front record cannot be encoded: {err:Debug}"))
+    files.write("{prefix}.front.run.json", "{text}\n") !! return Err(problem("`{prefix}.front.run.json` cannot be written: {err:Debug}"))
     Ok()
 }
 
@@ -1346,7 +1346,7 @@ library: fn(lane: ^Lane, file: String, prefix: String, lifecycle: String) -[Env,
     outputs: [String]{".o", ".exports", ".abi.json", ".threads", ".stops", ".eval", ".issues"}
     loop suffix in outputs {
         if files.exists("{prefix}{suffix}") {
-            files.remove("{prefix}{suffix}") !! return Err(problem("`{prefix}{suffix}` cannot be removed: {err}"))
+            files.remove("{prefix}{suffix}") !! return Err(problem("`{prefix}{suffix}` cannot be removed: {err:Debug}"))
         }
     }
     hooks: [Setting]{Setting{name: "JET_FRONT_LIBRARY_OBJECT_OUTPUT", value: prefix.copy()}, Setting{name: "JET_FRONT_LIBRARY_LIFECYCLE", value: lifecycle.copy()}}
@@ -1382,7 +1382,7 @@ fault_report: fn(lane: ^Lane) -[Env, Exec, FS, IO, Time, Time.Wait]> String Prob
     repo: lane.repo.copy()
     report: "{cwd}/fault-report.S"
     report_object: "{cwd}/fault-report.o"
-    files.write(report, "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{repo}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n") !! return Err(problem("`{report}` cannot be written: {err}"))
+    files.write(report, "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{repo}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n") !! return Err(problem("`{report}` cannot be written: {err:Debug}"))
     execute(^lane, "as", [String]{"--64", "-o", report_object, report}, cwd, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
     report_object
 }
@@ -1426,29 +1426,29 @@ runner_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wai
 }
 
 read_json: fn(path: String) -[FS]> Dyn Problem! {
-    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
-    parsed: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err}"))
+    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
+    parsed: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err:Debug}"))
     parsed
 }
 
 copy_tree: fn(from: String, to: String) -[FS]> Problem! {
-    files.create_dir_all(to) !! return Err(problem("`{to}` cannot be created: {err}"))
-    listed: files.list_dir(from) !! return Err(problem("`{from}` cannot be listed: {err}"))
+    files.create_dir_all(to) !! return Err(problem("`{to}` cannot be created: {err:Debug}"))
+    listed: files.list_dir(from) !! return Err(problem("`{from}` cannot be listed: {err:Debug}"))
     loop entry in listed {
         source: "{from}/{entry.name}"
-        meta: files.stat(source, .Follow) !! return Err(problem("`{source}` cannot be read: {err}"))
+        meta: files.stat(source, .Follow) !! return Err(problem("`{source}` cannot be read: {err:Debug}"))
         if meta.is_dir {
             copy_tree(source, "{to}/{entry.name}") !! return Err(err)
             skip
         }
-        files.copy(source, "{to}/{entry.name}") !! return Err(problem("`{source}` cannot be copied: {err}"))
-        files.set_mode("{to}/{entry.name}", meta.mode % 4096) !! return Err(problem("`{to}/{entry.name}` mode: {err}"))
+        files.copy(source, "{to}/{entry.name}") !! return Err(problem("`{source}` cannot be copied: {err:Debug}"))
+        files.set_mode("{to}/{entry.name}", meta.mode % 4096) !! return Err(problem("`{to}/{entry.name}` mode: {err:Debug}"))
     }
     Ok()
 }
 
 sha256_path: fn(path: String) -[FS]> String Problem! {
-    crypto.sha256(files.read_bytes(path) !! return Err(problem("`{path}` cannot be read: {err}"))).hex()
+    crypto.sha256(files.read_bytes(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))).hex()
 }
 
 // The production CLI resolves its runtime beside its executable: stage the
@@ -1457,9 +1457,9 @@ stage_toolchain: fn(jet: String, runtime: Runtime, out: String) -[FS]> String Pr
     staged: "{out}/jet"
     staged_pack: "{out}/jet-runtime/jet_runtime.pack.o"
     if !files.exists(out) {
-        files.create_dir_all(out) !! return Err(problem("`{out}` cannot be created: {err}"))
-        files.copy(jet, staged) !! return Err(problem("`{jet}` cannot be staged: {err}"))
-        files.set_mode(staged, 0o755) !! return Err(problem("`{staged}` cannot be made executable: {err}"))
+        files.create_dir_all(out) !! return Err(problem("`{out}` cannot be created: {err:Debug}"))
+        files.copy(jet, staged) !! return Err(problem("`{jet}` cannot be staged: {err:Debug}"))
+        files.set_mode(staged, 0o755) !! return Err(problem("`{staged}` cannot be made executable: {err:Debug}"))
         copy_tree(runtime.dir, "{out}/jet-runtime") !! return Err(err)
     } else if !files.exists(staged) || !files.exists(staged_pack) || (sha256_path(staged) !! "") != (sha256_path(jet) !! "-") || (sha256_path(staged_pack) !! "") != runtime.pack_sha256 {
         return Err(problem("staged transport toolchain changed"))
@@ -1476,8 +1476,8 @@ run_transport: fn(entry: Dyn, repo: String, jet: String, log_dir: String, runtim
         return Err(problem("transport source/count changed: {id}"))
     }
     out: text_field(entry, "cwd")
-    files.create_dir_all(out) !! return Err(problem("`{out}` cannot be created: {err}"))
-    files.create_dir_all(log_dir) !! return Err(problem("`{log_dir}` cannot be created: {err}"))
+    files.create_dir_all(out) !! return Err(problem("`{out}` cannot be created: {err:Debug}"))
+    files.create_dir_all(log_dir) !! return Err(problem("`{log_dir}` cannot be created: {err:Debug}"))
     staged: stage_toolchain(jet, runtime, "{log_dir}/toolchain") !! return Err(err)
     ^lane: Lane{id: id.copy(), out: out.copy(), repo: repo.copy(), log_dir: log_dir.copy(), jet: staged, object: runtime.object.copy(), evidence: [Dyn]{}}
     if drive(^lane, found) == {
@@ -1500,14 +1500,14 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
         // fragment's own init then overwrites.
         raw: "{out}/raw"
         native: "{out}/native"
-        files.create_dir_all("{native}/Source") !! return Err(problem("`{native}/Source` cannot be created: {err}"))
+        files.create_dir_all("{native}/Source") !! return Err(problem("`{native}/Source` cannot be created: {err:Debug}"))
         ^unit_args: [String]{"--root", "{repo}/Compiler", "unit", raw}
         loop name in found.fragments {
             unit_args.push("--test")
             unit_args.push(name.copy())
         }
         jet_tool(^lane, found.runner, unit_args) !! return Err(err)
-        assembled: files.read("{raw}/unit.jet") !! return Err(problem("`{raw}/unit.jet` cannot be read: {err}"))
+        assembled: files.read("{raw}/unit.jet") !! return Err(problem("`{raw}/unit.jet` cannot be read: {err:Debug}"))
         unit: if found.name == "CollectionsStop" { collections_stop_unit(assembled) !! return Err(err) } else { assembled.copy() }
         entry: if found.call == .Val(call) { "\n#Export(c) jet_rt_plain_fixture: fn() {{ {call}() }}\n" } else { "" }
         ended: if found.ended == .Val(check) { "#Export(c) jet_rt_plain_fixture_ended: fn() {{ {check}() }}\n" } else { "" }
@@ -1516,28 +1516,28 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
             return Err(problem("plain transport {found.name} names no C host and no codec export"))
         }
         fixture: "{native}/Source/Fixture.jet"
-        files.write(fixture, "{unit}{entry}{ended}") !! return Err(problem("`{fixture}` cannot be written: {err}"))
+        files.write(fixture, "{unit}{entry}{ended}") !! return Err(problem("`{fixture}` cannot be written: {err:Debug}"))
         // The unit's own package.jet names its memory kernel by checkout
         // path, the way the composed Fixture.jet names its sources.
-        package: files.read("{raw}/package.jet") !! return Err(problem("`{raw}/package.jet` cannot be read: {err}"))
-        files.write("{native}/package.jet", package) !! return Err(problem("`{native}/package.jet` cannot be written: {err}"))
+        package: files.read("{raw}/package.jet") !! return Err(problem("`{raw}/package.jet` cannot be read: {err:Debug}"))
+        files.write("{native}/package.jet", package) !! return Err(problem("`{native}/package.jet` cannot be written: {err:Debug}"))
         // The fragments witness the allocator a program built without
         // `--checked-alloc` runs, so the checked heap's init hook stays out;
         // a process witness is a C host that links the runtime object itself,
         // so it runs checked and observes the checked heap's frees.
         checked: PROCESS_WITNESSES.contains(found.name)
-        rows: files.read("{repo}/Compiler/JetRuntime/lifecycle.list") !! return Err(problem("`Compiler/JetRuntime/lifecycle.list` cannot be read: {err}"))
+        rows: files.read("{repo}/Compiler/JetRuntime/lifecycle.list") !! return Err(problem("`Compiler/JetRuntime/lifecycle.list` cannot be read: {err:Debug}"))
         ^kept: [String]{}
         loop row in rows.split("\n") {
             if checked || !row.starts_with("jet_rt_alloc_check_init ") { kept.push(row.copy()) }
         }
         lifecycle: "{native}/lifecycle.list"
-        files.write(lifecycle, kept.join("\n")) !! return Err(problem("`{lifecycle}` cannot be written: {err}"))
+        files.write(lifecycle, kept.join("\n")) !! return Err(problem("`{lifecycle}` cannot be written: {err:Debug}"))
         library(^lane, fixture, "{native}/fixture", lifecycle) !! return Err(err)
         generated: "{native}/driver.c"
         driver: if found.witness != "" { "{repo}/{found.witness}" } else { generated.copy() }
         if found.witness == "" {
-            files.write(generated, codec_driver(found.name, export)) !! return Err(problem("`{generated}` cannot be written: {err}"))
+            files.write(generated, codec_driver(found.name, export)) !! return Err(problem("`{generated}` cannot be written: {err:Debug}"))
         }
         binary: "{native}/driver"
         link_with(^lane, found.cflags, driver, "{native}/fixture.o", binary) !! return Err(err)
@@ -1550,7 +1550,7 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
             return publication_verdict(^lane, binary, "{native}/fixture.o", found.expected)!
         }
         if CRYPTO.contains(found.name) { return crypto_verdict(^lane, found.name, binary)! }
-        expected: if found.expected_file != "" { files.read("{repo}/{found.expected_file}") !! return Err(problem("`{found.expected_file}` cannot be read: {err}")) } else { found.expected.copy() }
+        expected: if found.expected_file != "" { files.read("{repo}/{found.expected_file}") !! return Err(problem("`{found.expected_file}` cannot be read: {err:Debug}")) } else { found.expected.copy() }
         args: if found.name == {
             // The file-leaf export writes, reads back and removes the path given.
             "CompilerFileLeaves" -> [String]{"{out}/file-leaves.data"}
@@ -1573,7 +1573,7 @@ drive: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> Probl
     if found.kind == "link" {
         pack_roots_inputs(^lane) !! return Err(err)
         linked: execute(^lane, staged, [String]{"run", "-A", "{repo}/{found.runner}", "--", "{out}/consumer", "{out}/consumer.o", "{out}/runtime.o", "{out}/runtime.a"}, out, [Setting]{}, 0, TRANSPORT_TIMEOUT_MS) !! return Err(err)
-        receipt: regex.compile("linked .+: [0-9]+ bytes; read [0-9]+ ms, link [0-9]+ ms, write [0-9]+ ms\\n") !! return Err(problem("linker pattern: {err}"))
+        receipt: regex.compile("linked .+: [0-9]+ bytes; read [0-9]+ ms, link [0-9]+ ms, write [0-9]+ ms\\n") !! return Err(problem("linker pattern: {err:Debug}"))
         if !receipt.full_match(linked.stdout) || linked.stderr != "" {
             return Err(problem("linker artifact receipt differs"))
         }
@@ -1648,14 +1648,14 @@ world_sentry_verdict: fn(lane: ^Lane, binary: String, object: String) -[Env, Exe
     ^texts: [String]{}
     loop path in ([String]{returned, stopped}) {
         text: files.read(path) !! {
-            failures.push("`{path}` cannot be read: {err}")
+            failures.push("`{path}` cannot be read: {err:Debug}")
             skip
         }
         if text == "" || text.trim_end().split("\n").to_list().len() != 1 {
             failures.push("`{path}` does not hold exactly one ledger row")
         }
-        file_mode: (files.stat(path) !! return Err(problem("`{path}` cannot be inspected: {err}"))).mode % 512
-        dir_mode: (files.stat(files.dirname(path)) !! return Err(problem("`{files.dirname(path)}` cannot be inspected: {err}"))).mode % 512
+        file_mode: (files.stat(path) !! return Err(problem("`{path}` cannot be inspected: {err:Debug}"))).mode % 512
+        dir_mode: (files.stat(files.dirname(path)) !! return Err(problem("`{files.dirname(path)}` cannot be inspected: {err:Debug}"))).mode % 512
         if file_mode != 384 || dir_mode != 448 {
             failures.push("`{path}` is not an owner-only file (0600) in an owner-only directory (0700)")
         }
@@ -1785,7 +1785,7 @@ world_entropy_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Tim
     metadata: read_json("{lane.repo}/{RT}CryptoOSEntropyFixtures.json") !! return Err(err)
     world: field(metadata, "world")
     path: "{lane.repo}/{RT}CryptoOSEntropyWorld.stderr"
-    expected: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
+    expected: files.read(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
     code: int_field(world, "exitCode") ?? return Err(problem("CryptoOSEntropyFixtures.json names no World exit code"))
     ^failures: [String]{}
     if crypto.sha256(expected).hex() != text_field(world, "stderrSha256") {
@@ -1800,7 +1800,7 @@ world_entropy_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Tim
 // A frozen AgeV1 cipher: base64 in the fixtures JSON, pinned by its sha256.
 age_cipher: fn(test: Dyn) -> [U8] Problem! {
     name: text_field(test, "name")
-    cipher: base64.decode(text_field(test, "cipher")) !! return Err(problem("{name}: the frozen cipher is not base64: {err}"))
+    cipher: base64.decode(text_field(test, "cipher")) !! return Err(problem("{name}: the frozen cipher is not base64: {err:Debug}"))
     if crypto.sha256(cipher).hex() != text_field(test, "cipherSha256") {
         return Err(problem("{name}: the frozen cipher is damaged"))
     }
@@ -1812,13 +1812,13 @@ age_cipher: fn(test: Dyn) -> [U8] Problem! {
 age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] Problem! {
     frozen: read_json("{lane.repo}/{RT}AgeV1Fixtures.json") !! return Err(err)
     material: "{lane.out}/age-material"
-    files.create_dir_all(material) !! return Err(problem("`{material}` cannot be created: {err}"))
+    files.create_dir_all(material) !! return Err(problem("`{material}` cannot be created: {err:Debug}"))
     ^failures: [String]{}
     loop test in array_field(frozen, "cases") {
         name: text_field(test, "name")
         cipher: age_cipher(test) !! return Err(err)
         path: "{material}/{name}.age"
-        files.write_bytes(path, cipher) !! return Err(problem("`{path}` cannot be written: {err}"))
+        files.write_bytes(path, cipher) !! return Err(problem("`{path}` cannot be written: {err:Debug}"))
         valid: if field(test, "valid") == .Bool(true) { "1" } else { "0" }
         plain: if field(test, "plainSha256") == .Text(digest) { digest.copy() } else { "-" }
         failures.extend(step_failures("open {name}", execute(^lane, binary, [String]{"open", text_field(test, "identity"), path, valid, plain}, lane.out.copy(), [Setting]{}, 0, 60000), "", ""))
@@ -1826,19 +1826,19 @@ age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wa
     loop test in array_field(frozen, "seals") {
         name: text_field(test, "name")
         cipher: age_cipher(test) !! return Err(err)
-        plain: base64.decode(text_field(test, "plain")) !! return Err(problem("{name}: the frozen plaintext is not base64: {err}"))
+        plain: base64.decode(text_field(test, "plain")) !! return Err(problem("{name}: the frozen plaintext is not base64: {err:Debug}"))
         count: int_field(test, "recipientCount") ?? return Err(problem("{name}: the frozen seal names no recipient count"))
         plain_path: "{material}/{name}.plain"
         cipher_path: "{material}/{name}.age"
         capture_path: "{material}/{name}.capture.age"
-        files.write_bytes(plain_path, plain) !! return Err(problem("`{plain_path}` cannot be written: {err}"))
-        files.write_bytes(cipher_path, cipher) !! return Err(problem("`{cipher_path}` cannot be written: {err}"))
+        files.write_bytes(plain_path, plain) !! return Err(problem("`{plain_path}` cannot be written: {err:Debug}"))
+        files.write_bytes(cipher_path, cipher) !! return Err(problem("`{cipher_path}` cannot be written: {err:Debug}"))
         sealed: step_failures("seal {name}", execute(^lane, binary, [String]{"seal", text_field(test, "identity"), plain_path, cipher_path, "{count}", capture_path.copy()}, lane.out.copy(), [Setting]{}, 0, 60000), "", "")
         if sealed.len() > 0 {
             failures.extend(sealed)
             skip
         }
-        captured: files.read_bytes(capture_path) !! return Err(problem("`{capture_path}` cannot be read: {err}"))
+        captured: files.read_bytes(capture_path) !! return Err(problem("`{capture_path}` cannot be read: {err:Debug}"))
         if captured != cipher {
             failures.push("seal {name}: the Jet capture differs from the frozen cipher")
         }
@@ -1851,18 +1851,18 @@ age_failures: fn(lane: ^Lane, binary: String) -[Env, Exec, FS, IO, Time, Time.Wa
 witness_stdout: fn(repo: String, name: String) -[FS]> String Problem! {
     stdout_file: "{repo}/{RT}{name}Witness.stdout"
     if files.exists(stdout_file) {
-        return files.read(stdout_file) !! return Err(problem("`{stdout_file}` cannot be read: {err}"))
+        return files.read(stdout_file) !! return Err(problem("`{stdout_file}` cannot be read: {err:Debug}"))
     }
     puts_lines("{repo}/{RT}{name}Witness.c")!
 }
 
 // The lines the C source at `path` `puts`, each ending in a newline.
 puts_lines: fn(path: String) -[FS]> String Problem! {
-    source: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
-    puts: regex.compile("puts\\((\"(?:\\\\.|[^\"\\\\])*\")\\);") !! return Err(problem("puts pattern: {err}"))
+    source: files.read(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
+    puts: regex.compile("puts\\((\"(?:\\\\.|[^\"\\\\])*\")\\);") !! return Err(problem("puts pattern: {err:Debug}"))
     ^out: ""
     loop found in puts.matches(source) {
-        parsed: json.parse(found.group(1) ?? "") !! return Err(problem("witness literal is not a JSON string: {err}"))
+        parsed: json.parse(found.group(1) ?? "") !! return Err(problem("witness literal is not a JSON string: {err:Debug}"))
         if parsed == .Text(line) { out = "{out}{line}\n" }
     }
     out
@@ -1874,8 +1874,8 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
     // The runtime unit with this fixture's test fragment, as the package's
     // Source/Runtime.jet beside its manifest.
     jet_tool(^lane, found.runner, [String]{"--root", "{repo}/Compiler", "unit", "{out}/library", "--test", found.name}) !! return Err(err)
-    files.create_dir_all("{out}/library/Source") !! return Err(problem("`{out}/library/Source` cannot be created: {err}"))
-    files.rename("{out}/library/unit.jet", "{out}/library/Source/Runtime.jet") !! return Err(problem("`{out}/library/unit.jet` cannot be moved: {err}"))
+    files.create_dir_all("{out}/library/Source") !! return Err(problem("`{out}/library/Source` cannot be created: {err:Debug}"))
+    files.rename("{out}/library/unit.jet", "{out}/library/Source/Runtime.jet") !! return Err(problem("`{out}/library/unit.jet` cannot be moved: {err:Debug}"))
     library(^lane, "{out}/library/Source/Runtime.jet", "{out}/jet_runtime_jet", "{repo}/Compiler/JetRuntime/lifecycle.list") !! return Err(err)
     source: if found.name == {
         "VaultHooks" | "VaultProvider" -> "{repo}/{RT}{found.name}Witness.c"
@@ -1886,7 +1886,7 @@ c_verdict: fn(lane: ^Lane, found: Spec) -[Env, Exec, FS, IO, Time, Time.Wait]> P
     driver: "{out}/driver.c"
     if source == driver {
         text: c_driver(found.name, repo) ?? return Err(problem("no C source {found.name}"))
-        files.write(source, text) !! return Err(problem("`{source}` cannot be written: {err}"))
+        files.write(source, text) !! return Err(problem("`{source}` cannot be written: {err:Debug}"))
     }
     binary: "{out}/driver"
     link(^lane, source, "{out}/jet_runtime_jet.o", binary) !! return Err(err)
@@ -1936,7 +1936,7 @@ registry_environment: fn(repo: String, cwd: String, sources: [String]) -[Env, Ex
     scratch: "{cwd}/scratch"
     ^entries: [String:Dyn]{"TMPDIR": Dyn.Text(scratch.copy())}
     loop source in sources {
-        text: files.read("{repo}/{source}") !! return fail("`{source}` cannot be read: {err}")
+        text: files.read("{repo}/{source}") !! return fail("`{source}` cannot be read: {err:Debug}")
         if text.contains("\"JET_CLI_FMT_TEST_ROOT\"") {
             entries["JET_CLI_FMT_TEST_ROOT"] = Dyn.Text(scratch.copy())
             break
@@ -1946,8 +1946,8 @@ registry_environment: fn(repo: String, cwd: String, sources: [String]) -[Env, Ex
 }
 
 write_json: fn(path: String, value: Dyn) -[Env, Exec, FS, IO]> String {
-    text: json.to_string_pretty(value) !! return fail("`{path}` cannot be encoded: {err}")
-    files.write(path, "{text}\n") !! return fail("`{path}` cannot be written: {err}")
+    text: json.to_string_pretty(value) !! return fail("`{path}` cannot be encoded: {err:Debug}")
+    files.write(path, "{text}\n") !! return fail("`{path}` cannot be written: {err:Debug}")
     text
 }
 
@@ -1961,7 +1961,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
     if files.exists("{out}/manifest.json") {
         return fail("manifest output already sealed: {out}; choose a fresh --out")
     }
-    files.create_dir_all(out) !! return fail("`{out}` cannot be created: {err}")
+    files.create_dir_all(out) !! return fail("`{out}` cannot be created: {err:Debug}")
     adapter: sys.executable()
     census: inventory(repo)
     manifests: Dyn.Array([Dyn]{Dyn.Object([String:Dyn]{"path": Dyn.Text(SOURCE_LIST), "sha256": Dyn.Text(sha256_file(repo, SOURCE_LIST))})})
@@ -2035,7 +2035,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
             entries.push(Dyn.Object(entry.move()))
             skip
         }
-        text: files.read("{repo}/{row.source}") !! return fail("`{row.source}` cannot be read: {err}")
+        text: files.read("{repo}/{row.source}") !! return fail("`{row.source}` cannot be read: {err:Debug}")
         // The source's launch line is a comment once the source no longer
         // starts the file.
         launch: if text.starts_with("#!") { "//" } else { "" }
@@ -2044,9 +2044,9 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
         entry["sha256"] = Dyn.Text(crypto.sha256(body.bytes()).hex())
         entry["testNames"] = texts(names)
         entry["testCount"] = Dyn.Int(names.len())
-        files.create_dir_all(cwd) !! return fail("`{cwd}` cannot be created: {err}")
-        files.write("{cwd}/registry.jet", body) !! return fail("`{cwd}/registry.jet` cannot be written: {err}")
-        files.write("{cwd}/package.jet", REGISTRY_PACKAGE) !! return fail("`{cwd}/package.jet` cannot be written: {err}")
+        files.create_dir_all(cwd) !! return fail("`{cwd}` cannot be created: {err:Debug}")
+        files.write("{cwd}/registry.jet", body) !! return fail("`{cwd}/registry.jet` cannot be written: {err:Debug}")
+        files.write("{cwd}/package.jet", REGISTRY_PACKAGE) !! return fail("`{cwd}/package.jet` cannot be written: {err:Debug}")
         entries.push(Dyn.Object(entry.move()))
     }
     kit: testkit_inventory(repo)
@@ -2096,7 +2096,7 @@ generate: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wai
 // one shard, since one `jet test` run of the package judges them all.
 partition: fn(entries: [Dyn], shard: String) -> [Dyn] Problem! {
     if shard == "" { return entries.copy() }
-    shape: regex.compile("([1-9][0-9]*)/([1-9][0-9]*)") !! return Err(problem("shard pattern: {err}"))
+    shape: regex.compile("([1-9][0-9]*)/([1-9][0-9]*)") !! return Err(problem("shard pattern: {err:Debug}"))
     if !shape.full_match(shard) { return Err(problem("invalid registry shard; expected I/N")) }
     parts: shard.partition("/")
     index: Int.parse(parts.head) !! -1
@@ -2136,7 +2136,7 @@ PackageRun: struct {
 
 native_runtime: fn(jet: String, runtime: String) -[FS]> Runtime Problem! {
     requested: if runtime != "" { runtime.copy() } else { "{files.dirname(jet)}/jet-runtime" }
-    dir: files.canonicalize(requested) !! return Err(problem("`{requested}` cannot be resolved: {err}"))
+    dir: files.canonicalize(requested) !! return Err(problem("`{requested}` cannot be resolved: {err:Debug}"))
     pack: "{dir}/jet_runtime.pack.o"
     object: "{dir}/jet_runtime_jet.o"
     provenance: read_json("{dir}/provenance.json") !! return Err(err)
@@ -2187,8 +2187,8 @@ receipt_dyn: fn(status: String, header: [String:Dyn], tally: RunTally, shard: St
 
 run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Time.Wait]> () {
     if options.jet == "" || options.manifest == "" { return fail(USAGE) }
-    jet: files.canonicalize(options.jet) !! return fail("`{options.jet}` cannot be resolved: {err}")
-    bytes: files.read_bytes(options.manifest) !! return fail("`{options.manifest}` cannot be read: {err}")
+    jet: files.canonicalize(options.jet) !! return fail("`{options.jet}` cannot be resolved: {err:Debug}")
+    bytes: files.read_bytes(options.manifest) !! return fail("`{options.manifest}` cannot be read: {err:Debug}")
     manifest: read_json(options.manifest) !! return fail(err.message)
     head: current_head(repo) !! return fail(err.message)
     entries: array_field(manifest, "entries")
@@ -2223,9 +2223,9 @@ run_registries: fn(repo: String, options: Options) -[Env, Exec, FS, IO, Time, Ti
     // Partition only after every full-manifest integrity and completeness check.
     selected: partition(entries, options.shard) !! return fail(err.message)
     receipt_path: if options.receipt != "" { options.receipt.copy() } else { "{options.manifest}.receipt.json" }
-    files.create_dir_all(files.dirname(receipt_path)) !! return fail("`{receipt_path}` cannot be prepared: {err}")
+    files.create_dir_all(files.dirname(receipt_path)) !! return fail("`{receipt_path}` cannot be prepared: {err:Debug}")
     log_dir: "{receipt_path}.logs"
-    files.create_dir_all(log_dir) !! return fail("`{log_dir}` cannot be created: {err}")
+    files.create_dir_all(log_dir) !! return fail("`{log_dir}` cannot be created: {err:Debug}")
     header: [String:Dyn]{
         "head": Dyn.Text(text_field(manifest, "head")),
         "jet": Dyn.Text(jet.copy()),
@@ -2333,11 +2333,11 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
             }
         }
         evidence: "{stem}.evidence"
-        files.create_dir_all(evidence) !! return Err(problem("`{evidence}` cannot be created: {err}"))
+        files.create_dir_all(evidence) !! return Err(problem("`{evidence}` cannot be created: {err:Debug}"))
         command = [String]{jet, "test", KIT_PACKAGE, "--profile", KIT_PROFILE}
         cwd = repo.copy()
         settings: [Setting]{Setting{name: "JET_CI_EVIDENCE_DIR", value: evidence.copy()}}
-        child: registry_spec(command, repo, repo, settings, timeout_ms).run() !! return Err(problem("the testkit cases cannot start: {err}"))
+        child: registry_spec(command, repo, repo, settings, timeout_ms).run() !! return Err(problem("the testkit cases cannot start: {err:Debug}"))
         stdout = child.output.copy()
         stderr = child.errors.copy()
         if !child.timed_out && child.signal == None { code = Dyn.Int(child.code) }
@@ -2375,7 +2375,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
             return Err(problem("registry environment changed since manifest"))
         }
         scratch: text_field(environment, "TMPDIR")
-        files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err}"))
+        files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err:Debug}"))
         result["environment"] = environment.copy()
         ^extra: [Setting]{}
         if environment == .Object(pairs) {
@@ -2400,7 +2400,7 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
             stderr = kept.stderr.copy()
             failure = kept.failure.copy()
         } else {
-            child: registry_spec(command, cwd, repo, extra, timeout_ms).run() !! return Err(problem("the registry cannot start: {err}"))
+            child: registry_spec(command, cwd, repo, extra, timeout_ms).run() !! return Err(problem("the registry cannot start: {err:Debug}"))
             stdout = child.output.copy()
             stderr = child.errors.copy()
             if !child.timed_out && child.signal == None { code = Dyn.Int(child.code) }
@@ -2411,8 +2411,8 @@ run_entry: fn(result: ^[String:Dyn], entry: Dyn, manifest: Dyn, repo: String, je
             }
         }
     }
-    files.write("{stem}.stdout", stdout) !! return Err(problem("`{stem}.stdout` cannot be written: {err}"))
-    files.write("{stem}.stderr", stderr) !! return Err(problem("`{stem}.stderr` cannot be written: {err}"))
+    files.write("{stem}.stdout", stdout) !! return Err(problem("`{stem}.stdout` cannot be written: {err:Debug}"))
+    files.write("{stem}.stderr", stderr) !! return Err(problem("`{stem}.stderr` cannot be written: {err:Debug}"))
     result["command"] = texts(command)
     result["cwd"] = Dyn.Text(cwd.copy())
     result["code"] = code
@@ -2514,7 +2514,7 @@ test_repo: fn() -[Env, Exec, FS, IO]> String {
 }
 
 shard_ids: fn(entries: [Dyn], shard: String) -> [String] {
-    (partition(entries, shard) !! panic("shard {shard}: {err}")).map(fn(entry) { text_field(entry, "id") })
+    (partition(entries, shard) !! panic("shard {shard}: {err:Debug}")).map(fn(entry) { text_field(entry, "id") })
 }
 
 #Test("registry shards are deterministic, disjoint and cover the complete manifest") {
@@ -2548,7 +2548,7 @@ shard_ids: fn(entries: [Dyn], shard: String) -> [String] {
 
 #Test("the census reads Test names outside comments and literals only") {
     text: "// #Test(\"commented\")\n/* outer /* #Test(\"nested\") */ */\nx: \"#Test(\\\"quoted\\\")\"\n#Test(\"real \\\"one\\\"\") {{ }}\n#Test (\n  \"spaced\") {{ }}\n"
-    assert_eq(tests_in(text) !! panic("names: {err}"), [String]{"real \"one\"", "spaced"})
+    assert_eq(tests_in(text) !! panic("names: {err:Debug}"), [String]{"real \"one\"", "spaced"})
     if tests_in("#Test(name) {{ }}\n") == {
         .Ok(_) -> { panic("an unnamed Test was accepted") }
         .Err(_) -> {}

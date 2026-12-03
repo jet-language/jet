@@ -97,6 +97,17 @@ DbusError: enum {
     impl Display {
         display: fn(self) -> String {
             if self == {
+                .Timeout(_) -> "Desktop service request timed out."
+                .Closed -> "Desktop service connection closed."
+                .Auth(_) -> "Desktop service authentication failed."
+                .NoBus(_) | .Connect(_) | .Protocol(_) | .Failed(_, _) -> "Desktop service unavailable."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            detail_msg: if self == {
                 .NoBus(text) -> "no session bus: {text}"
                 .Connect(text) -> "{text}"
                 .Auth(text) -> "{text}"
@@ -105,20 +116,8 @@ DbusError: enum {
                 .Timeout(text) -> "{text}"
                 .Failed(name, message) -> "{name}: {message}"
             }
+            "dbus error: {detail_msg}"
         }
-    }
-
-    impl Describe {
-        public: fn(self) -> String {
-            if self == {
-                .Timeout(_) -> "Desktop service request timed out."
-                .Closed -> "Desktop service connection closed."
-                .Auth(_) -> "Desktop service authentication failed."
-                .NoBus(_) | .Connect(_) | .Protocol(_) | .Failed(_, _) -> "Desktop service unavailable."
-            }
-        }
-
-        detail: fn(self) -> String { "dbus error: {self}" }
     }
 }
 
@@ -227,7 +226,7 @@ system: fn(timeout_ns: Int) -[Env, Net, Time]> DbusConnection DbusError! {
 // Connects to the bus listening at `path`, authenticates as this process's
 // user and says Hello.
 connect: fn(path: String, timeout_ns: Int) -[Env, Net, Time]> DbusConnection DbusError! {
-    stream: net.unix_connect(path) !! return Err(DbusError.Connect("{path}: {err}"))
+    stream: net.unix_connect(path) !! return Err(DbusError.Connect("{path}: {err:Debug}"))
     start(stream, sys.getuid(), timeout_ns)!
 }
 
@@ -364,7 +363,7 @@ signals: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> [DbusMessage] Dbu
 // Reads what arrives within `timeout_ns` (0: only what is already here) and
 // sets each whole message aside (`set_aside`).
 gather: fn(c: ^DbusConnection, timeout_ns: Int) -[Net, Time]> DbusError! {
-    ready: net.unix_wait(^c.stream, timeout_ns) !! return Err(DbusError.Connect("waiting for the bus failed: {err}"))
+    ready: net.unix_wait(^c.stream, timeout_ns) !! return Err(DbusError.Connect("waiting for the bus failed: {err:Debug}"))
     if ready { take_bytes(^c) !! return Err(err) }
     loop {
         got: if next_message(^c) == {
@@ -509,21 +508,21 @@ next_message: fn(c: ^DbusConnection) -> DbusMessage? DbusError! {
 receive_some: fn(c: ^DbusConnection, deadline: Int, what: String) -[Net, Time]> DbusError! {
     left: deadline - now()
     if left <= 0 { return Err(DbusError.Timeout("the bus did not answer {what} in time")) }
-    ready: net.unix_wait(^c.stream, left) !! return Err(DbusError.Connect("waiting for the bus failed: {err}"))
+    ready: net.unix_wait(^c.stream, left) !! return Err(DbusError.Connect("waiting for the bus failed: {err:Debug}"))
     if !ready { return Err(DbusError.Timeout("the bus did not answer {what} in time")) }
     take_bytes(^c)!
 }
 
 // Reads what the socket holds into the inbox; descriptors are dropped.
 take_bytes: fn(c: ^DbusConnection) -[Net, Time]> DbusError! {
-    got: net.unix_receive(^c.stream, RECEIVE_MAX) !! return Err(DbusError.Connect("reading from the bus failed: {err}"))
+    got: net.unix_receive(^c.stream, RECEIVE_MAX) !! return Err(DbusError.Connect("reading from the bus failed: {err:Debug}"))
     if got.bytes.len() == 0 { return Err(DbusError.Closed) }
     loop b in got.bytes { c.inbox.push(b) }
     Ok()
 }
 
 send_bytes: fn(c: ^DbusConnection, bytes: [U8]) -[Net, Time]> DbusError! {
-    net.unix_send(^c.stream, bytes, [sys.Fd]{}) !! return Err(DbusError.Connect("writing to the bus failed: {err}"))
+    net.unix_send(^c.stream, bytes, [sys.Fd]{}) !! return Err(DbusError.Connect("writing to the bus failed: {err:Debug}"))
     Ok()
 }
 
@@ -2264,22 +2263,22 @@ TestBus: struct {
 
 test_bus: fn(name: String) -[Env, Net, Time]> TestBus {
     path: "{sys.temp_dir()}/jet-core-dbus-{sys.getpid()}-{name}.sock"
-    listener: net.unix_listen(path) !! panic("listen on {path}: {err}")
-    client: net.unix_connect(path) !! panic("connect to {path}: {err}")
-    server: net.unix_accept(listener) !! panic("accept on {path}: {err}")
+    listener: net.unix_listen(path) !! panic("listen on {path}: {err:Debug}")
+    client: net.unix_connect(path) !! panic("connect to {path}: {err:Debug}")
+    server: net.unix_accept(listener) !! panic("accept on {path}: {err:Debug}")
     TestBus{client: client, server: server}
 }
 
 // What the fake bus will answer, written before the client asks.
 bus_says: fn(server: ^net.UnixStream, bytes: [U8]) -[Net, Time]> {
-    net.unix_send(^server, bytes, [sys.Fd]{}) !! panic("the fake bus could not write: {err}")
+    net.unix_send(^server, bytes, [sys.Fd]{}) !! panic("the fake bus could not write: {err:Debug}")
 }
 
 // Everything the client has written to the fake bus.
 bus_heard: fn(server: ^net.UnixStream) -[Net, Time]> [U8] {
     ^out: [U8]{}
-    loop net.unix_wait(^server, 0) !! panic("the fake bus could not wait: {err}") {
-        got: net.unix_receive(^server, RECEIVE_MAX) !! panic("the fake bus could not read: {err}")
+    loop net.unix_wait(^server, 0) !! panic("the fake bus could not wait: {err:Debug}") {
+        got: net.unix_receive(^server, RECEIVE_MAX) !! panic("the fake bus could not read: {err:Debug}")
         if got.bytes.len() == 0 { break }
         append(^out, got.bytes)
     }
@@ -2313,7 +2312,7 @@ signal: fn(path: String, interface: String, member: String, body: [DbusValue]) -
     m
 }
 
-wire: fn(m: DbusMessage, serial: Int) -> [U8] { encode(m, serial) !! panic("encode: {err}") }
+wire: fn(m: DbusMessage, serial: Int) -> [U8] { encode(m, serial) !! panic("encode: {err:Debug}") }
 
 // The bytes `hex` spells.
 hex_bytes: fn(hex: String) -> [U8] {
@@ -2358,7 +2357,7 @@ protocol_error: fn(bytes: [U8]) -> String {
 
 protocol_text: fn(problem: DbusError) -> String {
     if problem == .Protocol(text) { return text.copy() }
-    panic("not a protocol error: {problem}")
+    panic("not a protocol error: {problem:Debug}")
 }
 
 error_kind: fn(problem: DbusError) -> String {
@@ -2437,7 +2436,7 @@ repeat: fn(text: String, times: Int) -> String {
     ^m: signal("/a", "a.b", "C", body.copy())
     m.destination = ":1.7"
     bytes: wire(m, 9)
-    decoded: decode(bytes) !! panic("decode: {err}")
+    decoded: decode(bytes) !! panic("decode: {err:Debug}")
     assert_eq(decoded.used, bytes.len())
     got: decoded.message ?? panic("a signal decoded as nothing")
     assert_eq(got.kind, DbusKind.Signal)
@@ -2453,8 +2452,8 @@ repeat: fn(text: String, times: Int) -> String {
     empty: wire(signal("/a", "a.b", "C", [DbusValue]{DbusValue.Array{signature: "x", items: [DbusValue]{}}}), 2)
     assert_eq(word(empty, 4, 4), 8)
     // Half a message is no message yet.
-    assert_eq((decode(bytes[0..<10].copy()) !! panic("short: {err}")).used, 0)
-    assert_eq((decode(bytes[0..<(bytes.len() - 1)].copy()) !! panic("short: {err}")).used, 0)
+    assert_eq((decode(bytes[0..<10].copy()) !! panic("short: {err:Debug}")).used, 0)
+    assert_eq((decode(bytes[0..<(bytes.len() - 1)].copy()) !! panic("short: {err:Debug}")).used, 0)
 }
 
 #Test("hostile messages are protocol errors, never faults") {
@@ -2505,7 +2504,7 @@ repeat: fn(text: String, times: Int) -> String {
     assert_eq(protocol_error(framed(4, signal_fields(nested), [U8]{})), "{nested} is not a signature")
     // A message of a type this client does not know is skipped whole.
     unknown: framed(9, signal_fields("y"), [U8]{U8{1}})
-    skipped: decode(unknown) !! panic("an unknown type is an error: {err}")
+    skipped: decode(unknown) !! panic("an unknown type is an error: {err:Debug}")
     assert_eq(skipped.used, unknown.len())
     assert(skipped.message == None, "an unknown type is skipped")
 }
@@ -2520,11 +2519,11 @@ repeat: fn(text: String, times: Int) -> String {
 }
 
 #Test("the session bus is found from its address or the runtime directory") {
-    assert_eq(session_path("unix:path=/run/user/1000/bus", "") !! panic("{err}"), "/run/user/1000/bus")
-    assert_eq(session_path("unix:path=/tmp/a%20b,guid=1234", "") !! panic("{err}"), "/tmp/a b")
-    assert_eq(session_path("tcp:host=x,port=1;unix:path=/b", "") !! panic("{err}"), "/b")
-    assert_eq(session_path("unix:runtime=yes", "/run/user/7") !! panic("{err}"), "/run/user/7/bus")
-    assert_eq(session_path("", "/run/user/7") !! panic("{err}"), "/run/user/7/bus")
+    assert_eq(session_path("unix:path=/run/user/1000/bus", "") !! panic("{err:Debug}"), "/run/user/1000/bus")
+    assert_eq(session_path("unix:path=/tmp/a%20b,guid=1234", "") !! panic("{err:Debug}"), "/tmp/a b")
+    assert_eq(session_path("tcp:host=x,port=1;unix:path=/b", "") !! panic("{err:Debug}"), "/b")
+    assert_eq(session_path("unix:runtime=yes", "/run/user/7") !! panic("{err:Debug}"), "/run/user/7/bus")
+    assert_eq(session_path("", "/run/user/7") !! panic("{err:Debug}"), "/run/user/7/bus")
     assert_eq(path_error("", ""), "NoBus")
     assert_eq(path_error("unix:abstract=/tmp/dbus-x", ""), "NoBus")
     assert_eq(path_error("unix:path=/a%2", ""), "NoBus")
@@ -2555,9 +2554,9 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(ping, 3))
     append(script, wire(reply_to(2, [DbusValue]{DbusValue.Array{signature: "{open}sa{open}sv{close}{close}", items: [DbusValue]{group}}}), 4))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert_eq(c.name, ":1.42")
-    ^look: appearance(c, 1000000000) !! panic("appearance: {err}")
+    ^look: appearance(c, 1000000000) !! panic("appearance: {err:Debug}")
     assert_eq(look.scheme, PortalScheme.Dark)
     assert_eq(look.accent, [Float]{Float{0.25}, Float{0.5}, Float{1.0}})
     assert(look.high_contrast, "the desktop asks for high contrast")
@@ -2569,7 +2568,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(want, wire(hello_call(), 1))
     assert_eq(heard[0..<want.len()].copy(), want)
     rest: heard[want.len()..<heard.len()].copy()
-    first: decode(rest) !! panic("ReadAll: {err}")
+    first: decode(rest) !! panic("ReadAll: {err:Debug}")
     read_all: first.message ?? panic("ReadAll decoded as nothing")
     assert_eq(read_all.kind, DbusKind.Call)
     assert_eq(read_all.serial, 2)
@@ -2578,7 +2577,7 @@ repeat: fn(text: String, times: Int) -> String {
     assert_eq(read_all.interface, SETTINGS)
     assert_eq(read_all.member, "ReadAll")
     assert_eq(read_all.body, [DbusValue]{DbusValue.Array{signature: "s", items: [DbusValue]{DbusValue.Text(APPEARANCE)}}})
-    second: decode(rest[first.used..<rest.len()].copy()) !! panic("UnknownMethod: {err}")
+    second: decode(rest[first.used..<rest.len()].copy()) !! panic("UnknownMethod: {err:Debug}")
     refusal: second.message ?? panic("UnknownMethod decoded as nothing")
     assert_eq(refusal.kind, DbusKind.Error)
     assert_eq(refusal.serial, 3)
@@ -2587,7 +2586,7 @@ repeat: fn(text: String, times: Int) -> String {
     assert_eq(refusal.destination, ":1.9")
     assert_eq(first.used + second.used, rest.len())
     // The signal that came during the calls waited in the queue.
-    queued: signals(c, 0) !! panic("signals: {err}")
+    queued: signals(c, 0) !! panic("signals: {err:Debug}")
     assert_eq(queued.len(), 1)
     assert_eq(queued[0].member, "NameAcquired")
     // A setting changes, then the portal restarts.
@@ -2595,7 +2594,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(later, wire(signal(PORTAL_PATH, SETTINGS, "SettingChanged", [DbusValue]{DbusValue.Text(APPEARANCE), DbusValue.Text("color-scheme"), DbusValue.Variant(DbusValue.Uint32(2))}), 5))
     append(later, wire(signal(BUS_PATH, BUS_NAME, "NameOwnerChanged", [DbusValue]{DbusValue.Text(PORTAL_NAME), DbusValue.Text(":1.5"), DbusValue.Text(":1.6")}), 6))
     bus_says(bus.server, later)
-    got: signals(c, 1000000000) !! panic("signals: {err}")
+    got: signals(c, 1000000000) !! panic("signals: {err:Debug}")
     assert_eq(got.len(), 2)
     assert(apply_signal(look, got[0].copy()), "the color scheme changed")
     assert_eq(look.scheme, PortalScheme.Light)
@@ -2612,7 +2611,7 @@ repeat: fn(text: String, times: Int) -> String {
     assert_eq(start_error(refused.client.move(), 1000000000), "Auth")
     ^closed: test_bus("closed")
     bus_says(closed.server, ok.copy())
-    net.unix_shutdown(closed.server, NetShutdown.Write) !! panic("shutdown: {err}")
+    net.unix_shutdown(closed.server, NetShutdown.Write) !! panic("shutdown: {err:Debug}")
     assert_eq(start_error(closed.client.move(), 1000000000), "Closed")
     ^silent: test_bus("silent")
     bus_says(silent.server, ok.copy())
@@ -2626,7 +2625,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(1, [DbusValue]{DbusValue.Text(":1.43")}), 1))
     append(script, wire(missing, 2))
     bus_says(absent.server, script)
-    ^c: start(absent.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(absent.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     if appearance(c, 1000000000) == {
         .Ok(_) -> { panic("an absent portal answered") }
         .Err(err) -> {
@@ -2648,8 +2647,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(signal("{PORTAL_PATH}/request/1_42/other", REQUEST, "Response", [DbusValue]{DbusValue.Uint32(1), no_options.copy()}), 5))
     append(script, wire(signal(request, REQUEST, "Response", [DbusValue]{DbusValue.Uint32(0), no_options.copy()}), 6))
     bus_says(camera.server, script)
-    ^c: start(camera.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    assert_eq(portal_camera(c, 1000000000) !! panic("camera: {err}"), PortalAnswer.Allowed)
+    ^c: start(camera.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    assert_eq(portal_camera(c, 1000000000) !! panic("camera: {err:Debug}"), PortalAnswer.Allowed)
     asked_camera: [String]{
         "org.freedesktop.DBus.Hello",
         "org.freedesktop.DBus.Properties.Get",
@@ -2663,8 +2662,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(1, [DbusValue]{DbusValue.Text(":1.43")}), 1))
     append(script, wire(reply_to(2, [DbusValue]{DbusValue.Variant(DbusValue.Bool(false))}), 2))
     bus_says(none.server, script)
-    ^d: start(none.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    assert_eq(portal_camera(d, 1000000000) !! panic("no camera: {err}"), PortalAnswer.Absent)
+    ^d: start(none.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    assert_eq(portal_camera(d, 1000000000) !! panic("no camera: {err:Debug}"), PortalAnswer.Absent)
     assert_eq(calls_heard(none.server), [String]{"org.freedesktop.DBus.Hello", "org.freedesktop.DBus.Properties.Get"})
     // The location: refused, and the session closed after.
     ^place: test_bus("location")
@@ -2678,8 +2677,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(signal(started, REQUEST, "Response", [DbusValue]{DbusValue.Uint32(1), no_options.copy()}), 5))
     append(script, wire(reply_to(5, [DbusValue]{}), 6))
     bus_says(place.server, script)
-    ^e: start(place.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    assert_eq(portal_location(e, 1000000000) !! panic("location: {err}"), PortalAnswer.Refused)
+    ^e: start(place.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    assert_eq(portal_location(e, 1000000000) !! panic("location: {err:Debug}"), PortalAnswer.Refused)
     asked_location: [String]{
         "org.freedesktop.DBus.Hello",
         "org.freedesktop.DBus.AddMatch",
@@ -2696,8 +2695,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(3, [DbusValue]{}), 3))
     append(script, wire(reply_to(4, [DbusValue]{DbusValue.Path(request)}), 4))
     bus_says(quiet.server, script)
-    ^f: start(quiet.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    assert_eq(portal_camera(f, 50000000) !! panic("unanswered: {err}"), PortalAnswer.Ended)
+    ^f: start(quiet.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    assert_eq(portal_camera(f, 50000000) !! panic("unanswered: {err:Debug}"), PortalAnswer.Ended)
 }
 
 #Test("a location session gives the first place it reports once the person allows it") {
@@ -2721,8 +2720,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(signal(PORTAL_PATH, LOCATION, "LocationUpdated", [DbusValue]{DbusValue.Path(session), here}), 8))
     append(script, wire(reply_to(6, [DbusValue]{}), 9))
     bus_says(allowed.server, script)
-    ^c: start(allowed.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    fix: portal_place(c, 1000000000) !! panic("place: {err}")
+    ^c: start(allowed.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    fix: portal_place(c, 1000000000) !! panic("place: {err:Debug}")
     assert_eq(fix.answer, PortalAnswer.Allowed)
     assert_eq(fix.place, Val(PortalPlace{latitude: Float{52.52}, longitude: Float{13.405}, accuracy: Float{20.0}}))
     asked: [String]{
@@ -2745,8 +2744,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(signal("{PORTAL_PATH}/request/1_47/jet5", REQUEST, "Response", [DbusValue]{DbusValue.Uint32(1), no_options.copy()}), 6))
     append(script, wire(reply_to(6, [DbusValue]{}), 7))
     bus_says(refused.server, script)
-    ^d: start(refused.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    none: portal_place(d, 1000000000) !! panic("no place: {err}")
+    ^d: start(refused.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    none: portal_place(d, 1000000000) !! panic("no place: {err:Debug}")
     assert_eq(none.answer, PortalAnswer.Refused)
     assert_eq(none.place, None)
 }
@@ -2769,8 +2768,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(signal(PORTAL_PATH, LOCATION, "LocationUpdated", [DbusValue]{DbusValue.Path("{PORTAL_PATH}/session/1_48/other"), place_options([Float]{Float{1.0}, Float{2.0}, Float{3.0}})}), 8))
     append(script, wire(signal(PORTAL_PATH, LOCATION, "LocationUpdated", [DbusValue]{DbusValue.Path(session), place_options([Float]{Float{52.5201}, Float{13.4051}, Float{10.0}})}), 9))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    opened: open_location(c, true, 1000000000) !! panic("open: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    opened: open_location(c, true, 1000000000) !! panic("open: {err:Debug}")
     assert_eq(opened.answer, PortalAnswer.Allowed)
     assert_eq(opened.path, session)
     assert_eq(found_place(next_place(c, opened.path, 1000000000)), Val(PortalPlace{latitude: Float{52.52}, longitude: Float{13.405}, accuracy: Float{20.0}}))
@@ -2804,7 +2803,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(sensor_changed(SENSOR_PATH, SENSOR_PROXY, "LightLevel", DbusValue.Double(Float{3.0})), 7))
     append(script, wire(sensor_changed(SENSOR_PATH, SENSOR_PROXY, "AccelerometerOrientation", DbusValue.Text("left-up")), 8))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert_eq(found_value(claim_sensor(c, Sensor.Accelerometer, 1000000000)), Val(DbusValue.Text("normal")))
     assert_eq(found_value(sensor_change(c, Sensor.Accelerometer, 1000000000)), Val(DbusValue.Text("left-up")))
     assert_eq(found_value(sensor_change(c, Sensor.Accelerometer, 0)), DbusValue?{None})
@@ -2825,7 +2824,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(1, [DbusValue]{DbusValue.Text(":1.50")}), 1))
     append(script, wire(reply_to(2, [DbusValue]{DbusValue.Variant(DbusValue.Bool(false))}), 2))
     bus_says(none.server, script)
-    ^d: start(none.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^d: start(none.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert_eq(found_value(claim_sensor(d, Sensor.Compass, 1000000000)), DbusValue?{None})
     assert_eq(calls_heard(none.server), [String]{"org.freedesktop.DBus.Hello", "org.freedesktop.DBus.Properties.Get"})
 }
@@ -2845,8 +2844,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(signal(NOTIFICATIONS_PATH, NOTIFICATIONS, "ActionInvoked", [DbusValue]{DbusValue.Uint32(7), DbusValue.Text(OPEN_ACTION)}), 7))
     append(script, wire(signal(NOTIFICATIONS_PATH, NOTIFICATIONS, "NotificationClosed", [DbusValue]{DbusValue.Uint32(7), DbusValue.Uint32(2)}), 8))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    shown: notify(c, "Crew", "crew", "Due today", said, 1000000000) !! panic("notify: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    shown: notify(c, "Crew", "crew", "Due today", said, 1000000000) !! panic("notify: {err:Debug}")
     assert_eq(shown, 7)
     assert_eq(found_flag(notification_end(c, 7, 1000000000)), Val(true))
     assert_eq(found_flag(notification_end(c, 7, 1000000000)), Val(false))
@@ -2877,8 +2876,8 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(4, [DbusValue]{texts([String]{"body"})}), 4))
     append(script, wire(reply_to(5, [DbusValue]{DbusValue.Uint32(8)}), 5))
     bus_says(plain.server, script)
-    ^d: start(plain.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    assert_eq(notify(d, "Crew", "crew", "Due today", said, 1000000000) !! panic("notify: {err}"), 8)
+    ^d: start(plain.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    assert_eq(notify(d, "Crew", "crew", "Due today", said, 1000000000) !! panic("notify: {err:Debug}"), 8)
     assert_eq(messages_heard(plain.server)[4].body[4], DbusValue.Text(said))
 }
 
@@ -2921,14 +2920,14 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(17, [DbusValue]{}), 17))
     append(script, wire(signal("/org/freedesktop/secrets/prompt/u1", SECRET_PROMPT, "Completed", [DbusValue]{DbusValue.Bool(false), DbusValue.Variant(items([String]{item}))}), 18))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     attributes: [String:String]{"xdg:schema": "dev.jet.Session", "server": "http://127.0.0.1:8080"}
-    secret_store(c, "Crew session", attributes, "refresh-1", 1000000000) !! panic("store: {err}")
+    secret_store(c, "Crew session", attributes, "refresh-1", 1000000000) !! panic("store: {err:Debug}")
     assert_eq(found_text(secret_lookup(c, attributes, 1000000000)), Val("refresh-1"))
     assert_eq(found_text(secret_lookup(c, attributes, 1000000000)), Val("refresh-1"))
     assert_eq(found_text(secret_lookup(c, attributes, 1000000000)), String?{None})
-    secret_clear(c, attributes, 1000000000) !! panic("clear: {err}")
-    secret_store(c, "Crew session", attributes, "refresh-2", 1000000000) !! panic("store through the prompt: {err}")
+    secret_clear(c, attributes, 1000000000) !! panic("clear: {err:Debug}")
+    secret_store(c, "Crew session", attributes, "refresh-2", 1000000000) !! panic("store through the prompt: {err:Debug}")
     asked: [String]{
         "org.freedesktop.DBus.Hello",
         "{SECRET_SERVICE}.OpenSession",
@@ -2971,10 +2970,10 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(5, [DbusValue]{}), 5))
     append(script, wire(signal("/org/freedesktop/secrets/prompt/u2", SECRET_PROMPT, "Completed", [DbusValue]{DbusValue.Bool(true), DbusValue.Variant(DbusValue.Text(""))}), 6))
     bus_says(dismissed.server, script)
-    ^d: start(dismissed.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^d: start(dismissed.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     refused: if secret_store(d, "Crew session", attributes, "refresh-3", 1000000000) == {
         .Ok(_) -> "kept"
-        .Err(problem) -> "{problem}"
+        .Err(problem) -> "{problem:Debug}"
     }
     assert_eq(refused, "{SECRET_PROMPT}.Dismissed: the person dismissed the prompt CreateItem showed")
 }
@@ -2991,7 +2990,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(3, [DbusValue]{DbusValue.Path(request)}), 3))
     append(script, wire(signal(request, REQUEST, "Response", [DbusValue]{DbusValue.Uint32(0), options_of([DbusValue]{entry_of("uris", texts([String]{chosen}))})}), 4))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert_eq(found_text(portal_save_file(c, "Save", "Board 1.csv", [FileFilter]{csv.copy()}, 1000000000)), Val(chosen))
     heard: messages_heard(bus.server)
     assert_eq(heard.len(), 3)
@@ -3013,7 +3012,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(3, [DbusValue]{DbusValue.Path(request)}), 3))
     append(script, wire(signal(request, REQUEST, "Response", [DbusValue]{DbusValue.Uint32(1), options_of([DbusValue]{})}), 4))
     bus_says(canceled.server, script)
-    ^d: start(canceled.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^d: start(canceled.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert_eq(found_text(portal_save_file(d, "Save", "notes.txt", [FileFilter]{}, 1000000000)), String?{None})
     options: messages_heard(canceled.server)[2].body[2]
     assert_eq(option_value(options, "filters"), DbusValue?{None})
@@ -3032,7 +3031,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(3, [DbusValue]{DbusValue.Path(request)}), 3))
     append(script, wire(signal(request, REQUEST, "Response", [DbusValue]{DbusValue.Uint32(0), options_of([DbusValue]{entry_of("uris", texts([String]{chosen}))})}), 4))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert_eq(found_text(portal_open_file(c, "Open", [FileFilter]{csv.copy()}, 1000000000)), Val(chosen))
     heard: messages_heard(bus.server)
     assert_eq(heard.len(), 3)
@@ -3050,7 +3049,7 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(reply_to(3, [DbusValue]{DbusValue.Path(request)}), 3))
     append(script, wire(signal(request, REQUEST, "Response", [DbusValue]{DbusValue.Uint32(0), options_of([DbusValue]{})}), 4))
     bus_says(empty.server, script)
-    ^d: start(empty.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^d: start(empty.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     assert(portal_open_file(d, "Open", [FileFilter]{}, 1000000000) == .Err(DbusError.Protocol("OpenFile's response named no file")))
 }
 
@@ -3070,12 +3069,12 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(desktop_call(MENU_PATH, "", "Event", menu_click(3)), 7))
     append(script, wire(desktop_call("/elsewhere", MENU, "GetLayout", [DbusValue]{DbusValue.Int32(0), DbusValue.Int32(-1), texts([String]{})}), 8))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
-    ^tray: tray_start(c, "Crewboard", "crewboard", 42, 1000000000) !! panic("tray: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
+    ^tray: tray_start(c, "Crewboard", "crewboard", 42, 1000000000) !! panic("tray: {err:Debug}")
     quit: menu_item("Quit", [String]{})
     line: MenuEntry{label: "", enabled: true, separator: true, shortcut: [String]{}, children: [MenuEntry]{}}
     first: [MenuEntry]{menu_item("Gate repair", [String]{}), menu_item("Spring_fair", [String]{}), line.copy(), quit.copy()}
-    menu_show(c, tray.menu, first.copy()) !! panic("show: {err}")
+    menu_show(c, tray.menu, first.copy()) !! panic("show: {err:Debug}")
     ^chosen: [String]{}
     loop _ in 0..<4 {
         m: found_call(next_call(c, 1000000000)) ?? panic("no call came")
@@ -3085,10 +3084,10 @@ repeat: fn(text: String, times: Int) -> String {
     assert_eq(chosen.join(" "), "- - 1 -")
     assert_eq(found_call(next_call(c, 0)), DbusMessage?{None})
     // The same entries again change nothing; a new one is a new revision.
-    menu_show(c, tray.menu, first.copy()) !! panic("show: {err}")
+    menu_show(c, tray.menu, first.copy()) !! panic("show: {err:Debug}")
     ^launch: menu_item("Launch", [String]{})
     launch.enabled = false
-    menu_show(c, tray.menu, [MenuEntry]{launch, quit.copy()}) !! panic("show: {err}")
+    menu_show(c, tray.menu, [MenuEntry]{launch, quit.copy()}) !! panic("show: {err:Debug}")
     assert_eq(tray.menu.revision, 3)
     heard: messages_heard(bus.server)
     ^said: [String]{}
@@ -3128,13 +3127,13 @@ repeat: fn(text: String, times: Int) -> String {
     append(script, wire(desktop_call(MENU_PATH, MENU, "Event", menu_click(5)), 6))
     append(script, wire(desktop_call(ITEM_PATH, PROPERTIES, "GetAll", [DbusValue]{DbusValue.Text(ITEM)}), 7))
     bus_says(bus.server, script)
-    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err}")
+    ^c: start(bus.client.move(), 1000, 1000000000) !! panic("start: {err:Debug}")
     ^menu: menu_start(c)
     ^file: menu_item("File", [String]{})
     file.children = [MenuEntry]{menu_item("New Task", [String]{"Control", "n"}), MenuEntry{label: "", enabled: true, separator: true, shortcut: [String]{}, children: [MenuEntry]{}}}
     ^edit: menu_item("Edit", [String]{})
     edit.children = [MenuEntry]{menu_item("Copy", [String]{"Control", "c"})}
-    menu_show(c, menu, [MenuEntry]{file, edit}) !! panic("show: {err}")
+    menu_show(c, menu, [MenuEntry]{file, edit}) !! panic("show: {err:Debug}")
     ^chosen: [String]{}
     loop _ in 0..<5 {
         m: found_call(next_call(c, 1000000000)) ?? panic("no call came")
@@ -3211,7 +3210,7 @@ layout_tree: fn(layout: DbusValue) -> String {
 // The call a read gave, or the test fails with its error.
 found_call: fn(got: DbusMessage? DbusError!) -> DbusMessage? {
     if got == {
-        .Err(err) -> panic("call: {err}")
+        .Err(err) -> panic("call: {err:Debug}")
         .Ok(found) -> found
     }
 }
@@ -3220,7 +3219,7 @@ found_call: fn(got: DbusMessage? DbusError!) -> DbusMessage? {
 // error.
 found_choice: fn(got: Int? DbusError!) -> Int? {
     if got == {
-        .Err(err) -> panic("answer: {err}")
+        .Err(err) -> panic("answer: {err:Debug}")
         .Ok(found) -> found
     }
 }
@@ -3228,7 +3227,7 @@ found_choice: fn(got: Int? DbusError!) -> Int? {
 // The text a read gave, or the test fails with its error.
 found_text: fn(got: String? DbusError!) -> String? {
     if got == {
-        .Err(err) -> panic("text: {err}")
+        .Err(err) -> panic("text: {err:Debug}")
         .Ok(found) -> found
     }
 }
@@ -3244,7 +3243,7 @@ texts: fn(items: [String]) -> DbusValue {
 // error.
 found_flag: fn(got: Bool? DbusError!) -> Bool? {
     if got == {
-        .Err(err) -> panic("notification: {err}")
+        .Err(err) -> panic("notification: {err:Debug}")
         .Ok(found) -> found
     }
 }
@@ -3269,7 +3268,7 @@ sensor_changed: fn(path: String, interface: String, property: String, value: Dbu
 // The place a read gave, or the test fails with its error.
 found_place: fn(got: PortalPlace? DbusError!) -> PortalPlace? {
     if got == {
-        .Err(err) -> panic("place: {err}")
+        .Err(err) -> panic("place: {err:Debug}")
         .Ok(found) -> found
     }
 }
@@ -3277,7 +3276,7 @@ found_place: fn(got: PortalPlace? DbusError!) -> PortalPlace? {
 // The value a read gave, or the test fails with its error.
 found_value: fn(got: DbusValue? DbusError!) -> DbusValue? {
     if got == {
-        .Err(err) -> panic("value: {err}")
+        .Err(err) -> panic("value: {err:Debug}")
         .Ok(found) -> found
     }
 }
@@ -3296,7 +3295,7 @@ messages_heard: fn(server: ^net.UnixStream) -[Net, Time]> [DbusMessage] {
     ^rest: heard[(1 + "AUTH EXTERNAL 31303030\r\nBEGIN\r\n".bytes().len())..<heard.len()].copy()
     ^out: [DbusMessage]{}
     loop rest.len() > 0 {
-        decoded: decode(rest) !! panic("decode: {err}")
+        decoded: decode(rest) !! panic("decode: {err:Debug}")
         if decoded.used == 0 { break }
         if decoded.message == .Val(m) { out.push(m.copy()) }
         rest = rest[decoded.used..<rest.len()].copy()

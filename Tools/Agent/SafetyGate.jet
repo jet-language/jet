@@ -1821,13 +1821,13 @@ prepare_corpus: fn(out: String, seed: Int, count: Int) -[FS]> Corpus GateError! 
     ^cases: [Case]{}
     ^digest: [U8]{}
     loop kind in ([String]{"fuzz", "core"}) {
-        files.create_dir_all("{features}/{kind}") !! return Err(gate_fail("`{features}/{kind}` cannot be created: {err}"))
-        files.create_dir_all("{features}/expected/{kind}") !! return Err(gate_fail("`{features}/expected/{kind}` cannot be created: {err}"))
+        files.create_dir_all("{features}/{kind}") !! return Err(gate_fail("`{features}/{kind}` cannot be created: {err:Debug}"))
+        files.create_dir_all("{features}/expected/{kind}") !! return Err(gate_fail("`{features}/expected/{kind}` cannot be created: {err:Debug}"))
         loop index in 0..<count {
             stem: "{kind}/s{seed}_{pad4(index)}"
             made: if kind == "fuzz" { generate_case(seed, index) !! return Err(err) } else { generate_core_case(seed, index) }
-            files.write("{features}/{stem}.jet", made.source) !! return Err(gate_fail("`{stem}.jet` cannot be written: {err}"))
-            files.write("{features}/expected/{stem}.out", made.stdout) !! return Err(gate_fail("`{stem}.out` cannot be written: {err}"))
+            files.write("{features}/{stem}.jet", made.source) !! return Err(gate_fail("`{stem}.jet` cannot be written: {err:Debug}"))
+            files.write("{features}/expected/{stem}.out", made.stdout) !! return Err(gate_fail("`{stem}.out` cannot be written: {err:Debug}"))
             digest.extend(stem.bytes())
             digest.push(U8{0})
             digest.extend(made.source.bytes())
@@ -1838,7 +1838,7 @@ prepare_corpus: fn(out: String, seed: Int, count: Int) -[FS]> Corpus GateError! 
         }
     }
     case_list: "{out}/fuzz.cases"
-    files.write(case_list, "{cases.map(fn(c) { c.stem.copy() }).join("\n")}\n") !! return Err(gate_fail("`{case_list}` cannot be written: {err}"))
+    files.write(case_list, "{cases.map(fn(c) { c.stem.copy() }).join("\n")}\n") !! return Err(gate_fail("`{case_list}` cannot be written: {err:Debug}"))
     Ok(Corpus{features: features, cases: cases, case_list: case_list, sha256: hash(digest)})
 }
 
@@ -1994,8 +1994,8 @@ Ran: struct {
 command: fn(gate: Gate, name: String, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     log: "{gate.out}/{name}.log"
     receipt: process.cmd(argv).cwd(gate.repo).env("JET_TOOLCHAIN_ROOT", gate.repo).timeout(time.duration_ms(CHECK_TIMEOUT_MS)).output_limit(67108864).run() !! {
-        files.write(log, "{err}\n") !! ()
-        return Ran{code: -1, detail: "error {err}", output: ""}
+        files.write(log, "{err:Debug}\n") !! ()
+        return Ran{code: -1, detail: "error {err:Debug}", output: ""}
     }
     output: "{receipt.output}{receipt.errors}"
     files.write(log, output) !! ()
@@ -2081,13 +2081,13 @@ golden_digest: fn(cases: [Case]) -> String {
 }
 
 run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int GateError! {
-    files.create_dir_all(out) !! return Err(gate_fail("`{out}` cannot be created: {err}"))
+    files.create_dir_all(out) !! return Err(gate_fail("`{out}` cannot be created: {err:Debug}"))
     // Delete neither caller-owned artifacts nor historical receipts; every run has a unique out.
     if files.exists("{out}/safety-summary.json") {
         return Err(gate_fail("receipt already exists: {out}"))
     }
     repo: repo_root()
-    bytes: files.read_bytes(artifacts) !! return Err(gate_fail("`{artifacts}` cannot be read: {err}"))
+    bytes: files.read_bytes(artifacts) !! return Err(gate_fail("`{artifacts}` cannot be read: {err:Debug}"))
     manifest: json.parse(String.from_bytes(bytes) !! return Err(gate_fail("`{artifacts}` is not UTF-8"))) !! return Err(gate_fail("`{artifacts}` is not JSON"))
     head: text_field(manifest, "dev_head")
     if !admitted_head(head) { return Err(gate_fail("artifacts must name an admitted dev_head")) }
@@ -2110,7 +2110,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
         "corpus_features": Dyn.Text(corpus.features.copy()),
     }
     if mode == "prepare" {
-        print(json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err}")))
+        print(json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err:Debug}")))
         return Ok(0)
     }
 
@@ -2123,7 +2123,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     summary["checker"] = checker.copy()
     // Ratchet's lower-count mode rewrites its baseline. Use a private baseline copy.
     baseline: "{out}/safety-baseline.md"
-    files.write(baseline, files.read("{repo}/Docs/Spec/safety.md") !! return Err(gate_fail("Docs/Spec/safety.md cannot be read: {err}"))) !! return Err(gate_fail("`{baseline}` cannot be written: {err}"))
+    files.write(baseline, files.read("{repo}/Docs/Spec/safety.md") !! return Err(gate_fail("Docs/Spec/safety.md cannot be read: {err:Debug}"))) !! return Err(gate_fail("`{baseline}` cannot be written: {err:Debug}"))
     if jet == "" || !files.exists(jet) {
         add(^gate, "core-unsafe-audit", "gap", "no admitted checker to run Tools/Agent/UnsafeRatchet.jet")
     }
@@ -2136,7 +2136,7 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     goldens: golden_cases(repo)
     golden_hash: golden_digest(goldens)
     golden_list: "{out}/golden.cases"
-    files.write(golden_list, "{goldens.map(fn(c) { c.stem.copy() }).join("\n")}\n") !! return Err(gate_fail("`{golden_list}` cannot be written: {err}"))
+    files.write(golden_list, "{goldens.map(fn(c) { c.stem.copy() }).join("\n")}\n") !! return Err(gate_fail("`{golden_list}` cannot be written: {err:Debug}"))
     summary["golden_sha256"] = Dyn.Text(golden_hash.copy())
     summary["golden_count"] = Dyn.Int(goldens.len())
     if goldens.len() == 0 { add(^gate, "golden-corpus", "fail", "empty golden coverage") }
@@ -2162,12 +2162,12 @@ run_gate: fn(out: String, artifacts: String, seed: Int, count: Int, mode: String
     summary["failures"] = Dyn.Array(failures.map(fn(c) { check_tree(c) }))
     summary["verdict"] = Dyn.Text(verdict)
     summary["exit_code"] = Dyn.Int(code)
-    document: json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err}"))
-    files.write("{out}/safety-summary.json", "{document}\n") !! return Err(gate_fail("the summary cannot be written: {err}"))
+    document: json.to_string_pretty(Dyn.Object(summary.copy())) !! return Err(gate_fail("the summary cannot be encoded: {err:Debug}"))
+    files.write("{out}/safety-summary.json", "{document}\n") !! return Err(gate_fail("the summary cannot be written: {err:Debug}"))
     ^report: [String]{"gate: {verdict}", "head: {head}", "seed: {seed}; generated cases: {count * 2}; goldens: {goldens.len()}"}
     loop c in failures { report.push("FAIL {c.name}: {c.detail}") }
     loop gap in gate.gaps { report.push("GAP {gap}") }
-    files.write("{out}/safety-summary.txt", "{report.join("\n")}\n") !! return Err(gate_fail("the summary text cannot be written: {err}"))
+    files.write("{out}/safety-summary.txt", "{report.join("\n")}\n") !! return Err(gate_fail("the summary text cannot be written: {err:Debug}"))
     print(document)
     Ok(code)
 }
@@ -2242,7 +2242,7 @@ negative_control: fn(negative: Dyn, head: String, runtime_sha256: String) -[FS]>
 // The VerifyFull leg: the wrapper fixtures under `jet` and the generated
 // corpus, which the model must define in full.
 run_source: fn(out: String, jet: String, seed: Int, count: Int) -[Env, Exec, FS, IO, Time, Time.Wait]> Int GateError! {
-    files.create_dir_all(out) !! return Err(gate_fail("`{out}` cannot be created: {err}"))
+    files.create_dir_all(out) !! return Err(gate_fail("`{out}` cannot be created: {err:Debug}"))
     if files.exists("{out}/safety-summary.txt") {
         return Err(gate_fail("receipt already exists: {out}"))
     }
@@ -2255,7 +2255,7 @@ run_source: fn(out: String, jet: String, seed: Int, count: Int) -[Env, Exec, FS,
     ^report: [String]{"gate: {verdict} (source)", "seed: {seed}; generated cases: {count * 2}"}
     loop c in gate.checks { report.push("{c.verdict.upper()} {c.name}: {c.detail}") }
     text: "{report.join("\n")}\n"
-    files.write("{out}/safety-summary.txt", text) !! return Err(gate_fail("the summary text cannot be written: {err}"))
+    files.write("{out}/safety-summary.txt", text) !! return Err(gate_fail("the summary text cannot be written: {err:Debug}"))
     print(text.trim_end())
     Ok(if failures.len() > 0 { 1 } else { 0 })
 }
@@ -2305,17 +2305,17 @@ run: fn() {
 scratch: fn(name: String) -[Env, FS, Time]> String {
     base: process.env_get("JET_TEST_SCRATCH_DIR") ?? process.env_get("TMPDIR") ?? "/tmp"
     dir: "{base}/safety-gate-{name}-{sys.pid()}-{time.unix_ns()}"
-    files.create_dir_all(dir) !! panic("{dir}: {err}")
+    files.create_dir_all(dir) !! panic("{dir}: {err:Debug}")
     dir
 }
 
 native_result: fn(dir: String, stem: String, verdict: String, stdout: String, stderr: String, status: String) -[FS]> () {
-    files.create_dir_all("{dir}/run") !! panic("run: {err}")
-    files.write("{dir}/results.tsv", "{stem}\t{verdict}\tfixture\n") !! panic("results: {err}")
+    files.create_dir_all("{dir}/run") !! panic("run: {err:Debug}")
+    files.write("{dir}/results.tsv", "{stem}\t{verdict}\tfixture\n") !! panic("results: {err:Debug}")
     base: "{dir}/run/{slug(stem)}"
-    files.write("{base}.stdout", stdout) !! panic("stdout: {err}")
-    files.write("{base}.stderr", stderr) !! panic("stderr: {err}")
-    files.write("{base}.status.json", "{{\"status\":{status},\"signal\":null,\"error\":null}}") !! panic("status: {err}")
+    files.write("{base}.stdout", stdout) !! panic("stdout: {err:Debug}")
+    files.write("{base}.stderr", stderr) !! panic("stderr: {err:Debug}")
+    files.write("{base}.status.json", "{{\"status\":{status},\"signal\":null,\"error\":null}}") !! panic("status: {err:Debug}")
 }
 
 #Test("native O0/O1/O2 are required, with independent output/status/stderr checks") {

@@ -53,13 +53,11 @@ PushError: struct {
     reason: String,
 
     impl Display {
-        display: fn(self) -> String { self.reason }
+        display: fn(self) -> String { "Push notification failed." }
     }
 
-    impl Describe {
-        public: fn(self) -> String { "Push notification failed." }
-
-        detail: fn(self) -> String { "push error: {self.reason}" }
+    impl Debug {
+        debug: fn(self) -> String { "push error: {self.reason}" }
     }
 }
 
@@ -565,7 +563,7 @@ priv push_deliver_apns: fn<R: RNG>(token: String, key: String, title: String, bo
     loop header in request.headers {
         fields.push(http.Header{name: header.name.copy(), value: header.value.copy()})
     }
-    response: client.__h2_request("POST", request.url, fields, request.body, PUSH_SEND_MS) !! return push_failed("APNs: {err}")
+    response: client.__h2_request("POST", request.url, fields, request.body, PUSH_SEND_MS) !! return push_failed("APNs: {err:Debug}")
     if response.status == 200 { return PushOutcome{reason: "", gone: false} }
     answer: response.text() !! ""
     if answer.contains("ExpiredProviderToken") {
@@ -582,18 +580,18 @@ priv push_deliver_fcm: fn<R: RNG>(token: String, key: String, title: String, bod
     ^bearer: senders.fcm_token.copy()
     if bearer == "" || now >= senders.fcm_until {
         exchange: push_fcm_token_request(fcm.client_email, fcm.token_uri, now, senders.fcm_key, ^rng) !! return push_failed(err.reason)
-        granted: push_post(exchange) !! return push_failed("the FCM token exchange: {err}")
+        granted: push_post(exchange) !! return push_failed("the FCM token exchange: {err:Debug}")
         if granted.status != 200 {
             return push_failed("the FCM token exchange answered {granted.status} {granted.text() !! ""}")
         }
-        grant: granted.json<PushFCMGrant>() !! return push_failed("the FCM token exchange's answer: {err}")
+        grant: granted.json<PushFCMGrant>() !! return push_failed("the FCM token exchange's answer: {err:Debug}")
         bearer = grant.access_token.copy()
         ^held: PUSH_SENDERS.guard_edit()
         held.value.fcm_token = bearer.copy()
         held.value.fcm_until = now + grant.expires_in - PUSH_FCM_RENEW_SECONDS
     }
     request: push_fcm_request(fcm.origin, fcm.project, bearer, token, key, title, body, open)
-    response: push_post(request) !! return push_failed("FCM: {err}")
+    response: push_post(request) !! return push_failed("FCM: {err:Debug}")
     if response.status == 200 { return PushOutcome{reason: "", gone: false} }
     answer: response.text() !! ""
     if response.status == 401 {
@@ -611,7 +609,7 @@ priv push_deliver_web: fn<R: RNG>(endpoint: String, p256dh: String, auth: String
     secret: base64.decode_url(auth) !! return push_failed("the subscription's auth secret is no base64url")
     to: PushSubscription{endpoint: endpoint.copy(), public: public, auth_secret: secret}
     request: push_web_request(to, sender, web.contact, now, key, title, body, open, ^rng) !! return push_failed(err.reason)
-    response: push_post(request) !! return push_failed("Web Push: {err}")
+    response: push_post(request) !! return push_failed("Web Push: {err:Debug}")
     if response.status >= 200 && response.status < 300 {
         return PushOutcome{reason: "", gone: false}
     }
@@ -932,14 +930,14 @@ priv push_test_serve: fn(listener: net.TCPListener, statuses: [Int], bodies: [St
     deadline: Duration{ns: 10000000000}
     ^seen: [String]{}
     loop index in 0..<statuses.len() {
-        stream: net.tcp_accept(listener) !! panic("accept: {err}")
+        stream: net.tcp_accept(listener) !! panic("accept: {err:Debug}")
         ^input: [U8]{}
         ^buffer: [U8]{}
         ^head: -1
         ^length: 0
         loop head < 0 || input.len() < head + length {
             buffer.clear()
-            read: stream.read_into(^buffer, 8192, deadline: deadline) !! panic("read: {err}")
+            read: stream.read_into(^buffer, 8192, deadline: deadline) !! panic("read: {err:Debug}")
             if read == 0 { panic("the client closed before its request ended") }
             input.extend(buffer.copy())
             if head < 0 {
@@ -955,7 +953,7 @@ priv push_test_serve: fn(listener: net.TCPListener, statuses: [Int], bodies: [St
         reply: "HTTP/1.1 {statuses[index]} X\r\ncontent-type: application/json\r\ncontent-length: {bodies[index].len()}\r\nconnection: close\r\n\r\n{bodies[index]}".bytes()
         ^sent: 0
         loop sent < reply.len() {
-            sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err}")
+            sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err:Debug}")
         }
     }
     seen
@@ -992,7 +990,7 @@ priv push_test_h2_serve: fn(listener: net.TCPListener, statuses: [Int]) -[Net, T
     deadline: Duration{ns: 10000000000}
     ^seen: [String]{}
     loop status in statuses {
-        stream: net.tcp_accept(listener) !! panic("accept: {err}")
+        stream: net.tcp_accept(listener) !! panic("accept: {err:Debug}")
         ^input: [U8]{}
         ^buffer: [U8]{}
         ^decoder: h2.hpack_decoder(h2.H2_TABLE_SIZE)
@@ -1002,7 +1000,7 @@ priv push_test_h2_serve: fn(listener: net.TCPListener, statuses: [Int]) -[Net, T
         ^ended: false
         loop !ended {
             buffer.clear()
-            read: stream.read_into(^buffer, 8192, deadline: deadline) !! panic("read: {err}")
+            read: stream.read_into(^buffer, 8192, deadline: deadline) !! panic("read: {err:Debug}")
             if read == 0 { panic("the client closed before its request ended") }
             input.extend(buffer.copy())
             loop !ended && at + 9 <= input.len() {
@@ -1027,7 +1025,7 @@ priv push_test_h2_serve: fn(listener: net.TCPListener, statuses: [Int]) -[Net, T
         h2.h2_frame(^reply, h2.H2_DATA, h2.H2_END_STREAM, 1, answer.bytes())
         ^sent: 0
         loop sent < reply.len() {
-            sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err}")
+            sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err:Debug}")
         }
         seen.push("{request}{String.from_bytes(body) !! ""}")
     }
@@ -1040,7 +1038,7 @@ priv push_test_has: fn(seen: String, part: String) {
 
 #Test("A push goes through the service its device has, and a device the service no longer knows comes back gone") {
     web_only: PushSettings{apns: None, fcm: None, web: Val(PushWeb{contact: "mailto:push@example.com", key: push_test_apns_key(), key_from: "the test key"})}
-    push_configure(web_only) !! panic("configure: {err}")
+    push_configure(web_only) !! panic("configure: {err:Debug}")
     assert(push_configured("web"))
     assert(!push_configured("apns"))
     assert(!push_configured("fcm"))
@@ -1050,18 +1048,18 @@ priv push_test_has: fn(seen: String, part: String) {
     }
     assert_eq(unparsed, "`FCM_ACCOUNT` holds no FCM service account key: the service account's key does not parse")
     assert(push_configured("web"))
-    apns_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    apns_port: (net.listener_local_socket_addr(apns_listener) !! panic("address: {err}")).port
-    fcm_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    fcm_port: (net.listener_local_socket_addr(fcm_listener) !! panic("address: {err}")).port
-    web_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    web_port: (net.listener_local_socket_addr(web_listener) !! panic("address: {err}")).port
+    apns_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    apns_port: (net.listener_local_socket_addr(apns_listener) !! panic("address: {err:Debug}")).port
+    fcm_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    fcm_port: (net.listener_local_socket_addr(fcm_listener) !! panic("address: {err:Debug}")).port
+    web_listener: net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    web_port: (net.listener_local_socket_addr(web_listener) !! panic("address: {err:Debug}")).port
     all: PushSettings{
         apns: Val(PushAPNs{origin: "http://127.0.0.1:{apns_port}", team_id: "TEAM123456", key_id: "KEY1234567", key: push_test_apns_key(), key_from: "the test key", topic: "com.example.crew"}),
         fcm: Val(PushFCM{origin: "http://127.0.0.1:{fcm_port}", project: "crew-test", client_email: "push@crew-test.iam.gserviceaccount.com", token_uri: "http://127.0.0.1:{fcm_port}/token", key: push_test_fcm_key(), key_from: "the test key"}),
         web: Val(PushWeb{contact: "mailto:push@example.com", key: push_test_apns_key(), key_from: "the test key"}),
     }
-    push_configure(all) !! panic("configure: {err}")
+    push_configure(all) !! panic("configure: {err:Debug}")
     apns_server: task { push_test_h2_serve(apns_listener, [Int]{200, 410}) }
     grant: "{{\"access_token\":\"ya29.test\",\"expires_in\":3600,\"token_type\":\"Bearer\"}}"
     fcm_server: task {
@@ -1106,7 +1104,7 @@ priv push_test_has: fn(seen: String, part: String) {
     assert_eq(push_key_text(base64.encode_url(pem.bytes())), pem)
     assert_eq(push_key_text("not a key"), "not a key")
     account: "{{\"type\":\"service_account\",\"project_id\":\"crew-test\",\"private_key\":{push_json_text(push_test_fcm_key())},\"client_email\":\"push@crew-test.iam.gserviceaccount.com\",\"token_uri\":\"https://oauth2.googleapis.com/token\"}}"
-    fcm: push_fcm_account(push_key_text(base64.encode(account.bytes())), "`FCM_ACCOUNT`") !! panic("the account: {err}")
+    fcm: push_fcm_account(push_key_text(base64.encode(account.bytes())), "`FCM_ACCOUNT`") !! panic("the account: {err:Debug}")
     assert_eq(fcm.origin, PUSH_FCM_ORIGIN)
     assert_eq(fcm.project, "crew-test")
     assert_eq(fcm.client_email, "push@crew-test.iam.gserviceaccount.com")

@@ -119,31 +119,31 @@ kit_steps_setup_run: fn(step: KitStep, env: KitEnv, work: String, scratch: Strin
     raw: if step.action == "symlink" { step.argv[2] } else { step.argv[1] }
     path: kit_steps_work_path(raw, env, work, scratch, built) ?? return kit_expect_verdict("REFUSED", "setup path escapes work directory")
     if step.action == "mkdir" {
-        files.create_dir_all(path) !! return kit_expect_verdict("ERROR", "mkdir: {err}")
+        files.create_dir_all(path) !! return kit_expect_verdict("ERROR", "mkdir: {err:Debug}")
     } else if step.action == "append" {
-        files.append_all(path, step.argv[2]) !! return kit_expect_verdict("ERROR", "append: {err}")
+        files.append_all(path, step.argv[2]) !! return kit_expect_verdict("ERROR", "append: {err:Debug}")
     } else if step.action == "symlink" {
-        files.symlink(step.argv[1], path) !! return kit_expect_verdict("ERROR", "symlink: {err}")
+        files.symlink(step.argv[1], path) !! return kit_expect_verdict("ERROR", "symlink: {err:Debug}")
     } else if step.action == "hardlink" || step.action == "rename" {
         destination: kit_steps_work_path(step.argv[2], env, work, scratch, built) ?? return kit_expect_verdict("REFUSED", "setup destination escapes work")
         if step.action == "hardlink" {
-            files.hard_link(path, destination) !! return kit_expect_verdict("ERROR", "hardlink: {err}")
+            files.hard_link(path, destination) !! return kit_expect_verdict("ERROR", "hardlink: {err:Debug}")
         } else {
-            files.rename(path, destination) !! return kit_expect_verdict("ERROR", "rename: {err}")
+            files.rename(path, destination) !! return kit_expect_verdict("ERROR", "rename: {err:Debug}")
         }
     } else if step.action == "chmod" {
         mode: kit_steps_octal(step.argv[2]) ?? return kit_expect_verdict("REFUSED", "invalid chmod mode")
-        files.chmod(path, mode) !! return kit_expect_verdict("ERROR", "chmod: {err}")
+        files.chmod(path, mode) !! return kit_expect_verdict("ERROR", "chmod: {err:Debug}")
     } else if step.action == "truncate" {
         amount: Int.parse(step.argv[2]) !! return kit_expect_verdict("REFUSED", "invalid truncate size")
-        size: if amount < 0 { (files.stat(path) !! return kit_expect_verdict("ERROR", "truncate stat: {err}")).size + amount } else { amount }
+        size: if amount < 0 { (files.stat(path) !! return kit_expect_verdict("ERROR", "truncate stat: {err:Debug}")).size + amount } else { amount }
         if size < 0 {
             return kit_expect_verdict("ERROR", "truncate removes more bytes than the file contains")
         }
-        files.truncate(path, size) !! return kit_expect_verdict("ERROR", "truncate: {err}")
+        files.truncate(path, size) !! return kit_expect_verdict("ERROR", "truncate: {err:Debug}")
     } else if step.action == "poke" {
-        replacement: kit_steps_hex_decode(step.argv[5]) !! return kit_expect_verdict("ERROR", "{err}")
-        ^bytes: files.read_bytes(path) !! return kit_expect_verdict("ERROR", "poke read: {err}")
+        replacement: kit_steps_hex_decode(step.argv[5]) !! return kit_expect_verdict("ERROR", "{err:Debug}")
+        ^bytes: files.read_bytes(path) !! return kit_expect_verdict("ERROR", "poke read: {err:Debug}")
         offset: if step.argv[3] == "mid" { bytes.len() /% 2 } else { Int.parse(step.argv[3]) !! return kit_expect_verdict("ERROR", "invalid poke offset: {step.argv[3]}") }
         if offset < 0 || offset > bytes.len() || replacement.len() > bytes.len() - offset {
             return kit_expect_verdict("ERROR", "poke span exceeds file: {step.argv[3]}")
@@ -155,7 +155,7 @@ kit_steps_setup_run: fn(step: KitStep, env: KitEnv, work: String, scratch: Strin
                 bytes[offset + index] = U8{a + b - 2 * (a & b)}
             }
         }
-        files.write_bytes(path, bytes) !! return kit_expect_verdict("ERROR", "poke write: {err}")
+        files.write_bytes(path, bytes) !! return kit_expect_verdict("ERROR", "poke write: {err:Debug}")
     }
     kit_expect_verdict("PASS", "")
 }
@@ -242,9 +242,9 @@ kit_steps_entry_matches: fn(path: String, name: String, is_dir: Bool, is_file: B
 
 kit_steps_entries_walk: fn(directory: String, depth: Int, words: [String], recursive: Bool) -> [String] Err! {
     ^output: [String]{}
-    entries: files.list_dir(directory) !! return Err("entries directory: {err}")
+    entries: files.list_dir(directory) !! return Err("entries directory: {err:Debug}")
     loop entry in entries {
-        info: files.stat(entry.path) !! return Err("entries stat: {err}")
+        info: files.stat(entry.path) !! return Err("entries stat: {err:Debug}")
         if kit_steps_entry_matches(entry.path, entry.name, info.is_dir, info.is_file, depth, words) {
             output.push(entry.path)
         }
@@ -273,7 +273,7 @@ kit_steps_entries_assertion: fn(original: String) -> KitAssertion? {
 }
 
 kit_steps_directory_names: fn(path: String) -> [String] Err! {
-    entries: files.list_dir(path) !! return Err("directory names: {err}")
+    entries: files.list_dir(path) !! return Err("directory names: {err:Debug}")
     ^names: [String]{}
     loop entry in entries { names.push(entry.name) }
     names.sort()
@@ -303,12 +303,12 @@ kit_steps_tree_check: fn(assertion: KitAssertion, context: KitStepCtx, state: Ki
         words.push(kit_steps_runtime_expand(word, context, state) ?? return kit_expect_verdict("ERROR", "tree filter token unavailable"))
     }
     if !kit_expect_named(words, "recursive") { words.push("recursive") }
-    paths: kit_steps_entries(directory, words) !! return kit_expect_verdict("ERROR", "{err}")
+    paths: kit_steps_entries(directory, words) !! return kit_expect_verdict("ERROR", "{err:Debug}")
     value: kit_steps_runtime_expand(assertion.value, context, state) ?? return kit_expect_verdict("ERROR", "tree value token unavailable")
     ^total: 0
     ^readable: [String]{}
     loop path in paths {
-        info: files.stat(path) !! return kit_expect_verdict("ERROR", "tree stat: {err}")
+        info: files.stat(path) !! return kit_expect_verdict("ERROR", "tree stat: {err:Debug}")
         if !info.is_file || info.is_symlink { skip }
         if assertion.mode == "bytes" { total += info.size } else {
             text: files.read(path) !! skip

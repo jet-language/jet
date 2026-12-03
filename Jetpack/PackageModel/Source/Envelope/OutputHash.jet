@@ -191,10 +191,10 @@ EnvelopeHardlink: struct {
 
 pkg_try_output_hash_of_with_hook: fn(out: String, allow_semantic_xattrs: Bool, hangar_root: String?, hook: ^EnvelopeWalkHook) -[FS, Env]> String EnvelopeError! {
     if !files.lexists(out) { return Err(EnvelopeError.MissingOutput(out)) }
-    output_info: files.stat(out) !! return Err(EnvelopeError.Inspect{path: out, detail: "{err}"})
+    output_info: files.stat(out) !! return Err(EnvelopeError.Inspect{path: out, detail: "{err:Debug}"})
     if output_info.is_symlink {
         if hangar_root == None { return Err(EnvelopeError.SymlinkRoot(out)) }
-        target: files.read_link(out) !! return Err(EnvelopeError.ReadLink{path: out, detail: "{err}"})
+        target: files.read_link(out) !! return Err(EnvelopeError.ReadLink{path: out, detail: "{err:Debug}"})
         if !files.is_abs(target) {
             return Err(EnvelopeError.NixTarget("Nix symlink target must be absolute"))
         }
@@ -206,7 +206,7 @@ pkg_try_output_hash_of_with_hook: fn(out: String, allow_semantic_xattrs: Bool, h
         pkg_encode_semantic_xattrs(out, ^envelope_archive, allow_semantic_xattrs)!
         return Ok(envelope_archive.finish())
     }
-    root: files.canonicalize(out) !! return Err(EnvelopeError.Resolve{path: out, detail: "{err}"})
+    root: files.canonicalize(out) !! return Err(EnvelopeError.Resolve{path: out, detail: "{err:Debug}"})
     ^envelope_archive: EnvelopeArchive.new()
     ^hardlinks: [EnvelopeHardlink]{}
     pkg_envelope_encode_node(root, root, "", ^envelope_archive, ^hardlinks, allow_semantic_xattrs, hangar_root != None, ^hook)!
@@ -329,7 +329,7 @@ pkg_envelope_count_inode_peers_under_except: fn(root: String, key: FileID, exclu
 
 pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_archive: ^EnvelopeArchive, hardlinks: ^[EnvelopeHardlink], allow_semantic_xattrs: Bool, allow_nix_store_symlinks: Bool, hook: ^EnvelopeWalkHook) -[FS, Env]> EnvelopeError! {
     pkg_validate_rel_path_with_mode(rel, allow_nix_store_symlinks) !! return Err(EnvelopeError.PathLaw(err))
-    info: files.stat(path) !! return Err(EnvelopeError.Inspect{path: path, detail: "{err}"})
+    info: files.stat(path) !! return Err(EnvelopeError.Inspect{path: path, detail: "{err:Debug}"})
     rel_bytes: rel.bytes()
     // Reproducibility certification observes every validated node here, so
     // first-difference reporting needs no second traversal.
@@ -346,20 +346,20 @@ pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_a
             loop entry in before_entries { names.push(entry.name.bytes()) }
             pkg_reject_casefold_collisions(names) !! return Err(EnvelopeError.PathLaw(err))
         }
-        resolved: files.canonicalize(path) !! return Err(EnvelopeError.ResolveDirectory{path: path, detail: "{err}"})
+        resolved: files.canonicalize(path) !! return Err(EnvelopeError.ResolveDirectory{path: path, detail: "{err:Debug}"})
         if !pkg_authority_path_within(resolved, root) {
             return Err(EnvelopeError.DirectoryEscapes(path))
         }
         envelope_archive.record_header(U8{68}, rel_bytes, pkg_envelope_mode(info))
         pkg_encode_semantic_xattrs(path, ^envelope_archive, allow_semantic_xattrs)!
         hook.observe(path, EnvelopeWalkStage.DirectorySnapshotted)
-        ^entries: files.list_dir(path) !! return Err(EnvelopeError.ReadEntries{path: path, detail: "{err}"})
+        ^entries: files.list_dir(path) !! return Err(EnvelopeError.ReadEntries{path: path, detail: "{err:Debug}"})
         entries.sort_by(fn(entry) { entry.name })
         loop entry in entries {
             child_rel: if rel == "" { entry.name } else { "{rel}/{entry.name}" }
             pkg_envelope_encode_node(root, entry.path, child_rel, ^envelope_archive, ^hardlinks, allow_semantic_xattrs, allow_nix_store_symlinks, ^hook)!
         }
-        after: files.stat(path) !! return Err(EnvelopeError.DirectoryVanished{path: path, detail: "{err}"})
+        after: files.stat(path) !! return Err(EnvelopeError.DirectoryVanished{path: path, detail: "{err:Debug}"})
         after_entries: pkg_envelope_directory_snapshot(path)!
         if !before.unchanged(EnvelopeStableIdentity.of(after), allow_nix_store_symlinks) || !pkg_envelope_snapshot_unchanged(before_entries, after_entries, allow_nix_store_symlinks) {
             return Err(EnvelopeError.DirectoryChanged(path))
@@ -367,7 +367,7 @@ pkg_envelope_encode_node: fn(root: String, path: String, rel: String, envelope_a
         return
     }
     if info.is_symlink {
-        target: files.read_link(path) !! return Err(EnvelopeError.ReadLink{path: path, detail: "{err}"})
+        target: files.read_link(path) !! return Err(EnvelopeError.ReadLink{path: path, detail: "{err:Debug}"})
         if files.is_abs(target) {
             if !allow_nix_store_symlinks { return Err(EnvelopeError.SymlinkEscapes(path)) }
             // Nix admission accepts any absolute target as inert link data
@@ -494,8 +494,8 @@ pkg_validate_relative_nix_store_symlink_target: fn(target: String, parent_depth:
 // whose identity drifts before or while it is read. With `want_content`,
 // returns the hex digest of the file content; otherwise "".
 pkg_envelope_read_file_stable: fn(path: String, expected: Stat, allow_hardlink_metadata_changes: Bool, want_content: Bool, envelope_archive: ^EnvelopeArchive, hook: ^EnvelopeWalkHook) -[FS]> String EnvelopeError! {
-    ^reader: files.open(path, links: .Refuse) !! return Err(EnvelopeError.OpenNoFollow{path: path, detail: "{err}"})
-    before: reader.stat() !! return Err(EnvelopeError.InspectOpen{path: path, detail: "{err}"})
+    ^reader: files.open(path, links: .Refuse) !! return Err(EnvelopeError.OpenNoFollow{path: path, detail: "{err:Debug}"})
+    before: reader.stat() !! return Err(EnvelopeError.InspectOpen{path: path, detail: "{err:Debug}"})
     if !EnvelopeStableIdentity.of(before).unchanged(EnvelopeStableIdentity.of(expected), allow_hardlink_metadata_changes) {
         return Err(EnvelopeError.ChangedBefore(path))
     }
@@ -504,12 +504,12 @@ pkg_envelope_read_file_stable: fn(path: String, expected: Stat, allow_hardlink_m
     ^content: crypto.Hasher.new()
     // Fixed-size reads keep hashing bounded by the chunk plus metadata.
     loop {
-        chunk: reader.read_bytes(ENVELOPE_READ_CHUNK) !! return Err(EnvelopeError.ReadEntries{path: path, detail: "{err}"})
+        chunk: reader.read_bytes(ENVELOPE_READ_CHUNK) !! return Err(EnvelopeError.ReadEntries{path: path, detail: "{err:Debug}"})
         if chunk.len() == 0 { break }
         envelope_archive.update(chunk)
         if want_content { content.update(chunk) }
     }
-    after: reader.stat() !! return Err(EnvelopeError.Reinspect{path: path, detail: "{err}"})
+    after: reader.stat() !! return Err(EnvelopeError.Reinspect{path: path, detail: "{err:Debug}"})
     if !EnvelopeStableIdentity.of(before).unchanged(EnvelopeStableIdentity.of(after), allow_hardlink_metadata_changes) {
         return Err(EnvelopeError.FileChanged(path))
     }
@@ -525,10 +525,10 @@ EnvelopeEntrySnapshot: struct {
 }
 
 pkg_envelope_directory_snapshot: fn(path: String) -[FS]> [EnvelopeEntrySnapshot] EnvelopeError! {
-    listed: files.list_dir(path) !! return Err(EnvelopeError.Snapshot{path: path, detail: "{err}"})
+    listed: files.list_dir(path) !! return Err(EnvelopeError.Snapshot{path: path, detail: "{err:Debug}"})
     ^entries: [EnvelopeEntrySnapshot]{}
     loop entry in listed {
-        info: files.stat(entry.path) !! return Err(EnvelopeError.Inspect{path: entry.path, detail: "{err}"})
+        info: files.stat(entry.path) !! return Err(EnvelopeError.Inspect{path: entry.path, detail: "{err:Debug}"})
         kind: if {
             info.is_dir -> U8{68}
             info.is_file -> U8{70}

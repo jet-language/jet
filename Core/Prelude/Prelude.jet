@@ -175,17 +175,6 @@ DebugItem: struct {
     value: String,
 }
 
-// Errors with two audiences: `public()` returns caller-safe text that never
-// exposes causes, file paths, stack or guest trap frames, SQL queries, internal
-// addresses, OS error codes, or secret values; `detail()` returns the full
-// operator-facing diagnostic text including any cause chain. Every Core boundary
-// (HTTP, CLI, jobs, MCP tool results) chooses `public()` for external callers
-// and records/logs `detail()` for operators.
-Describe: trait {
-    public: fn(self) -> String,
-    detail: fn(self) -> String,
-}
-
 // A type as a value. Where a `Type` is expected a type name is one
 // (`counts[Position] = 2`, `if t == { Position -> … }`); `Type{Rock}` names
 // one explicitly, and `type_of(p)` is the static type of a name or field
@@ -326,10 +315,12 @@ KeyPath: struct<T, V> {
 SendError: struct<T> {
     value: T,
 
-    impl Describe {
-        public: fn(self) -> String { "Channel is closed." }
+    impl Display {
+        display: fn(self) -> String { "Channel is closed." }
+    }
 
-        detail: fn(self) -> String { "send on a closed channel" }
+    impl Debug {
+        debug: fn(self) -> String { "send on a closed channel" }
     }
 }
 
@@ -344,21 +335,14 @@ SendRefused: enum<T> {
     impl Display {
         display: fn(self) -> String {
             if self == {
-                .Full(_) -> "channel is full"
-                .Closed(_) -> "send on a closed channel"
-            }
-        }
-    }
-
-    impl Describe {
-        public: fn(self) -> String {
-            if self == {
                 .Full(_) -> "Channel is full."
                 .Closed(_) -> "Channel is closed."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Full(_) -> "channel is full"
                 .Closed(_) -> "send on a closed channel"
@@ -389,21 +373,14 @@ Refused: struct<T> {
     impl Display {
         display: fn(self) -> String {
             if self.reason == {
-                .Full -> "the store is full"
-                .Spent -> "the store has used every index"
-            }
-        }
-    }
-
-    impl Describe {
-        public: fn(self) -> String {
-            if self.reason == {
                 .Full -> "Store is full."
                 .Spent -> "Store has used every index."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self.reason == {
                 .Full -> "the store is full"
                 .Spent -> "the store has used every index"
@@ -424,16 +401,18 @@ TaskFailure: enum {
     DeadlineBlown,
     Panicked(String),
 
-    impl Describe {
-        public: fn(self) -> String {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .Canceled -> "Request was canceled."
                 .DeadlineBlown -> "Request timed out."
                 .Panicked(_) -> "An internal error occurred."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Canceled -> "task canceled"
                 .DeadlineBlown -> "task deadline exceeded"
@@ -454,18 +433,16 @@ ParseError: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message.copy() }
+        display: fn(self) -> String { "Invalid numeric input." }
     }
 
-    impl Describe {
-        public: fn(self) -> String { "Invalid numeric input." }
-
-        detail: fn(self) -> String { self.message.copy() }
+    impl Debug {
+        debug: fn(self) -> String { self.message.copy() }
     }
 }
 
-impl Err.Describe {
-    public: fn(self) -> String {
+impl Err.Display {
+    display: fn(self) -> String {
         if self.code == .Val(code) {
             raw: code.bytes()
             if raw.len() > 0 && raw.len() <= 64 {
@@ -483,18 +460,20 @@ impl Err.Describe {
         }
         "An internal error occurred."
     }
+}
 
-    detail: fn(self) -> String {
+impl Err.Debug {
+    debug: fn(self) -> String {
         head: if self.code == .Val(code) && code.bytes().len() > 0 { "[{code}] {self.message}" } else { "{self.message}" }
         if self.cause == .Val(inner) {
-            return "{head}\ncaused by: {inner.detail()}"
+            return "{head}\ncaused by: {inner:Debug}"
         }
         head
     }
 }
 
-impl IOError.Describe {
-    public: fn(self) -> String {
+impl IOError.Display {
+    display: fn(self) -> String {
         if self == {
             .InvalidInput(_) -> "Invalid input."
             .NotFound(_) -> "Resource not found."
@@ -508,26 +487,84 @@ impl IOError.Describe {
             .Protocol(_) | .Other(_) -> "An I/O error occurred."
         }
     }
-
-    detail: fn(self) -> String { "{self}" }
 }
 
-impl RangeError.Describe {
-    public: fn(self) -> String { "Value out of range." }
-
-    detail: fn(self) -> String { self.reason.copy() }
+// The operator text: the kind, the operation it failed in, the resource it
+// named and the cause the platform gave.
+impl IOError.Debug {
+    debug: fn(self) -> String {
+        if self == .ResourceLimit(limit) {
+            label: if limit == {
+                .WallTime -> "wall time"
+                .CPUTime -> "CPU time"
+                .Memory -> "memory"
+                .OpenFiles -> "open file handles"
+                .Output -> "output"
+            }
+            return "process resource limit exceeded: {label}"
+        }
+        kind: if self == {
+            .InvalidInput(_) -> "invalid input"
+            .NotFound(_) -> "not found"
+            .PermissionDenied(_) -> "permission denied"
+            .TimedOut(_) -> "timed out"
+            .Canceled(_) -> "canceled"
+            .Closed(_) -> "closed"
+            .Protocol(_) -> "protocol error"
+            .AlreadyExists(_) | .Unsupported(_) | .Other(_) | .ResourceLimit(_) -> "I/O error"
+        }
+        context: if self == {
+            .InvalidInput(found) -> found
+            .NotFound(found) -> found
+            .PermissionDenied(found) -> found
+            .TimedOut(found) -> found
+            .Canceled(found) -> found
+            .Closed(found) -> found
+            .Protocol(found) -> found
+            .AlreadyExists(found) -> found
+            .Unsupported(found) -> found
+            .Other(found) -> found
+            .ResourceLimit(_) -> return kind
+        }
+        operation: if context.operation == {
+            .Read -> "read"
+            .Write -> "write"
+            .Flush -> "flush"
+            .Connect -> "connect"
+            .Accept -> "accept"
+            .Close -> "close"
+            .Resolve -> "resolve"
+            .Codec -> "codec"
+        }
+        ^text: "{kind} during {operation}"
+        if context.resource == .Val(resource) { text = "{text} `{resource}`" }
+        if context.cause == .Val(cause) { text = "{text}: {cause}" }
+        text
+    }
 }
 
-impl TextError.Describe {
-    public: fn(self) -> String { "Invalid text format." }
-
-    detail: fn(self) -> String { self.message.copy() }
+impl RangeError.Display {
+    display: fn(self) -> String { "Value out of range." }
 }
 
-impl UTF8Error.Describe {
-    public: fn(self) -> String { "Invalid UTF-8 text." }
+impl RangeError.Debug {
+    debug: fn(self) -> String { self.reason.copy() }
+}
 
-    detail: fn(self) -> String { self.message.copy() }
+impl TextError.Display {
+    display: fn(self) -> String { "Invalid text format." }
+}
+
+impl TextError.Debug {
+    debug: fn(self) -> String { self.message.copy() }
+}
+
+impl UTF8Error.Display {
+    display: fn(self) -> String { "Invalid UTF-8 text." }
+}
+
+impl UTF8Error.Debug {
+    debug: fn(self) -> String { self.message.copy() }
 }
 
 // A byte range `[start, end)` relative to a DSL literal's raw body.

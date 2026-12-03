@@ -1,7 +1,7 @@
-// Errors with two audiences: `Describe` separates caller-safe `public()` text
-// from operator-facing `detail()` text (including cause chains), and each Core
-// boundary (HTTP, CLI, jobs, MCP tool results) chooses `public()` for callers
-// and `detail()` for operators.
+// Errors with two audiences: `Display` carries caller-safe text and `Debug`
+// carries operator-facing detail (including cause chains), and each Core
+// boundary (HTTP, CLI, jobs, MCP tool results) chooses `Display` for callers
+// and `Debug` for operators.
 use {
     args: core.args
     core.args.[CLIErrorReport]
@@ -18,17 +18,19 @@ StorageError: struct {
     sql: String,
     cause_text: String,
 
-    impl Describe {
-        public: fn(self) -> String { "Storage request failed." }
+    impl Display {
+        display: fn(self) -> String { "Storage request failed." }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             "storage failed at `{self.path}` running `{self.sql}`\ncaused by: {self.cause_text}"
         }
     }
 }
 
-boundary_summary: fn<E: Describe>(label: String, error: E) -> String {
-    "{label} public={error.public()} | detail={error.detail()}"
+boundary_summary: fn<E: [Display, Debug]>(label: String, error: E) -> String {
+    "{label} public={error} | detail={error:Debug}"
 }
 
 run: fn() {
@@ -41,20 +43,20 @@ run: fn() {
 
     inner: Err("open /etc/jet-secret/vault.db: permission denied")
     outer: Err("query SELECT token FROM sessions failed", code: "ERR_STORAGE", cause: inner)
-    print("err.public={outer.public()}")
-    print("err.detail={outer.detail()}")
+    print("err.public={outer}")
+    print("err.detail={outer:Debug}")
 
     unsafe_code: Err("raw secret", code: "/etc/passwd")
-    print("unsafe_code.public={unsafe_code.public()}")
+    print("unsafe_code.public={unsafe_code}")
 
     db_err: DBError.Failed("UNIQUE constraint failed: users.email at /var/db/prod.sqlite")
     http_err: HTTPError.IO{operation: "open /etc/secret/cert.pem: EACCES"}
     auth_err: AuthError.WrongAudience{expected: "api.internal", actual: "public.web"}
     svc_err: ServiceError.Revoked("worker `billing-7` authority revoked")
-    print("db.public={db_err.public()}")
-    print("http.public={http_err.public()}")
-    print("auth.public={auth_err.public()}")
-    print("service.public={svc_err.public()}")
+    print("db.public={db_err}")
+    print("http.public={http_err}")
+    print("auth.public={auth_err}")
+    print("service.public={svc_err}")
 
     cli_report: CLIErrorReport.from_error(outer)
     cli_spec: args.spec()

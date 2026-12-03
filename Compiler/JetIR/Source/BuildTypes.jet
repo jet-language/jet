@@ -2221,9 +2221,8 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, slot: Int, 
         // its Float magnitude, so the implementation is found by the checked
         // unit type, not the slot's row.
         if ir_kind_of(m, b, slot) == .Float {
-            trait_short: if mode == .Show || mode == .Print { "Printable" } else { "Display" }
-            if name_column_value(p.render_impls_keys, p.render_impls, "{trait_short}|{ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ty)}") == .Val(row) {
-                return ir_render_impl_call(^m, p, ^b, slot, row, trait_short)
+            if name_column_value(p.render_impls_keys, p.render_impls, "Display|{ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ty)}") == .Val(row) {
+                return ir_render_impl_call(^m, p, ^b, slot, row, "Display")
             }
             text: ir_unit_text(^m, p, ^b, ty, slot)
             if text >= 0 { return text }
@@ -2407,20 +2406,18 @@ ir_render_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, slot:
     ir_runtime(^m, ^b, "jet_rt_string_serve_into", [Int]{text}, b.f.slot_type[text])
 }
 
-// The owned String a selected Display (`display`) or Printable (`show`)
-// implementation makes of `slot` (Debug never uses one), or -1 when none is
-// selected.
+// The owned String a selected Display (`display`) implementation makes of
+// `slot` (Debug never uses one), or -1 when none is selected.
 ir_render_impl: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, mode: IRRender) -> Int {
     row: ir_render_impl_row(m, p, b, slot, mode) ?? return -1
-    ir_render_impl_call(^m, p, ^b, slot, row, if mode == .Show || mode == .Print { "Printable" } else { "Display" })
+    ir_render_impl_call(^m, p, ^b, slot, row, "Display")
 }
 
 // The implementation function ir_render_impl calls for `slot` under `mode`.
 ir_render_impl_row: fn(m: IRModule, p: IRProgram, b: IRBuilder, slot: Int, mode: IRRender) -> Int? {
     if mode == .Debug || name_count(p.render_impls_keys) <= 1 { return None }
-    trait_short: if mode == .Show || mode == .Print { "Printable" } else { "Display" }
     receiver_ty: ir_row_ty(m, p, b.f.slot_type[slot])
-    name_column_value(p.render_impls_keys, p.render_impls, "{trait_short}|{ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, receiver_ty)}")
+    name_column_value(p.render_impls_keys, p.render_impls, "Display|{ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, receiver_ty)}")
 }
 
 // Whether a Display implementation is selected for `slot`'s type, or for its
@@ -2492,8 +2489,9 @@ ir_render_impl_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, ro
 
 // The runtime render of a handle value of type `ty`:
 // jet_rt_handle_{display|show|debug}_<T>_into, which writes the String value,
-// when its runtime type renders in `mode`; the default Err renders its message
-// in every mode.
+// when its runtime type renders in `mode`; a runtime type with no Debug text
+// of its own renders its Show text under Debug. The default Err renders its
+// message in every mode.
 ir_render_handle_symbol: fn(m: IRModule, p: IRProgram, ty: TypeID, mode: IRRender) -> String? {
     plain: ir_untag(m, p, ty)
     if ir_type_view(m, p, plain) == .Apply(_, args) {
@@ -2501,17 +2499,12 @@ ir_render_handle_symbol: fn(m: IRModule, p: IRProgram, ty: TypeID, mode: IRRende
     }
     name: ir_nominal_name(m, p, plain) ?? return None
     handle: ir_handle_runtime(p, name) ?? return None
-    rendered: if mode == {
-        .Display -> handle.display
-        .Show | .Print -> handle.show
-        .Debug -> handle.debug
-    }
-    if !rendered { return None }
     verb: if mode == {
-        .Display -> "display"
-        .Show | .Print -> "show"
-        .Debug -> "debug"
+        .Display -> if handle.display { "display" } else { "" }
+        .Show | .Print -> if handle.show { "show" } else { "" }
+        .Debug -> if handle.debug { "debug" } else if handle.show { "show" } else { "" }
     }
+    if verb == "" { return None }
     Val("jet_rt_handle_{verb}_{runtime_abi_atom(handle.runtime)}_into")
 }
 
@@ -4774,7 +4767,7 @@ ir_compiler_owned_def: fn(module_identity: ModuleID, name: String, kind: ^^TType
         generic_params: generic_params,
         derives: [String]{},
         auto_derive_default: false,
-        auto_printable: false,
+        auto_display: false,
         published_schema: false,
         single_use: false,
         must_use: false,

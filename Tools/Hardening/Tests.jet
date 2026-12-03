@@ -10,7 +10,7 @@ use {
 // The tree's inputs with only the named witnesses, so a test builds the full
 // surface without inspecting the whole corpus.
 tree_inputs: fn(keep: [String]) -[FS]> Inputs {
-    ^inputs: load_inputs(".") !! panic("the tree inputs did not load: {err}")
+    ^inputs: load_inputs(".") !! panic("the tree inputs did not load: {err:Debug}")
     ^kept: [SourceFile]{}
     loop file in inputs.witnesses {
         if contains_text(keep, witness_key(file.path)) { kept.push(file.copy()) }
@@ -47,7 +47,7 @@ row_of: fn(manifest: Manifest, id: String) -> ManifestRow {
 }
 
 built: fn(inputs: Inputs) -> Manifest {
-    build_manifest(inputs) !! panic("the manifest did not build: {err}")
+    build_manifest(inputs) !! panic("the manifest did not build: {err:Debug}")
 }
 
 build_error: fn(inputs: Inputs) -> String {
@@ -293,12 +293,12 @@ errors_of: fn(tree: Dyn) -> String { validate_repro(tree, "").errors.join("\n") 
 
 #Test("a sealed repro reconstructs source, stdin, oracle, commands, raw channels, exit, seed, mutation, commit and binary") {
     input: repro_input()
-    bundle: make_repro(input) !! panic("the repro did not seal: {err}")
+    bundle: make_repro(input) !! panic("the repro did not seal: {err:Debug}")
     // Store and read back exactly as a bundle file would be.
     stored: json.parse(json.canonical(bundle) !! panic("no canonical form")) !! panic("the stored bundle did not parse")
     check: validate_repro(stored, digest("snapshot"))
     assert_eq(check.errors.join("\n"), "")
-    rebuilt: reconstruct_repro(stored, "") !! panic("the repro did not reconstruct: {err}")
+    rebuilt: reconstruct_repro(stored, "") !! panic("the repro did not reconstruct: {err:Debug}")
     assert_eq(rebuilt.source, input.source)
     assert_eq(rebuilt.source_sha256, digest(input.source))
     assert_eq(rebuilt.stdin, [U8]{97, 10})
@@ -323,7 +323,7 @@ errors_of: fn(tree: Dyn) -> String { validate_repro(tree, "").errors.join("\n") 
 }
 
 #Test("a changed byte, a stale snapshot or a missing identity breaks a repro") {
-    bundle: make_repro(repro_input()) !! panic("the repro did not seal: {err}")
+    bundle: make_repro(repro_input()) !! panic("the repro did not seal: {err:Debug}")
     tampered: [Dyn]{
         with_field(bundle, "source", Dyn.Text("run: fn() {{}}\n")),
         with_field(bundle, "stdout_bytes", Dyn.Text("AP8KQg==")),
@@ -360,8 +360,8 @@ errors_of: fn(tree: Dyn) -> String { validate_repro(tree, "").errors.join("\n") 
 // c31: generation is deterministic and staleness follows the snapshot.
 
 #Test("two generations from the same tree are byte-identical") {
-    first: generate(".") !! panic("the first generation failed: {err}")
-    second: generate(".") !! panic("the second generation failed: {err}")
+    first: generate(".") !! panic("the first generation failed: {err:Debug}")
+    second: generate(".") !! panic("the second generation failed: {err:Debug}")
     assert(first.text == second.text)
     assert_eq(check_manifest_text(first.text, second.manifest, second.text).len(), 0)
     assert(first.text.ends_with("}}\n"))
@@ -370,7 +370,7 @@ errors_of: fn(tree: Dyn) -> String { validate_repro(tree, "").errors.join("\n") 
 #Test("an exclusion or registry change moves the snapshot hash and makes the stored manifest stale") {
     inputs: tree_inputs([String]{"core.text.byte_count"})
     clean: built(inputs)
-    stored: render_manifest(clean) !! panic("the manifest did not render: {err}")
+    stored: render_manifest(clean) !! panic("the manifest did not render: {err:Debug}")
     assert_eq(check_manifest_text(stored, clean, stored).len(), 0)
     ^excluded: inputs.copy()
     excluded.exclusions_text = "{inputs.exclusions_text}# reviewed again\n"
@@ -381,7 +381,7 @@ errors_of: fn(tree: Dyn) -> String { validate_repro(tree, "").errors.join("\n") 
         ^fresh: clean.copy()
         fresh.snapshot = build_snapshot(case.inputs)
         assert(fresh.snapshot.hash != clean.snapshot.hash)
-        fresh_text: render_manifest(fresh) !! panic("the fresh manifest did not render: {err}")
+        fresh_text: render_manifest(fresh) !! panic("the fresh manifest did not render: {err:Debug}")
         problems: check_manifest_text(stored, fresh, fresh_text).join("\n")
         assert(problems.starts_with("stale: stored source_snapshot.hash {clean.snapshot.hash}"))
         assert(problems.contains("stale: snapshot part `{case.part}` changed"))
@@ -412,11 +412,11 @@ regression_identity: fn() -> RunIdentity {
 }
 
 regression_scratch: fn() -[FS]> String {
-    files.mkdtemp("jet-hardening-regressions-") !! panic("scratch: {err}")
+    files.mkdtemp("jet-hardening-regressions-") !! panic("scratch: {err:Debug}")
 }
 
 regression_compiler: fn() -[Env, FS]> String {
-    compiler_path() !! panic("the regression seeds need a compiler: {err}")
+    compiler_path() !! panic("the regression seeds need a compiler: {err:Debug}")
 }
 
 stored_finding: fn(findings: [Dyn], surface: String) -> Dyn {
@@ -430,14 +430,14 @@ stored_finding: fn(findings: [Dyn], surface: String) -> Dyn {
     jet: regression_compiler()
     scratch: regression_scratch()
     loop seed in regression_seeds() {
-        runs: run_seed(seed, jet, scratch) !! panic("{seed.surface}: {err}")
+        runs: run_seed(seed, jet, scratch) !! panic("{seed.surface}: {err:Debug}")
         assert_eq(runs.len(), regression_tiers().len())
         loop run in runs {
             if !clean_run(seed, run) {
                 panic("{seed.surface} on {run.tier} printed `{run.stdout}` (stderr `{run.stderr}`)")
             }
         }
-        findings: seed_finding(seed, runs, regression_identity(), "none") !! panic("{seed.surface}: {err}")
+        findings: seed_finding(seed, runs, regression_identity(), "none") !! panic("{seed.surface}: {err:Debug}")
         assert_eq(findings.len(), 0)
     }
 }
@@ -447,13 +447,13 @@ stored_finding: fn(findings: [Dyn], surface: String) -> Dyn {
     scratch: regression_scratch()
     ^found: [String]{}
     loop seed in regression_seeds() {
-        runs: run_seed(seed, jet, scratch, invert: true) !! panic("{seed.surface}: {err}")
+        runs: run_seed(seed, jet, scratch, invert: true) !! panic("{seed.surface}: {err:Debug}")
         assert_eq(inversion_problem(seed, runs), "")
-        stored: stored_finding(seed_finding(seed, runs, regression_identity(), inversion_arm(seed)) !! panic("{seed.surface}: {err}"), seed.surface)
+        stored: stored_finding(seed_finding(seed, runs, regression_identity(), inversion_arm(seed)) !! panic("{seed.surface}: {err:Debug}"), seed.surface)
         assert_eq(field_text(stored, "stable_surface_id") ?? "", seed.surface)
         assert_eq(field_text(stored, "classification") ?? "", "P0")
         assert_eq(field_text(stored, "mutation_arm") ?? "", inversion_arm(seed))
-        rebuilt: reconstruct_repro(stored, seed.broken_tier) !! panic("{seed.surface} did not reconstruct: {err}")
+        rebuilt: reconstruct_repro(stored, seed.broken_tier) !! panic("{seed.surface} did not reconstruct: {err:Debug}")
         assert_eq(rebuilt.source, seed.source)
         assert_eq(rebuilt.stdin, seed.stdin.bytes())
         assert_eq(rebuilt.stdout, seed.broken.bytes())
@@ -474,11 +474,11 @@ stored_finding: fn(findings: [Dyn], surface: String) -> Dyn {
     expected: [String]{"P1", "P0", "P1", "P1"}
     cases: [TierRun]{loud, silent, hung, killed}
     loop (index, run) in cases {
-        stored: stored_finding(seed_finding(seed, [TierRun]{run.copy(), clean.copy()}, regression_identity(), "none") !! panic("{err}"), seed.surface)
+        stored: stored_finding(seed_finding(seed, [TierRun]{run.copy(), clean.copy()}, regression_identity(), "none") !! panic("{err:Debug}"), seed.surface)
         assert_eq(field_text(stored, "classification") ?? "", expected[index])
         assert_eq(field_text(stored, "mutation_arm") ?? "", "none")
     }
-    assert_eq((seed_finding(seed, [TierRun]{clean.copy()}, regression_identity(), "none") !! panic("{err}")).len(), 0)
+    assert_eq((seed_finding(seed, [TierRun]{clean.copy()}, regression_identity(), "none") !! panic("{err:Debug}")).len(), 0)
     // release-emission inverts aot_release: that tier must diverge, jet_run must not.
     assert_eq(inversion_problem(seed, [TierRun]{silent.copy(), clean.copy()}), "")
     aot_clean: TierRun{tier: AOT_RELEASE, command: tier_command(AOT_RELEASE), stdout: seed.expected.copy(), stderr: "", exit: Val(0), signal: None, timeout: false}
@@ -498,7 +498,7 @@ stored_finding: fn(findings: [Dyn], surface: String) -> Dyn {
 // every construct family, and agree on every tier.
 
 generated: fn(seed: String, cases: Int) -> [Generated] {
-    generate_programs(seed, cases) !! panic("generation failed: {err}")
+    generate_programs(seed, cases) !! panic("generation failed: {err:Debug}")
 }
 
 run_problem: fn(program: Generated, run: CaseRun) -> String {
@@ -538,13 +538,13 @@ run_problem: fn(program: Generated, run: CaseRun) -> String {
     scratch: regression_scratch()
     coverage: coverage_program(GENERATOR_SEED)
     assert_eq(coverage.instances.len(), productions().len())
-    run: run_case(coverage, jet, scratch, "") !! panic("coverage: {err}")
+    run: run_case(coverage, jet, scratch, "") !! panic("coverage: {err:Debug}")
     if !case_passes(coverage, run) { panic(run_problem(coverage, run)) }
     loop tier_run in run.runs {
         loop item in coverage.instances { assert(tier_run.stdout.contains("value_{item.slot} ")) }
     }
     loop program in generated(GENERATOR_SEED, 2) {
-        case_run: run_case(program, jet, scratch, "") !! panic("{program.case_id}: {err}")
+        case_run: run_case(program, jet, scratch, "") !! panic("{program.case_id}: {err:Debug}")
         if !case_passes(program, case_run) { panic(run_problem(program, case_run)) }
     }
 }
@@ -630,10 +630,10 @@ fingerprint: fn(programs: [Generated]) -> [String] {
     }
     assert_eq(target.instances.len(), 3)
     arm: "planted:{AOT_RELEASE}:{OPTIMIZER_ONLY}"
-    run: run_case(target, jet, scratch, OPTIMIZER_ONLY) !! panic("{target.case_id}: {err}")
+    run: run_case(target, jet, scratch, OPTIMIZER_ONLY) !! panic("{target.case_id}: {err:Debug}")
     verdict: classify(target, run)
     if verdict.class != OPTIMIZER_ONLY { panic(run_problem(target, run)) }
-    found: minimize(target, run, jet, scratch, OPTIMIZER_ONLY) !! panic("minimize: {err}")
+    found: minimize(target, run, jet, scratch, OPTIMIZER_ONLY) !! panic("minimize: {err:Debug}")
     assert_eq(found.dropped.len(), 2)
     assert_eq(found.program.instances.len(), 1)
     assert_eq(found.program.primary, target.primary)
@@ -641,23 +641,23 @@ fingerprint: fn(programs: [Generated]) -> [String] {
     assert_eq(validate_program(found.program).join("\n"), "")
     assert_eq(classify(found.program, found.run).mismatch, verdict.mismatch)
     assert(found.program.source.len() < target.source.len())
-    bundle: finding_bundle(found, regression_identity(), arm) !! panic("seal: {err}")
+    bundle: finding_bundle(found, regression_identity(), arm) !! panic("seal: {err:Debug}")
     stored: stored_finding([Dyn]{bundle.copy()}, target.case_id)
     assert_eq(field_text(stored, "stable_surface_id") ?? "", primary_instance(target).construct_id)
     assert_eq(field_text(stored, "classification") ?? "", "P0")
     assert_eq(field_text(stored, "seed") ?? "", target.seed)
     assert_eq(field_text(stored, "mutation_arm") ?? "", arm)
-    rebuilt: reconstruct_repro(stored, AOT_RELEASE) !! panic("reconstruct: {err}")
+    rebuilt: reconstruct_repro(stored, AOT_RELEASE) !! panic("reconstruct: {err:Debug}")
     assert_eq(rebuilt.source, found.program.source)
     assert_eq(rebuilt.exit, Val(0))
     // The same minimized case run again, by another run at another time,
     // seals to the same stable digest.
-    again: run_case(found.program, jet, regression_scratch(), OPTIMIZER_ONLY) !! panic("rerun: {err}")
+    again: run_case(found.program, jet, regression_scratch(), OPTIMIZER_ONLY) !! panic("rerun: {err:Debug}")
     ^later: regression_identity()
     later.run_id = "generate-later"
     later.started = "2026-11-06T00:00:00Z"
     later.finished = "2026-11-06T00:00:09Z"
-    second: finding_bundle(Minimized{program: found.program.copy(), run: again, dropped: found.dropped.copy()}, later, arm) !! panic("reseal: {err}")
+    second: finding_bundle(Minimized{program: found.program.copy(), run: again, dropped: found.dropped.copy()}, later, arm) !! panic("reseal: {err:Debug}")
     assert(json.canonical(second)! != json.canonical(bundle)!)
     assert_eq(stable_digest(second) !! "", stable_digest(bundle) !! "")
 }

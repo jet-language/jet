@@ -366,10 +366,10 @@ HTTPMux: struct {
         guard.value.errors.copy()
     }
 
-    /// Turns any `Describe` failure into an HTTP response carrying only
-    /// `error.public()` while recording `error.detail()` (with its cause chain)
+    /// Turns any `Display` + `Debug` failure into an HTTP response carrying only
+    /// `"{error}"` (`Display`) while recording `"{error:Debug}"` (`Debug`) (with its cause chain)
     /// for operators.
-    respond_error: fn<E: Describe>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
+    respond_error: fn<E: [Display, Debug]>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         mux_record_error_response(self, request, status, error)
     }
 }
@@ -485,7 +485,7 @@ HTTPServer: struct {
 
     local_addr: fn(self) -[Net]> String HTTPError! {
         listener: server_listener(self) ?? return Err(.IO{operation: "local address: the server has stopped serving, so its listener is closed"})
-        listener.local_addr() !! return Err(.IO{operation: "local address: {err}"})
+        listener.local_addr() !! return Err(.IO{operation: "local address: {err:Debug}"})
     }
 
     // What a readiness probe reads now (HTTPReadiness). It does no I/O.
@@ -559,7 +559,7 @@ HTTPServer: struct {
                         }
                         core.time.sleep(core.time.duration_ms(backoff))
                     } else if !accept_timed_out(error) {
-                        failure = Val(HTTPError.IO{operation: "accept: {error}"})
+                        failure = Val(HTTPError.IO{operation: "accept: {error:Debug}"})
                         running = false
                     }
                 }
@@ -957,7 +957,7 @@ priv server_serve_once: fn(listener: TCPListener, mux: HTTPMux) -[Net, FS.Read, 
     _: mux_serving(mux)
     stream: listener.accept(deadline: Duration{ns: C_ACCEPT_ONCE_NS}) !! {
         if accept_timed_out(err) { return Err(.IO{operation: "HTTP serve_once accept timed out"}) }
-        return Err(.IO{operation: "accept: {err}"})
+        return Err(.IO{operation: "accept: {err:Debug}"})
     }
     peer: peer_host(stream)
     conn: HTTPConn{tcp: Val(stream), tls: None, peer: peer}
@@ -976,7 +976,7 @@ priv server_bind: fn(addr: String, mux: HTTPMux, tls: HTTPServerTLS?, deadline: 
         problem: ops.value.check(identity.cert_pem, identity.key_pem)
         if problem != "" { return Err(.IO{operation: problem}) }
     }
-    listener: core.net.tcp_listen(addr) !! return Err(.IO{operation: "bind on `{addr}` failed: {err}"})
+    listener: core.net.tcp_listen(addr) !! return Err(.IO{operation: "bind on `{addr}` failed: {err:Debug}"})
     Ok(server_on(listener, mux, tls, deadline))
 }
 
@@ -1051,7 +1051,7 @@ tls: fn(cert: String, key: String) -> HTTPServerTLS {
 }
 
 priv tls_check: fn(cert_pem: String, key_pem: String) -[Net]> String {
-    _: server_tls.server_tls_context(cert_pem, key_pem) !! return "{err}"
+    _: server_tls.server_tls_context(cert_pem, key_pem) !! return "{err:Debug}"
     ""
 }
 
@@ -1300,10 +1300,10 @@ priv mux_flush_default_operator_sink: fn(mux: HTTPMux) -[Time.Wait]> {
     }
 }
 
-priv mux_record_error_response: fn<E: Describe>(mux: HTTPMux, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
+priv mux_record_error_response: fn<E: [Display, Debug]>(mux: HTTPMux, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
     code: if status < 400 || status > 599 { 500 } else { status }
-    public_text: error.public()
-    detail_text: error.detail()
+    public_text: "{error}"
+    detail_text: "{error:Debug}"
     req_id: request.header("x-request-id") ?? ""
     record: HTTPErrorRecord{
         request_id: req_id,
@@ -2057,16 +2057,18 @@ priv HTTPFault: enum {
     Drop,
     Refuse([U8]),
 
-    impl Describe {
-        public: fn(self) -> String {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .Reply(status) -> if status >= 500 { "Internal Server Error." } else { "Invalid HTTP request." }
                 .Drop -> "Connection closed."
                 .Refuse(_) -> "Request refused."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Reply(status) -> "http connection fault: reply status {status}"
                 .Drop -> "http connection fault: connection dropped"

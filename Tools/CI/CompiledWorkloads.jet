@@ -199,7 +199,7 @@ gate_failed: fn(failure: Problem) -[IO]> Int {
 repo_root: fn() -[Env, FS]> String Problem! {
     script: sys.executable()
     if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
-    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err}"))
+    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err:Debug}"))
     loop {
         if files.exists("{dir}{TOOL}") { return dir }
         if dir == "/" || dir == "" { return Err(problem("run from inside the Jet checkout")) }
@@ -226,7 +226,7 @@ at: fn(map: [String:String], key: String) -> String {
 has: fn(map: [String:String], key: String) -> Bool { map.get(key) != None }
 
 full: fn(pattern: String, text: String) -> Bool {
-    compiled: regex.compile(pattern) !! panic("pattern {pattern}: {err}")
+    compiled: regex.compile(pattern) !! panic("pattern {pattern}: {err:Debug}")
     compiled.full_match(text)
 }
 
@@ -352,7 +352,7 @@ reviewer_is_independent: fn(raw: String) -> Bool {
     if reviewer.contains("compiled-workload-gate") || reviewer.contains("compiled-workload-runner") || reviewer.contains("synthetic") {
         return false
     }
-    tokens: regex.compile("[-_./:]") !! panic("separator pattern: {err}")
+    tokens: regex.compile("[-_./:]") !! panic("separator pattern: {err:Debug}")
     !tokens.split(reviewer).contains("ci")
 }
 
@@ -395,10 +395,10 @@ file_sha256: fn(path: String) -[FS]> String {
 
 collect_files: fn(root: String, relative: String, out: ^[String]) -[FS]> Problem! {
     path: "{root}/{relative}"
-    meta: files.stat(path) !! return Err(problem("`{relative}` cannot be read: {err}"))
+    meta: files.stat(path) !! return Err(problem("`{relative}` cannot be read: {err:Debug}"))
     if meta.is_dir {
         if files.basename(path) == ".jet" { return Ok() }
-        listed: files.list_dir(path) !! return Err(problem("`{relative}` cannot be listed: {err}"))
+        listed: files.list_dir(path) !! return Err(problem("`{relative}` cannot be listed: {err:Debug}"))
         loop entry in listed {
             collect_files(root, "{relative}/{entry.name}", ^out) !! return Err(err)
         }
@@ -416,7 +416,7 @@ hash_relative_files: fn(root: String, roots: [String]) -[FS]> String Problem! {
     ^buffer: [U8]{}
     loop relative in found {
         put_text(^buffer, relative)
-        put(^buffer, files.read_bytes("{root}/{relative}") !! return Err(problem("`{relative}` cannot be read: {err}")))
+        put(^buffer, files.read_bytes("{root}/{relative}") !! return Err(problem("`{relative}` cannot be read: {err:Debug}")))
         buffer.push(U8{0})
     }
     crypto.sha256(buffer).hex()
@@ -430,7 +430,7 @@ hash_report_files: fn(dir: String) -[FS]> String Problem! {
         path: "{dir}/{name}"
         if !files.is_file(path) { return Err(problem("`{name}` is not a file")) }
         put_text(^buffer, name)
-        put(^buffer, files.read_bytes(path) !! return Err(problem("`{name}` cannot be read: {err}")))
+        put(^buffer, files.read_bytes(path) !! return Err(problem("`{name}` cannot be read: {err:Debug}")))
         buffer.push(U8{0})
     }
     crypto.sha256(buffer).hex()
@@ -444,12 +444,12 @@ TreeEntry: struct {
 }
 
 walk_tree: fn(relative: String, path: String, out: ^[TreeEntry]) -[FS]> Problem! {
-    meta: files.stat(path) !! return Err(problem("`{path}` cannot be read: {err}"))
+    meta: files.stat(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
     kind: if meta.is_dir { "dir" } else if meta.is_symlink { "symlink" } else if meta.is_file { "file" } else { "" }
     if kind == "" { return Err(problem("`{path}` is not a file, directory or link")) }
     out.push(TreeEntry{relative: relative.copy(), path: path.copy(), kind: kind.copy(), mode: octal(meta.mode % 4096)})
     if kind == "dir" {
-        listed: files.list_dir(path) !! return Err(problem("`{path}` cannot be listed: {err}"))
+        listed: files.list_dir(path) !! return Err(problem("`{path}` cannot be listed: {err:Debug}"))
         loop entry in listed {
             if relative == "." && entry.name == ".fixture-modes.tsv" { skip }
             child: if relative == "." { entry.name.copy() } else { "{relative}/{entry.name}" }
@@ -477,9 +477,9 @@ fixture_modes: fn(input: String) -[FS]> FixtureModes Problem! {
     sidecar: "{input}/.fixture-modes.tsv"
     ^found: FixtureModes{sidecar: sidecar.copy(), present: false, bytes: [U8]{}, keys: [String]{}, modes: [String:String]{}}
     if !path_exists(sidecar) { return found }
-    meta: files.stat(sidecar) !! return Err(problem("`{sidecar}` cannot be read: {err}"))
+    meta: files.stat(sidecar) !! return Err(problem("`{sidecar}` cannot be read: {err:Debug}"))
     if !meta.is_file { return Err(problem("`{sidecar}` is not a file")) }
-    found.bytes = files.read_bytes(sidecar) !! return Err(problem("`{sidecar}` cannot be read: {err}"))
+    found.bytes = files.read_bytes(sidecar) !! return Err(problem("`{sidecar}` cannot be read: {err:Debug}"))
     found.present = true
     text: String.from_bytes(found.bytes.copy()) !! return Err(problem("`{sidecar}` is not UTF-8"))
     ^lines: text.split("\n").to_list()
@@ -504,7 +504,7 @@ fixture_modes: fn(input: String) -[FS]> FixtureModes Problem! {
 // type, mode (as overridden by its `.fixture-modes.tsv` sidecar), link text
 // and bytes, then the sidecar itself.
 hash_input_path: fn(input: String) -[FS]> String Problem! {
-    root: files.stat(input) !! return Err(problem("`{input}` cannot be read: {err}"))
+    root: files.stat(input) !! return Err(problem("`{input}` cannot be read: {err:Debug}"))
     if !root.is_dir {
         if !root.is_file { return Err(problem("`{input}` is not a file")) }
         return file_sha256(input)
@@ -528,14 +528,14 @@ hash_input_path: fn(input: String) -[FS]> String Problem! {
     entries.sort_by(fn(left: TreeEntry, right: TreeEntry) { left.relative <=> right.relative })
     ^buffer: [U8]{}
     loop entry in entries {
-        link: if entry.kind == "symlink" { files.read_link(entry.path) !! return Err(problem("`{entry.path}` cannot be read: {err}")) } else { "" }
+        link: if entry.kind == "symlink" { files.read_link(entry.path) !! return Err(problem("`{entry.path}` cannot be read: {err:Debug}")) } else { "" }
         mode: if has(overrides, entry.relative) { at(overrides, entry.relative) } else { entry.mode.copy() }
         put_text(^buffer, entry.relative)
         put_text(^buffer, entry.kind)
         put_text(^buffer, mode)
         put_text(^buffer, link)
         if entry.kind == "file" {
-            put(^buffer, files.read_bytes(entry.path) !! return Err(problem("`{entry.path}` cannot be read: {err}")))
+            put(^buffer, files.read_bytes(entry.path) !! return Err(problem("`{entry.path}` cannot be read: {err:Debug}")))
         } else if entry.kind == "symlink" { put(^buffer, link.bytes()) }
         buffer.push(U8{0})
     }
@@ -1187,7 +1187,7 @@ current_candidate: fn(root: String) -[Env, Exec, FS, Time, Time.Wait]> String Pr
 }
 
 head_commit: fn(root: String) -[Env, Exec, FS, Time, Time.Wait]> String Problem! {
-    ran: process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(root).run() !! return Err(problem("git cannot start: {err}"))
+    ran: process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(root).run() !! return Err(problem("git cannot start: {err:Debug}"))
     if ran.code != 0 || ran.signal != None { return Err(problem("git rev-parse HEAD failed")) }
     ran.output.trim().copy()
 }
@@ -2301,8 +2301,8 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
     provenance_file: inputs.provenance_file
     ^provenance: Dyn.Null
     if provenance_file != "" {
-        text: files.read(provenance_file) !! return Err(problem("review provenance cannot be read: {err}"))
-        provenance = json.parse(text) !! return Err(problem("review provenance cannot be read: {err}"))
+        text: files.read(provenance_file) !! return Err(problem("review provenance cannot be read: {err:Debug}"))
+        provenance = json.parse(text) !! return Err(problem("review provenance cannot be read: {err:Debug}"))
         review_run: field(provenance, "review")
         producer: field(provenance, "producer")
         trusted: head_commit(root) !! ""
@@ -2599,7 +2599,7 @@ review_main: fn(root: String, dir: String, inputs: ReviewInputs, board: String) 
         run.copy(),
         actor.copy(),
     }
-    files.write("{dir}/review.tsv", "{REVIEW_HEADER}\n{row.join("\t")}\n") !! return Err(problem("`{dir}/review.tsv` cannot be written: {err}"))
+    files.write("{dir}/review.tsv", "{REVIEW_HEADER}\n{row.join("\t")}\n") !! return Err(problem("`{dir}/review.tsv` cannot be written: {err:Debug}"))
     contract: static_contract(root) !! return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
     check_report(contract, dir, candidate, board) !! return Err(problem("strict gate rejected reviewed report: compiled workload gate: {err.message}"))
     "compiled workload review: pass report={dir} candidate={candidate} run={run}"
@@ -2658,7 +2658,7 @@ self_check: fn(root: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
     candidate: SELF_CHECK_CANDIDATE
     work: "{scratch_root()}/compiled-workload-gate.{time.unix_ns()}"
     files.create_dir_all("{work}/pass") !! {
-        term.eprint("compiled workload gate self-check: `{work}` cannot be created: {err}")
+        term.eprint("compiled workload gate self-check: `{work}` cannot be created: {err:Debug}")
         return 1
     }
     state: SelfCheck{root: root.copy(), contract: contract, candidate: candidate, work: work.copy(), report: "{work}/pass", board: "{work}/tower.json"}
@@ -2692,8 +2692,8 @@ write_fixture_board: fn(state: SelfCheck) -[FS]> Problem! {
         )
     }
     board: Dyn.Object([String:Dyn]{"cards": Dyn.Array(cards), "decisions": Dyn.Array([Dyn]{})})
-    text: json.to_string(board) !! return Err(problem("the fixture board cannot be encoded: {err}"))
-    files.write(state.board, text) !! return Err(problem("`{state.board}` cannot be written: {err}"))
+    text: json.to_string(board) !! return Err(problem("the fixture board cannot be encoded: {err:Debug}"))
+    files.write(state.board, text) !! return Err(problem("`{state.board}` cannot be written: {err:Debug}"))
     Ok()
 }
 
@@ -2712,7 +2712,7 @@ self_check_in: fn(state: SelfCheck) -[Env, Exec, FS, IO, Time, Time.Wait]> Int P
     term.print("canary: removed-self-review-command")
     loop canary in canaries(state) {
         dir: "{state.work}/{canary.name}"
-        files.copy_dir(state.report, dir) !! return Err(problem("`{dir}` cannot be created: {err}"))
+        files.copy_dir(state.report, dir) !! return Err(problem("`{dir}` cannot be created: {err:Debug}"))
         loop edit in canary.edits { apply_edit(dir, edit) !! return Err(err) }
         if canary.refresh { refresh_review_digest(dir) !! return Err(err) }
         if check_report(state.contract, dir, state.candidate, state.board) == {
@@ -2861,10 +2861,10 @@ canaries: fn(state: SelfCheck) -[FS]> [Canary] {
 apply_edit: fn(dir: String, edit: Edit) -[FS]> Problem! {
     path: "{dir}/{edit.file}"
     if edit.action == "remove" {
-        files.remove(path) !! return Err(problem("`{path}` cannot be removed: {err}"))
+        files.remove(path) !! return Err(problem("`{path}` cannot be removed: {err:Debug}"))
         return Ok()
     }
-    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
+    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
     rows: records(text)
     ^out: [String]{}
     ^changed: false
@@ -2886,12 +2886,12 @@ apply_edit: fn(dir: String, edit: Edit) -[FS]> Problem! {
         }
         out.push(fields.join("\t"))
     }
-    files.write(path, "{out.join("\n")}\n") !! return Err(problem("`{path}` cannot be written: {err}"))
+    files.write(path, "{out.join("\n")}\n") !! return Err(problem("`{path}` cannot be written: {err:Debug}"))
     Ok()
 }
 
 candidate_replaced: fn(text: String, replacement: String) -> String {
-    pattern: regex.compile("candidate=[0-9a-f]+") !! panic("candidate pattern: {err}")
+    pattern: regex.compile("candidate=[0-9a-f]+") !! panic("candidate pattern: {err:Debug}")
     found: pattern.find(text) ?? return text.copy()
     parts: text.partition(found)
     "{parts.head}{replacement}{parts.tail}"
@@ -2925,7 +2925,7 @@ refresh_review_digest: fn(dir: String) -[FS]> Problem! {
 }
 
 write_lines: fn(path: String, lines: [String]) -[FS]> Problem! {
-    files.write(path, "{lines.join("\n")}\n") !! return Err(problem("`{path}` cannot be written: {err}"))
+    files.write(path, "{lines.join("\n")}\n") !! return Err(problem("`{path}` cannot be written: {err:Debug}"))
     Ok()
 }
 
@@ -3483,12 +3483,12 @@ producer_setup: fn(root: String, platform: String, report: String) -[Env, FS]> S
 
 // A fresh `compiled-workload-runner-*` directory under the scratch root.
 producer_work: fn(scratch: String) -[Env, FS]> String Problem! {
-    files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err}"))
+    files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err:Debug}"))
     ^attempt: 0
     loop {
         work: "{scratch}/compiled-workload-runner-{sys.pid()}-{attempt}"
         if !path_exists(work) {
-            files.create_dir_all(work) !! return Err(problem("`{work}` cannot be created: {err}"))
+            files.create_dir_all(work) !! return Err(problem("`{work}` cannot be created: {err:Debug}"))
             return work
         }
         attempt += 1
@@ -3684,7 +3684,7 @@ run_measured: fn(state: Producer, command: String, args: [String], cwd: String, 
     loop pair in extra { spec = spec.env(pair.name, pair.value) }
     spec = spec.env("LC_ALL", "C").env("LANG", "C")
     watch: time.start()
-    child: spec.spawn() !! return Err(problem("could not measure {shown}: {err}"))
+    child: spec.spawn() !! return Err(problem("could not measure {shown}: {err:Debug}"))
     pid: child.id()
     platform: state.platform.copy()
     first: tree_rss(platform, pid)
@@ -3694,7 +3694,7 @@ run_measured: fn(state: Producer, command: String, args: [String], cwd: String, 
     receipt: child.wait() !! {
         stop_sampler(stop.sender).drop("a sampler that ended reads no stop")
         ^_: sampler.join() !! 0
-        return Err(problem("could not measure {shown}: {err}"))
+        return Err(problem("could not measure {shown}: {err:Debug}"))
     }
     duration: time.elapsed(watch).ns
     stop_sampler(stop.sender).drop("a sampler that ended reads no stop")
@@ -3835,8 +3835,8 @@ launcher_kind: fn(launcher: String) -[Env, FS]> Problem! {
     if lower.ends_with(".exe") {
         return Err(problem("non-Windows peer isolation launcher must not be a Windows executable: {launcher}"))
     }
-    real: files.canonicalize(launcher) !! return Err(problem("peer isolation launcher cannot be inspected: {err}"))
-    meta: files.stat(real) !! return Err(problem("peer isolation launcher cannot be inspected: {err}"))
+    real: files.canonicalize(launcher) !! return Err(problem("peer isolation launcher cannot be inspected: {err:Debug}"))
+    meta: files.stat(real) !! return Err(problem("peer isolation launcher cannot be inspected: {err:Debug}"))
     if !execute_bits(meta.mode) {
         return Err(problem("peer isolation launcher is not executable: {launcher}"))
     }
@@ -3851,14 +3851,14 @@ peer_launcher: fn(root: String, jet: String, suffix: String) -[Env, Exec, FS, Ti
     if configured == "" && !files.exists(path) {
         source: "{root}/Tools/CI/CompiledWorkloadPeerLauncher.jet"
         built: "{root}/Tools/CI/.jet/build/CompiledWorkloadPeerLauncher{suffix}"
-        build: process.cmd([String]{jet, "build", "--quiet", source}).cwd(root).run() !! return Err(problem("peer isolation launcher build failed: {err}"))
+        build: process.cmd([String]{jet, "build", "--quiet", source}).cwd(root).run() !! return Err(problem("peer isolation launcher build failed: {err:Debug}"))
         if build.code != 0 || build.signal != None {
             detail: if clean_text(build.errors) != "" { clean_text(build.errors) } else { clean_text(build.output) }
             return Err(problem("peer isolation launcher build failed: {detail}"))
         }
-        files.create_dir_all(files.dirname(path)) !! return Err(problem("`{path}` cannot be created: {err}"))
-        files.copy(built, path) !! return Err(problem("`{built}` cannot be copied: {err}"))
-        files.set_mode(path, 493) !! return Err(problem("`{path}` cannot be made executable: {err}"))
+        files.create_dir_all(files.dirname(path)) !! return Err(problem("`{path}` cannot be created: {err:Debug}"))
+        files.copy(built, path) !! return Err(problem("`{built}` cannot be copied: {err:Debug}"))
+        files.set_mode(path, 493) !! return Err(problem("`{path}` cannot be made executable: {err:Debug}"))
     }
     launcher: resolve_executable(path)
     if launcher == "" { return Err(problem("peer isolation launcher is unavailable: {path}")) }
@@ -3894,7 +3894,7 @@ peer_measured: fn(state: Producer, task: [String:String], command: String, args:
         return Err(problem("peer isolation launcher changed during run"))
     }
     temporary: "{cwd}/.tmp"
-    files.create_dir_all(temporary) !! return Err(problem("`{temporary}` cannot be created: {err}"))
+    files.create_dir_all(temporary) !! return Err(problem("`{temporary}` cannot be created: {err:Debug}"))
     task_id: at(task, "task_id")
     authority: authority_fields(at(task, "authority")) !! return Err(err)
     values: authority.values
@@ -3977,33 +3977,33 @@ assert_frozen_peer_command: fn(task_id: String, language: String, phase: String,
 remove_tree: fn(path: String) -[FS]> Problem! {
     if !path_exists(path) { return Ok() }
     if files.is_symlink(path) || !files.is_dir(path) {
-        files.remove(path) !! return Err(problem("`{path}` cannot be removed: {err}"))
+        files.remove(path) !! return Err(problem("`{path}` cannot be removed: {err:Debug}"))
         return Ok()
     }
-    files.remove_all(path) !! return Err(problem("`{path}` cannot be removed: {err}"))
+    files.remove_all(path) !! return Err(problem("`{path}` cannot be removed: {err:Debug}"))
     Ok()
 }
 
 preserve_mode: fn(source: String, destination: String, mode: Int) -[Env, FS]> Problem! {
     if sys.family() == "windows" { return Ok() }
-    files.set_mode(destination, mode) !! return Err(problem("could not preserve mode for {source}: {err}"))
+    files.set_mode(destination, mode) !! return Err(problem("could not preserve mode for {source}: {err:Debug}"))
     Ok()
 }
 
 // Copies files, directories (without `.jet`) and links as links, keeping modes.
 copy_path: fn(source: String, destination: String, exclude_control: Bool) -[Env, FS]> Problem! {
-    meta: files.stat(source) !! return Err(problem("`{source}` cannot be read: {err}"))
+    meta: files.stat(source) !! return Err(problem("`{source}` cannot be read: {err:Debug}"))
     parent: files.dirname(destination)
-    files.create_dir_all(parent) !! return Err(problem("`{parent}` cannot be created: {err}"))
+    files.create_dir_all(parent) !! return Err(problem("`{parent}` cannot be created: {err:Debug}"))
     if meta.is_symlink {
         remove_tree(destination) !! return Err(err)
-        link: files.read_link(source) !! return Err(problem("`{source}` cannot be read: {err}"))
-        files.symlink(link, destination) !! return Err(problem("`{destination}` cannot be linked: {err}"))
+        link: files.read_link(source) !! return Err(problem("`{source}` cannot be read: {err:Debug}"))
+        files.symlink(link, destination) !! return Err(problem("`{destination}` cannot be linked: {err:Debug}"))
         return Ok()
     }
     if meta.is_dir {
-        files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err}"))
-        listed: files.list_dir(source) !! return Err(problem("`{source}` cannot be listed: {err}"))
+        files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err:Debug}"))
+        listed: files.list_dir(source) !! return Err(problem("`{source}` cannot be listed: {err:Debug}"))
         loop entry in listed {
             if entry.name == ".jet" || (exclude_control && entry.name == ".fixture-modes.tsv") {
                 skip
@@ -4013,14 +4013,14 @@ copy_path: fn(source: String, destination: String, exclude_control: Bool) -[Env,
         return preserve_mode(source, destination, meta.mode % 4096)!
     }
     if !meta.is_file { return Err(problem("unsupported path entry: {source}")) }
-    files.copy(source, destination) !! return Err(problem("`{source}` cannot be copied: {err}"))
+    files.copy(source, destination) !! return Err(problem("`{source}` cannot be copied: {err:Debug}"))
     preserve_mode(source, destination, meta.mode % 4096)!
 }
 
 // A fixture copied with its `.fixture-modes.tsv` modes applied, deepest first.
 stage_path: fn(source: String, destination: String) -[Env, FS]> Problem! {
     remove_tree(destination) !! return Err(err)
-    meta: files.stat(source) !! return Err(problem("`{source}` cannot be read: {err}"))
+    meta: files.stat(source) !! return Err(problem("`{source}` cannot be read: {err:Debug}"))
     if !meta.is_dir { return copy_path(source, destination, false)! }
     spec: fixture_modes(source) !! return Err(err)
     loop relative in spec.keys {
@@ -4068,8 +4068,8 @@ source_entry: fn(source: String, language: String) -[FS]> String Problem! {
     }
     package: "{source}/package.json"
     if language == "domain" && files.exists(package) {
-        text: files.read(package) !! return Err(problem("domain source package.json is invalid: {err}"))
-        data: json.parse(text) !! return Err(problem("domain source package.json is invalid: {err}"))
+        text: files.read(package) !! return Err(problem("domain source package.json is invalid: {err:Debug}"))
+        data: json.parse(text) !! return Err(problem("domain source package.json is invalid: {err:Debug}"))
         loop name in ([String]{"main", "module", "browser"}) {
             relative: text_of(field(data, name))
             if relative == "" { skip }
@@ -4084,10 +4084,10 @@ source_entry: fn(source: String, language: String) -[FS]> String Problem! {
 }
 
 closure_walk: fn(file: String, out: ^[String]) -[FS]> Problem! {
-    meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
+    meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))
     if meta.is_dir {
         if files.basename(file) == ".jet" { return Ok() }
-        listed: files.list_dir(file) !! return Err(problem("`{file}` cannot be listed: {err}"))
+        listed: files.list_dir(file) !! return Err(problem("`{file}` cannot be listed: {err:Debug}"))
         loop entry in listed { closure_walk("{file}/{entry.name}", ^out) !! return Err(err) }
         return Ok()
     }
@@ -4111,7 +4111,7 @@ source_closure_files: fn(source: String) -[FS]> [String] Problem! {
 
 stage_source: fn(source: String, destination: String, language: String) -[Env, FS]> Staged Problem! {
     remove_tree(destination) !! return Err(err)
-    files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err}"))
+    files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err:Debug}"))
     meta: files.stat(source) !! return Err(problem("source is not a file or directory: {source}"))
     if meta.is_file {
         extension: files.suffix(source)
@@ -4120,7 +4120,7 @@ stage_source: fn(source: String, destination: String, language: String) -[Env, F
         return Staged{root: destination.copy(), entry: entry.copy(), files: [String]{entry.copy()}}
     }
     if !meta.is_dir { return Err(problem("source is not a file or directory: {source}")) }
-    listed: files.list_dir(source) !! return Err(problem("`{source}` cannot be listed: {err}"))
+    listed: files.list_dir(source) !! return Err(problem("`{source}` cannot be listed: {err:Debug}"))
     loop item in listed {
         copy_path("{source}/{item.name}", "{destination}/{item.name}", false) !! return Err(err)
     }
@@ -4181,9 +4181,9 @@ scrub_code: fn(text: String) -> String {
 source_effort: fn(source: String) -[FS]> Int Problem! {
     ^lines: 0
     loop file in source_closure_files(source) !! return Err(err) {
-        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
+        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))
         if !meta.is_file { skip }
-        text: files.read(file) !! return Err(problem("`{file}` cannot be read: {err}"))
+        text: files.read(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))
         if text == "" { skip }
         lines += text.split("\n").to_list().len() - (if text.ends_with("\n") { 1 } else { 0 })
     }
@@ -4201,13 +4201,13 @@ unsafe_pattern: fn(language: String) -> String {
 }
 
 unsafe_inventory: fn(source: String, language: String) -[FS]> UnsafeSites Problem! {
-    pattern: regex.compile(unsafe_pattern(language)) !! return Err(problem("unsafe pattern: {err}"))
-    breaks: regex.compile("\n") !! return Err(problem("line pattern: {err}"))
+    pattern: regex.compile(unsafe_pattern(language)) !! return Err(problem("unsafe pattern: {err:Debug}"))
+    breaks: regex.compile("\n") !! return Err(problem("line pattern: {err:Debug}"))
     ^sites: [String]{}
     loop file in source_closure_files(source) !! return Err(err) {
-        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
+        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))
         if !meta.is_file { skip }
-        text: files.read(file) !! return Err(problem("`{file}` cannot be read: {err}"))
+        text: files.read(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))
         scrubbed: scrub_code(text)
         newlines: breaks.matches(scrubbed)
         lines: scrubbed.split("\n").to_list()
@@ -4228,9 +4228,9 @@ jet_authority: fn(task: [String:String], source: String) -[FS]> String Problem! 
     fields: authority_fields(at(task, "authority")) !! return Err(err)
     ^texts: [String]{}
     loop file in source_closure_files(source) !! return Err(err) {
-        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err}"))
+        meta: files.stat(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))
         if !meta.is_file { skip }
-        texts.push(scrub_code(files.read(file) !! return Err(problem("`{file}` cannot be read: {err}"))))
+        texts.push(scrub_code(files.read(file) !! return Err(problem("`{file}` cannot be read: {err:Debug}"))))
     }
     code: texts.join("\n")
     ^allow: [String]{}
@@ -4253,14 +4253,14 @@ jet_authority: fn(task: [String:String], source: String) -[FS]> String Problem! 
 }
 
 matches_somewhere: fn(pattern: String, text: String) -> Bool {
-    compiled: regex.compile(pattern) !! panic("pattern {pattern}: {err}")
+    compiled: regex.compile(pattern) !! panic("pattern {pattern}: {err:Debug}")
     compiled.is_match(text)
 }
 
 write_workload_package: fn(project: String, task: [String:String], source: String) -[FS]> Problem! {
     allow: jet_authority(task, source) !! return Err(err)
     path: "{project}/package.jet"
-    files.write(path, "name: \"compiled-workload\"\nversion: \"0.1.0\"\nauthority: {{ allow: [{allow}] }}\n") !! return Err(problem("`{path}` cannot be written: {err}"))
+    files.write(path, "name: \"compiled-workload\"\nversion: \"0.1.0\"\nauthority: {{ allow: [{allow}] }}\n") !! return Err(problem("`{path}` cannot be written: {err:Debug}"))
     Ok()
 }
 
@@ -4310,7 +4310,7 @@ artifact_closure: fn(state: Producer, language: String, artifact: String, source
 }
 
 target_artifact_proof: fn(artifact: String, target: String) -[FS]> String Problem! {
-    bytes: files.read_bytes(artifact) !! return Err(problem("`{artifact}` cannot be read: {err}"))
+    bytes: files.read_bytes(artifact) !! return Err(problem("`{artifact}` cannot be read: {err:Debug}"))
     if target.starts_with("aarch64-") {
         if bytes.len() < 20 || bytes[0] != (U8{127}) || bytes[1] != (U8{69}) || bytes[2] != (U8{76}) || bytes[3] != (U8{70}) || bytes[18] != (U8{183}) || bytes[19] != (U8{0}) {
             return Err(problem("cross-target artifact is not AArch64 ELF: {artifact}"))
@@ -4347,7 +4347,7 @@ unavailable_build: fn(result: Measured, target: String, command: String, args: [
 }
 
 jet_build: fn(state: Producer, task: [String:String], project: String, source: String, target: String, embedded: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Built Problem! {
-    files.create_dir_all(project) !! return Err(problem("`{project}` cannot be created: {err}"))
+    files.create_dir_all(project) !! return Err(problem("`{project}` cannot be created: {err:Debug}"))
     source_path: "{state.corpus}/{source}"
     staged: stage_source(source_path, project, "jet") !! return Err(err)
     write_workload_package(project, task, source_entry(source_path, "jet") !! return Err(err)) !! return Err(err)
@@ -4379,7 +4379,7 @@ jet_build: fn(state: Producer, task: [String:String], project: String, source: S
 }
 
 peer_build: fn(state: Producer, task: [String:String], ledger: [String:String], language: String, source: String, dir: String, cross: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Built Problem! {
-    files.create_dir_all(dir) !! return Err(problem("`{dir}` cannot be created: {err}"))
+    files.create_dir_all(dir) !! return Err(problem("`{dir}` cannot be created: {err:Debug}"))
     staged: stage_source("{state.corpus}/{source}", dir, language) !! return Err(err)
     entry: files.relative(staged.entry, dir)
     output: "{dir}/peer{state.suffix}"
@@ -4464,7 +4464,7 @@ rubric_passed: fn(text: String) -> Int {
         "\\b(?:help|fix|suggest|consider|add|remove)\\b",
         "(?:main|diagnostic|\\.jet|\\.rs|\\.go|\\.c(?:c|xx)?|\\.zig|\\.m?js|\\.swift)\\b",
     }) {
-        compiled: regex.compile_with(pattern, insensitive) !! panic("rubric pattern {pattern}: {err}")
+        compiled: regex.compile_with(pattern, insensitive) !! panic("rubric pattern {pattern}: {err:Debug}")
         if compiled.is_match(text) { passed += 1 }
     }
     if matches_somewhere("(?:^|\\s|:)\\d+(?::\\d+)?(?:\\b|$)", text) { passed += 1 }
@@ -4475,7 +4475,7 @@ diagnostic_probe: fn(state: Producer, task: [String:String], language: String, s
     remove_tree(dir) !! return Err(err)
     staged: stage_source(source, dir, language) !! return Err(err)
     invalid: if language == "rust" || language == "zig" || language == "jet" { "\n__diagnostic_probe: fn( {{\n" } else if language == "go" || language == "swift" { "\nfunc __diagnostic_probe( {{\n" } else if language == "cxx" { "\nvoid __diagnostic_probe( {{\n" } else { "\nfunction __diagnostic_probe( {{\n" }
-    files.append_all(staged.entry, invalid) !! return Err(problem("`{staged.entry}` cannot be written: {err}"))
+    files.append_all(staged.entry, invalid) !! return Err(problem("`{staged.entry}` cannot be written: {err:Debug}"))
     entry: files.relative(staged.entry, dir)
     binary: "{dir}/diagnostic{state.suffix}"
     ^command: ""
@@ -4515,7 +4515,7 @@ diagnostic_probe: fn(state: Producer, task: [String:String], language: String, s
 deploy_closure: fn(state: Producer, task: [String:String], language: String, closure: Closure, input: String, expected: String, destination: String) -[Env, Exec, FS, IO, Time, Time.Wait]> Int Problem! {
     watch: time.start()
     remove_tree(destination) !! return Err(err)
-    files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err}"))
+    files.create_dir_all(destination) !! return Err(problem("`{destination}` cannot be created: {err:Debug}"))
     ^deployed: [ClosureFile]{}
     loop entry in closure.entries {
         target: "{destination}/{entry.name}"
@@ -4582,10 +4582,10 @@ web_browser_run: fn(state: Producer, task: [String:String], build_dir: String, e
     }
     project: "{build_dir}/.compiled-workload-browser"
     remove_tree(project) !! return Err(err)
-    files.create_dir_all("{project}/.jet") !! return Err(problem("`{project}` cannot be created: {err}"))
+    files.create_dir_all("{project}/.jet") !! return Err(problem("`{project}` cannot be created: {err:Debug}"))
     locked: process.cmd([String]{jetpack, "browser", "lock", "chromium", "--binary", chromium, "--driver", driver}).cwd(project).run() !! {
         remove_tree(project) !! ()
-        return Err(problem("jetpack cannot lock Chromium: {err}"))
+        return Err(problem("jetpack cannot lock Chromium: {err:Debug}"))
     }
     if locked.code != 0 {
         remove_tree(project) !! ()
@@ -4612,10 +4612,10 @@ PeerWeb: struct {
 
 peer_web_build: fn(state: Producer, source: String, input: String, dir: String) -[Env, FS]> PeerWeb Problem! {
     remove_tree(dir) !! return Err(err)
-    files.create_dir_all(dir) !! return Err(problem("`{dir}` cannot be created: {err}"))
+    files.create_dir_all(dir) !! return Err(problem("`{dir}` cannot be created: {err:Debug}"))
     staged: stage_source("{state.corpus}/{source}", "{dir}/source", "domain") !! return Err(err)
     index: "{dir}/index.html"
-    raw: if files.is_dir(input) && !files.is_symlink(input) { json.to_string(Dyn.Object([String:Dyn]{"inputRoot": Dyn.Text(files.basename(input))})) !! "" } else { files.read(input) !! return Err(problem("`{input}` cannot be read: {err}")) }
+    raw: if files.is_dir(input) && !files.is_symlink(input) { json.to_string(Dyn.Object([String:Dyn]{"inputRoot": Dyn.Text(files.basename(input))})) !! "" } else { files.read(input) !! return Err(problem("`{input}` cannot be read: {err:Debug}")) }
     module_path: "./{files.relative(staged.entry, dir)}"
     page: [String]{
         "<!doctype html>",
@@ -4626,7 +4626,7 @@ peer_web_build: fn(state: Producer, source: String, input: String, dir: String) 
         "</script>",
         "",
     }
-    files.write(index, page.join("\n")) !! return Err(problem("`{index}` cannot be written: {err}"))
+    files.write(index, page.join("\n")) !! return Err(problem("`{index}` cannot be written: {err:Debug}"))
     PeerWeb{entry: staged.entry.copy(), index: index, source: staged}
 }
 
@@ -4662,12 +4662,12 @@ produce: fn(setup: Setup, work: String) -[Env, Exec, FS, IO, Time, Time.Wait]> S
     corpus: "{root}/{CORPUS}"
     if path_exists(report) {
         if !files.is_dir(report) { return Err(problem("report path is not a directory: {report}")) }
-        listed: files.list_dir(report) !! return Err(problem("`{report}` cannot be listed: {err}"))
+        listed: files.list_dir(report) !! return Err(problem("`{report}` cannot be listed: {err:Debug}"))
         if listed.len() != 0 { return Err(problem("report directory must be empty: {report}")) }
     } else {
-        files.create_dir_all(report) !! return Err(problem("`{report}` cannot be created: {err}"))
+        files.create_dir_all(report) !! return Err(problem("`{report}` cannot be created: {err:Debug}"))
     }
-    files.create_dir_all("{work}/runs") !! return Err(problem("`{work}/runs` cannot be created: {err}"))
+    files.create_dir_all("{work}/runs") !! return Err(problem("`{work}/runs` cannot be created: {err:Debug}"))
     ^_: static_contract(root) !! return Err(problem("frozen contract rejected: {err.message}"))
     timeout_ms: measurement_timeout() !! return Err(err)
     manifest: ledger_rows(root, "manifest.tsv") !! return Err(err)
@@ -4979,7 +4979,7 @@ measure_sample: fn(state: Producer, task: [String:String], peer: [String:String]
     edit_input: "{paths.work}/edit-input-{side.name}-{sample}"
     stage_path(paths.input, edit_input) !! return Err(err)
     warm: side_build(state, task, peer, side, edit_project, if build_input { edit_input.copy() } else { "" }) !! return Err(err)
-    files.append_all(warm.source.entry, "\n// measured source edit\n") !! return Err(problem("`{warm.source.entry}` cannot be written: {err}"))
+    files.append_all(warm.source.entry, "\n// measured source edit\n") !! return Err(problem("`{warm.source.entry}` cannot be written: {err:Debug}"))
     edit_env: if side.jet { warm.env.copy() } else { [EnvVar]{} }
     edit: peer_measured(state, task, warm.command, warm.args, edit_project, edit_env) !! return Err(err)
     if edit.status != 0 {
@@ -5246,7 +5246,7 @@ tier_rows_for: fn(state: Producer, rows: ^Rows, task: [String:String], peer: [St
 measure_task: fn(state: Producer, rows: ^Rows, task: [String:String], adapter: [String:String], peer: [String:String], jet_tool: ToolInfo, tiers: [[String:String]]) -[Env, Exec, FS, IO, Time, Time.Wait]> Problem! {
     task_id: at(task, "task_id")
     work: "{state.work}/{task_id}"
-    files.create_dir_all(work) !! return Err(problem("`{work}` cannot be created: {err}"))
+    files.create_dir_all(work) !! return Err(problem("`{work}` cannot be created: {err:Debug}"))
     input: "{state.corpus}/{at(task, "input")}"
     expected: "{state.corpus}/{at(task, "expected")}"
     language: at(peer, "language")
@@ -5324,7 +5324,7 @@ coverage_numbers: fn(values: [Int]) -> String {
 }
 
 coverage_key_path: fn(key: String) -> String {
-    unsafe_run: regex.compile("[^A-Za-z0-9._-]+") !! panic("coverage key pattern: {err}")
+    unsafe_run: regex.compile("[^A-Za-z0-9._-]+") !! panic("coverage key pattern: {err:Debug}")
     unsafe_run.replace(key, "_")
 }
 
@@ -5381,7 +5381,7 @@ run_peer_coverage: fn(state: Producer, rows: ^Rows, peer: [String:String], task:
         build_values.push(build.result.duration)
         edit_project: "{run_root}/edit"
         warm: peer_build(state, task, peer, language, at(adapter, "peer_source"), edit_project, "") !! return Err(err)
-        files.append_all(warm.source.entry, "\n// measured source edit\n") !! return Err(problem("`{warm.source.entry}` cannot be written: {err}"))
+        files.append_all(warm.source.entry, "\n// measured source edit\n") !! return Err(problem("`{warm.source.entry}` cannot be written: {err:Debug}"))
         edit: peer_measured(state, task, warm.command, warm.args, edit_project, [EnvVar]{}) !! return Err(err)
         if edit.status != 0 {
             return Err(problem("peer coverage source-edit rebuild failed: {key}: {clean_text(edit.stderr)}"))

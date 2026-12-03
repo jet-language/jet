@@ -814,7 +814,7 @@ jet_http_build_get: fn(host: String, authority: String, target: String, secure: 
     if secure {
         remaining: end_ns - rt.clock_mono_ns()
         if remaining <= 0 { return Err(build_fail("timed out")) }
-        stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) !! return Err(build_fail("{err}"))
+        stream: build_tls.client_connect(tcp, host, build_tls.ClientConfig{}, Duration{ns: remaining}) !! return Err(build_fail("{err:Debug}"))
         wire.tls = Val(stream)
     } else { wire.tcp = Val(tcp) }
     request: "GET {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
@@ -859,7 +859,7 @@ priv build_connect: fn(addresses: [[U8]], port: Int, end_ns: Int, portable: ^Str
         if net_rt.tcp_connect_timeout(__build_socket(address, port), if millis == 0 { 1 } else { millis }) == {
             .Ok(stream) -> return Ok(stream)
             .Err(error) -> {
-                failure = "{error}"
+                failure = "{error:Debug}"
                 portable = build_net_portable(error)
             }
         }
@@ -893,7 +893,7 @@ priv build_send: fn(wire: ^BuildWire, bytes: [U8]) -[Net, Time.Wait]> Int __Buil
             .Val(stream) -> {
                 if stream.write_bytes(rest, deadline: Duration{ns: remaining}) == .Err(err) {
                     failed = build_io_portable(err)
-                    message = "{err}"
+                    message = "{err:Debug}"
                 }
                 at = bytes.len()
             }
@@ -910,7 +910,7 @@ priv build_send: fn(wire: ^BuildWire, bytes: [U8]) -[Net, Time.Wait]> Int __Buil
                             }
                             .Err(err) -> {
                                 failed = build_net_portable(err)
-                                message = "{err}"
+                                message = "{err:Debug}"
                             }
                         }
                     }
@@ -959,7 +959,7 @@ priv build_fill: fn(wire: ^BuildWire) -[Net, Time.Wait]> Int __BuildHTTPFailure!
                 .Ok(read) -> { count = read }
                 .Err(err) -> {
                     failed = build_io_portable(err)
-                    message = "{err}"
+                    message = "{err:Debug}"
                 }
             }
         }
@@ -970,7 +970,7 @@ priv build_fill: fn(wire: ^BuildWire) -[Net, Time.Wait]> Int __BuildHTTPFailure!
                         .Ok(read) -> { count = read }
                         .Err(err) -> {
                             failed = build_net_portable(err)
-                            message = "{err}"
+                            message = "{err:Debug}"
                         }
                     }
                 }
@@ -2625,7 +2625,7 @@ priv build_slice_text: fn(text: String, start: Int, end: Int) -> String {
 // ends, and answers 200 with an `apns-id` and the body `sent`. Gives the
 // request's header fields as `name: value` lines, then its body.
 priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]> String {
-    stream: build_net.tcp_accept(listener) !! panic("accept: {err}")
+    stream: build_net.tcp_accept(listener) !! panic("accept: {err:Debug}")
     deadline: Duration{ns: 10000000000}
     ^input: [U8]{}
     ^buffer: [U8]{}
@@ -2636,7 +2636,7 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     ^ended: false
     loop !ended {
         buffer.clear()
-        read: stream.read_into(^buffer, C_BUILD_READ_BYTES, deadline: deadline) !! panic("read: {err}")
+        read: stream.read_into(^buffer, C_BUILD_READ_BYTES, deadline: deadline) !! panic("read: {err:Debug}")
         if read == 0 { panic("the client closed before its request ended") }
         input.extend(buffer.copy())
         loop !ended && at + 9 <= input.len() {
@@ -2660,20 +2660,20 @@ priv client_test_h2_serve: fn(listener: build_net.TCPListener) -[Net, Time.Wait]
     h2.h2_frame(^reply, h2.H2_DATA, h2.H2_END_STREAM, 1, "sent".bytes())
     ^sent: 0
     loop sent < reply.len() {
-        sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err}")
+        sent += stream.write_some(reply.slice(sent, reply.len()), deadline: deadline) !! panic("write: {err:Debug}")
     }
     "{request}{String.from_bytes(body) !! ""}"
 }
 
 #Test("An HTTP/2 send over cleartext posts its request and reads the response") {
-    listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err}")
+    listener: build_net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    addr: build_net.listener_local_socket_addr(listener) !! panic("listen address: {err:Debug}")
     server: task { client_test_h2_serve(listener) }
     fields: [http.Header]{http.Header{name: "Apns-Topic", value: "com.example"}}
-    response: __h2_request("POST", "http://127.0.0.1:{addr.port}/3/device/abc", fields, "{{\"aps\":1}}".bytes(), 10000) !! panic("send: {err}")
+    response: __h2_request("POST", "http://127.0.0.1:{addr.port}/3/device/abc", fields, "{{\"aps\":1}}".bytes(), 10000) !! panic("send: {err:Debug}")
     assert_eq(response.status, 200)
     assert_eq(response.header("apns-id"), String?{Val("a-1")})
-    assert_eq(response.text() !! panic("body: {err}"), "sent")
+    assert_eq(response.text() !! panic("body: {err:Debug}"), "sent")
     seen: server.join() !! panic("the server failed")
     assert_eq(seen, ":method: POST\n:scheme: http\n:authority: 127.0.0.1:{addr.port}\n:path: /3/device/abc\napns-topic: com.example\n{{\"aps\":1}}")
 }

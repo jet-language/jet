@@ -67,15 +67,17 @@ AppError: enum {
     Invalid,
     Unsupported,
 
-    impl Describe {
-        public: fn(self) -> String {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .Invalid -> "Invalid request."
                 .Unsupported -> "Operation is not supported."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Invalid -> "app request invalid"
                 .Unsupported -> "app operation unsupported"
@@ -384,8 +386,8 @@ CallError: enum {
     // so the method's error type takes it through its conversion.
     __raise: fn<R>(self) -> R CallError! { Err(self) }
 
-    impl Describe {
-        public: fn(self) -> String {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .Unreachable(_) -> "Service is temporarily unreachable."
                 .Invalid(_) -> "Request validation failed."
@@ -393,8 +395,10 @@ CallError: enum {
                 .UpdateRequired -> "Client update required."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Unreachable(reason) -> "remote call unreachable: {reason}"
                 .Invalid(fields) -> "remote call invalid ({fields.len()} field error(s))"
@@ -431,7 +435,7 @@ field_error: fn(at: String, reason: String) -> FieldError {
 // random source.
 new_id: fn() -[Rand, Time]> String {
     clock: time.Clock.new(time.now_utc().to_unix_ms())
-    uuid.v7(clock) !! panic("app.new_id: {err}")
+    uuid.v7(clock) !! panic("app.new_id: {err:Debug}")
 }
 
 #Test("a new ID is UUIDv7 text that names the millisecond it was made") {
@@ -462,12 +466,14 @@ Notice: struct {
     retry: Bool{false},
     detail_text: String{""},
 
-    impl Describe {
-        public: fn(self) -> String {
+    impl Display {
+        display: fn(self) -> String {
             if self.retry { "Action could not be completed. Please try again." } else { "Action could not be completed." }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             prefix: if self.retry { "notice (retryable): " } else { "notice: " }
             if self.detail_text != "" { return "{prefix}{self.text} ({self.detail_text})" }
             "{prefix}{self.text}"
@@ -585,18 +591,18 @@ priv notice_decode: fn(raw: [U8]) -> [Notice] {
     assert_eq(left[before].text, "That task no longer exists.")
 }
 
-#Test("Notice Describe keeps public text safe and retains internal detail") {
+#Test("Notice Display keeps public text safe and Debug retains internal detail") {
     raw_secret: "/etc/jet-secret/prod.key: EACCES"
     direct: Notice{text: "Couldn't take prod.key: {raw_secret}", retry: true}
-    assert_eq(direct.public(), "Action could not be completed. Please try again.")
-    assert(!direct.public().contains("/etc/jet-secret"), "Notice.public() leaked path")
-    assert(!direct.public().contains("EACCES"), "Notice.public() leaked OS error")
-    assert(direct.detail().contains(raw_secret), "Notice.detail() must retain full error text")
+    assert_eq(direct.display(), "Action could not be completed. Please try again.")
+    assert(!direct.display().contains("/etc/jet-secret"), "Notice.display() leaked path")
+    assert(!direct.display().contains("EACCES"), "Notice.display() leaked OS error")
+    assert(direct.debug().contains(raw_secret), "Notice.debug() must retain full error text")
 
     split: Notice{text: "Couldn't copy to the clipboard.", detail_text: "wayland clipboard error at {raw_secret}"}
-    assert_eq(split.public(), "Action could not be completed.")
-    assert(!split.public().contains("/etc/jet-secret"), "Notice.public() leaked detail_text path")
-    assert(split.detail().contains(raw_secret), "Notice.detail() must retain detail_text")
+    assert_eq(split.display(), "Action could not be completed.")
+    assert(!split.display().contains("/etc/jet-secret"), "Notice.display() leaked detail_text path")
+    assert(split.debug().contains(raw_secret), "Notice.debug() must retain detail_text")
 }
 
 // The largest reply a remote call reads.
@@ -1051,8 +1057,8 @@ priv remote_send_once: fn(url: String, headers: [http.Header], body: String) -[N
 priv remote_send_http: fn(url: String, headers: [http.Header], body: String) -[Net, Time]> RemoteReply {
     ^sent: http.__request("POST", url).__with_body(body)
     loop header in headers { sent = sent.__with_header(header.name, header.value) }
-    response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err}"}
-    text: response.body.text(REMOTE_MAX_REPLY) !! return RemoteReply{status: 0, retry_after: None, text: "{err}"}
+    response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
+    text: response.body.text(REMOTE_MAX_REPLY) !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
     RemoteReply{status: response.status, retry_after: response.header("retry-after"), text: text}
 }
 
@@ -1146,7 +1152,7 @@ priv AppSessionRefresh: struct {
 // the Secret Service doesn't answer.
 sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time]> CallError! {
     held: session_start(session_origin(server)) !! return Err(err)
-    body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) !! return Err(.Unreachable("the sign-in can't be encoded: {err}"))
+    body: live_json.to_string(AppSessionSignIn{account: account, password: password, device: device}) !! return Err(.Unreachable("the sign-in can't be encoded: {err:Debug}"))
     tokens: session_post(held.origin, "sign-in", body) !! return Err(err)
     session_keep(held, tokens) !! return Err(err)
     Ok()
@@ -1171,7 +1177,7 @@ signed_in: fn(server: String) -[Env, Net, Time]> Bool {
 priv session_start: fn(origin: String) -[Env]> AppSession CallError! {
     #if #build.target.os == {
         .Linux -> {
-            bus: dbus.session_path(sys.get("DBUS_SESSION_BUS_ADDRESS") ?? "", sys.get("XDG_RUNTIME_DIR") ?? "") !! return Err(.Unreachable("the Secret Service: {err}"))
+            bus: dbus.session_path(sys.get("DBUS_SESSION_BUS_ADDRESS") ?? "", sys.get("XDG_RUNTIME_DIR") ?? "") !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
             return Ok(AppSession{origin: origin, access: "", access_until_ns: 0, bus: bus, uid: sys.getuid()})
         }
         .MacOS -> { return Err(.Unreachable(SESSION_UNBUILT)) }
@@ -1241,7 +1247,7 @@ priv session_renew: fn(origin: String) -[Net, Time]> String CallError! {
         session_drop(origin)
         return Err(.SignedOut)
     }
-    body: live_json.to_string(AppSessionRefresh{refresh: refresh}) !! return Err(.Unreachable("the refresh can't be encoded: {err}"))
+    body: live_json.to_string(AppSessionRefresh{refresh: refresh}) !! return Err(.Unreachable("the refresh can't be encoded: {err:Debug}"))
     tokens: if session_post(origin, "refresh", body) == {
         .Ok(tokens) -> tokens
         .Err(failure) -> {
@@ -1289,21 +1295,21 @@ priv session_secret: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]
 
 // `session_secret` on Linux, over the session bus `held` names.
 priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net, Time]> String CallError! {
-    stream: net.unix_connect(held.bus) !! return Err(.Unreachable("the Secret Service: the session bus at {held.bus}: {err}"))
-    ^c: dbus.start(^^stream, held.uid, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err}"))
+    stream: net.unix_connect(held.bus) !! return Err(.Unreachable("the Secret Service: the session bus at {held.bus}: {err:Debug}"))
+    ^c: dbus.start(^^stream, held.uid, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
     attributes: [String:String]{"xdg:schema": SESSION_SCHEMA, "server": held.origin}
     if change == {
         .Store(refresh) -> {
-            dbus.secret_store(^c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err}"))
+            dbus.secret_store(^c, "Session with {held.origin}", attributes, refresh, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
         }
         .Lookup -> {
             if dbus.secret_lookup(^c, attributes, SESSION_WAIT_NS) == {
                 .Ok(kept) -> return Ok(kept ?? "")
-                .Err(problem) -> return Err(.Unreachable("the Secret Service: {problem}"))
+                .Err(problem) -> return Err(.Unreachable("the Secret Service: {problem:Debug}"))
             }
         }
         .Clear -> {
-            dbus.secret_clear(^c, attributes, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err}"))
+            dbus.secret_clear(^c, attributes, SESSION_WAIT_NS) !! return Err(.Unreachable("the Secret Service: {err:Debug}"))
         }
     }
     Ok("")
@@ -1313,8 +1319,8 @@ priv session_secret_linux: fn(held: AppSession, change: AppSessionSecret) -[Net,
 // the server answers; 401 is `.SignedOut`.
 priv session_post: fn(origin: String, step: String, body: String) -[Net, Time]> AppSessionTokens CallError! {
     address: "{origin}{SESSION_PATH}/{step}"
-    response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() !! return Err(.Unreachable("{address}: {err}"))
-    text: response.body.text(REMOTE_MAX_REPLY) !! return Err(.Unreachable("{address}: {err}"))
+    response: http.__request("POST", address).__with_header("content-type", "application/json").__with_body(body).send() !! return Err(.Unreachable("{address}: {err:Debug}"))
+    text: response.body.text(REMOTE_MAX_REPLY) !! return Err(.Unreachable("{address}: {err:Debug}"))
     if response.status == 401 { return Err(.SignedOut) }
     if response.status != 200 { return Err(.Unreachable("{address} answered {response.status}")) }
     live_json.decode<AppSessionTokens>(text) !! return Err(.Unreachable("{address} answered no tokens"))
@@ -1331,13 +1337,13 @@ priv session_post: fn(origin: String, step: String, body: String) -[Net, Time]> 
     unanswered: if remote_send("http://127.0.0.1:9/api", false, "ping", "[]", "k") == {
         .Ok(_) -> "answered"
         .Err(.Unreachable(_)) -> "unreachable"
-        .Err(failure) -> "{failure}"
+        .Err(failure) -> "{failure:Debug}"
     }
     assert_eq(unanswered, "unreachable")
     refused: if sign_in("http://127.0.0.1:9", "acct", "hash", "laptop") == {
         .Ok(_) -> "signed in"
         .Err(.Unreachable(_)) -> "unreachable"
-        .Err(failure) -> "{failure}"
+        .Err(failure) -> "{failure:Debug}"
     }
     assert_eq(refused, "unreachable")
     assert(session_held("http://127.0.0.1:9") == None)
@@ -5300,7 +5306,7 @@ priv app_page_kept_folder: fn(key: String) -> PickedFolder? {
     }
     assert_eq(app_file_accept([FileType]{FileType.CSV, FileType.Image}), ".csv,text/csv,.png,.jpg,.jpeg,image/png,image/jpeg")
     empty: PickedFile{name: "empty.csv", bytes: 0, media: None, source: .Page(1)}
-    assert_eq(empty.read() !! panic("an empty file: {err}"), [U8]{})
+    assert_eq(empty.read() !! panic("an empty file: {err:Debug}"), [U8]{})
     photo: PickedFile{name: "photo-1.jpg", bytes: 4, media: Val(Media.Image), source: .Page(0)}
     if photo.read() == {
         .Ok(_) -> { panic("a page's file reads only in its page") }
@@ -5358,19 +5364,19 @@ priv OPEN_UNBUILT: "this system's open dialog is not built yet"
 // `open_file` on Linux: the portal's dialog, then the chosen file's size
 // and what its first bytes show it holds.
 priv app_open_linux: fn(types: [FileType]) -[Env, FS.Read, Net, Time]> PickedFile? {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unopened("{err}")
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unopened("{err:Debug}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types { filters.push(app_file_filter(kind)) }
     uri: if dbus.portal_open_file(^bus, "Open File", filters, ASK_WAIT_NS) == {
         .Err(err) -> {
-            return app_unopened("{err}")
+            return app_unopened("{err:Debug}")
         }
         .Ok(chosen) -> chosen ?? return None
     }
     path: app_chosen_path(uri) ?? return app_unopened("the dialog chose {uri}, which is not a local file")
     if app_picked(path) == {
         .Ok(file) -> Val(file)
-        .Err(err) -> app_unopened("{err}")
+        .Err(err) -> app_unopened("{err:Debug}")
     }
 }
 
@@ -5593,10 +5599,10 @@ priv app_open_folder_web: fn() -> PickedFolder? {
 
 // `open_folder` on Linux: the portal's dialog, asked for a directory.
 priv app_open_folder_linux: fn() -[Env, FS.Read, Net, Time]> PickedFolder? {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_no_folder("{err}")
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_no_folder("{err:Debug}")
     uri: if dbus.portal_open_folder(^bus, "Open Folder", ASK_WAIT_NS) == {
         .Err(err) -> {
-            return app_no_folder("{err}")
+            return app_no_folder("{err:Debug}")
         }
         .Ok(chosen) -> chosen ?? return None
     }
@@ -5825,7 +5831,7 @@ priv app_window_drop: fn(id: Int, items: [UIDropItem]) -[FS.Read]> {
             if app_picked(path) == {
                 .Ok(file) -> { dropped.push(file) }
                 .Err(err) -> {
-                    __keep_notice(Notice{text: "Couldn't open that file.", detail_text: "Couldn't take {files.basename(path)}: {err}"})
+                    __keep_notice(Notice{text: "Couldn't open that file.", detail_text: "Couldn't take {files.basename(path)}: {err:Debug}"})
                 }
             }
         }
@@ -6086,7 +6092,7 @@ priv APP_DRAG_SLOP: 4
 priv app_zone_decoding: fn<V: Decode>(on_drop: ^^fn(V) Notice!) -> (fn(Dyn) Notice!) {
     run: on_drop.move()
     fn(tree: Dyn) Notice! {
-        value: tree.decode<V>() !! return Err(Notice{text: "Couldn't take what was dropped.", detail_text: "Drop decode failed: {err}"})
+        value: tree.decode<V>() !! return Err(Notice{text: "Couldn't take what was dropped.", detail_text: "Drop decode failed: {err:Debug}"})
         run(value)!
     }
 }
@@ -6379,17 +6385,17 @@ priv SAVE_UNBUILT: "this system's save dialog is not built yet"
 // `save_file` on Linux: the portal's dialog, then the chosen file written
 // in one step, so a failed write leaves any file that was there whole.
 priv app_save_linux: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Write, Net, Time]> Bool {
-    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unsaved(suggested, "{err}")
+    ^bus: dbus.session(ASK_BUS_WAIT_NS) !! return app_unsaved(suggested, "{err:Debug}")
     ^filters: [dbus.FileFilter]{}
     loop kind in types { filters.push(app_file_filter(kind)) }
     uri: if dbus.portal_save_file(^bus, "Save File", suggested, filters, ASK_WAIT_NS) == {
         .Err(err) -> {
-            return app_unsaved(suggested, "{err}")
+            return app_unsaved(suggested, "{err:Debug}")
         }
         .Ok(chosen) -> chosen ?? return false
     }
     path: app_chosen_path(uri) ?? return app_unsaved(suggested, "the dialog chose {uri}, which is not a local file")
-    files.write_atomic(path, bytes) !! return app_unsaved(suggested, "{err}")
+    files.write_atomic(path, bytes) !! return app_unsaved(suggested, "{err:Debug}")
     true
 }
 
@@ -6783,12 +6789,12 @@ priv app_notify_linux: fn(title: String, body: String, open_route: String) -[Env
 // closes; a click opens `open_route` (`open_link`).
 priv app_notify_show: fn(title: String, body: String, open_route: String) -[Env, FS.Read, Net, Time]> {
     ^bus: dbus.session(ASK_BUS_WAIT_NS) !! {
-        app_notify_unshown(title, "{err}")
+        app_notify_unshown(title, "{err:Debug}")
         return
     }
     app: app_graph_title()
     shown: dbus.notify(^bus, app, app_desktop_id(app), title, body, NOTIFY_WAIT_NS) !! {
-        app_notify_unshown(title, "{err}")
+        app_notify_unshown(title, "{err:Debug}")
         return
     }
     loop {
@@ -6834,8 +6840,8 @@ priv app_graph_tray: fn() -> AppTray? {
 // Choosing an item runs it (`app_menu_choose`). A desktop with no tray, or
 // a bus that goes away, leaves a notice.
 priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[Env, Exec.Exit, Net, Time]> {
-    ^bus: dbus.session(TRAY_WAIT_NS) !! return app_tray_lost("{err}")
-    ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) !! return app_tray_lost("{err}")
+    ^bus: dbus.session(TRAY_WAIT_NS) !! return app_tray_lost("{err:Debug}")
+    ^tray: dbus.tray_start(^bus, title, icon, sys.getpid(), TRAY_WAIT_NS) !! return app_tray_lost("{err:Debug}")
     ^shown: [MenuItem]{}
     ^loaded: [MenuItem]{}
     loop {
@@ -6849,17 +6855,17 @@ priv app_tray_run: fn(title: String, icon: String, menu: Shared<AppTrayMenu>) -[
         }
         shown = loaded.copy()
         if failed == .Val(text) { shown.insert(0, app_menu_entry(text, .Notice, "")) }
-        dbus.menu_show(^bus, ^tray.menu, app_menu_entries(shown, false)) !! return app_tray_lost("{err}")
+        dbus.menu_show(^bus, ^tray.menu, app_menu_entries(shown, false)) !! return app_tray_lost("{err:Debug}")
         asked: if dbus.next_call(^bus, TRAY_TICK_NS) == {
             .Err(err) -> {
-                return app_tray_lost("{err}")
+                return app_tray_lost("{err:Debug}")
             }
             .Ok(got) -> got
         }
         call: asked ?? skip
         chosen: if dbus.tray_answer(^bus, tray, call) == {
             .Err(err) -> {
-                return app_tray_lost("{err}")
+                return app_tray_lost("{err:Debug}")
             }
             .Ok(got) -> got
         }
@@ -6928,7 +6934,7 @@ priv app_graph_window: fn() -> AppWindow? {
 // changed it, or the window took another size. A display that is missing
 // or fails leaves a notice.
 priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Read, Net, Time]> {
-    window: ui.open(width: size.width, height: size.height, title: title) !! return app_window_lost("{err}")
+    window: ui.open(width: size.width, height: size.height, title: title) !! return app_window_lost("{err:Debug}")
     // Taken before the frames: a frame's wait holds the window.
     app_window_watch(window.__waker())
     app_window_keep(window)
@@ -7031,7 +7037,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
         if back == .Val(notice) { app_resumed_draw(frame, notice) }
         drawn = true
     }
-    if window.failure() == .Val(failure) { app_window_lost("{failure}") }
+    if window.failure() == .Val(failure) { app_window_lost("{failure:Debug}") }
     app_moment(AppMoment.Closed)
     process.exit(0)
 }
@@ -7172,17 +7178,17 @@ priv app_menu_bar_run: fn(named: Sender<String>, menus: Shared<AppMenuBar>) -[En
             .Err(notice) -> notice.text.copy()
         }
         shown: app_menu_bar_shown(loaded, failed)
-        dbus.menu_show(^connection, ^bar, shown.entries) !! return app_menu_bar_lost("{err}")
+        dbus.menu_show(^connection, ^bar, shown.entries) !! return app_menu_bar_lost("{err:Debug}")
         asked: if dbus.next_call(^connection, TRAY_TICK_NS) == {
             .Err(err) -> {
-                return app_menu_bar_lost("{err}")
+                return app_menu_bar_lost("{err:Debug}")
             }
             .Ok(got) -> got
         }
         call: asked ?? skip
         chosen: if dbus.menu_answer(^connection, bar, call) == {
             .Err(err) -> {
-                return app_menu_bar_lost("{err}")
+                return app_menu_bar_lost("{err:Debug}")
             }
             .Ok(got) -> got
         }
@@ -7420,7 +7426,7 @@ priv app_window_copied: fn(text: String, shared: Bool) -> Bool {
 // display server refuses keeps a notice.
 priv app_window_put_copy: fn(window: ui.Window, text: String) -[Net, Time]> Bool {
     window.set_clipboard_text(text) !! {
-        __keep_notice(Notice{text: "Couldn't copy to the clipboard.", detail_text: "Couldn't copy: {err}"})
+        __keep_notice(Notice{text: "Couldn't copy to the clipboard.", detail_text: "Couldn't copy: {err:Debug}"})
         return false
     }
     true
@@ -7463,7 +7469,7 @@ priv app_window_ask_paste: fn() -> Receiver<String?>? {
 // that fails keeps a notice and gives None.
 priv app_window_clipboard: fn(window: ui.Window) -[Env, Net, Time]> String? {
     text: window.clipboard_text() !! {
-        __keep_notice(Notice{text: "Couldn't paste from the clipboard.", detail_text: "Couldn't paste: {err}"})
+        __keep_notice(Notice{text: "Couldn't paste from the clipboard.", detail_text: "Couldn't paste: {err:Debug}"})
         return None
     }
     if text == "" { return None }
@@ -7691,30 +7697,30 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] {
 
 #Test("a picked file has its name, size and media, and reads whole, as text and a part at a time") {
     folder: "{sys.temp_dir()}/jet-picked-{sys.getpid()}"
-    files.create_dir_all(folder) !! panic("folder: {err}")
+    files.create_dir_all(folder) !! panic("folder: {err:Debug}")
     path: "{folder}/tasks 1.csv"
-    files.write(path, "title,notes\nGate repair,hinge\n") !! panic("write: {err}")
+    files.write(path, "title,notes\nGate repair,hinge\n") !! panic("write: {err:Debug}")
     assert_eq(app_chosen_path("file://{folder}/tasks%201.csv"), Val(path.copy()))
     assert_eq(app_chosen_path("https://example.com/tasks.csv"), String?{None})
-    file: app_picked(path) !! panic("picked: {err}")
+    file: app_picked(path) !! panic("picked: {err:Debug}")
     assert_eq(file.name, "tasks 1.csv")
     assert_eq(file.bytes, 30)
     assert_eq(file.media, Val(Media.Text))
-    assert_eq(file.text() !! panic("text: {err}"), "title,notes\nGate repair,hinge\n")
-    assert_eq(file.read() !! panic("read: {err}"), "title,notes\nGate repair,hinge\n".bytes())
-    ^parts: file.stream() !! panic("stream: {err}")
-    assert_eq(parts.read_bytes(12) !! panic("part: {err}"), "title,notes\n".bytes())
-    assert_eq(parts.read_bytes(100) !! panic("rest: {err}"), "Gate repair,hinge\n".bytes())
-    assert_eq(parts.read_bytes(100) !! panic("end: {err}"), [U8]{})
-    files.remove_all(folder) !! panic("clean: {err}")
+    assert_eq(file.text() !! panic("text: {err:Debug}"), "title,notes\nGate repair,hinge\n")
+    assert_eq(file.read() !! panic("read: {err:Debug}"), "title,notes\nGate repair,hinge\n".bytes())
+    ^parts: file.stream() !! panic("stream: {err:Debug}")
+    assert_eq(parts.read_bytes(12) !! panic("part: {err:Debug}"), "title,notes\n".bytes())
+    assert_eq(parts.read_bytes(100) !! panic("rest: {err:Debug}"), "Gate repair,hinge\n".bytes())
+    assert_eq(parts.read_bytes(100) !! panic("end: {err:Debug}"), [U8]{})
+    files.remove_all(folder) !! panic("clean: {err:Debug}")
 }
 
 #Test("a drop on a window's body that takes files gives its handler the local files of its kinds once, in order") {
     folder: "{sys.temp_dir()}/jet-dropped-{sys.getpid()}"
-    files.create_dir_all(folder) !! panic("folder: {err}")
-    files.write("{folder}/tasks 1.csv", "id,title\n1,Fix the gate\n") !! panic("write: {err}")
-    files.write("{folder}/BOARD.CSV", "id\n") !! panic("write: {err}")
-    files.write("{folder}/notes.txt", "notes\n") !! panic("write: {err}")
+    files.create_dir_all(folder) !! panic("folder: {err:Debug}")
+    files.write("{folder}/tasks 1.csv", "id,title\n1,Fix the gate\n") !! panic("write: {err:Debug}")
+    files.write("{folder}/BOARD.CSV", "id\n") !! panic("write: {err:Debug}")
+    files.write("{folder}/notes.txt", "notes\n") !! panic("write: {err:Debug}")
     app_drops_clear()
     _: drop_files(
         ui.box([UINode]{}),
@@ -7737,7 +7743,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] {
     app_window_drop(2, items)
     assert_eq(notices().len(), before + 1)
     app_drops_clear()
-    files.remove_all(folder) !! panic("clean: {err}")
+    files.remove_all(folder) !! panic("clean: {err:Debug}")
 }
 
 #Test("a native window's click, typing and drop run their handlers through the runtime once each") {
@@ -7747,7 +7753,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] {
         [ui.UIEvent]{.PointerMove{x: 1, y: 0}, .PointerDown(.Left), .Text("c")},
         [ui.UIEvent]{.Drop{x: 1, y: 0, items: [UIDropItem]{.Text{value: "dropped"}, .URI{value: "https://example.test/"}}}},
     }
-    window: ui.headless(width: 40, height: 24, script: script) !! panic("headless: {err}")
+    window: ui.headless(width: 40, height: 24, script: script) !! panic("headless: {err:Debug}")
     seen: Shared{AppHandlerRows{rows: [String]{}}}
     ^tree: ui.box(
         [
@@ -7787,20 +7793,20 @@ priv AppHandlerRows: struct {
     assert_eq(app_folder_path("doc:4f2a/Exports", ""), String?{None})
     assert_eq(app_folder_path("Exports", "/run/user/1000"), String?{None})
     folder: "{sys.temp_dir()}/jet-folder-{sys.getpid()}"
-    files.create_dir_all("{folder}/Exports") !! panic("folder: {err}")
+    files.create_dir_all("{folder}/Exports") !! panic("folder: {err:Debug}")
     assert(kept_folder("exports") == PickedFolder?{None}, "nothing is kept under a new key")
     PickedFolder{name: "Exports", source: .Path("{folder}/Exports")}.keep("exports")
     kept: kept_folder("exports") ?? panic("the folder kept as `exports` is found")
     assert_eq(kept.name, "Exports")
-    kept.write("board.csv", "title\nFix the gate\n".bytes()) !! panic("write: {err}")
+    kept.write("board.csv", "title\nFix the gate\n".bytes()) !! panic("write: {err:Debug}")
     ^refused: false
     if kept.write("../board.csv", [U8]{}) == .Err(_) { refused = true }
     assert(refused, "a name with a `/` would leave the folder")
-    listed: kept.files() !! panic("files: {err}")
+    listed: kept.files() !! panic("files: {err:Debug}")
     assert_eq(listed.len(), 1)
     assert_eq(listed[0].name, "board.csv")
     assert_eq(listed[0].bytes, 19)
-    files.remove_all(folder) !! panic("clean: {err}")
+    files.remove_all(folder) !! panic("clean: {err:Debug}")
     assert(kept_folder("exports") == PickedFolder?{None}, "a folder that is gone is not found")
 }
 
@@ -7851,7 +7857,7 @@ priv app_photo: fn() -[Env, Exec, FS, Time]> PickedFile? {
 priv graph_post: fn(path: String, key: String, body: String) -[Time]> String CallError! {
     endpoint: graph_endpoint(path) ?? return Err(.Unreachable("no service the app graph mounts answers `{path}`"))
     answer: endpoint.answer ?? return Err(.SignedOut)
-    tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
+    tree: live_json.parse(body) !! return Err(.Invalid([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
     ^account: ""
     if maybe_caller() == .Val(who) { account = who.raw() }
     asked: CallRequest{account: account, key: key, at: time.now_utc().to_timestamp()}
@@ -7950,7 +7956,7 @@ priv route_test_open: fn(graph: App, fields: [String:String]) -[Net, FS.Read]> U
     opened: graph.__open(screens[0], [String:String]{"project": "p1", "q": "mine"}) ?? panic("the board opens at its address")
     assert_eq(opened.__html(), "<p>p1 &lt;mine&gt;</p>")
     // A view calls the graph's Remote of a service it mounts in this process.
-    assert_eq(remote_post("app.RouteTestService", true, "greet", [String]{"\"p1\""}) !! "{err}", "{{\"ok\":\"hello p1\"}}")
+    assert_eq(remote_post("app.RouteTestService", true, "greet", [String]{"\"p1\""}) !! "{err:Debug}", "{{\"ok\":\"hello p1\"}}")
     assert(graph.__open(screens[0], [String:String]{"q": "mine"}) == None)
     // `go` makes a screen the current one.
     assert_eq(App.__current<RouteTestBoard>("app.RouteTestBoard", fn(at: App, fields: [String:String]) { at.__address_state<RouteTestBoard>([String]{"project", "q"}, [String?]{at.__address_json<String>(fields, "project"), at.__address_json<String>(fields, "q")}) }) == None, true)
@@ -8163,7 +8169,7 @@ Media: enum {
 
 // The id of a kept blob. A row stores it to hold the blob, and it names the
 // blob's file in its store.
-#[Codable, Comparable, Printable]
+#[Codable, Comparable, Display]
 BlobID: distinct String
 
 // A blob `Blobs.keep` stored: its id, what its bytes are and how many.
@@ -8182,15 +8188,17 @@ BlobError: enum {
     WrongType,
     Storage(String),
 
-    impl Describe {
-        public: fn(self) -> String {
+    impl Display {
+        display: fn(self) -> String {
             if self == {
                 .WrongType -> "Unsupported file type."
                 .Storage(_) -> "Storage operation failed."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .WrongType -> "blob rejected: wrong file type"
                 .Storage(reason) -> "blob storage error: {reason}"
@@ -8465,10 +8473,10 @@ priv blobs_keep: fn(store: String, file: Upload, allow: [Media]) -[FS.Write]> Bl
         uploads_refused(me)
         return Err(.WrongType)
     }
-    files.create_dir_all(store) !! return Err(.Storage("the blob store `{store}` can't be made: {err}"))
+    files.create_dir_all(store) !! return Err(.Storage("the blob store `{store}` can't be made: {err:Debug}"))
     id: blob_id()
     path: "{store}/{id}"
-    files.hard_link(staged.path, path) !! return Err(.Storage("the upload can't be kept in `{store}`: {err}"))
+    files.hard_link(staged.path, path) !! return Err(.Storage("the upload can't be kept in `{store}`: {err:Debug}"))
     uploads_kept(me, path)
     Ok(Blob{id: BlobID.from_string(id), media: media, bytes: staged.bytes})
 }
@@ -9564,7 +9572,7 @@ priv jobs_seen: fn(seen: Shared<[String]>) -> [String] {
             },
             failed: fn(key: String, runs: Int, error: String, _: Int) {
                 ^log: seen.guard_edit()
-                log.value.push("failed {key} after {runs}: {error}")
+                log.value.push("failed {key} after {runs}: {error:Debug}")
                 true
             },
             take: fn(_: [String], _: Int, _: Int) { Val([CallQueued]{}) },

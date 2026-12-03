@@ -424,11 +424,11 @@ read_entry: fn(repo: String, name: String) -[FS]> Entry {
     dir: "{ENTRIES_ROOT}/{name}"
     ^entry: Entry{dir: dir.copy(), original: "", twin: "", fixtures: "", cases: [Case]{}, token_gaps: [String]{}, programs: [[String]]{[String]{}, [String]{}}, problems: [String]{}}
     text: files.read(files.join(repo, "{dir}/entry.json")) !! {
-        entry.problems.push("`{dir}/entry.json` cannot be read: {err}")
+        entry.problems.push("`{dir}/entry.json` cannot be read: {err:Debug}")
         return entry
     }
     tree: json.parse(text) !! {
-        entry.problems.push("`{dir}/entry.json` is not JSON: {err}")
+        entry.problems.push("`{dir}/entry.json` is not JSON: {err:Debug}")
         return entry
     }
     if text_field(tree, "mode") != "tool" {
@@ -531,7 +531,7 @@ read_entry: fn(repo: String, name: String) -[FS]> Entry {
 // The names of the tool entries under `repo`, in name order.
 tool_entries: fn(repo: String) -[FS]> [String] JudgeError! {
     root: files.join(repo, ENTRIES_ROOT)
-    listed: files.list_dir(root) !! return Err(judge_fail("`{root}` cannot be listed: {err}"))
+    listed: files.list_dir(root) !! return Err(judge_fail("`{root}` cannot be listed: {err:Debug}"))
     ^names: [String]{}
     loop item in listed {
         if !item.is_dir { skip }
@@ -576,10 +576,10 @@ not_run: fn(problem: String) -> Run {
 // tool (the judged tree need not hold one), into `work`: its path, or the
 // problem when it cannot be built.
 build_launcher: fn(work: String) -[Env, Exec, FS]> {path: String, problem: String} {
-    files.create_dir_all(work) !! return {path: "", problem: "`{work}` cannot be made: {err}"}
+    files.create_dir_all(work) !! return {path: "", problem: "`{work}` cannot be made: {err:Debug}"}
     source: files.join(repo_root(), LAUNCHER)
     built: files.join(work, "launch")
-    receipt: process.cmd([String]{"cc", "-O2", "-o", built.copy(), source.copy()}).run() !! return {path: "", problem: "`cc` cannot start: {err}"}
+    receipt: process.cmd([String]{"cc", "-O2", "-o", built.copy(), source.copy()}).run() !! return {path: "", problem: "`cc` cannot start: {err:Debug}"}
     if receipt.code != 0 {
         return {path: "", problem: "the launcher {source} does not build: {receipt.errors.trim()}"}
     }
@@ -593,11 +593,11 @@ build_launcher: fn(work: String) -[Env, Exec, FS]> {path: String, problem: Strin
 // high-water mark in ru_maxrss).
 run_case: fn(argv: [String], case: Case, inherited: [EnvVar], fixtures: String, cwd: String, launcher: String) -[Env, Exec, FS, Time, Time.Wait]> Run {
     files.remove_all(cwd) !! ()
-    files.create_dir_all(cwd) !! return not_run("`{cwd}` cannot be made: {err}")
+    files.create_dir_all(cwd) !! return not_run("`{cwd}` cannot be made: {err:Debug}")
     if fixtures != "" {
         // `cp -a` keeps a symbolic link as it is, so a relative one still
         // points inside the copy.
-        copied: process.cmd([String]{"cp", "-a", "{fixtures}/.", cwd.copy()}).run() !! return not_run("cp cannot start: {err}")
+        copied: process.cmd([String]{"cp", "-a", "{fixtures}/.", cwd.copy()}).run() !! return not_run("cp cannot start: {err:Debug}")
         if copied.code != 0 {
             return not_run("the fixtures cannot be copied: {copied.errors.trim()}")
         }
@@ -614,7 +614,7 @@ run_case: fn(argv: [String], case: Case, inherited: [EnvVar], fixtures: String, 
     ^spec: process.cmd(command).cwd(cwd).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     loop setting in inherited { spec = spec.env(setting.name, setting.value) }
     loop setting in case.env { spec = spec.env(setting.name, setting.value) }
-    receipt: spec.run() !! return not_run(if launcher != "" { "the launcher cannot start: {err}" } else { "the program cannot start: {err}" })
+    receipt: spec.run() !! return not_run(if launcher != "" { "the launcher cannot start: {err:Debug}" } else { "the program cannot start: {err:Debug}" })
     if launcher == "" {
         if receipt.timed_out {
             return Run{code: 124, output: receipt.output.copy(), errors: receipt.errors.copy(), wall_ns: 0, peak_bytes: 0, problem: ""}
@@ -651,10 +651,10 @@ checked: fn(run: Run, check: String, jet: String, case: Case, inherited: [EnvVar
 checked_cmd: fn(run: Run, cmd: [String], case: Case, inherited: [EnvVar], cwd: String) -> Run {
     if run.problem != "" { return run.copy() }
     printed: "{cwd}.stdout"
-    files.write(printed, run.output) !! return not_run("the program's output cannot be kept: {err}")
+    files.write(printed, run.output) !! return not_run("the program's output cannot be kept: {err:Debug}")
     ^spec: process.cmd(cmd.concat([printed])).cwd(cwd).timeout(time.duration_seconds(RUN_TIMEOUT_SECONDS)).output_limit(OUTPUT_LIMIT)
     loop setting in inherited.concat(case.env) { spec = spec.env(setting.name, setting.value) }
-    receipt: spec.run() !! return not_run("its check cannot start: {err}")
+    receipt: spec.run() !! return not_run("its check cannot start: {err:Debug}")
     files.remove(printed) !! ()
     if receipt.code != 0 || receipt.signal != None || receipt.timed_out {
         return not_run("its check `{case.check}` fails (exit {receipt.code}): {shown(near(receipt.errors.trim().bytes(), 0))}")
@@ -2152,7 +2152,7 @@ is_date: fn(text: String) -> Bool {
 review_of: fn(text: String) -> Review {
     ^review: Review{reviewer: "", date: "", original: 0, jet: 0, helpers_original: 0, helpers_jet: 0, problems: [String]{}}
     tree: json.parse(text) !! {
-        review.problems.push("it is not JSON: {err}")
+        review.problems.push("it is not JSON: {err:Debug}")
         return review
     }
     if !is_object(tree) {
@@ -2236,7 +2236,7 @@ review_of: fn(text: String) -> Review {
 // The review record at `repo`/`path`, or None when there is none.
 review_at: fn(repo: String, path: String) -[FS]> Review? {
     if !files.is_file(files.join(repo, path)) { return None }
-    text: files.read(files.join(repo, path)) !! return Val(Review{reviewer: "", date: "", original: 0, jet: 0, helpers_original: 0, helpers_jet: 0, problems: [String]{"it cannot be read: {err}"}})
+    text: files.read(files.join(repo, path)) !! return Val(Review{reviewer: "", date: "", original: 0, jet: 0, helpers_original: 0, helpers_jet: 0, problems: [String]{"it cannot be read: {err:Debug}"}})
     Val(review_of(text))
 }
 
@@ -2714,7 +2714,7 @@ run: fn() {
         return
     }
     if parity {
-        work: work_dir("parity") !! return cannot_run("port-bars: a scratch directory cannot be made: {err}")
+        work: work_dir("parity") !! return cannot_run("port-bars: a scratch directory cannot be made: {err:Debug}")
         results: if jobs > 1 && names.len() > 1 { names.para_map(fn(name: String) { judge_parity(repo, name, jet, work) }, limit: jobs) } else { names.map(fn(name: String) { judge_parity(repo, name, jet, work) }) }
         ^failed: 0
         print("entry\tbar\tresult\tdetail")
@@ -2729,7 +2729,7 @@ run: fn() {
         if failed > 0 { process.exit(1) }
         return
     }
-    work: work_dir("judge") !! return cannot_run("port-bars: a scratch directory cannot be made: {err}")
+    work: work_dir("judge") !! return cannot_run("port-bars: a scratch directory cannot be made: {err:Debug}")
     ^failed: 0
     print("entry\tbar\tresult\tdetail")
     loop name in names {
@@ -2745,7 +2745,7 @@ run: fn() {
 // ---- tests ----
 
 #Test("a program's tokens and proxies span the repository modules it imports, transitively and once each, on both sides") {
-    dir: work_dir("sources") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("sources") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/fx/a.mjs", "import fs from 'node:fs';\nimport {{ b }} from './b.mjs';\nimport {{\n  c,\n}} from \"../fy/c.mjs\";\nimport '../../../outside.mjs';\nif (b) c();\n")
     plant(dir, "Tools/fx/b.mjs", "import {{ c }} from '../fy/c.mjs';\nexport const b = 1;\n")
     plant(dir, "Tools/fy/c.mjs", "import {{ b }} from '../fx/b.mjs';\nexport function c() {{ if (b) return 2; }}\n")
@@ -2779,7 +2779,7 @@ run: fn() {
 }
 
 #Test("a Jet twin counts the package sources it takes names from, those they use, and their package's own dependencies") {
-    dir: work_dir("package") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("package") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/base/package.jet", "name: \"base\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/base/Source/D.jet", "delta: fn() -> Int {{ 4 }}\n")
     plant(dir, "Tools/base/Source/E.jet", "epsilon: fn() -> Int {{ 5 }}\n")
@@ -2795,7 +2795,7 @@ run: fn() {
 }
 
 #Test("a package file's names follow its references: never a local, parameter, label, loop variable, lambda parameter, pattern binding or member") {
-    dir: work_dir("references") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("references") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/kit/package.jet", "name: \"kit\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/kit/Source/A.jet", "alpha: fn(x: Int?, iota: Int) -> Int {{\n    gamma: 3\n    loop delta in [1, 2] {{ print(delta) }}\n    if x == .Val(.Some(epsilon)) {{ print(epsilon) }}\n    list: [1].map(fn(eta) {{ eta + gamma + iota }})\n    zeta() + list.beta() + Theta{{kappa: 1}}.kappa\n}}\n")
     loop name in ["beta", "gamma", "delta", "epsilon", "zeta", "eta", "iota", "kappa"] {
@@ -2808,7 +2808,7 @@ run: fn() {
 }
 
 #Test("the proxies charge a twin the definitions it reaches: one kit leaf charges that leaf's closure, a kit call that reaches the gate charges the gate, and dead code charges nothing") {
-    dir: work_dir("reach") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("reach") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/kit/package.jet", "name: \"kit\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/kit/Source/Big.jet", "leaf: fn(a: Int) -> Int {{\n    if a > 0 {{ twig(a) }} else {{ 0 }}\n}}\n\ntwig: fn(a: Int) -> Int {{\n    if a > 1 {{ 1 }} else {{ 2 }}\n}}\n\nheavy: fn(a: Int) -> Int {{\n    loop i in 0..<a {{\n        if i > 2 && a > 3 || a > 4 {{ return i }}\n    }}\n    gate(a)\n}}\n")
     plant(dir, "Tools/kit/Source/Gate.jet", "gate: fn(a: Int) -> Int {{\n    if a > 0 && a < 9 {{ 1 }} else {{ 0 }}\n}}\n")
@@ -2826,7 +2826,7 @@ run: fn() {
 }
 
 #Test("the proxies charge an original the same way: its code that runs, what that names and what a namespace import's member names, never its dead definitions") {
-    dir: work_dir("reached") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("reached") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/fo/main.mjs", "import * as util from './util.mjs';\nimport {{ used }} from './lib.mjs';\n\nfunction dead(x) {{\n  if (x) {{\n    return 1;\n  }}\n  return x ?? 2;\n}}\n\nfunction live(x) {{\n  return x ? 1 : 2;\n}}\n\nif (process.argv.length > 2) live(used(util.pick(1)));\n")
     plant(dir, "Tools/fo/util.mjs", "export function pick(x) {{\n  return x || 0;\n}}\n\nexport function other(x) {{\n  return x && 1;\n}}\n")
     plant(dir, "Tools/fo/lib.mjs", "export function used(x) {{\n  return x ?? 0;\n}}\n\nexport const spare = (y) => y ?? 1;\n")
@@ -2852,7 +2852,7 @@ run: fn() {
     assert_eq(tokens("\"a{{b(c)}}d{{{{e{{f}}\"", .Jet)[0].inner, "b(c)\nf")
     assert_eq(tokens("`a${{b}}` 'c${{d}}'", .JavaScript).map(fn(item) { item.inner }), ["b", ""])
     assert_eq(tokens("f'{{a}}{{{{b}}}}' '{{c}}' \"\"\"{{d}}\"\"\"", .Python).map(fn(item) { item.inner }), ["a", "", ""])
-    dir: work_dir("interpolated") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("interpolated") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/kit/package.jet", "name: \"kit\"\nversion: \"0.0.1\"\n")
     plant(dir, "Tools/kit/Source/Gate.jet", "gate: fn(a: Int) -> Int {{\n    if a > 0 && a < 9 {{ 1 }} else {{ 0 }}\n}}\n")
     plant(dir, "Tools/fx/said/run.jet", "package: {{\n    name: \"fx\"\n    version: \"0.0.1\"\n    deps: {{\n        kit: ../../kit,\n    }}\n}}\n\nuse kit.[gate]\n\nrun: fn() {{\n    print(\"{{gate(1)}}\")\n}}\n")
@@ -2883,8 +2883,8 @@ defined: fn(source: String, language: Language) -> [String] {
     root: scratch_root()
     // No process has pid 999999999: Linux's pid_max is at most 4194304.
     stale: files.join(root, "port_bars_judge_999999999_1")
-    files.create_dir_all(stale) !! panic("`{stale}` cannot be made: {err}")
-    work: work_dir("sweep") !! panic("a scratch directory cannot be made: {err}")
+    files.create_dir_all(stale) !! panic("`{stale}` cannot be made: {err:Debug}")
+    work: work_dir("sweep") !! panic("a scratch directory cannot be made: {err:Debug}")
     assert(work.starts_with(files.join(root, "port_bars_sweep_{sys.pid()}_")))
     assert(files.is_dir(work))
     assert(!files.exists(stale))
@@ -3026,8 +3026,8 @@ planted_jet: fn() -[Env, FS]> String {
 }
 
 plant: fn(dir: String, path: String, text: String) -[FS]> () {
-    files.create_dir_all(files.dirname(files.join(dir, path))) !! panic("{path}: {err}")
-    files.write(files.join(dir, path), text) !! panic("{path}: {err}")
+    files.create_dir_all(files.dirname(files.join(dir, path))) !! panic("{path}: {err:Debug}")
+    files.write(files.join(dir, path), text) !! panic("{path}: {err:Debug}")
 }
 
 // Plants tool entry `name` pairing `original` with `twin` on one case that
@@ -3041,7 +3041,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("--measure gives a gauntlet program entry's rows: its Jet/run.jet against its Python/main.py") {
-    dir: work_dir("measured") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("measured") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "{ENTRIES_ROOT}/sum/entry.json", "{{\"name\": \"sum\", \"languages\": [\"jet\", \"python\"]}}\n")
     plant(dir, "{ENTRIES_ROOT}/sum/Python/main.py", "print(1 + 2)\n")
     plant(dir, "{ENTRIES_ROOT}/sum/Jet/run.jet", "run: fn() {{ print(1 + 2) }}\n")
@@ -3052,7 +3052,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("an entry's `tool.programs` are roots of their side, a Jet root's package mates count when it refers to them, and a bad program is a problem") {
-    dir: work_dir("programs") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("programs") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/fx/drive.mjs", "await import('./real.mjs');\n")
     plant(dir, "Tools/fx/real.mjs", "if (process.argv.length > 2) console.log(3);\n")
     plant(dir, "Tools/fx/driver.jet", "run: fn() {{ print(3) }}\n")
@@ -3073,7 +3073,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("a program named `path#definition` is reached from that definition alone, and a name it doesn't declare or that is no name is a problem") {
-    dir: work_dir("chosen") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("chosen") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/fx/drive.mjs", "await import('./real.mjs');\n")
     plant(dir, "Tools/fx/real.mjs", "if (process.argv.length > 2) console.log(3);\n")
     plant(dir, "Tools/fx/driver.jet", "run: fn() {{ print(3) }}\n")
@@ -3098,7 +3098,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("a driver that names a repository program its `tool.programs` leaves out cannot be judged or measured, unlike one that names it, a file of its own entry or a program that is no driver") {
-    dir: work_dir("unnamed") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("unnamed") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/fx/real.mjs", "console.log(3);\n")
     plant(dir, "Tools/fx/drive.mjs", "const tool = 'Tools/fx/real.mjs';\nconsole.log(3);\n")
     plant(dir, "Tools/fz/Run.jet", "run: fn() {{ print(3) }}\n")
@@ -3112,7 +3112,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     unnamed: measure_lines(dir, "fx")
     assert_eq(unnamed.len(), 1)
     assert_eq(unnamed[0], "fx\t-\t-\t-\t-\tcannot be measured: its original driver `{DRIVERS}fx.mjs` names the repository program `Tools/fx/real.mjs`, which `tool.programs.original` does not name; its jet driver `{ENTRIES_ROOT}/fx/driver/run.jet` names the repository program `Tools/fz/Run.jet`, which `tool.programs.jet` does not name")
-    work: work_dir("unnamed_work") !! panic("a scratch directory cannot be made: {err}")
+    work: work_dir("unnamed_work") !! panic("a scratch directory cannot be made: {err:Debug}")
     report: judge(dir, "fx", planted_jet(), 1, work)
     assert_eq(lost_bars(report), BARS)
     assert(!report.bars.any(fn(bar) { !bar.detail.starts_with("the entry cannot be judged: its original driver") }))
@@ -3127,7 +3127,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("a planted entry that wins every bar but speed passes them, as do an over-count twin with or without a named token gap and a job its check proves, and each planted loss fails its bar alone") {
-    dir: work_dir("planted") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("planted") !! panic("a scratch directory cannot be made: {err:Debug}")
     // Each judged on the job, the record and the tokens; the speed bar, a
     // live timing, is judged from planted rounds in its own test.
     plant(dir, "Tools/fx/three.py", "print(3)\n")
@@ -3148,7 +3148,7 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
     plant_entry(dir, "job", "Tools/fx/job.py", "Tools/fx/Job.jet", review, check: check, gaps: "[\"D-SH-RUN1\"]")
     plant_entry(dir, "wrongjob", "Tools/fx/job.py", "Tools/fx/WrongJob.jet", review, check: check, gaps: "[\"D-SH-RUN1\"]")
     jet: planted_jet()
-    work: work_dir("work") !! panic("a scratch directory cannot be made: {err}")
+    work: work_dir("work") !! panic("a scratch directory cannot be made: {err:Debug}")
     expected: [[], ["parity"], [], ["reasoning"], [], [], ["parity"]]
     names: ["pass", "parity", "tokens", "reasoning", "gapped", "job", "wrongjob"]
     loop index in 0..<names.len() {
@@ -3205,8 +3205,8 @@ plant_entry: fn(dir: String, name: String, original: String, twin: String, revie
 }
 
 #Test("untimed parity passes when both sides match expected and fails on a planted stale expected file") {
-    dir: work_dir("parity_test") !! panic("a scratch directory cannot be made: {err}")
-    work: work_dir("parity_work") !! panic("a scratch directory cannot be made: {err}")
+    dir: work_dir("parity_test") !! panic("a scratch directory cannot be made: {err:Debug}")
+    work: work_dir("parity_work") !! panic("a scratch directory cannot be made: {err:Debug}")
     plant(dir, "Tools/fx/three.py", "print(3)\n")
     plant(dir, "Tools/fx/Three.jet", "run: fn() {{ print(3) }}\n")
     plant_entry(dir, "clean", "Tools/fx/three.py", "Tools/fx/Three.jet", "")

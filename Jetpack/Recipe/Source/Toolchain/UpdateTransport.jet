@@ -84,13 +84,13 @@ recipe_toolchain_configured_endpoint: fn(root: String) -[FS, Env]> String? Recip
         .Ok(info) -> info
         .Err(error) -> {
             if store_io_is_not_found(error) { return Ok(None) }
-            return Err(RecipeError.Update("inspect toolchain endpoint config: {error}"))
+            return Err(RecipeError.Update("inspect toolchain endpoint config: {error:Debug}"))
         }
     }
     if info.is_symlink || !info.is_file || info.size > 4096 {
         return Err(RecipeError.Update("toolchain endpoint config is not a regular file"))
     }
-    bytes: files.read_bytes(path) !! return Err(RecipeError.Update("read toolchain endpoint config: {err}"))
+    bytes: files.read_bytes(path) !! return Err(RecipeError.Update("read toolchain endpoint config: {err:Debug}"))
     value: String.from_bytes(bytes) !! return Err(RecipeError.Update("toolchain endpoint config is not UTF-8"))
     Ok(Val(value.trim()))
 }
@@ -260,7 +260,7 @@ recipe_update_fetch_http: fn(http_value: ToolchainHTTPEndpoint, url: String, lim
     ^hops: 0
     loop {
         request: http_client.request("GET", current).total_timeout(TOOLCHAIN_FETCH_TIMEOUT_SECONDS * 1000).redirects(0)
-        response: http_client.send(request) !! return Err(RecipeError.Other("{current}: {err}"))
+        response: http_client.send(request) !! return Err(RecipeError.Other("{current}: {err:Debug}"))
         status: response.status()
         if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
             if hops >= TOOLCHAIN_FETCH_MAX_REDIRECTS {
@@ -294,7 +294,7 @@ recipe_update_fetch_http: fn(http_value: ToolchainHTTPEndpoint, url: String, lim
         }
         ^bytes: [U8]{}
         loop part in response.body().chunks(TOOLCHAIN_READ_CHUNK) {
-            chunk: part !! return Err(RecipeError.Other("{url}: could not read response: {err}"))
+            chunk: part !! return Err(RecipeError.Other("{url}: could not read response: {err:Debug}"))
             loop byte in chunk { bytes.push(byte) }
             if bytes.len() > limit {
                 return Err(RecipeError.Other("{url}: response exceeds its size bound"))
@@ -326,7 +326,7 @@ recipe_update_read_local_path: fn(root: String, relative: String, limit: Int, la
     parts: relative.split("/").to_list()
     loop component in parts {
         path = files.join(path, component)
-        info: files.stat(path) !! return Err(RecipeError.Update("read {label}: {err}"))
+        info: files.stat(path) !! return Err(RecipeError.Update("read {label}: {err:Debug}"))
         if info.is_symlink { return Err(RecipeError.Update("{label} path traverses a symlink")) }
     }
     recipe_update_read_local_file(path, limit, label)!
@@ -336,15 +336,15 @@ recipe_update_read_local_path: fn(root: String, relative: String, limit: Int, la
 // on its path.
 recipe_update_read_local_file: fn(path: String, limit: Int, label: String) -[FS, Env]> [U8] RecipeError! {
     recipe_update_validate_no_symlink_ancestors(path, label)!
-    info: files.stat(path) !! return Err(RecipeError.Update("read {label}: {err}"))
+    info: files.stat(path) !! return Err(RecipeError.Update("read {label}: {err:Debug}"))
     if info.is_symlink || !info.is_file {
         return Err(RecipeError.Update("{label} is not a regular file"))
     }
     if info.size > limit { return Err(RecipeError.Update("{label} exceeds its bound")) }
-    ^file: files.open(path, links: .Refuse) !! return Err(RecipeError.Update("open {label}: {err}"))
+    ^file: files.open(path, links: .Refuse) !! return Err(RecipeError.Update("open {label}: {err:Debug}"))
     ^bytes: [U8]{}
     loop {
-        chunk: file.read_bytes(TOOLCHAIN_READ_CHUNK) !! return Err(RecipeError.Update("read {label}: {err}"))
+        chunk: file.read_bytes(TOOLCHAIN_READ_CHUNK) !! return Err(RecipeError.Update("read {label}: {err:Debug}"))
         if chunk.len() == 0 { break }
         loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit { return Err(RecipeError.Update("{label} exceeds its bound")) }
@@ -360,7 +360,7 @@ recipe_update_read_state: fn(path: String) -[FS, Env]> ToolchainUpdateState? Rec
         .Ok(info) -> info
         .Err(error) -> {
             if store_io_is_not_found(error) { return Ok(None) }
-            return Err(RecipeError.Update("inspect toolchain update state: {error}"))
+            return Err(RecipeError.Update("inspect toolchain update state: {error:Debug}"))
         }
     }
     if info.is_symlink || !info.is_file {
@@ -376,7 +376,7 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
     parent: files.dirname(path)
     if parent == "" { return Err(RecipeError.Update("toolchain update state has no parent")) }
     recipe_update_validate_no_symlink_ancestors(parent, "toolchain update state directory")!
-    files.create_dir_all(parent) !! return Err(RecipeError.Update("create toolchain state directory: {err}"))
+    files.create_dir_all(parent) !! return Err(RecipeError.Update("create toolchain state directory: {err:Debug}"))
     recipe_update_validate_no_symlink_ancestors(path, "toolchain update state")!
     if files.stat(path) == {
         .Ok(info) -> {
@@ -386,7 +386,7 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
         }
         .Err(error) -> {
             if !store_io_is_not_found(error) {
-                return Err(RecipeError.Update("inspect toolchain update state: {error}"))
+                return Err(RecipeError.Update("inspect toolchain update state: {error:Debug}"))
             }
         }
     }
@@ -398,16 +398,16 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
         }
         .Err(error) -> {
             if !store_io_is_not_found(error) {
-                return Err(RecipeError.Update("inspect partial toolchain update state: {error}"))
+                return Err(RecipeError.Update("inspect partial toolchain update state: {error:Debug}"))
             }
         }
     }
-    ^out: files.create(partial, if_exists: .Refuse) !! return Err(RecipeError.Update("stage toolchain update state: {err}"))
+    ^out: files.create(partial, if_exists: .Refuse) !! return Err(RecipeError.Update("stage toolchain update state: {err:Debug}"))
     if recipe_update_write_all_synced(^out, state.canonical().bytes()) == {
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(partial).drop("the partial state file is private")
-            return Err(RecipeError.Update("write toolchain update state: {error}"))
+            return Err(RecipeError.Update("write toolchain update state: {error:Debug}"))
         }
     }
     // Replace-existing with write-through on every platform.
@@ -415,7 +415,7 @@ recipe_update_write_state: fn(path: String, state: ToolchainUpdateState) -[FS, E
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(partial).drop("the partial state file is private")
-            return Err(RecipeError.Update("activate toolchain update state: {error}"))
+            return Err(RecipeError.Update("activate toolchain update state: {error:Debug}"))
         }
     }
     recipe_update_sync_parent(parent)!
@@ -428,7 +428,7 @@ recipe_update_write_all_synced: fn(out: ^FileWriter, bytes: [U8]) -[FS]> IOError
 
 // Make a rename inside `parent` durable (folder fsync).
 recipe_update_sync_parent: fn(parent: String) -[FS]> RecipeError! {
-    files.fsync(parent) !! return Err(RecipeError.Update("fsync executable parent: {err}"))
+    files.fsync(parent) !! return Err(RecipeError.Update("fsync executable parent: {err:Debug}"))
 }
 
 // Refuse `..` components and any symlink or non-directory ancestor from the
@@ -436,7 +436,7 @@ recipe_update_sync_parent: fn(parent: String) -[FS]> RecipeError! {
 recipe_update_validate_no_symlink_ancestors: fn(path: String, label: String) -[FS, Env]> RecipeError! {
     if path == "" { return Err(RecipeError.Update("{label} path is empty")) }
     if recipe_has_parent_component(path) { return Err(RecipeError.Update("{label} path is unsafe")) }
-    ^probe: if files.is_abs(path) { path } else { files.join(files.cwd() !! return Err(RecipeError.Update("inspect {label}: {err}")), path) }
+    ^probe: if files.is_abs(path) { path } else { files.join(files.cwd() !! return Err(RecipeError.Update("inspect {label}: {err:Debug}")), path) }
     ^descendant_requires_directory: false
     loop {
         if files.stat(probe) == {
@@ -451,7 +451,7 @@ recipe_update_validate_no_symlink_ancestors: fn(path: String, label: String) -[F
             }
             .Err(error) -> {
                 if !store_io_is_not_found(error) {
-                    return Err(RecipeError.Update("inspect {label}: {error}"))
+                    return Err(RecipeError.Update("inspect {label}: {error:Debug}"))
                 }
                 descendant_requires_directory = true
             }
@@ -465,7 +465,7 @@ recipe_update_validate_no_symlink_ancestors: fn(path: String, label: String) -[F
 // A `file://` endpoint root is a real directory with no linked ancestor.
 recipe_update_validate_local_root: fn(path: String) -[FS, Env]> RecipeError! {
     recipe_update_validate_no_symlink_ancestors(path, "toolchain endpoint")!
-    info: files.stat(path) !! return Err(RecipeError.Update("inspect toolchain endpoint: {err}"))
+    info: files.stat(path) !! return Err(RecipeError.Update("inspect toolchain endpoint: {err:Debug}"))
     if info.is_symlink || !info.is_dir {
         return Err(RecipeError.Update("file toolchain endpoint is not a real directory"))
     }

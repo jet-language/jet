@@ -238,16 +238,56 @@ sema_core_error_family_source: fn(type_table: Interner, type_delta: [InternerDel
     sema_core_error_family_member(type_name(types_syntax(type_table, type_delta, source)))
 }
 
-// Whether `ty` implements the Prelude `Describe` trait (`public` / `detail`).
-sema_error_implements_describe: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
-    sema_call_reflection_bound(^type_delta, ty, "Describe", environment, program)
+// Whether `ty` names a `#Error` nominal that writes an explicit `impl Debug`
+// (inline or top-level) providing operator-facing detail text. Auto-derived
+// `Debug` does not count: only curated `impl Debug` lifts into `Err` via
+// `self.debug()`.
+sema_error_has_explicit_debug: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    graph: program.registration_graph
+    name: sema_type_graph_base_name(program.registration_graph.interner, type_delta, ty) ?? return false
+    resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, sema_scope_caller_row(environment, graph), name) ?? return false
+    if sema_resolved_kind(graph, resolved) != SymbolKind.Type || module_is_core(resolved.target_module_identity) {
+        return false
+    }
+    row: sema_type_graph_resolved_nominal_row(graph, resolved) ?? return false
+    nominal: graph.modules[row.module_index].nominals[row.row]
+    if nominal.source == .SourceAST(item) {
+        if item == {
+            .Struct(definition) -> {
+                if sema_type_metadata_has_trait_block(graph.interner.names, definition.trait_impls, "Debug") { return true }
+            }
+            .Enum(definition) -> {
+                if sema_type_metadata_has_trait_block(graph.interner.names, definition.trait_impls, "Debug") { return true }
+            }
+            .Distinct(_) | .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    if graph.impl_traits_indexed {
+        if sema_registration_impl_trait_name_slot(graph, "Debug") == .Val(found) {
+            loop impl_row in graph.impl_trait_name_buckets[found] {
+                if (sema_type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, "Debug") ?? false) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    loop module_index in 0..<graph.modules.len() {
+        loop impl_index in 0..<graph.modules[module_index].impls.len() {
+            if (sema_type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal, "Debug") ?? false) {
+                return true
+            }
+        }
+    }
+    false
 }
 
 // Whether `source` reaches the default `Err` with no written conversion, by
-// the routine that describes (`Err(self.detail())`) or shows (`Err("{self}")`)
-// it: a Core error family member, a `#Error` type implementing `Describe` or
-// `Display` (the type minted from an unannotated function's `Err(.Case(…))`
-// cases is one), or a union of those and `Err` itself.
+// the routine that formats its operator detail (`Err(self.debug())`) or shows
+// (`Err("{self}")`) it: a Core error family member, a `#Error` type with an
+// explicit `impl Debug` or `Display` (the type minted from an unannotated
+// function's `Err(.Case(…))` cases is one), or a union of those and `Err`
+// itself.
 sema_error_source_reaches_err: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if sema_core_error_family_source(program.registration_graph.interner, type_delta, source) { return true }
     normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)
@@ -261,7 +301,7 @@ sema_error_source_reaches_err: fn(type_delta: ^[InternerDelta], source: TypeID, 
     }
     if types_view(program.registration_graph.interner, type_delta, normalized) == .Named(_) || types_view(program.registration_graph.interner, type_delta, normalized) == .Apply(_, _) {
         if !sema_program_error_nominal(^type_delta, normalized, environment, program) { return false }
-        return sema_error_implements_describe(^type_delta, normalized, environment, program) || sema_expression_displayable(^type_delta, normalized, environment, program)
+        return sema_error_has_explicit_debug(^type_delta, normalized, environment, program) || sema_expression_displayable(^type_delta, normalized, environment, program)
     }
     false
 }
@@ -305,37 +345,38 @@ sema_prelude_conversion_spelling: fn(type_table: Interner, type_delta: [Interner
 
 // The message a Prelude conversion gives the default `Err`, as its
 // Prelude/Errors.jet declaration writes it: a refused send's names no
-// payload, which need not be printable; a refused allocation reports without
+// payload, which need not be displayable; a refused allocation reports without
 // allocating (static text, never the formatted AllocError); every other
 // member shows itself.
 sema_prelude_conversion_message: fn(leaf: String) -> String {
     if leaf == "SendError" { return "send on a closed channel" }
     if leaf == "AllocError" { return "memory allocation refused" }
-    "{{self}}"
+    "{{self:Debug}}"
 }
 
-// Whether `source` auto-lifts into `Err` via `Describe.detail()`.
-sema_error_auto_lifts_via_describe: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+// Whether `source` auto-lifts into `Err` via an explicit `impl Debug`.
+sema_error_auto_lifts_via_debug: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     normalized: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, source)
     if !(types_view(program.registration_graph.interner, type_delta, normalized) == .Named(_) || types_view(program.registration_graph.interner, type_delta, normalized) == .Apply(_, _)) { return false }
-    sema_program_error_nominal(^type_delta, normalized, environment, program) && sema_error_implements_describe(^type_delta, normalized, environment, program)
+    sema_program_error_nominal(^type_delta, normalized, environment, program) && sema_error_has_explicit_debug(^type_delta, normalized, environment, program)
 }
 
 // The body of a Prelude conversion into the default `Err`. A union passes its
-// own `Err` member through whole, code and cause kept, and describes or shows
-// any other member; a `#Error` implementing `Describe` calls `self.detail()`;
-// every other source gives its message.
+// own `Err` member through whole, code and cause kept, and formats any other
+// member; a `#Error` with an explicit `impl Debug` calls `self.debug()`;
+// every other source gives its Debug message so `Err.message` preserves
+// operator detail while `Err.Display` stays caller-safe.
 sema_prelude_conversion_body: fn(type_delta: ^[InternerDelta], source: TypeID, leaf: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String {
     if types_view(program.registration_graph.interner, type_delta, source) == .Union(members) {
         ^arms: ""
         loop member in members {
             member_tag: sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, member)
-            arms = if member_tag == "Err" { "{arms}        .Err(inner) -> inner\n" } else if sema_error_auto_lifts_via_describe(^type_delta, member, environment, program) { "{arms}        .{member_tag}(member) -> Err(member.detail())\n" } else { "{arms}        .{member_tag}(member) -> Err(\"{{member}}\")\n" }
+            arms = if member_tag == "Err" { "{arms}        .Err(inner) -> inner\n" } else if sema_error_auto_lifts_via_debug(^type_delta, member, environment, program) { "{arms}        .{member_tag}(member) -> Err(member.debug())\n" } else { "{arms}        .{member_tag}(member) -> Err(\"{{member:Debug}}\")\n" }
         }
         return "    converted: if self == {{\n{arms}    }}\n    return converted\n"
     }
-    if sema_error_auto_lifts_via_describe(^type_delta, source, environment, program) {
-        return "    return Err(self.detail())\n"
+    if sema_error_auto_lifts_via_debug(^type_delta, source, environment, program) {
+        return "    return Err(self.debug())\n"
     }
     "    return Err(\"{sema_prelude_conversion_message(leaf)}\")\n"
 }
@@ -412,8 +453,8 @@ sema_catch_all_err_rewrite: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             interned_name_382_0: sema_intern_name(program, ^check.context, "{payload}")
             ^value: ast_add_expr_ident(^check.tables_own, interned_name_382_0, name_span, AST_NODE_GENERATED)
             if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, members[position])) != (TypeView.Named{name: "Err"}) {
-                interned_name_384_0: sema_intern_name(program, ^check.context, "detail")
-                shown: if sema_error_auto_lifts_via_describe(^type_delta, members[position], environment, program) { ast_add_expr_method_call(^check.tables_own, value, interned_name_384_0, name_span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED) } else { ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Interp{expr: value, format: None}}, name_span, AST_NODE_GENERATED) }
+                interned_name_384_0: sema_intern_name(program, ^check.context, "debug")
+                shown: if sema_error_auto_lifts_via_debug(^type_delta, members[position], environment, program) { ast_add_expr_method_call(^check.tables_own, value, interned_name_384_0, name_span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED) } else { ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Interp{expr: value, format: None}}, name_span, AST_NODE_GENERATED) }
                 argument: CallArg{convention: AccessConvention.Read, expr: shown, span: name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
                 value = ast_add_expr_call(^check.tables_own, Call{name: NAME_ERR, name_span: name_span, type_args: [Type]{}, args: [CallArg]{argument}}, AST_NODE_GENERATED)
             }

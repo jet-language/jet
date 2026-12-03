@@ -87,7 +87,7 @@ NativeReleaseProvider: struct {
         if files.create_dir_all(files.join(staging, "bin")) == {
             .Ok(_) -> {}
             .Err(error) -> {
-                return Err(provider_native_error("could not create Hangar staging tree: {error}"))
+                return Err(provider_native_error("could not create Hangar staging tree: {error:Debug}"))
             }
         }
         if provider_native_publish_release(spec, facts, identity, staging, out_dir) == {
@@ -104,7 +104,7 @@ NativeReleaseProvider: struct {
 provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, identity: CacheIdentity, staging: String, out_dir: String) -[FS, Env, Net, Time.Wait]> Realized RegistryError! {
     artifact: files.join(files.join(staging, "bin"), "omp")
     provider_native_fetch_artifact(facts, artifact)!
-    actual: foundation_sha256_file_hex(artifact) !! return Err(RegistryError.Reason("could not hash release artifact: {err}"))
+    actual: foundation_sha256_file_hex(artifact) !! return Err(RegistryError.Reason("could not hash release artifact: {err:Debug}"))
     if actual != facts.sha256 {
         return Err(RegistryError.Reason("release artifact digest mismatch: expected {facts.sha256}, got {actual}"))
     }
@@ -113,7 +113,7 @@ provider_native_publish_release: fn(spec: RefSpec, facts: NativeReleaseFacts, id
     if files.rename(staging, out_dir) == {
         .Ok(_) -> {}
         .Err(error) -> {
-            return Err(RegistryError.Reason("could not publish native package output: {error}"))
+            return Err(RegistryError.Reason("could not publish native package output: {error:Debug}"))
         }
     }
     envelope: Envelope.for_output(out_dir, spec.raw, NATIVE_RECIPE_ID)
@@ -167,7 +167,7 @@ provider_native_cache_expectation: fn(spec: RefSpec, table: SourceTable, ctx: Pr
 provider_native_download_size: fn(spec: RefSpec, table: SourceTable, ctx: ProviderCtx) -[FS, Env, Net, Time.Wait]> Int? ProviderError! {
     facts: provider_native_release_facts(spec, table, ctx) !! return Err(err.into_provider(RegistryErrorKind.NativeRelease))
     path: facts.fixture_artifact ?? return Ok(None)
-    stat: files.stat(path) !! return Err(provider_native_error("could not stat fixture artifact: {err}"))
+    stat: files.stat(path) !! return Err(provider_native_error("could not stat fixture artifact: {err:Debug}"))
     Ok(Val(stat.size))
 }
 
@@ -182,7 +182,7 @@ provider_native_catalog_cache_expectation: fn(spec: RefSpec, recipe: NixNativeRe
 provider_native_catalog_download_size: fn(recipe: NixNativeRecipe) -[FS]> Int? ProviderError! {
     if !recipe.url.starts_with("file://") { return Ok(None) }
     path: recipe.url.removeprefix("file://")
-    stat: files.stat(path) !! return Err(provider_native_catalog_error("could not stat native recipe artifact `{path}`: {err}"))
+    stat: files.stat(path) !! return Err(provider_native_catalog_error("could not stat native recipe artifact `{path}`: {err:Debug}"))
     Ok(Val(stat.size))
 }
 
@@ -199,7 +199,7 @@ provider_native_realize_catalog_recipe: fn(spec: RefSpec, recipe: NixNativeRecip
     if files.create_dir_all(files.join(staging, "bin")) == {
         .Ok(_) -> {}
         .Err(error) -> {
-            return Err(provider_native_catalog_error("could not create Hangar staging tree: {error}"))
+            return Err(provider_native_catalog_error("could not create Hangar staging tree: {error:Debug}"))
         }
     }
     if provider_native_publish_catalog(spec, recipe, ctx, identity, staging, out_dir) == {
@@ -214,7 +214,7 @@ provider_native_realize_catalog_recipe: fn(spec: RefSpec, recipe: NixNativeRecip
 provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx: ProviderCtx, identity: CacheIdentity, staging: String, out_dir: String) -[FS, Env, Net, Time.Wait]> Realized RegistryError! {
     artifact: files.join(files.join(staging, "bin"), recipe.bin)
     provider_native_fetch_declared_artifact(recipe.url, artifact)!
-    actual: foundation_sha256_file_hex(artifact) !! return Err(RegistryError.Reason("could not hash native recipe artifact: {err}"))
+    actual: foundation_sha256_file_hex(artifact) !! return Err(RegistryError.Reason("could not hash native recipe artifact: {err:Debug}"))
     if actual != recipe.sha256 {
         return Err(RegistryError.Reason("native recipe artifact digest mismatch: expected {recipe.sha256}, got {actual}"))
     }
@@ -223,7 +223,7 @@ provider_native_publish_catalog: fn(spec: RefSpec, recipe: NixNativeRecipe, ctx:
     if files.rename(staging, out_dir) == {
         .Ok(_) -> {}
         .Err(error) -> {
-            return Err(RegistryError.Reason("could not publish native package output: {error}"))
+            return Err(RegistryError.Reason("could not publish native package output: {error:Debug}"))
         }
     }
     ^envelope: Envelope.for_output(out_dir, spec.raw, NATIVE_CATALOG_RECIPE_ID)
@@ -530,7 +530,7 @@ provider_native_get: fn(url: String, label: String) -[Net, Time.Wait]> HTTPRespo
 // pack.
 provider_native_get_within: fn(url: String, label: String, timeout_ms: Int) -[Net, Time.Wait]> HTTPResponse RegistryError! {
     request: http_client.request("GET", url).total_timeout(timeout_ms).redirects(NATIVE_FETCH_MAX_REDIRECTS).header("Accept-Encoding", "identity")
-    response: http_client.send(request) !! return Err(RegistryError.Reason("could not fetch {label}: {err}"))
+    response: http_client.send(request) !! return Err(RegistryError.Reason("could not fetch {label}: {err:Debug}"))
     status: response.status()
     if status < 200 || status >= 300 {
         return Err(RegistryError.Reason("{label} URL returned HTTP {status}"))
@@ -556,22 +556,22 @@ provider_native_fetch_remote_artifact: fn(url: String, destination: String, labe
         }
         .None -> {}
     }
-    ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Reason("could not create {label} staging file: {err}"))
+    ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Reason("could not create {label} staging file: {err:Debug}"))
     ^total: 0
     loop part in response.body().chunks(PROVIDER_READ_CHUNK) {
-        chunk: part !! return Err(RegistryError.Reason("could not read {label}: {err}"))
+        chunk: part !! return Err(RegistryError.Reason("could not read {label}: {err:Debug}"))
         total += chunk.len()
         if total > NATIVE_MAX_ARTIFACT_BYTES {
             return Err(RegistryError.Reason("{label} exceeds its size bound"))
         }
-        output.write_bytes(chunk) !! return Err(RegistryError.Reason("could not write {label}: {err}"))
+        output.write_bytes(chunk) !! return Err(RegistryError.Reason("could not write {label}: {err:Debug}"))
     }
-    output.fsync() !! return Err(RegistryError.Reason("could not sync {label}: {err}"))
+    output.fsync() !! return Err(RegistryError.Reason("could not sync {label}: {err:Debug}"))
     provider_native_validate_artifact_file(destination, label)!
 }
 
 provider_native_validate_artifact_file: fn(destination: String, label: String) -[FS]> RegistryError! {
-    stat: files.stat(destination) !! return Err(RegistryError.Reason("could not stat {label}: {err}"))
+    stat: files.stat(destination) !! return Err(RegistryError.Reason("could not stat {label}: {err:Debug}"))
     if stat.is_symlink || !stat.is_file || stat.size == 0 {
         return Err(RegistryError.Reason("{label} is not a non-empty regular file"))
     }
@@ -583,21 +583,21 @@ provider_native_validate_artifact_file: fn(destination: String, label: String) -
 // Copy a local artifact into a staging file that must not exist yet. Its
 // failures always read as native release failures.
 provider_native_copy_bounded_file: fn(source: String, destination: String) -[FS]> RegistryError! {
-    stat: files.stat(source) !! return Err(RegistryError.Provider(provider_native_error("could not stat fixture artifact: {err}")))
+    stat: files.stat(source) !! return Err(RegistryError.Provider(provider_native_error("could not stat fixture artifact: {err:Debug}")))
     if stat.is_symlink || !stat.is_file || stat.size == 0 {
         return Err(RegistryError.Provider(provider_native_error("fixture artifact is not a non-empty regular file")))
     }
     if stat.size > NATIVE_MAX_ARTIFACT_BYTES {
         return Err(RegistryError.Provider(provider_native_error("fixture artifact exceeds its size bound")))
     }
-    ^input: files.open(source) !! return Err(RegistryError.Provider(provider_native_error("could not open fixture artifact: {err}")))
-    ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Provider(provider_native_error("could not create fixture staging file: {err}")))
+    ^input: files.open(source) !! return Err(RegistryError.Provider(provider_native_error("could not open fixture artifact: {err:Debug}")))
+    ^output: files.create(destination, if_exists: .Refuse) !! return Err(RegistryError.Provider(provider_native_error("could not create fixture staging file: {err:Debug}")))
     loop {
-        chunk: input.read_bytes(PROVIDER_READ_CHUNK) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err}")))
+        chunk: input.read_bytes(PROVIDER_READ_CHUNK) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err:Debug}")))
         if chunk.len() == 0 { break }
-        output.write_bytes(chunk) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err}")))
+        output.write_bytes(chunk) !! return Err(RegistryError.Provider(provider_native_error("could not copy fixture artifact: {err:Debug}")))
     }
-    output.fsync() !! return Err(RegistryError.Provider(provider_native_error("could not sync fixture artifact: {err}")))
+    output.fsync() !! return Err(RegistryError.Provider(provider_native_error("could not sync fixture artifact: {err:Debug}")))
 }
 
 // Fetch one bounded remote payload through the native provider's network
@@ -615,7 +615,7 @@ provider_native_fetch_bounded_bytes: fn(url: String, limit: Int, label: String) 
     }
     ^out: [U8]{}
     loop part in response.body().chunks(PROVIDER_READ_CHUNK) {
-        chunk: part !! return Err(RegistryError.Reason("could not read {label}: {err}"))
+        chunk: part !! return Err(RegistryError.Reason("could not read {label}: {err:Debug}"))
         loop byte in chunk { out.push(byte) }
         if out.len() > limit { return Err(RegistryError.Reason("{label} exceeds its size bound")) }
     }
@@ -640,11 +640,11 @@ provider_native_safe_fixture_path: fn(root: String, path: String) -> Bool {
 }
 
 provider_native_read_bounded_file: fn(path: String, limit: Int) -[FS]> [U8] RegistryError! {
-    stat: files.stat(path) !! return Err(RegistryError.Reason("could not stat `{path}`: {err}"))
+    stat: files.stat(path) !! return Err(RegistryError.Reason("could not stat `{path}`: {err:Debug}"))
     if stat.is_symlink || !stat.is_file || stat.size > limit {
         return Err(RegistryError.Reason("bounded input `{path}` is not a regular file within its limit"))
     }
-    bytes: files.read_bytes(path) !! return Err(RegistryError.Reason("could not read `{path}`: {err}"))
+    bytes: files.read_bytes(path) !! return Err(RegistryError.Reason("could not read `{path}`: {err:Debug}"))
     if bytes.len() > limit {
         return Err(RegistryError.Reason("bounded input exceeds its size limit"))
     }
@@ -653,8 +653,8 @@ provider_native_read_bounded_file: fn(path: String, limit: Int) -[FS]> [U8] Regi
 
 // Add the 0755 bits to the staged artifact.
 provider_native_make_executable: fn(path: String) -[FS]> RegistryError! {
-    stat: files.stat(path) !! return Err(RegistryError.Reason("could not stat executable: {err}"))
-    files.set_mode(path, (stat.mode) | 0o755) !! return Err(RegistryError.Reason("could not mark executable: {err}"))
+    stat: files.stat(path) !! return Err(RegistryError.Reason("could not stat executable: {err:Debug}"))
+    files.set_mode(path, (stat.mode) | 0o755) !! return Err(RegistryError.Reason("could not mark executable: {err:Debug}"))
 }
 
 // Best-effort removal of an abandoned staging tree or file.

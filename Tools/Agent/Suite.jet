@@ -52,7 +52,7 @@ suite: fn(label: String, tree: String, jetdir: String, profile: String, settings
     // memory). The runner's own TMPDIR lives under the state root.
     fs: "{state_root()}/scratch/Main/sgfs"
     dirs: [String]{"{sg}/tmp", "{fs}/tmp"}
-    loop dir in dirs { files.create_dir_all(dir) !! return fail("cannot create {dir}: {err}") }
+    loop dir in dirs { files.create_dir_all(dir) !! return fail("cannot create {dir}: {err:Debug}") }
     sha: first_line("{jetdir}/COMMIT") ?? first_line("{tree}/.chain-base") ?? ""
     pool: choose_jetpack(jetdir, sha, base, profile)
     if pool.warn != "" {
@@ -68,7 +68,7 @@ suite: fn(label: String, tree: String, jetdir: String, profile: String, settings
     // snapshot without one the jetpack chosen above, or engine-dispatch cases
     // reach a stale PATH jetpack and fail E1227 (wave 11, 2026-10-31).
     if pool.jetpack != "" && !files.exists("{snapshot}/jetpack") {
-        files.symlink(pool.jetpack, "{snapshot}/jetpack") !! return fail("cannot link {snapshot}/jetpack: {err}")
+        files.symlink(pool.jetpack, "{snapshot}/jetpack") !! return fail("cannot link {snapshot}/jetpack: {err:Debug}")
     }
     runner: process.env_nonempty("SUITE_RUNNER") ?? "{snapshot}/jet"
     print("runner: {runner}")
@@ -84,9 +84,9 @@ suite: fn(label: String, tree: String, jetdir: String, profile: String, settings
     out: "{sg}/{profile}-{label}.txt"
     // 6800s bounds the whole run's wall clock.
     ran: process.cmd(argv).cwd(tree).env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", tree).env("TMPDIR", "{fs}/tmp")
-        .timeout(6800s).output_limit(1073741824).run() !! return fail("{argv[0]} could not start: {err}")
+        .timeout(6800s).output_limit(1073741824).run() !! return fail("{argv[0]} could not start: {err:Debug}")
     text: "{ran.output}{ran.errors}"
-    files.write(out, text) !! return fail("cannot write {out}: {err}")
+    files.write(out, text) !! return fail("cannot write {out}: {err:Debug}")
     code: exit_code(ran)
     ^tail: ""
     loop line in text.trim_end().lines() { tail = line.copy() }
@@ -153,23 +153,23 @@ newest_jetpack: fn(base: String) -[FS]> String {
 take_snapshot: fn(jetdir: String, sg: String, fs: String, label: String) -[Env, Exec, FS, IO, Time.Wait]> Int {
     held_copy: "{fs}/jet-{label}"
     link: "{sg}/jet-{label}"
-    _held: files.lock("{link}.lock") !! return fail("cannot lock {link}.lock: {err}")
+    _held: files.lock("{link}.lock") !! return fail("cannot lock {link}.lock: {err:Debug}")
     if !same_bytes("{jetdir}/jet", "{held_copy}/jet") {
         stale: [String]{held_copy, link}
         loop gone in stale {
             if files.exists(gone) || files.is_symlink(gone) {
-                files.remove_all(gone) !! return fail("cannot remove {gone}: {err}")
+                files.remove_all(gone) !! return fail("cannot remove {gone}: {err:Debug}")
             }
         }
         // `cp -r` keeps the snapshot's own symlinks (its jetpack, its runtime
         // pack) as links.
-        copied: process.cmd([String]{"cp", "-r", jetdir, held_copy}).run() !! return fail("cp could not start: {err}")
+        copied: process.cmd([String]{"cp", "-r", jetdir, held_copy}).run() !! return fail("cp could not start: {err:Debug}")
         if copied.code != 0 || copied.signal != None {
             return fail("cannot copy {jetdir} to {held_copy}: {copied.errors.trim_end()}")
         }
     }
     if !files.exists("{link}/jet") {
-        files.symlink(held_copy, link, replace: true) !! return fail("cannot link {link}: {err}")
+        files.symlink(held_copy, link, replace: true) !! return fail("cannot link {link}: {err:Debug}")
     }
     0
 }

@@ -168,7 +168,7 @@ NativeDumpOpened: struct {
 
 // Open the dump at `path`, with its image beside it.
 native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError! {
-    bytes: native_dump_files.read_bytes(path) !! return Err(NativeDebugError{detail: "couldn't read the dump `{path}`: {err}"})
+    bytes: native_dump_files.read_bytes(path) !! return Err(NativeDebugError{detail: "couldn't read the dump `{path}`: {err:Debug}"})
     header: 8 * NATIVE_DUMP_HEADER
     if bytes.len() < header || native_dump_word(bytes, 0) != NATIVE_DUMP_MAGIC {
         return Err(NativeDebugError{detail: "`{path}` is not a Jet dump"})
@@ -182,7 +182,7 @@ native_dump_open: fn(path: String) -[FS.Read]> NativeDumpOpened NativeDebugError
     if length <= 0 { return Err(NativeDebugError{detail: "`{path}` names no program image"}) }
     build: native_dump_build(native_dump_word(bytes, 88))
     image_file: native_dump_image_file(path, build) !! return Err(err)
-    elf: native_dump_files.read_bytes(image_file) !! return Err(NativeDebugError{detail: "couldn't read `{image_file}`, the image of `{path}`: {err}"})
+    elf: native_dump_files.read_bytes(image_file) !! return Err(NativeDebugError{detail: "couldn't read `{image_file}`, the image of `{path}`: {err:Debug}"})
     held: native_dump_build(native_dump_digest(elf))
     if held != build {
         return Err(NativeDebugError{detail: "`{image_file}` holds build {held}, but `{path}` names build {build}: it is another build's image, or a changed one"})
@@ -291,7 +291,7 @@ native_dump_image_file: fn(path: String, build: String) -[FS.Read]> String Nativ
     parent: native_dump_files.dirname(path)
     folder: if parent == "" { "." } else { parent }
     named: "*-{build}.image"
-    found: native_dump_files.list_dir(folder, matching: Val(named)) !! return Err(NativeDebugError{detail: "couldn't list `{folder}` for the image of `{path}`: {err}"})
+    found: native_dump_files.list_dir(folder, matching: Val(named)) !! return Err(NativeDebugError{detail: "couldn't list `{folder}` for the image of `{path}`: {err:Debug}"})
     if found.len() == 0 {
         return Err(NativeDebugError{detail: "the image of `{path}`, build {build}, is not beside it: `jet run --observe` writes it to the dump's directory as `<program>-{build}.image`, and `jet debug` reads the dump with it"})
     }
@@ -804,11 +804,11 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
 }
 
 #Test("a dump names each source of its build by sha256, and one changed or gone since that build") {
-    scratch: native_dump_files.temp_dir("jet-dump-sources") !! panic("scratch: {err}")
+    scratch: native_dump_files.temp_dir("jet-dump-sources") !! panic("scratch: {err:Debug}")
     root: scratch.path
     dump: native_dump_files.join(root, ".jet/dumps/crash-1.jetdump")
-    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "crash\n".bytes()) !! panic("source: {err}")
-    native_dump_files.write_bytes(native_dump_files.join(root, "other.jet"), "changed\n".bytes()) !! panic("source: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "crash\n".bytes()) !! panic("source: {err:Debug}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "other.jet"), "changed\n".bytes()) !! panic("source: {err:Debug}")
     ^image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     image.sources["crash.jet"] = native_dump_crypto.sha256("crash\n".bytes()).as_bytes()
     image.sources["other.jet"] = native_dump_crypto.sha256("built\n".bytes()).as_bytes()
@@ -819,11 +819,11 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
 }
 
 #Test("a dump lists a changed source by the path its line table names it, as the stop's entry is named") {
-    scratch: native_dump_files.temp_dir("jet-dump-changed") !! panic("scratch: {err}")
+    scratch: native_dump_files.temp_dir("jet-dump-changed") !! panic("scratch: {err:Debug}")
     root: scratch.path
     dump: native_dump_files.join(root, ".jet/dumps/crash-1.jetdump")
-    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "edited\n".bytes()) !! panic("source: {err}")
-    native_dump_files.write_bytes(native_dump_files.join(root, "lib.jet"), "edited\n".bytes()) !! panic("source: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "crash.jet"), "edited\n".bytes()) !! panic("source: {err:Debug}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "lib.jet"), "edited\n".bytes()) !! panic("source: {err:Debug}")
     ^image: NativeImage{lines: X64Jetline{table: [U8]{}, functions: [X64JetlineFunction]{}}, functions: [NativeFunction]{}, types: [Int:NativeType]{}, members: [[NativeMember]]{}, enumerators: [[NativeEnumerator]]{}, variants: [NativeVariants]{}, loclists: [U8]{}, abstracts: [Int:NativeAbstract]{}, allocs: [Int:Int]{}}
     image.lines.functions.push(X64JetlineFunction{low: 0x2000, high: 0x2040, name: "check", file: "crash.jet", dir: ".", decl: 1, rows: 0, rows_end: 0})
     image.lines.functions.push(X64JetlineFunction{low: 0x2040, high: 0x2080, name: "helper", file: "lib.jet", dir: "/w/run", decl: 1, rows: 0, rows_end: 0})
@@ -833,7 +833,7 @@ native_dump_frame: fn(session: ^NativeSession, frames: [NativeFrame], index: Int
     sources: native_dump_sources(dump, image)
     assert_eq(sources.changed, [String]{"./crash.jet", "gone.jet", "/w/run/lib.jet"})
     assert(sources.text.contains("Source: crash.jet, sha256 "), sources.text)
-    native_dump_files.remove_all(root) !! panic("scratch cleanup: {err}")
+    native_dump_files.remove_all(root) !! panic("scratch cleanup: {err:Debug}")
 }
 
 // A CPU-time sample shows its task and where it was: the first Jet frame of
@@ -885,11 +885,11 @@ native_dump_test_bytes: fn(version: Int, length: Int, build: Int) -> [U8] {
 }
 
 #Test("a dump opens with the image of its build beside it, and says which build is missing or wrong") {
-    scratch: native_dump_files.temp_dir("jet-dump-image") !! panic("scratch: {err}")
+    scratch: native_dump_files.temp_dir("jet-dump-image") !! panic("scratch: {err:Debug}")
     root: scratch.path
     dump: native_dump_files.join(root, "crash-20261119T120000Z.jetdump")
     // The build of the one-byte image "a".
-    native_dump_files.write_bytes(dump, native_dump_test_bytes(NATIVE_DUMP_VERSION, 1, -5808556873153909620)) !! panic("dump: {err}")
+    native_dump_files.write_bytes(dump, native_dump_test_bytes(NATIVE_DUMP_VERSION, 1, -5808556873153909620)) !! panic("dump: {err:Debug}")
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a dump opened with no image beside it") }
         .Err(missing) -> {
@@ -897,9 +897,9 @@ native_dump_test_bytes: fn(version: Int, length: Int, build: Int) -> [U8] {
         }
     }
     // Another build's image is not this dump's.
-    native_dump_files.write_bytes(native_dump_files.join(root, "crash-fedcba9876543210.image"), [U8]{1, 2, 3}) !! panic("image: {err}")
+    native_dump_files.write_bytes(native_dump_files.join(root, "crash-fedcba9876543210.image"), [U8]{1, 2, 3}) !! panic("image: {err:Debug}")
     image: native_dump_files.join(root, "crash-af63dc4c8601ec8c.image")
-    native_dump_files.write_bytes(image, "a".bytes()) !! panic("image: {err}")
+    native_dump_files.write_bytes(image, "a".bytes()) !! panic("image: {err:Debug}")
     assert_eq(native_dump_image_file(dump, "af63dc4c8601ec8c") !! panic("image file: {err.detail}"), image)
     // The image of its build passes the build check; it is no ELF image.
     if native_dump_open(dump) == {
@@ -907,14 +907,14 @@ native_dump_test_bytes: fn(version: Int, length: Int, build: Int) -> [U8] {
         .Err(read) -> assert_eq(read.detail, "the program of `{dump}` has no Jet debug information")
     }
     // A same-size image of another build in its place is refused.
-    native_dump_files.write_bytes(image, "b".bytes()) !! panic("image: {err}")
+    native_dump_files.write_bytes(image, "b".bytes()) !! panic("image: {err:Debug}")
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a dump opened with another build's image") }
         .Err(wrong) -> {
             assert_eq(wrong.detail, "`{image}` holds build af63df4c8601f1a5, but `{dump}` names build af63dc4c8601ec8c: it is another build's image, or a changed one")
         }
     }
-    native_dump_files.write_bytes(dump, native_dump_test_bytes(4, 1, 0)) !! panic("dump: {err}")
+    native_dump_files.write_bytes(dump, native_dump_test_bytes(4, 1, 0)) !! panic("dump: {err:Debug}")
     if native_dump_open(dump) == {
         .Ok(_) -> { panic("a version 4 dump opened") }
         .Err(old) -> assert_eq(old.detail, "`{dump}` is a version 4 dump; this jet reads version 5")

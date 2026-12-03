@@ -426,7 +426,7 @@ entry_at: fn(parent: files.Directory, name: String, label: String) -[FS]> Entry 
     if parent.entry_stat(name) == {
         .Ok(info) -> Ok(Entry.Present(info))
         .Err(.NotFound(_)) -> Ok(Entry.Missing)
-        .Err(error) -> Err(failed("{label} cannot be inspected: {error}"))
+        .Err(error) -> Err(failed("{label} cannot be inspected: {error:Debug}"))
     }
 }
 
@@ -451,7 +451,7 @@ open_directory_at: fn(parent: files.Directory, name: String, label: String, abse
         if absent == .Create && found == .Missing {
             if parent.create_directory(name, mode: Val(0o755)) == {
                 .Ok(_) | .Err(.AlreadyExists(_)) | .Err(.NotFound(_)) -> {}
-                .Err(error) -> return Err(failed("{label} cannot be created: {error}"))
+                .Err(error) -> return Err(failed("{label} cannot be created: {error:Debug}"))
             }
             found = entry_at(parent, name, label) !! return Err(err)
         }
@@ -470,10 +470,10 @@ open_directory_at: fn(parent: files.Directory, name: String, label: String, abse
                 return Err(failed("{label} is missing"))
             }
             .Err(error) -> {
-                return Err(failed("{label} cannot be opened: {error}"))
+                return Err(failed("{label} cannot be opened: {error:Debug}"))
             }
         }
-        after: held.stat() !! return Err(failed("{label} cannot be inspected: {err}"))
+        after: held.stat() !! return Err(failed("{label} cannot be inspected: {err:Debug}"))
         if !same_identity(before, after) {
             return Err(failed("{label} changed while it was opened"))
         }
@@ -487,7 +487,7 @@ open_directory_at: fn(parent: files.Directory, name: String, label: String, abse
 
 // Hold the absolute directory `path`, opening each component from `/`.
 open_directory_path: fn(path: String, label: String, absent: Absent) -[FS]> files.Directory StageError! {
-    ^current: files.open_directory("/") !! return Err(failed("{label}: the filesystem root cannot be opened: {err}"))
+    ^current: files.open_directory("/") !! return Err(failed("{label}: the filesystem root cannot be opened: {err:Debug}"))
     loop component in path.split("/") {
         if component == "" { skip }
         child: open_directory_at(current, component, label, absent) !! return Err(failed("{label}: {err.message}"))
@@ -508,8 +508,8 @@ open_regular_at: fn(parent: files.Directory, name: String, label: String, limit:
     }
     if before.is_symlink { return Err(failed("{label} must not be a symlink")) }
     check_regular(before, label, limit) !! return Err(err)
-    reader: parent.open(name) !! return Err(failed("{label} cannot be opened: {err}"))
-    after: reader.stat() !! return Err(failed("{label} cannot be inspected: {err}"))
+    reader: parent.open(name) !! return Err(failed("{label} cannot be opened: {err:Debug}"))
+    after: reader.stat() !! return Err(failed("{label} cannot be inspected: {err:Debug}"))
     check_regular(after, label, limit) !! return Err(err)
     if !same_snapshot(before, after) { return Err(failed("{label} changed while it was opened")) }
     Ok(reader)
@@ -524,18 +524,18 @@ open_regular_path: fn(path: String, label: String, limit: Int) -[FS]> files.File
 // Every byte of the open file, refusing more than `limit` bytes and a file
 // that changes while it is read.
 read_bounded: fn(reader: ^files.FileReader, limit: Int, label: String) -[FS]> [U8] StageError! {
-    start: reader.stat() !! return Err(failed("{label} cannot be inspected: {err}"))
+    start: reader.stat() !! return Err(failed("{label} cannot be inspected: {err:Debug}"))
     if start.size > limit { return Err(failed("{label} exceeds the {limit} byte bound")) }
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(READ_CHUNK) !! return Err(failed("{label} cannot be read: {err}"))
+        chunk: reader.read_bytes(READ_CHUNK) !! return Err(failed("{label} cannot be read: {err:Debug}"))
         if chunk.len() == 0 { break }
         if bytes.len() + chunk.len() > limit {
             return Err(failed("{label} exceeds the {limit} byte bound"))
         }
         bytes.extend(chunk)
     }
-    after: reader.stat() !! return Err(failed("{label} cannot be inspected: {err}"))
+    after: reader.stat() !! return Err(failed("{label} cannot be inspected: {err:Debug}"))
     if bytes.len() != start.size || !same_snapshot(start, after) {
         return Err(failed("{label} changed while it was read"))
     }
@@ -561,18 +561,18 @@ wanted: fn(size: Int, total: Int) -> Int {
 
 // The two open files hold the same bytes, and neither changed meanwhile.
 compare_files: fn(source: ^files.FileReader, destination: ^files.FileReader, limit: Int, label: String) -[FS]> StageError! {
-    source_stat: source.stat() !! return Err(failed("{label} source cannot be inspected: {err}"))
-    destination_stat: destination.stat() !! return Err(failed("{label} destination cannot be inspected: {err}"))
+    source_stat: source.stat() !! return Err(failed("{label} source cannot be inspected: {err:Debug}"))
+    destination_stat: destination.stat() !! return Err(failed("{label} destination cannot be inspected: {err:Debug}"))
     if source_stat.size != destination_stat.size {
         return Err(failed("{label} immutable bytes changed"))
     }
     ^total: 0
     loop total < source_stat.size {
-        chunk: source.read_bytes(wanted(source_stat.size, total)) !! return Err(failed("{label} source cannot be read: {err}"))
+        chunk: source.read_bytes(wanted(source_stat.size, total)) !! return Err(failed("{label} source cannot be read: {err:Debug}"))
         if chunk.len() == 0 { return Err(failed("{label} source changed while it was read")) }
         ^other: [U8]{}
         loop other.len() < chunk.len() {
-            more: destination.read_bytes(chunk.len() - other.len()) !! return Err(failed("{label} destination cannot be read: {err}"))
+            more: destination.read_bytes(chunk.len() - other.len()) !! return Err(failed("{label} destination cannot be read: {err:Debug}"))
             if more.len() == 0 {
                 return Err(failed("{label} destination changed while it was read"))
             }
@@ -582,8 +582,8 @@ compare_files: fn(source: ^files.FileReader, destination: ^files.FileReader, lim
         total += chunk.len()
         if total > limit { return Err(failed("{label} exceeds the {limit} byte bound")) }
     }
-    source_after: source.stat() !! return Err(failed("{label} source cannot be inspected: {err}"))
-    destination_after: destination.stat() !! return Err(failed("{label} destination cannot be inspected: {err}"))
+    source_after: source.stat() !! return Err(failed("{label} source cannot be inspected: {err:Debug}"))
+    destination_after: destination.stat() !! return Err(failed("{label} destination cannot be inspected: {err:Debug}"))
     if !same_snapshot(source_stat, source_after) {
         return Err(failed("{label} source changed while it was read"))
     }
@@ -601,7 +601,7 @@ compare_named: fn(parent: files.Directory, left: String, right: String, limit: I
 }
 
 temporary_name: fn(prefix: String) -[Env, Rand]> String StageError! {
-    token: random.token_hex(6) !! return Err(failed("no random bytes for a temporary name: {err}"))
+    token: random.token_hex(6) !! return Err(failed("no random bytes for a temporary name: {err:Debug}"))
     Ok(".{prefix}.partial-{sys.getpid()}-{token}")
 }
 
@@ -622,27 +622,27 @@ remove_owned: fn(parent: files.Directory, name: String, identity: files.Stat?) -
 // Copy the rest of `source` into `writer` and make it durable; the written
 // file's identity.
 fill_from: fn(source: ^files.FileReader, writer: ^files.FileWriter, limit: Int, label: String) -[FS]> files.Stat StageError! {
-    start: source.stat() !! return Err(failed("{label} source cannot be inspected: {err}"))
+    start: source.stat() !! return Err(failed("{label} source cannot be inspected: {err:Debug}"))
     ^total: 0
     loop total < start.size {
-        chunk: source.read_bytes(wanted(start.size, total)) !! return Err(failed("{label} source cannot be read: {err}"))
+        chunk: source.read_bytes(wanted(start.size, total)) !! return Err(failed("{label} source cannot be read: {err:Debug}"))
         if chunk.len() == 0 { return Err(failed("{label} source changed while it was read")) }
-        writer.write_bytes(chunk) !! return Err(failed("{label} temporary file cannot be written: {err}"))
+        writer.write_bytes(chunk) !! return Err(failed("{label} temporary file cannot be written: {err:Debug}"))
         total += chunk.len()
         if total > limit { return Err(failed("{label} exceeds the {limit} byte bound")) }
     }
-    after: source.stat() !! return Err(failed("{label} source cannot be inspected: {err}"))
+    after: source.stat() !! return Err(failed("{label} source cannot be inspected: {err:Debug}"))
     if total != start.size || !same_snapshot(start, after) {
         return Err(failed("{label} source changed while it was read"))
     }
-    writer.fsync() !! return Err(failed("{label} temporary file cannot be synced: {err}"))
-    writer.stat() !! return Err(failed("{label} temporary file cannot be inspected: {err}"))
+    writer.fsync() !! return Err(failed("{label} temporary file cannot be synced: {err:Debug}"))
+    writer.stat() !! return Err(failed("{label} temporary file cannot be inspected: {err:Debug}"))
 }
 
 fill_bytes: fn(writer: ^files.FileWriter, bytes: [U8], label: String) -[FS]> files.Stat StageError! {
-    writer.write_bytes(bytes) !! return Err(failed("{label} temporary file cannot be written: {err}"))
-    writer.fsync() !! return Err(failed("{label} temporary file cannot be synced: {err}"))
-    writer.stat() !! return Err(failed("{label} temporary file cannot be inspected: {err}"))
+    writer.write_bytes(bytes) !! return Err(failed("{label} temporary file cannot be written: {err:Debug}"))
+    writer.fsync() !! return Err(failed("{label} temporary file cannot be synced: {err:Debug}"))
+    writer.stat() !! return Err(failed("{label} temporary file cannot be inspected: {err:Debug}"))
 }
 
 // Move the written `temporary` to `name` without replacing anything. When
@@ -664,10 +664,10 @@ place: fn(parent: files.Directory, temporary: String, name: String, identity: fi
         }
         .Err(error) -> {
             remove_owned(parent, temporary, Val(identity))
-            return Err(failed("{label} cannot be published: {error}"))
+            return Err(failed("{label} cannot be published: {error:Debug}"))
         }
     }
-    parent.fsync() !! return Err(failed("{label} directory cannot be synced: {err}"))
+    parent.fsync() !! return Err(failed("{label} directory cannot be synced: {err:Debug}"))
     Ok()
 }
 
@@ -682,7 +682,7 @@ copy_open_file: fn(source: ^files.FileReader, destination: files.Directory, name
         return compare_files(source, current, limit, label)!
     }
     temporary: temporary_name(name) !! return Err(err)
-    ^writer: destination.create(temporary, if_exists: .Refuse, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err}"))
+    ^writer: destination.create(temporary, if_exists: .Refuse, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err:Debug}"))
     if fill_from(source, writer, limit, label) == {
         .Ok(identity) -> { place(destination, temporary, name, identity, limit, label)! }
         .Err(error) -> {
@@ -705,7 +705,7 @@ write_immutable_bytes: fn(destination: files.Directory, name: String, bytes: [U8
         return Ok()
     }
     temporary: temporary_name(name) !! return Err(err)
-    ^writer: destination.create(temporary, if_exists: .Refuse, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err}"))
+    ^writer: destination.create(temporary, if_exists: .Refuse, mode: Val(0o644)) !! return Err(failed("{label} temporary file cannot be created: {err:Debug}"))
     if fill_bytes(writer, bytes, label) == {
         .Ok(identity) -> { place(destination, temporary, name, identity, limit, label)! }
         .Err(error) -> {
@@ -716,10 +716,10 @@ write_immutable_bytes: fn(destination: files.Directory, name: String, bytes: [U8
 }
 
 entries_at: fn(directory: files.Directory, label: String) -[FS]> Listing StageError! {
-    before: directory.stat() !! return Err(failed("{label} cannot be inspected: {err}"))
-    entries: directory.list() !! return Err(failed("{label} cannot be listed: {err}"))
+    before: directory.stat() !! return Err(failed("{label} cannot be inspected: {err:Debug}"))
+    entries: directory.list() !! return Err(failed("{label} cannot be listed: {err:Debug}"))
     if entries.len() > MAX_DIRECTORY_ENTRIES { return Err(failed("{label} has too many entries")) }
-    after: directory.stat() !! return Err(failed("{label} cannot be inspected: {err}"))
+    after: directory.stat() !! return Err(failed("{label} cannot be inspected: {err:Debug}"))
     if !same_snapshot(before, after) { return Err(failed("{label} changed while it was listed")) }
     loop entry in entries {
         if !entry.name_is_unicode { return Err(failed("{label} contains an unsafe path component")) }
@@ -737,7 +737,7 @@ listed: fn(listing: Listing, name: String) -> Bool {
 
 // The listing has not changed since `listing` was taken.
 unchanged: fn(directory: files.Directory, listing: Listing, message: String) -[FS]> StageError! {
-    after: directory.stat() !! return Err(failed("{message}: {err}"))
+    after: directory.stat() !! return Err(failed("{message}: {err:Debug}"))
     if !same_snapshot(listing.snapshot, after) { return Err(failed(message)) }
     Ok()
 }
@@ -1229,7 +1229,7 @@ validate_manifest_targets: fn(root: files.Directory, manifest: Manifest) -[FS]> 
         target_name: "{target.sha256}.json.zst"
         target_label: "index target {target_name}"
         ^target_file: open_regular_at(system, target_name, target_label, MAX_COMPRESSED_BYTES) !! return Err(err)
-        opened: target_file.stat() !! return Err(failed("{target_label} cannot be inspected: {err}"))
+        opened: target_file.stat() !! return Err(failed("{target_label} cannot be inspected: {err:Debug}"))
         if opened.size != target.compressed_length {
             return Err(failed("{target_label} length disagrees with manifest"))
         }
@@ -1346,7 +1346,7 @@ current_generation: fn(root: files.Directory, generations: files.Directory) -[FS
         .Present(info) -> info
     }
     if !stat.is_symlink { return Err(failed("publication current pointer must be a symlink")) }
-    target: root.read_link("current") !! return Err(failed("publication current pointer cannot be read: {err}"))
+    target: root.read_link("current") !! return Err(failed("publication current pointer cannot be read: {err:Debug}"))
     name: target.removeprefix("generations/")
     if !target.starts_with("generations/") || !is_generation_id(name) {
         return Err(failed("publication current pointer has an unsafe target"))
@@ -1366,18 +1366,18 @@ acquire_lock: fn(root: files.Directory) -[Env, FS]> files.Stat StageError! {
             return Err(failed("publication root is busy"))
         }
         .Err(error) -> {
-            return Err(failed("publication lock cannot be created: {error}"))
+            return Err(failed("publication lock cannot be created: {error:Debug}"))
         }
     }
-    writer.write_bytes("{sys.getpid()}\n".bytes()) !! return Err(failed("publication lock cannot be written: {err}"))
-    writer.fsync() !! return Err(failed("publication lock cannot be synced: {err}"))
-    writer.stat() !! return Err(failed("publication lock cannot be inspected: {err}"))
+    writer.write_bytes("{sys.getpid()}\n".bytes()) !! return Err(failed("publication lock cannot be written: {err:Debug}"))
+    writer.fsync() !! return Err(failed("publication lock cannot be synced: {err:Debug}"))
+    writer.stat() !! return Err(failed("publication lock cannot be inspected: {err:Debug}"))
 }
 
 release_lock: fn(root: files.Directory, lock: files.Stat) -[FS]> StageError! {
     if still_same(root, LOCK_NAME, lock) !! return Err(err) {
-        root.remove(LOCK_NAME) !! return Err(failed("publication lock cannot be removed: {err}"))
-        root.fsync() !! return Err(failed("publication root cannot be synced: {err}"))
+        root.remove(LOCK_NAME) !! return Err(failed("publication lock cannot be removed: {err:Debug}"))
+        root.fsync() !! return Err(failed("publication root cannot be synced: {err:Debug}"))
     }
     Ok()
 }
@@ -1389,7 +1389,7 @@ sync_tree: fn(directory: files.Directory) -[FS]> StageError! {
         child: open_directory_at(directory, entry.name, "publication generation directory", .Refuse) !! return Err(err)
         sync_tree(child) !! return Err(err)
     }
-    directory.fsync() !! return Err(failed("publication generation cannot be synced: {err}"))
+    directory.fsync() !! return Err(failed("publication generation cannot be synced: {err:Debug}"))
     Ok()
 }
 
@@ -1406,15 +1406,15 @@ advance_current: fn(root: files.Directory, generations: files.Directory, id: Str
         }
     }
     temporary: temporary_name("current") !! return Err(err)
-    files.symlink("generations/{id}", files.join(root.path, temporary)) !! return Err(failed("publication current pointer cannot be written: {err}"))
+    files.symlink("generations/{id}", files.join(root.path, temporary)) !! return Err(failed("publication current pointer cannot be written: {err:Debug}"))
     if root.rename(temporary, "current") == {
         .Ok(_) -> {}
         .Err(error) -> {
             root.remove(temporary).drop("the temporary pointer is removed best-effort")
-            return Err(failed("publication current pointer cannot be advanced: {error}"))
+            return Err(failed("publication current pointer cannot be advanced: {error:Debug}"))
         }
     }
-    root.fsync() !! return Err(failed("publication root cannot be synced: {err}"))
+    root.fsync() !! return Err(failed("publication root cannot be synced: {err:Debug}"))
     Ok()
 }
 
@@ -1479,12 +1479,12 @@ publish_new_generation: fn(source: files.Directory, generations: files.Directory
     sync_tree(partial) !! return Err(err)
     close(partial)
     if generations.rename(temporary, generation.id, if_exists: .Refuse) == {
-        .Ok(_) -> generations.fsync() !! return Err(failed("{label} generations cannot be synced: {err}"))
+        .Ok(_) -> generations.fsync() !! return Err(failed("{label} generations cannot be synced: {err:Debug}"))
         .Err(.AlreadyExists(_)) -> {
             final: open_directory_at(generations, generation.id, "{label} immutable generation", .Refuse) !! return Err(err)
             verify_existing(source, final, info, kind, .Generation) !! return Err(err)
         }
-        .Err(error) -> return Err(failed("{label} generation cannot be published: {error}"))
+        .Err(error) -> return Err(failed("{label} generation cannot be published: {error:Debug}"))
     }
     Ok()
 }
@@ -1557,7 +1557,7 @@ create_private_directory: fn(parent: files.Directory, label: String) -[Env, FS, 
         if parent.create_directory(name, mode: Val(0o700)) == {
             .Ok(_) -> return Ok(name)
             .Err(.AlreadyExists(_)) -> {}
-            .Err(error) -> return Err(failed("{label} cannot be created: {error}"))
+            .Err(error) -> return Err(failed("{label} cannot be created: {error:Debug}"))
         }
     }
     Err(failed("{label} could not allocate a unique directory"))
@@ -1577,16 +1577,16 @@ remove_tree: fn(directory: files.Directory, label: String) -[FS]> StageError! {
                     remove_tree(child, "{label}/{name}") !! return Err(err)
                     close(child)
                     if still_same(directory, name, stat) !! return Err(err) {
-                        directory.remove_directory(name) !! return Err(failed("{label}/{name} cannot be removed: {err}"))
+                        directory.remove_directory(name) !! return Err(failed("{label}/{name} cannot be removed: {err:Debug}"))
                     }
                 }
                 else -> {
-                    directory.remove(name) !! return Err(failed("{label}/{name} cannot be removed: {err}"))
+                    directory.remove(name) !! return Err(failed("{label}/{name} cannot be removed: {err:Debug}"))
                 }
             }
         }
     }
-    directory.fsync() !! return Err(failed("{label} cannot be synced: {err}"))
+    directory.fsync() !! return Err(failed("{label} cannot be synced: {err:Debug}"))
     Ok()
 }
 
@@ -1595,8 +1595,8 @@ remove_private_directory: fn(parent: files.Directory, name: String, identity: fi
     remove_tree(scratch, "cache stage scratch") !! return Err(err)
     close(scratch)
     if still_same(parent, name, identity) !! return Err(err) {
-        parent.remove_directory(name) !! return Err(failed("cache stage scratch cannot be removed: {err}"))
-        parent.fsync() !! return Err(failed("cache stage scratch parent cannot be synced: {err}"))
+        parent.remove_directory(name) !! return Err(failed("cache stage scratch cannot be removed: {err:Debug}"))
+        parent.fsync() !! return Err(failed("cache stage scratch parent cannot be synced: {err:Debug}"))
     }
     Ok()
 }
@@ -1608,7 +1608,7 @@ stage_cache: fn(output: files.Directory, hangar: files.Directory, jetpack: files
     parent: open_directory_path(files.join(repo_root(), ".tmp"), "cache stage scratch parent", .Create) !! return Err(err)
     name: create_private_directory(parent, "cache stage scratch") !! return Err(err)
     scratch: open_directory_at(parent, name, "cache stage scratch", .Refuse) !! return Err(err)
-    identity: scratch.stat() !! return Err(failed("cache stage scratch cannot be inspected: {err}"))
+    identity: scratch.stat() !! return Err(failed("cache stage scratch cannot be inspected: {err:Debug}"))
     if fill_cache(cache, output, hangar, jetpack, scratch, parent, name, identity, options) == {
         .Ok(_) -> { remove_private_directory(parent, name, identity)! }
         .Err(error) -> {
@@ -1621,11 +1621,11 @@ stage_cache: fn(output: files.Directory, hangar: files.Directory, jetpack: files
 // The child sees the Hangar root at descriptor 3, the scratch directory at
 // 4 and the checked jetpack executable at 5, so neither path is reopened.
 fill_cache: fn(cache: files.Directory, output: files.Directory, hangar: files.Directory, jetpack: files.FileReader, scratch: files.Directory, parent: files.Directory, name: String, identity: files.Stat, options: Options) -[Env, Exec, FS, Rand]> StageError! {
-    root_handle: hangar.duplicate() !! return Err(failed("Hangar root cannot be passed to jetpack: {err}"))
-    scratch_handle: scratch.duplicate() !! return Err(failed("cache stage scratch cannot be passed to jetpack: {err}"))
+    root_handle: hangar.duplicate() !! return Err(failed("Hangar root cannot be passed to jetpack: {err:Debug}"))
+    scratch_handle: scratch.duplicate() !! return Err(failed("cache stage scratch cannot be passed to jetpack: {err:Debug}"))
     executable: open_regular_path(options.jetpack, "jetpack binary", MAX_EXECUTABLE_BYTES) !! return Err(err)
-    opened: jetpack.stat() !! return Err(failed("jetpack binary cannot be inspected: {err}"))
-    current: executable.stat() !! return Err(failed("jetpack binary cannot be inspected: {err}"))
+    opened: jetpack.stat() !! return Err(failed("jetpack binary cannot be inspected: {err:Debug}"))
+    current: executable.stat() !! return Err(failed("jetpack binary cannot be inspected: {err:Debug}"))
     if !same_snapshot(opened, current) {
         return Err(failed("jetpack binary changed after it was checked"))
     }
@@ -1638,7 +1638,7 @@ fill_cache: fn(cache: files.Directory, output: files.Directory, hangar: files.Di
         .keep_open(root_handle, at: 3)
         .keep_open(scratch_handle, at: 4)
         .keep_open(executable, at: 5)
-    receipt: spec.run() !! return Err(failed("jetpack cache staging could not start: {err}"))
+    receipt: spec.run() !! return Err(failed("jetpack cache staging could not start: {err:Debug}"))
     if receipt.code != 0 {
         return Err(failed("jetpack cache staging failed with status {receipt.code}"))
     }
@@ -1646,7 +1646,7 @@ fill_cache: fn(cache: files.Directory, output: files.Directory, hangar: files.Di
         return Err(failed("cache staging scratch ancestor changed"))
     }
     validate_cache_tree(scratch, "cache stage output") !! return Err(err)
-    cache_identity: cache.stat() !! return Err(failed("cache publication root cannot be inspected: {err}"))
+    cache_identity: cache.stat() !! return Err(failed("cache publication root cannot be inspected: {err:Debug}"))
     if !(still_same(output, "cache", cache_identity) !! return Err(err)) {
         return Err(failed("cache staging output ancestor changed"))
     }

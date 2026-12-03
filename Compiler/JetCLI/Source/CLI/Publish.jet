@@ -209,7 +209,7 @@ jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> 
 // The removal failure of a checkout, reported before the primary failure.
 jet_cli_publish_drop_checkout: fn(log: ^JetCLIPublishLog, checkout: PublicationPublishCheckout) -[FS]> {
     if publication_cleanup_publish_checkout(checkout) == .Err(error) {
-        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error}")
+        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error:Debug}")
     }
 }
 
@@ -301,7 +301,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     if publication_read_public_key(registry.name) == {
         .Val(registry_public) -> {
             if publication_ensure_registry_root_key(registry.name, registry_public) == .Err(error) {
-                log.error("E2105", "registry root-key pin failed: {error}")
+                log.error("E2105", "registry root-key pin failed: {error:Debug}")
                 return log.finish(JET_DRIVER_EXIT_USER_ERROR)
             }
         }
@@ -406,7 +406,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
     }
     released: publication_read_entries(source_repo, name) !! {
-        log.render(publication_e2607("registry index", "{err}"))
+        log.render(publication_e2607("registry index", "{err:Debug}"))
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     release: publication_parse_semver(version) ?? {
@@ -421,7 +421,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
                     return log.finish(JET_DRIVER_EXIT_USER_ERROR)
                 }
                 .Err(error) -> {
-                    log.render(publication_e2607("registry API snapshot", "{error}"))
+                    log.render(publication_e2607("registry API snapshot", "{error:Debug}"))
                     return log.finish(JET_DRIVER_EXIT_USER_ERROR)
                 }
             }
@@ -465,7 +465,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     repo: checkout.path
-    existing_entries: publication_read_entries(repo, name) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
+    existing_entries: publication_read_entries(repo, name) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err:Debug}"))
     // The version check runs on the fresh checkout too: a concurrent publisher may land
     // this version between the source-clone check above and this checkout.
     loop published in existing_entries {
@@ -476,7 +476,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
 
     // #1912: name policy before signing, staging or index mutation; a
     // warning is visible and non-blocking, a block refuses.
-    existing_names: publication_package_names(repo) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err}"))
+    existing_names: publication_package_names(repo) !! return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry index", "{err:Debug}"))
     name_policy: publication_assess_name(name, existing_names)
     if publication_name_diagnostic(name_policy, name) == .Val(diagnostic) {
         if publication_name_is_blocked(name_policy) {
@@ -526,16 +526,16 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
     }
 
-    artifact: publication_artifact_path(repo, name, version) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry artifact path: {err}")
-    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
+    artifact: publication_artifact_path(repo, name, version) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry artifact path: {err:Debug}")
+    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err:Debug}")
     ^paths: [String]{artifact, index}
     if publication_publish_artifact(repo, root, name, version, hashes.content_hash) == .Err(error) {
-        return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry source artifact", "{error}"))
+        return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry source artifact", "{error:Debug}"))
     }
     if publication_write_api_snapshot(repo, name, version, api_snapshot) == {
         .Ok(path) -> { paths.push(path) }
         .Err(error) -> {
-            return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry API snapshot", "{error}"))
+            return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry API snapshot", "{error:Debug}"))
         }
     }
     entry_record: PublicationIndexEntry{name: name, version: version, content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: registry.tier, gate_status: gate_status, public_key: public_key, signature: signature}
@@ -545,7 +545,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     if publication_write_index_entry(repo, entry_record) == .Err(error) {
         diagnostic: if error == {
             .AlreadyExists(_) -> publication_e1234(name, version)
-            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> publication_e2607("registry index", "{error}")
+            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> publication_e2607("registry index", "{error:Debug}")
         }
         return jet_cli_publish_checkout_failed(log, checkout, diagnostic)
     }
@@ -559,7 +559,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }
     if publication_cleanup_publish_checkout(checkout) == .Err(error) {
-        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error}")
+        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error:Debug}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     if !quiet {
@@ -661,7 +661,7 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
     name: manifest.package.name
     registry: publication_resolve_publish_registry()
     if publication_read_registry_root_key(registry.name) == .Err(error) {
-        log.error("E2105", "registry root-key pin is unavailable: {error}")
+        log.error("E2105", "registry root-key pin is unavailable: {error:Debug}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     checkout: publication_prepare_publish_checkout(registry) !! {
@@ -676,16 +676,16 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
             }
         }
         .Err(error) -> {
-            return jet_cli_publish_checkout_error(log, checkout, "E1235", "couldn't update the registry index: {error}")
+            return jet_cli_publish_checkout_error(log, checkout, "E1235", "couldn't update the registry index: {error:Debug}")
         }
     }
     yanked: if publication_find_entry(repo, name, version) == {
         .Ok(found) -> found ?? return jet_cli_publish_checkout_error(log, checkout, "E2105", "yanked registry entry disappeared during publication")
         .Err(error) -> {
-            return jet_cli_publish_checkout_error(log, checkout, "E2105", "couldn't read the yanked registry entry: {error}")
+            return jet_cli_publish_checkout_error(log, checkout, "E2105", "couldn't read the yanked registry entry: {error:Debug}")
         }
     }
-    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err}")
+    index: publication_index_entry_path(repo, name) !! return jet_cli_publish_checkout_error(log, checkout, "E2105", "invalid registry index path: {err:Debug}")
     metadata: publication_refresh_registry_metadata(repo, registry.name) !! return jet_cli_publish_checkout_failed(log, checkout, err.diagnostic)
     ^paths: [String]{index}
     loop path in metadata.paths { paths.push(path) }
@@ -693,7 +693,7 @@ jet_cli_yank: fn(version: String, message: String?, color: Bool) -[FS, Env, Exec
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }
     if publication_cleanup_publish_checkout(checkout) == .Err(error) {
-        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error}")
+        log.error("E2105", "couldn't remove registry checkout `{checkout.path}`: {error:Debug}")
         return log.finish(JET_DRIVER_EXIT_USER_ERROR)
     }
     log.out("OK: yanked `{name}` v{version} in {publication_redact_registry_url(registry.url)}")

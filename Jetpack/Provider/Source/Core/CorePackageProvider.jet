@@ -232,7 +232,7 @@ provider_core_resolve_source: fn(spec: RefSpec, table: SourceTable, ctx: Provide
         .Val(package) -> provider_canonical_source_dir(package.root, package.facts)
         .None -> None
     }
-    src_dir: canonical_dir ?? (pkg_discover_module_in(repo, spec.package) !! return Err(ProviderReason{message: "could not identify Core source: {err}"}))
+    src_dir: canonical_dir ?? (pkg_discover_module_in(repo, spec.package) !! return Err(ProviderReason{message: "could not identify Core source: {err:Debug}"}))
     provider_validate_core_source_tree(src_dir)!
     canonical: if found == {
         .Val(package) -> Val(package.facts)
@@ -281,9 +281,9 @@ CargoBuildScratch: struct {
             }
             .Err(error) -> {
                 if !store_io_is_not_found(error) {
-                    return Err(CargoBuildError.Failed("could not inspect build scratch root: {error}"))
+                    return Err(CargoBuildError.Failed("could not inspect build scratch root: {error:Debug}"))
                 }
-                files.create_dir_all(root) !! return Err(CargoBuildError.Failed("could not create build scratch root: {err}"))
+                files.create_dir_all(root) !! return Err(CargoBuildError.Failed("could not create build scratch root: {err:Debug}"))
             }
         }
         nonce: process_sequence_take(PROVIDER_BUILD_SCRATCH_SEQUENCE)
@@ -297,13 +297,13 @@ CargoBuildScratch: struct {
                 if store_active_tmp_marker_is_live(path) {
                     return Err(CargoBuildError.Failed("build scratch path is already active: {path}"))
                 }
-                files.remove_all(path) !! return Err(CargoBuildError.Failed("could not clear build scratch: {err}"))
+                files.remove_all(path) !! return Err(CargoBuildError.Failed("could not clear build scratch: {err:Debug}"))
             }
             .Err(_) -> {}
         }
-        files.create_dir_all(path) !! return Err(CargoBuildError.Failed("could not create build scratch: {err}"))
+        files.create_dir_all(path) !! return Err(CargoBuildError.Failed("could not create build scratch: {err:Debug}"))
         started: time.unix_ns() /% 1000000000
-        files.write(files.join(path, STORE_ACTIVE_TMP_MARKER), "pid={pid}\nstarted={started}\n") !! return Err(CargoBuildError.Failed("could not mark build scratch active: {err}"))
+        files.write(files.join(path, STORE_ACTIVE_TMP_MARKER), "pid={pid}\nstarted={started}\n") !! return Err(CargoBuildError.Failed("could not mark build scratch active: {err:Debug}"))
         Ok(CargoBuildScratch{path: path})
     }
 
@@ -368,8 +368,8 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
         }
     }
     if toolchain.pinned {
-        hangar: files.canonicalize(hangar_dir) !! return Err(CargoBuildError.Failed("could not resolve the immutable tool closure: {err}"))
-        cargo: files.canonicalize(toolchain.cargo) !! return Err(CargoBuildError.Failed("could not resolve pinned cargo in the immutable tool closure: {err}"))
+        hangar: files.canonicalize(hangar_dir) !! return Err(CargoBuildError.Failed("could not resolve the immutable tool closure: {err:Debug}"))
+        cargo: files.canonicalize(toolchain.cargo) !! return Err(CargoBuildError.Failed("could not resolve pinned cargo in the immutable tool closure: {err:Debug}"))
         if !foundation_paths.is_relative_to(foundation_paths.of(cargo), foundation_paths.of(hangar)) {
             return Err(CargoBuildError.Failed("pinned cargo is outside the immutable tool closure"))
         }
@@ -397,8 +397,8 @@ provider_build_rlib_from_cargo: fn(pkg_dir: String, hangar_dir: String, toolchai
 provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, toolchain: CargoToolchain, offline: Bool) -[FS, Env, Exec, Time.Wait]> CargoBuildReceipt CargoBuildError! {
     ^args: [String]{"build", "--lib", "--release", "--manifest-path", "/work/source/Cargo.toml", "--locked"}
     if offline { args.push("--offline") }
-    files.create_dir_all(files.join(scratch.path, "home")) !! return Err(CargoBuildError.Failed("could not create Cargo home: {err}"))
-    files.create_dir_all(files.join(scratch.path, "cargo-home")) !! return Err(CargoBuildError.Failed("could not create Cargo cache home: {err}"))
+    files.create_dir_all(files.join(scratch.path, "home")) !! return Err(CargoBuildError.Failed("could not create Cargo home: {err:Debug}"))
+    files.create_dir_all(files.join(scratch.path, "cargo-home")) !! return Err(CargoBuildError.Failed("could not create Cargo cache home: {err:Debug}"))
     env: [String:String]{
         "CARGO_HOME": "/work/output/cargo-home",
         "CARGO_TARGET_DIR": "/work/output",
@@ -414,7 +414,7 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
         return Err(CargoBuildError.Failed("pinned cargo failed with exit status: {receipt.code}{separator}{detail}"))
     }
     release: files.join(scratch.path, "release")
-    entries: files.list_dir(release) !! return Err(CargoBuildError.Failed("sandboxed cargo produced no release directory: {err}"))
+    entries: files.list_dir(release) !! return Err(CargoBuildError.Failed("sandboxed cargo produced no release directory: {err:Debug}"))
     ^built: ""
     loop entry in entries {
         if built == "" && provider_is_lib_rlib(entry.name) { built = entry.path }
@@ -423,7 +423,7 @@ provider_build_rlib_in_scratch: fn(pkg_dir: String, scratch: CargoBuildScratch, 
         return Err(CargoBuildError.Failed("sandboxed cargo produced no lib*.rlib artifact"))
     }
     destination: files.join(pkg_dir, files.basename(built))
-    files.copy2(built, destination) !! return Err(CargoBuildError.Failed("could not copy rlib into package object: {err}"))
+    files.copy2(built, destination) !! return Err(CargoBuildError.Failed("could not copy rlib into package object: {err:Debug}"))
     Ok(CargoBuildReceipt{rlib: destination, sandbox_class: sandboxed.mechanism, sandbox_policy: sandboxed.policy})
 }
 

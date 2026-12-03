@@ -2047,7 +2047,7 @@ sema_expression_enum_payload_replace_mismatch: fn(type_delta: ^[InternerDelta], 
 
 sema_expression_typed_literal_printable_bound: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
-    sema_type_bound_satisfied_at(^type_delta, graph, ty, "Printable", sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
+    sema_type_bound_satisfied_at(^type_delta, graph, ty, "Display", sema_scope_caller_row(environment, graph), environment.generic_params) ?? false
 }
 
 // Whether a trait value prints when its box holds a `held`: a secret-bearing
@@ -2058,6 +2058,9 @@ sema_expression_trait_held_printable: fn(type_delta: ^[InternerDelta], held: Typ
 }
 
 sema_expression_typed_literal_printable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if sema_call_reflection_secret_bearing(program.registration_graph.interner, type_delta, ty) || sema_call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) {
+        return false
+    }
     if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .String | .Char | .Quantity(_, _) -> return true
         .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) | .InlineRange(inner, _, _) -> return sema_expression_typed_literal_printable(^type_delta, inner, environment, program)
@@ -2101,7 +2104,7 @@ sema_expression_typed_literal_printable: fn(type_delta: ^[InternerDelta], ty: Ty
             if sema_registration_unit_fact_for_type(type_delta, graph, ty) != None { return true }
             loop row in sema_scope_checked_type_name_rows(environment, program, name) {
                 if program.checked_types[row].single_use { return false }
-                if program.checked_types[row].auto_printable { return true }
+                if program.checked_types[row].auto_display { return true }
             }
             return sema_expression_typed_literal_printable_bound(^type_delta, ty, environment, program)
         }
@@ -2838,7 +2841,7 @@ sema_expression_dsl_landed: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
     if hole_failed { return Val(SemaExpressionDSLLiteral{handled: true, value: None}) }
     if holes.len() > 0 && target.encode_hole == None {
-        check.diagnostics.push(sema_error("E0906", span, "`impl {type_name_value}.DSL` emitted holes without defining `encode_hole`", "every DSL literal that yields embedded Jet holes must define `encode_hole` to convert each hole value", "add `encode_hole: fn<T: Printable>(value: T, slot: Slot) -[]> Hole` to `impl {type_name_value}.DSL`"))
+        check.diagnostics.push(sema_error("E0906", span, "`impl {type_name_value}.DSL` emitted holes without defining `encode_hole`", "every DSL literal that yields embedded Jet holes must define `encode_hole` to convert each hole value", "add `encode_hole: fn<T: Display>(value: T, slot: Slot) -[]> Hole` to `impl {type_name_value}.DSL`"))
         return Val(SemaExpressionDSLLiteral{handled: true, value: None})
     }
     if build_time {

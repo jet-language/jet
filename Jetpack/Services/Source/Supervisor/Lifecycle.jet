@@ -34,7 +34,7 @@ WatchPending: struct {
 }
 
 services_state_lock: fn(project_dir: String) -[FS, Env, Time]> RuntimeLock ServicesError! {
-    env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("{err}"))
+    env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("{err:Debug}"))
 }
 
 // Start `plan` if it is not already running. `env` composes the PATH the
@@ -73,10 +73,10 @@ services_spawn_service_supervisor: fn(project_dir: String, env: ^ShellEnv, plan:
     ^spec: process.cmd([String]{sys.executable(), "services", "up", plan.name, "--trust", "--no-color"}).cwd(project_dir).detached()
     spec = env.apply_to(spec) !! return Err(ServicesError.new("couldn't hand service `{plan.name}` to its supervisor: {err.message()}"))
     spec = spec.env(SERVICES_SUPERVISOR_ENV, "1")
-    supervisor: spec.spawn() !! return Err(ServicesError.new("couldn't hand service `{plan.name}` to its supervisor: {err}"))
+    supervisor: spec.spawn() !! return Err(ServicesError.new("couldn't hand service `{plan.name}` to its supervisor: {err:Debug}"))
     dir: services_service_dir(project_dir, plan.name)
     loop !services_supervisor_published(dir) {
-        exited: supervisor.exited() !! return Err(ServicesError.new("couldn't observe the supervisor of service `{plan.name}`: {err}"))
+        exited: supervisor.exited() !! return Err(ServicesError.new("couldn't observe the supervisor of service `{plan.name}`: {err:Debug}"))
         // Its last publication may land just before it exits.
         if exited && !services_supervisor_published(dir) {
             return Err(ServicesError.new("service `{plan.name}` supervisor exited without publishing runtime state"))
@@ -112,8 +112,8 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
     _guard: services_state_lock(project_dir)!
     if !plan.enable { return Ok(None) }
     ^resolved: services_resolve(project_dir, plan)!
-    files.create_dir_all(resolved.dir) !! return Err(ServicesError.new("{err}"))
-    files.create_dir_all(resolved.data_dir) !! return Err(ServicesError.new("{err}"))
+    files.create_dir_all(resolved.dir) !! return Err(ServicesError.new("{err:Debug}"))
+    files.create_dir_all(resolved.data_dir) !! return Err(ServicesError.new("{err:Debug}"))
     services_remove_quiet(services_supervisor_error_path(resolved.dir))
     persisted: services_read_process_state(resolved.dir)!
     if persisted == .Val(state) {
@@ -123,7 +123,7 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
         // A dead or reused verified PID and a PID-only legacy record are both
         // stale authority: remove the record and never signal either.
         if files.remove(services_pid_path(resolved.dir)) == .Err(error) {
-            return Err(ServicesError.new("couldn't remove stale service state: {error}"))
+            return Err(ServicesError.new("couldn't remove stale service state: {error:Debug}"))
         }
     }
     previous: services_read_lifecycle(resolved.dir)!
@@ -151,7 +151,7 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
     }
     ^lifecycle: services_lifecycle_for(authority, generation, ServicePhase.Starting, recovery, None, services_dependency_names(plan))
     if services_write_lifecycle(resolved.dir, lifecycle) == .Err(error) {
-        return Err(ServicesError.new("couldn't publish service lifecycle state: {error}"))
+        return Err(ServicesError.new("couldn't publish service lifecycle state: {error:Debug}"))
     }
     if services_launch(project_dir, ^env, plan, ^resolved, authority, ^lifecycle) == {
         .Ok(started) -> Ok(started)
@@ -173,7 +173,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
     }
     sockets.release()!
     allocated.release()
-    child: spec.spawn() !! return Err(ServicesError.new("couldn't start `{plan.name}`: {err}"))
+    child: spec.spawn() !! return Err(ServicesError.new("couldn't start `{plan.name}`: {err:Debug}"))
     state: services_capture_process_state(child, authority) !! return Err(err)
     attached: services_attach_authority(authority) !! {
         cleanup: services_cleanup_child_with_authority(child, authority)
@@ -188,7 +188,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
         if services_write_atomic(services_ports_path(resolved.dir), encoded.join("\n").bytes()) == .Err(error) {
             cleanup: services_cleanup_child_with_authority(child, attached)
             services_remove_quiet(services_ports_path(resolved.dir))
-            return Err(ServicesError.new("couldn't publish service ports: {error}{cleanup}"))
+            return Err(ServicesError.new("couldn't publish service ports: {error:Debug}{cleanup}"))
         }
     }
     if sys.get(SERVICES_SUPERVISOR_ENV) != None { services_publish_supervisor_state(resolved.dir) }
@@ -204,7 +204,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
         services_remove_quiet(services_pid_path(resolved.dir))
         services_remove_quiet(services_supervisor_pid_path(resolved.dir))
         services_remove_quiet(services_ports_path(resolved.dir))
-        return Err(ServicesError.new("couldn't publish service lifecycle state: {error}{cleanup}"))
+        return Err(ServicesError.new("couldn't publish service lifecycle state: {error:Debug}{cleanup}"))
     }
     Ok(Val(StartedService{child: child, state: state, authority: attached, generation: lifecycle.generation}))
 }
@@ -229,8 +229,8 @@ services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^Servi
     services_remove_quiet(services_stopping_path(resolved.dir))
     // Create (truncate) both logs up front, so an unwritable log fails before
     // spawn.
-    _: files.create(services_stdout_path(resolved.dir)) !! return Err(ServicesError.new("{err}"))
-    _: files.create(services_stderr_path(resolved.dir)) !! return Err(ServicesError.new("{err}"))
+    _: files.create(services_stdout_path(resolved.dir)) !! return Err(ServicesError.new("{err:Debug}"))
+    _: files.create(services_stderr_path(resolved.dir)) !! return Err(ServicesError.new("{err:Debug}"))
     if resolved.run.len() == 0 {
         return Err(ServicesError.new("service `{plan.name}` has an empty `run:` command"))
     }
@@ -313,7 +313,7 @@ services_publish_identity: fn(child: ProcessChild, state: ServiceProcessState, p
         .Ok(_) -> Ok(state)
         .Err(error) -> {
             cleanup: services_cleanup_child_with_authority(child, authority)
-            Err(ServicesError.new("couldn't publish service process state to `{path}`: {error}{cleanup}"))
+            Err(ServicesError.new("couldn't publish service process state to `{path}`: {error:Debug}{cleanup}"))
         }
     }
 }
@@ -370,12 +370,12 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
             return
         }
         exited: started.child.exited() !! {
-            services_finish_supervisor(host, project_dir, plan, started, Val("supervisor could not inspect service: {err}"))
+            services_finish_supervisor(host, project_dir, plan, started, Val("supervisor could not inspect service: {err:Debug}"))
             return
         }
         if exited {
             receipt: started.child.wait() !! {
-                services_finish_supervisor(host, project_dir, plan, started, Val("supervisor could not inspect service: {err}"))
+                services_finish_supervisor(host, project_dir, plan, started, Val("supervisor could not inspect service: {err:Debug}"))
                 return
             }
             restart: if plan.restart == {
@@ -430,7 +430,7 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
                             }
                         }
                         .Err(wait_error) -> {
-                            services_finish_supervisor(host, project_dir, plan, started, Val("{error.message}; couldn't reap service: {wait_error}"))
+                            services_finish_supervisor(host, project_dir, plan, started, Val("{error.message}; couldn't reap service: {wait_error:Debug}"))
                             return
                         }
                     }
@@ -552,7 +552,7 @@ services_mark_lifecycle_ready: fn(project_dir: String, plan: DevServicePlan) -[F
     facts.phase = ServicePhase.Ready
     facts.recovery = "none"
     if services_write_lifecycle(dir, facts) == .Err(error) {
-        return Err(ServicesError.new("couldn't publish ready lifecycle state: {error}"))
+        return Err(ServicesError.new("couldn't publish ready lifecycle state: {error:Debug}"))
     }
 }
 
@@ -725,7 +725,7 @@ services_collect_watch_stamps: fn(project_dir: String, path: String, limit: Int,
             if services_is_not_found(error) {
                 return services_push_watch_stamp(^entries, limit, "{path}\tmissing")!
             }
-            return Err(ServicesError.new("couldn't inspect watched path `{path}`: {error}"))
+            return Err(ServicesError.new("couldn't inspect watched path `{path}`: {error:Debug}"))
         }
     }
     kind: if {
@@ -739,7 +739,7 @@ services_collect_watch_stamps: fn(project_dir: String, path: String, limit: Int,
     if !info.is_dir {
         return
     }
-    listed: files.list_dir(path) !! return Err(ServicesError.new("couldn't read watched directory `{path}`: {err}"))
+    listed: files.list_dir(path) !! return Err(ServicesError.new("couldn't read watched directory `{path}`: {err:Debug}"))
     ^children: [String]{}
     loop entry in listed {
         if children.len() >= limit {
@@ -801,7 +801,7 @@ services_wait_supervisor_exit: fn(dir: String, supervisor: ServiceProcessState?)
 // grace wait, then KILL. A PID-only legacy record is dropped, never signaled.
 services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePlan) -[FS, Env, Exec, Rand, Time, Time.Wait]> ServicesError! {
     services_validate_service_name(plan.name)!
-    ^guard: env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("couldn't lock service state: {err}"))
+    ^guard: env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("couldn't lock service state: {err:Debug}"))
     dir: services_service_dir(project_dir, plan.name)
     supervisor: services_read_supervisor_state(dir)
     persisted: services_read_process_state(dir)!
@@ -818,7 +818,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
         // drop only the unverifiable record.
         removed: if services_remove_existing(services_pid_path(dir)) == {
             .Ok(_) -> String?{None}
-            .Err(error) -> Val("{error}")
+            .Err(error) -> Val("{error:Debug}")
         }
         services_remove_quiet(services_stopping_path(dir))
         services_remove_quiet(services_ports_path(dir))
@@ -840,7 +840,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
             }
         }
         if services_remove_existing(services_pid_path(dir)) == .Err(error) {
-            return Err(ServicesError.new("couldn't remove stale service state: {error}"))
+            return Err(ServicesError.new("couldn't remove stale service state: {error:Debug}"))
         }
         services_remove_quiet(services_stopping_path(dir))
         services_remove_quiet(services_ports_path(dir))
@@ -857,7 +857,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
         return
     }
     if files.write(services_stopping_path(dir), "down\n") == .Err(error) {
-        return Err(ServicesError.new("couldn't mark service `{plan.name}` for shutdown: {error}"))
+        return Err(ServicesError.new("couldn't mark service `{plan.name}` for shutdown: {error:Debug}"))
     }
     if authority.guardian() != None {
         // The guardian's own supervisor must be able to take the lock.
@@ -870,11 +870,11 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
             }
             time.sleep(time.duration_ms(50))
         }
-        guard = env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("couldn't relock service state: {err}"))
+        guard = env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("couldn't relock service state: {err:Debug}"))
     } else { services_stop_process_with_authority(state, plan.shutdown, Val(authority))! }
     removed: if services_remove_existing(services_pid_path(dir)) == {
         .Ok(_) -> String?{None}
-        .Err(error) -> Val("{error}")
+        .Err(error) -> Val("{error:Debug}")
     }
     services_remove_quiet(services_ports_path(dir))
     services_remove_quiet(services_stopping_path(dir))

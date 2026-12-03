@@ -148,13 +148,13 @@ load: fn(root: String, row: TierEntry) -> Entry {
 // DIR/ENTRY: the entry's Jet/ package and its input.
 prepare: fn(opts: Options, e: Entry) -> String {
     work: "{opts.out}/{e.name}"
-    fs.create_dir_all(work) !! fail("mkdir {work}: {err}")
+    fs.create_dir_all(work) !! fail("mkdir {work}: {err:Debug}")
     loop file in ["package.jet", "run.jet"] {
         fs.remove_all("{work}/{file}").drop("a copy left by an earlier run may be absent")
-        fs.copy("{e.dir}/Jet/{file}", "{work}/{file}") !! fail("{e.name}: can't copy Jet/{file}: {err}")
+        fs.copy("{e.dir}/Jet/{file}", "{work}/{file}") !! fail("{e.name}: can't copy Jet/{file}: {err:Debug}")
     }
     if e.gen != "" && !fs.exists("{work}/{e.input}") {
-        made: process.cmd([String]{"python3", e.gen.copy(), "{work}/{e.input}"}).output_limit(1048576).run() !! fail("{e.name}: python3 could not start for {e.gen}: {err}")
+        made: process.cmd([String]{"python3", e.gen.copy(), "{work}/{e.input}"}).output_limit(1048576).run() !! fail("{e.name}: python3 could not start for {e.gen}: {err:Debug}")
         if !made.success { fail("{e.name}: {e.gen} failed (exit {made.code}): {made.errors}") }
     }
     work
@@ -170,7 +170,7 @@ jet_argv: fn(opts: Options, level: Int, args: [String]) -> [String] {
 run_batch: fn(opts: Options, e: Entry, work: String, level: Int) -> Ran {
     started: time.instant()
     spec: process.cmd(jet_argv(opts, level, e.args)).cwd(work.copy()).env("XDG_CACHE_HOME", "{opts.out}/cache").timeout(time.duration_ms(RUN_TIMEOUT_MS)).output_limit(67108864)
-    receipt: spec.run() !! return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err}"}
+    receipt: spec.run() !! return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err:Debug}"}
     ns: started.elapsed().ns
     if receipt.timed_out {
         return Ran{output: receipt.output.copy(), ns: ns, error: "timed out after {RUN_TIMEOUT_MS / 1000} s"}
@@ -200,7 +200,7 @@ ask: fn(address: String, send: String) -> String? {
 run_service: fn(opts: Options, e: Entry, work: String, level: Int, port: Int) -> Ran {
     address: "127.0.0.1:{port}"
     started: time.instant()
-    child: process.cmd(jet_argv(opts, level, [String]{"{port}"})).cwd(work.copy()).env("XDG_CACHE_HOME", "{opts.out}/cache").output_limit(1048576).spawn() !! return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err}"}
+    child: process.cmd(jet_argv(opts, level, [String]{"{port}"})).cwd(work.copy()).env("XDG_CACHE_HOME", "{opts.out}/cache").output_limit(1048576).spawn() !! return Ran{output: "", ns: 0, error: "{opts.jet} could not start: {err:Debug}"}
     ^answers: ""
     ^ready: false
     loop started.elapsed_millis() < RUN_TIMEOUT_MS {
@@ -222,7 +222,7 @@ run_service: fn(opts: Options, e: Entry, work: String, level: Int, port: Int) ->
         }
         answers = "{answers}{answer}"
     }
-    receipt: child.wait() !! return Ran{output: answers, ns: started.elapsed().ns, error: "the service could not be waited for: {err}"}
+    receipt: child.wait() !! return Ran{output: answers, ns: started.elapsed().ns, error: "the service could not be waited for: {err:Debug}"}
     ns: started.elapsed().ns
     if !receipt.success {
         return Ran{output: answers, ns: ns, error: "the service exited {receipt.code}: {receipt.errors.trim().last_lines(6).join(" | ")}"}
@@ -313,7 +313,7 @@ picked_entries: fn(plant: String) -> [TierEntry] {
 run: fn() {
     opts: options()
     root: sys.current_dir() !! fail("no working directory")
-    fs.create_dir_all(opts.out) !! fail("mkdir {opts.out}: {err}")
+    fs.create_dir_all(opts.out) !! fail("mkdir {opts.out}: {err:Debug}")
     fs.remove_all("{opts.out}/cache").drop("a cache left by an earlier run may be absent")
     picked: picked_entries(opts.plant)
     ^rows: ["entry\tlevel\tstatus\trun_seconds"]
@@ -339,7 +339,7 @@ run: fn() {
             print("{name.pad_end(20, " ")} O{level} {status.pad_end(7, " ")} run {seconds(ran.ns).pad_start(8, " ")} s{shown}")
         }
     }
-    fs.write("{opts.out}/tiers.tsv", "{rows.join("\n")}\n") !! fail("can't write {opts.out}/tiers.tsv: {err}")
+    fs.write("{opts.out}/tiers.tsv", "{rows.join("\n")}\n") !! fail("can't write {opts.out}/tiers.tsv: {err:Debug}")
     if opts.plant != "" {
         if caught == LEVELS {
             print("tier-parity: the planted change in {opts.plant}'s expected output is caught on O0, O1 and O2")

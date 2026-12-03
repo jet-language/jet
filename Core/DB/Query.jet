@@ -29,8 +29,8 @@ use {
 #[Builtin.Role(.ListQuery), AnalyticsSQLSchema] priv __query_sql: fn<T: Encode>(rows: [T], sql: SQL) -> Query<T> [FieldError]! {
     ^trees: [Dyn]{}
     loop row in rows { trees.push(row.encode()) }
-    spec: query_sql_spec(sql) !! return Err(query_field_error("{err}"))
-    core.db.sql.__validate_query_fields(spec, query_sql_fields(trees), "analytics query") !! return Err(query_field_error("{err}"))
+    spec: query_sql_spec(sql) !! return Err(query_field_error("{err:Debug}"))
+    core.db.sql.__validate_query_fields(spec, query_sql_fields(trees), "analytics query") !! return Err(query_field_error("{err:Debug}"))
     ^reshapes: spec.group_by.len() != 0 || spec.projection.len() != 1 || spec.projection[0] != sql_kernel.JetSQLSelectItem.Wildcard
     loop item in spec.projection {
         if item == .Aggregate(_, _, _) { reshapes = true }
@@ -46,8 +46,8 @@ use {
 // The CSV header door of `query`: every field the SQL names must be a
 // header column.
 priv query_validate_fields: fn(fields: [String], sql: SQL) [FieldError]! {
-    spec: sql_kernel.parse_sql_query(sql.template()) !! return Err(query_field_error("{err}"))
-    core.db.sql.__validate_query_fields(spec, fields, "analytics query") !! return Err(query_field_error("{err}"))
+    spec: sql_kernel.parse_sql_query(sql.template()) !! return Err(query_field_error("{err:Debug}"))
+    core.db.sql.__validate_query_fields(spec, fields, "analytics query") !! return Err(query_field_error("{err:Debug}"))
     Ok()
 }
 
@@ -58,7 +58,7 @@ priv query_field_error: fn(message: String) -> [FieldError] {
 // The checked carrier binds after parsing, so a value cannot become query
 // syntax; the kernel has one scalar WHERE slot.
 priv query_sql_spec: fn(sql: SQL) -> sql_kernel.JetSQLQuery Err! {
-    ^spec: sql_kernel.parse_sql_query(sql.template()) !! return Err("{err}")
+    ^spec: sql_kernel.parse_sql_query(sql.template()) !! return Err("{err:Debug}")
     ^placeholder: false
     if spec.filter == .Val(filter) { placeholder = filter.value == "?" }
     values: sql.params()
@@ -273,11 +273,11 @@ priv query_read_error: fn(path: String, reason: String) -> [FieldError] {
 // An oversized file is refused from its reported size before any byte is read.
 priv query_text: fn(path: String) -[FS]> String [FieldError]! {
     max: 536870912
-    info: files.stat(path, links: .Follow) !! return Err(query_read_error(path, "{err}"))
+    info: files.stat(path, links: .Follow) !! return Err(query_read_error(path, "{err:Debug}"))
     if info.size > max {
         return Err(query_read_error(path, "input exceeds the {max}-byte query bound"))
     }
-    bytes: files.read_at(path, 0, max + 1) !! return Err(query_read_error(path, "{err}"))
+    bytes: files.read_at(path, 0, max + 1) !! return Err(query_read_error(path, "{err:Debug}"))
     if bytes.len() > max {
         return Err(query_read_error(path, "input grew beyond the {max}-byte query bound"))
     }

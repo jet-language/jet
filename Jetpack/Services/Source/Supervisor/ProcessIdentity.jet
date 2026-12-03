@@ -63,7 +63,7 @@ services_read_proc_stat: fn(pid: Int) -[FS]> ServicesProcStat? ServicesError! {
         .Err(error) -> {
             // ESRCH (3): the process exited between the stat and the read.
             if services_is_not_found(error) || pkg_io_os_code(error) == Val(3) { return Ok(None) }
-            return Err(ServicesError.new("couldn't read service process identity `{path}`: {error}"))
+            return Err(ServicesError.new("couldn't read service process identity `{path}`: {error:Debug}"))
         }
     }
     fields: stat.cut_last(")") ?? return Err(ServicesError.new("service process identity for {pid} is malformed"))
@@ -172,7 +172,7 @@ services_stop_process_with_authority: fn(state: ServiceProcessState, shutdown: S
 // commands; this reaches the group even after its leader has exited.
 services_run_stop_action: fn(pid: Int, action: StopAction) -[Env, Exec, Time.Wait]> ServicesError! {
     label: action.signal_name()
-    receipt: process.cmd(services_stop_action_argv(pid, action)).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service {label}: {err}"))
+    receipt: process.cmd(services_stop_action_argv(pid, action)).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service {label}: {err:Debug}"))
     if !receipt.success {
         return Err(ServicesError.new("service {label} exited with {env_shell_exit_status_text(receipt)}"))
     }
@@ -190,7 +190,7 @@ services_run_authority_stop_action: fn(state: ServiceProcessState, action: StopA
     if selected == {
         .LinuxSystemdUser(unit) -> {
             signal: action.signal_name()
-            receipt: process.cmd([String]{"systemctl", "--user", "kill", "--kill-who=all", "--signal={signal}", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority {signal}: {err}"))
+            receipt: process.cmd([String]{"systemctl", "--user", "kill", "--kill-who=all", "--signal={signal}", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority {signal}: {err:Debug}"))
             if !receipt.success {
                 return Err(ServicesError.new("service authority {signal} exited with {env_shell_exit_status_text(receipt)}"))
             }
@@ -218,7 +218,7 @@ services_run_authority_stop_action: fn(state: ServiceProcessState, action: StopA
 services_stop_platform_authority: fn(authority: ServiceAuthority) -[Env, Exec, Time.Wait]> ServicesError! {
     if authority == {
         .LinuxSystemdUser(unit) -> {
-            receipt: process.cmd([String]{"systemctl", "--user", "stop", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority stop: {err}"))
+            receipt: process.cmd([String]{"systemctl", "--user", "stop", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority stop: {err:Debug}"))
             if !receipt.success {
                 return Err(ServicesError.new("service authority stop exited with {env_shell_exit_status_text(receipt)}"))
             }
@@ -232,7 +232,7 @@ services_stop_platform_authority: fn(authority: ServiceAuthority) -[Env, Exec, T
 services_persisted_authority_is_active: fn(state: ServiceProcessState, authority: ServiceAuthority) -[FS, Env, Exec, Time.Wait]> Bool ServicesError! {
     if authority == {
         .LinuxSystemdUser(unit) -> {
-            receipt: process.cmd([String]{"systemctl", "--user", "is-active", "--quiet", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't inspect service authority: {err}"))
+            receipt: process.cmd([String]{"systemctl", "--user", "is-active", "--quiet", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't inspect service authority: {err:Debug}"))
             if receipt.signal != None {
                 return Err(ServicesError.new("service authority activity probe was terminated by a signal"))
             }
@@ -245,7 +245,7 @@ services_persisted_authority_is_active: fn(state: ServiceProcessState, authority
         .TestProcessGroup -> {
             if sys.is_linux() { return services_linux_process_group_is_active(state.pid)! }
             if sys.is_unix() {
-                receipt: process.cmd([String]{"kill", "-0", "--", "-{state.pid}"}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't inspect service process group: {err}"))
+                receipt: process.cmd([String]{"kill", "-0", "--", "-{state.pid}"}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't inspect service process group: {err:Debug}"))
                 return Ok(receipt.success)
             }
             services_process_alive(state)
@@ -260,7 +260,7 @@ services_persisted_authority_is_active: fn(state: ServiceProcessState, authority
 
 // Whether any non-zombie process in `/proc` belongs to process group `pgid`.
 services_linux_process_group_is_active: fn(pgid: Int) -[FS]> Bool ServicesError! {
-    entries: files.list_dir("/proc") !! return Err(ServicesError.new("couldn't inspect /proc: {err}"))
+    entries: files.list_dir("/proc") !! return Err(ServicesError.new("couldn't inspect /proc: {err:Debug}"))
     loop entry in entries {
         pid: services_parse_pid(entry.name) ?? skip
         stat: services_read_text_bounded(files.join(entry.path, "stat"), SERVICES_MAX_STATE_BYTES) !! skip
@@ -316,7 +316,7 @@ services_cleanup_child_with_authority: fn(child: ProcessChild, authority: Servic
 // KILL through a platform authority before any process identity exists.
 services_kill_authority_now: fn(authority: ServiceAuthority) -[Env, Exec, Time.Wait]> ServicesError! {
     unit: authority.unit() ?? return Err(ServicesError.new("windows service authority is unavailable on this platform"))
-    receipt: process.cmd([String]{"systemctl", "--user", "kill", "--kill-who=all", "--signal=KILL", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority KILL: {err}"))
+    receipt: process.cmd([String]{"systemctl", "--user", "kill", "--kill-who=all", "--signal=KILL", unit}).stdout(.Capture).stderr(.Capture).run() !! return Err(ServicesError.new("couldn't run service authority KILL: {err:Debug}"))
     if !receipt.success {
         return Err(ServicesError.new("service authority KILL exited with {env_shell_exit_status_text(receipt)}"))
     }
@@ -373,7 +373,7 @@ services_authority_for: fn(host: ServiceHost, project_dir: String, plan: DevServ
         return Ok(ServiceAuthority.LinuxSystemdUser{unit: "jetpack-{pkg_bytes_text(digest.bytes(), 0, 16)}-{services_unit_safe_name(plan.name)}-g{generation}.scope"})
     }
     if sys.is_windows() {
-        token: random.token_hex(16) !! return Err(ServicesError.new("couldn't create service guardian endpoint: {err}"))
+        token: random.token_hex(16) !! return Err(ServicesError.new("couldn't create service guardian endpoint: {err:Debug}"))
         return Ok(ServiceAuthority.WindowsGuardianJobObject{guardian: "Local\\Jetpack-{token}"})
     }
     if sys.is_macos() {

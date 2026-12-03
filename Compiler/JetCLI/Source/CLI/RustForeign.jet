@@ -68,10 +68,10 @@ jet_cli_rust_foreign_digest: fn(bytes: [U8]) -> String {
 
 // Held, no-follow reads prevent a cache or child from substituting a symlink.
 jet_cli_rust_foreign_read: fn(directory: cli_files.Directory, name: String) -[FS]> [U8] JetDriverRustForeignError! {
-    ^reader: directory.open(name) !! return Err(jet_cli_rust_foreign_io("couldn't read FFI input `{directory.path}/{name}`: {err}"))
+    ^reader: directory.open(name) !! return Err(jet_cli_rust_foreign_io("couldn't read FFI input `{directory.path}/{name}`: {err:Debug}"))
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(65536) !! return Err(jet_cli_rust_foreign_io("couldn't read FFI input `{directory.path}/{name}`: {err}"))
+        chunk: reader.read_bytes(65536) !! return Err(jet_cli_rust_foreign_io("couldn't read FFI input `{directory.path}/{name}`: {err:Debug}"))
         if chunk.len() == 0 { break }
         bytes.extend(chunk)
     }
@@ -82,9 +82,9 @@ jet_cli_rust_foreign_read: fn(directory: cli_files.Directory, name: String) -[FS
 // is rebuilt by the next build, so no write is flushed: an fsync waits for
 // every dirty page on the filesystem.
 jet_cli_rust_foreign_write: fn(directory: cli_files.Directory, name: String, bytes: [U8], mode: Int{384}) -[FS]> JetDriverRustForeignError! {
-    ^writer: directory.create(name, .Replace, Val(384)) !! return Err(jet_cli_rust_foreign_io("couldn't stage FFI input `{name}`: {err}"))
-    writer.write_bytes(bytes) !! return Err(jet_cli_rust_foreign_io("couldn't write FFI input `{name}`: {err}"))
-    writer.set_mode(mode) !! return Err(jet_cli_rust_foreign_io("couldn't preserve FFI output permissions: {err}"))
+    ^writer: directory.create(name, .Replace, Val(384)) !! return Err(jet_cli_rust_foreign_io("couldn't stage FFI input `{name}`: {err:Debug}"))
+    writer.write_bytes(bytes) !! return Err(jet_cli_rust_foreign_io("couldn't write FFI input `{name}`: {err:Debug}"))
+    writer.set_mode(mode) !! return Err(jet_cli_rust_foreign_io("couldn't preserve FFI output permissions: {err:Debug}"))
     Ok()
 }
 
@@ -94,7 +94,7 @@ jet_cli_rust_foreign_publish: fn(directory: cli_files.Directory, name: String, b
     // A prior crashed writer cannot make us follow its temporary symlink.
     directory.remove(staged).drop("an absent previous temporary is expected")
     jet_cli_rust_foreign_write(directory, staged, bytes, mode)!
-    directory.rename(staged, name) !! return Err(jet_cli_rust_foreign_io("couldn't publish FFI artifact `{name}`: {err}"))
+    directory.rename(staged, name) !! return Err(jet_cli_rust_foreign_io("couldn't publish FFI artifact `{name}`: {err:Debug}"))
     Ok()
 }
 
@@ -142,7 +142,7 @@ jet_cli_rust_foreign_require_std: fn() -[FS, Env]> JetDriverRustForeignError! {
         // compiler's sysroot. Resolve this exact executable, without probing
         // rustc beyond the allowlisted -vV identity query.
         selected: cli_process.which(jet_cli_rust_foreign_rustc()) ?? return Err(jet_cli_rust_foreign_io("the selected Rust compiler is unavailable"))
-        executable: cli_files.canonicalize(selected) !! return Err(jet_cli_rust_foreign_io("couldn't resolve the selected Rust compiler: {err}"))
+        executable: cli_files.canonicalize(selected) !! return Err(jet_cli_rust_foreign_io("couldn't resolve the selected Rust compiler: {err:Debug}"))
         cli_files.dirname(cli_files.dirname(executable))
     }
     if jet_cli_rust_foreign_has_std(root) { return Ok() }
@@ -164,8 +164,8 @@ jet_cli_rust_foreign_link_identity: fn(facts: JetDriverForeignLinkFacts) -[FS, E
     // Target-scoped native tool bytes participate in both planner keys.
     loop variable in ([String]{ENV_JET_RUST_MUSL_LINKER, ENV_JET_RUST_MUSL_AR}) {
         if cli_sys.get(variable) == .Val(path) {
-            resolved: cli_files.canonicalize(path) !! return Err(jet_cli_rust_foreign_io("couldn't resolve native helper tool `{path}`: {err}"))
-            parent: cli_files.open_directory(cli_files.dirname(resolved)) !! return Err(jet_cli_rust_foreign_io("couldn't hold native helper tool `{path}`: {err}"))
+            resolved: cli_files.canonicalize(path) !! return Err(jet_cli_rust_foreign_io("couldn't resolve native helper tool `{path}`: {err:Debug}"))
+            parent: cli_files.open_directory(cli_files.dirname(resolved)) !! return Err(jet_cli_rust_foreign_io("couldn't hold native helper tool `{path}`: {err:Debug}"))
             digest: jet_cli_rust_foreign_digest(jet_cli_rust_foreign_read(parent, cli_files.basename(resolved))!)
             rows.push("{variable}:{path.len()}:{path}:{digest}")
         }
@@ -226,7 +226,7 @@ jet_cli_rust_foreign_json_field: fn(value: Dyn, name: String) -> Dyn? {
 }
 
 jet_cli_rust_foreign_metadata: fn(text: String, crate_name: String) -> Bool JetDriverRustForeignError! {
-    document: cli_rust_json.parse(text) !! return Err(jet_cli_rust_foreign_io("Cargo returned invalid metadata JSON: {err}"))
+    document: cli_rust_json.parse(text) !! return Err(jet_cli_rust_foreign_io("Cargo returned invalid metadata JSON: {err:Debug}"))
     packages_value: jet_cli_rust_foreign_json_field(document, "packages") ?? return Err(jet_cli_rust_foreign_io("Cargo metadata has no packages"))
     packages: if packages_value == {
         .Array(values) -> values
@@ -277,7 +277,7 @@ jet_cli_rust_foreign_metadata: fn(text: String, crate_name: String) -> Bool JetD
 // Canonical native Linux process plan. Only immutable system/tool inputs are
 // mounted; host HOME and the shared target directory are never writable mounts.
 jet_cli_rust_foreign_mount: fn(args: ^[String], source: String, destination: String) -[FS]> JetDriverRustForeignError! {
-    info: cli_files.stat(source) !! return Err(jet_cli_rust_foreign_sandbox_error("sandbox mount `{source}` is unavailable: {err}"))
+    info: cli_files.stat(source) !! return Err(jet_cli_rust_foreign_sandbox_error("sandbox mount `{source}` is unavailable: {err:Debug}"))
     if info.is_symlink {
         return Err(jet_cli_rust_foreign_sandbox_error("sandbox mount `{source}` is a symlink"))
     }
@@ -293,7 +293,7 @@ jet_cli_rust_foreign_mount: fn(args: ^[String], source: String, destination: Str
 // sources) land in a layer in the sandbox's memory that ends with the
 // sandbox. The host registry is never written and never copied.
 jet_cli_rust_foreign_overlay: fn(args: ^[String], registry: String, destination: String) -[FS]> JetDriverRustForeignError! {
-    info: cli_files.stat(registry) !! return Err(jet_cli_rust_foreign_sandbox_error("sandbox overlay `{registry}` is unavailable: {err}"))
+    info: cli_files.stat(registry) !! return Err(jet_cli_rust_foreign_sandbox_error("sandbox overlay `{registry}` is unavailable: {err:Debug}"))
     if info.is_symlink || !info.is_dir {
         return Err(jet_cli_rust_foreign_sandbox_error("sandbox overlay `{registry}` is not a real directory"))
     }
@@ -307,20 +307,20 @@ jet_cli_rust_foreign_bwrap: fn(bwrap: String, source: String, output: String, re
     ^args: [String]{bwrap, "--die-with-parent", "--new-session", "--unshare-all", "--unshare-user", "--disable-userns", "--assert-userns-disabled", "--cap-drop", "ALL", "--ro-bind-try", "/nix/store", "/nix/store", "--proc", "/proc", "--dev", "/dev", "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/homeless-shelter", "--clearenv", "--setenv", "PATH", "/nix/store", "--setenv", "HOME", "/homeless-shelter"}
     loop directory in ([String]{"/usr", "/bin", "/lib", "/lib64"}) {
         if !cli_files.exists(directory) { skip }
-        resolved: cli_files.canonicalize(directory) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system directory `{directory}`: {err}"))
+        resolved: cli_files.canonicalize(directory) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system directory `{directory}`: {err:Debug}"))
         jet_cli_rust_foreign_mount(^args, resolved, directory)!
     }
     // NixOS keeps the trust roots behind absolute `/etc/static` links into its
     // immutable /etc generation; without it Cargo cannot verify the registry.
     loop directory in ([String]{"/etc/ssl", "/etc/pki", "/etc/static"}) {
         if !cli_files.exists(directory) { skip }
-        resolved: cli_files.canonicalize(directory) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system directory `{directory}`: {err}"))
+        resolved: cli_files.canonicalize(directory) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system directory `{directory}`: {err:Debug}"))
         jet_cli_rust_foreign_mount(^args, resolved, directory)!
     }
     loop file in
         ([String]{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group"}) {
         if !cli_files.exists(file) { skip }
-        resolved: cli_files.canonicalize(file) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system file `{file}`: {err}"))
+        resolved: cli_files.canonicalize(file) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable system file `{file}`: {err:Debug}"))
         jet_cli_rust_foreign_mount(^args, resolved, file)!
     }
     home: jet_cli_rust_foreign_home()
@@ -328,7 +328,7 @@ jet_cli_rust_foreign_bwrap: fn(bwrap: String, source: String, output: String, re
     rustup_home: cli_sys.get("RUSTUP_HOME") ?? "{home}/.rustup"
     loop directory in ([String]{"{cargo_home}/bin", rustup_home}) {
         if !cli_files.is_dir(directory) { skip }
-        resolved: cli_files.canonicalize(directory) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable Rust toolchain `{directory}`: {err}"))
+        resolved: cli_files.canonicalize(directory) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve immutable Rust toolchain `{directory}`: {err:Debug}"))
         jet_cli_rust_foreign_mount(^args, resolved, directory)!
     }
     if {
@@ -369,7 +369,7 @@ jet_cli_rust_foreign_bwrap: fn(bwrap: String, source: String, output: String, re
             }
             if cli_sys.get(ENV_JET_RUST_MUSL_TOOLCHAIN) == .Val(toolchain) {
                 if !toolchain.starts_with("/nix/store/") && !toolchain.starts_with("/usr/") {
-                    resolved: cli_files.canonicalize(toolchain) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve native helper toolchain: {err}"))
+                    resolved: cli_files.canonicalize(toolchain) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve native helper toolchain: {err:Debug}"))
                     jet_cli_rust_foreign_mount(^args, resolved, toolchain)!
                 }
             }
@@ -413,14 +413,14 @@ jet_cli_rust_foreign_sandbox: fn(registry: String) -[FS, Env, Exec, Time.Wait]> 
     found: cli_process.which("sh") ?? return Err(jet_cli_rust_foreign_sandbox_error("bubblewrap is present but no immutable shell probe is available"))
     // PATH can reach the shell through a host link the sandbox does not mount
     // (NixOS's /run/current-system/sw/bin), so the probe runs its target.
-    shell: cli_files.canonicalize(found) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve the shell probe `{found}`: {err}"))
+    shell: cli_files.canonicalize(found) !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve the shell probe `{found}`: {err:Debug}"))
     ^probe: jet_cli_rust_foreign_bwrap(bwrap, "", "", "", false, false)!
     // A registry overlay needs bubblewrap 0.11 or newer; probe the exact mount
     // the build will use so an older bubblewrap reports here, not as a Cargo
     // failure.
     if registry != "" { jet_cli_rust_foreign_overlay(^probe, registry, "/work/registry")! }
     loop argument in ([String]{"--", shell, "-c", "exit 0"}) { probe.push(argument) }
-    receipt: cli_process.cmd(probe).env_clear().timeout(30s).output_limit(67108864).run() !! return Err(jet_cli_rust_foreign_sandbox_error("bubblewrap backend probe failed: {err}"))
+    receipt: cli_process.cmd(probe).env_clear().timeout(30s).output_limit(67108864).run() !! return Err(jet_cli_rust_foreign_sandbox_error("bubblewrap backend probe failed: {err:Debug}"))
     if !receipt.success {
         return Err(jet_cli_rust_foreign_sandbox_error("bubblewrap backend probe exited with {receipt.code}: {receipt.errors}"))
     }
@@ -436,24 +436,24 @@ jet_cli_rust_foreign_run: fn(bwrap: String, cargo: String, source: String, outpu
     }
     loop argument in ([String]{"--argv0", "cargo", "--", cargo}) { args.push(argument) }
     loop argument in command { args.push(argument.copy()) }
-    cli_process.cmd(args).env_clear().output_limit(67108864).run() !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't run Cargo in the mandatory native sandbox: {err}"))
+    cli_process.cmd(args).env_clear().output_limit(67108864).run() !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't run Cargo in the mandatory native sandbox: {err:Debug}"))
 }
 
 // Private-copy publication rejects symlinks, devices and non-Unicode names.
 // Cargo's legitimate internal hardlinks are checked for private-tree coverage.
 jet_cli_rust_foreign_output_rows: fn(directory: cli_files.Directory, counts: ^[String:Int], links: ^[String:Int]) -[FS]> JetDriverRustForeignError! {
-    entries: directory.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err}"))
+    entries: directory.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err:Debug}"))
     loop entry in entries {
         if !entry.name_is_unicode {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output contains a non-Unicode filename"))
         }
-        info: directory.entry_stat(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't stat private Cargo output: {err}"))
+        info: directory.entry_stat(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't stat private Cargo output: {err:Debug}"))
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output `{entry.path}` is not a private regular file or directory"))
         }
         if {
             info.is_dir -> {
-                child: directory.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_sandbox_error("Cargo output directory changed identity: {err}"))
+                child: directory.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_sandbox_error("Cargo output directory changed identity: {err:Debug}"))
                 jet_cli_rust_foreign_output_rows(child, ^counts, ^links)!
             }
             else -> {
@@ -486,7 +486,7 @@ jet_cli_rust_foreign_validate_output: fn(directory: cli_files.Directory) -[FS]> 
 // it is rebuilding. The private workspace's copy is never flushed: the
 // workspace is deleted.
 jet_cli_rust_foreign_copy_tree: fn(source: cli_files.Directory, destination: cli_files.Directory) -[FS, Env]> JetDriverRustForeignError! {
-    entries: source.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err}"))
+    entries: source.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err:Debug}"))
     loop entry in entries {
         if jet_cli_rust_foreign_unpublished(entry.name) || jet_cli_rust_foreign_helper_product(entry.name) {
             skip
@@ -494,17 +494,17 @@ jet_cli_rust_foreign_copy_tree: fn(source: cli_files.Directory, destination: cli
         if !entry.name_is_unicode {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output contains a non-Unicode filename"))
         }
-        info: source.entry_stat(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't stat private Cargo output: {err}"))
+        info: source.entry_stat(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't stat private Cargo output: {err:Debug}"))
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output `{entry.path}` is not a private regular file or directory"))
         }
         if {
             info.is_dir -> {
                 if !cli_files.exists("{destination.path}/{entry.name}") {
-                    created: destination.create_directory(entry.name, Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create Cargo output directory: {err}"))
+                    created: destination.create_directory(entry.name, Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create Cargo output directory: {err:Debug}"))
                 }
-                child_source: source.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't open Cargo output directory: {err}"))
-                child_destination: destination.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_sandbox_error("Cargo destination directory is not a real directory: {err}"))
+                child_source: source.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't open Cargo output directory: {err:Debug}"))
+                child_destination: destination.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_sandbox_error("Cargo destination directory is not a real directory: {err:Debug}"))
                 jet_cli_rust_foreign_copy_tree(child_source, child_destination)!
             }
             else -> {
@@ -534,13 +534,13 @@ jet_cli_rust_foreign_helper_product: fn(name: String) -> Bool {
 // The workspace lies on the cache's file system, so no byte is copied and
 // nothing is flushed here: a lost entry is rebuilt by Cargo.
 jet_cli_rust_foreign_move_tree: fn(source: cli_files.Directory, destination: cli_files.Directory) -[FS, Env]> JetDriverRustForeignError! {
-    entries: source.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err}"))
+    entries: source.list() !! return Err(jet_cli_rust_foreign_io("couldn't list private Cargo output: {err:Debug}"))
     loop entry in entries {
         if jet_cli_rust_foreign_unpublished(entry.name) { skip }
         if !entry.name_is_unicode {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output contains a non-Unicode filename"))
         }
-        info: source.entry_stat(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't stat private Cargo output: {err}"))
+        info: source.entry_stat(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't stat private Cargo output: {err:Debug}"))
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Err(jet_cli_rust_foreign_sandbox_error("Cargo output `{entry.path}` is not a private regular file or directory"))
         }
@@ -548,15 +548,15 @@ jet_cli_rust_foreign_move_tree: fn(source: cli_files.Directory, destination: cli
         to: "{destination.path}/{entry.name}"
         if {
             info.is_dir && cli_files.exists(to) -> {
-                child_source: source.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't open Cargo output directory: {err}"))
-                child_destination: destination.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_sandbox_error("Cargo destination directory is not a real directory: {err}"))
+                child_source: source.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_io("couldn't open Cargo output directory: {err:Debug}"))
+                child_destination: destination.open_directory(entry.name) !! return Err(jet_cli_rust_foreign_sandbox_error("Cargo destination directory is not a real directory: {err:Debug}"))
                 jet_cli_rust_foreign_move_tree(child_source, child_destination)!
             }
             info.is_dir -> {
-                cli_files.rename(from, to, if_exists: .Refuse) !! return Err(jet_cli_rust_foreign_io("couldn't publish Cargo output `{entry.name}`: {err}"))
+                cli_files.rename(from, to, if_exists: .Refuse) !! return Err(jet_cli_rust_foreign_io("couldn't publish Cargo output `{entry.name}`: {err:Debug}"))
             }
             else -> {
-                cli_files.rename(from, to) !! return Err(jet_cli_rust_foreign_io("couldn't publish Cargo output `{entry.name}`: {err}"))
+                cli_files.rename(from, to) !! return Err(jet_cli_rust_foreign_io("couldn't publish Cargo output `{entry.name}`: {err:Debug}"))
             }
         }
     }
@@ -621,12 +621,12 @@ JetCLIRustForeignWorkspace: struct {
 jet_cli_rust_foreign_workspace: fn(source: String) -[FS, Env]> JetCLIRustForeignWorkspace JetDriverRustForeignError! {
     retain: cli_sys.get(ENV_JET_FFI_TRACE_WORKSPACE) == Val("1")
     folder: if retain { ".trace-workspaces" } else { ".workspaces" }
-    owner: cli_files.open_directory(source) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI key folder: {err}"))
+    owner: cli_files.open_directory(source) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI key folder: {err:Debug}"))
     if !cli_files.exists("{source}/{folder}") {
-        created: owner.create_directory(folder, Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create FFI workspace folder: {err}"))
+        created: owner.create_directory(folder, Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create FFI workspace folder: {err:Debug}"))
     }
-    workspaces: owner.open_directory(folder) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI workspace folder: {err}"))
-    entries: workspaces.list() !! return Err(jet_cli_rust_foreign_io("couldn't list FFI workspaces: {err}"))
+    workspaces: owner.open_directory(folder) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI workspace folder: {err:Debug}"))
+    entries: workspaces.list() !! return Err(jet_cli_rust_foreign_io("couldn't list FFI workspaces: {err:Debug}"))
     if !retain {
         loop entry in entries {
             cli_files.remove_all("{workspaces.path}/{entry.name}").drop("a leftover private FFI workspace only holds scratch output")
@@ -635,13 +635,13 @@ jet_cli_rust_foreign_workspace: fn(source: String) -[FS, Env]> JetCLIRustForeign
     // Exclusive creation refuses a substituted or colliding name rather than
     // reusing its inputs.
     name: "{cli_sys.getpid()}-{if retain { entries.len() } else { 0 }}"
-    created: workspaces.create_directory(name, Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create exclusive FFI workspace: {err}"))
+    created: workspaces.create_directory(name, Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create exclusive FFI workspace: {err:Debug}"))
     Ok(JetCLIRustForeignWorkspace{path: created.path.copy(), retain: retain})
 }
 
 jet_cli_rust_foreign_cargo: fn() -[FS, Env]> String JetDriverRustForeignError! {
     cargo_path: cli_process.which("cargo") ?? return Err(JetDriverRustForeignError{code: "E0703", what: "can't call foreign Rust crates without `cargo`", why: "Jet builds a small helper crate for each `extern rust` dependency set", fix: "install Rust from https://rustup.rs (this includes `cargo`), then try again"})
-    cargo: cli_files.canonicalize(cargo_path) !! return Err(jet_cli_rust_foreign_io("couldn't resolve Cargo executable: {err}"))
+    cargo: cli_files.canonicalize(cargo_path) !! return Err(jet_cli_rust_foreign_io("couldn't resolve Cargo executable: {err:Debug}"))
     Ok(cargo)
 }
 
@@ -651,7 +651,7 @@ jet_cli_rust_foreign_cargo: fn() -[FS, Env]> String JetDriverRustForeignError! {
 jet_cli_rust_foreign_registry: fn(plan: JetDriverRustForeignPlan) -[FS, Env]> String JetDriverRustForeignError! {
     cargo_home: cli_sys.get("CARGO_HOME") ?? "{jet_cli_rust_foreign_home()}/.cargo"
     if plan.dependencies.len() == 0 || !cli_files.is_dir("{cargo_home}/registry") { return Ok("") }
-    registry: cli_files.canonicalize("{cargo_home}/registry") !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve Cargo registry: {err}"))
+    registry: cli_files.canonicalize("{cargo_home}/registry") !! return Err(jet_cli_rust_foreign_sandbox_error("couldn't resolve Cargo registry: {err:Debug}"))
     Ok(registry)
 }
 
@@ -664,9 +664,9 @@ JetCLIRustForeignResolved: struct {
 }
 
 jet_cli_rust_foreign_resolve: fn(plan: JetDriverRustForeignPlan, cache: String, bwrap: String, cargo: String, registry: String, private_source: cli_files.Directory, private_output: cli_files.Directory) -[FS, Env, Exec, Time.Wait]> JetCLIRustForeignResolved JetDriverRustForeignError! {
-    private_cargo_home: private_output.create_directory("cargo-home", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private Cargo home: {err}"))
-    private_home: private_output.create_directory("home", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private build home: {err}"))
-    metadata_source: private_output.create_directory("metadata-source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private metadata source: {err}"))
+    private_cargo_home: private_output.create_directory("cargo-home", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private Cargo home: {err:Debug}"))
+    private_home: private_output.create_directory("home", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private build home: {err:Debug}"))
+    metadata_source: private_output.create_directory("metadata-source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private metadata source: {err:Debug}"))
     jet_cli_rust_foreign_copy_tree(private_source, metadata_source)!
     metadata: jet_cli_rust_foreign_run(bwrap, cargo, private_source.path, private_output.path, registry, [String]{"metadata", "--format-version", "1", "--manifest-path", "/work/output/metadata-source/Cargo.toml"})!
     if !metadata.success {
@@ -683,13 +683,13 @@ jet_cli_rust_foreign_build: fn(plan: JetDriverRustForeignPlan, cache: String, so
     bwrap: jet_cli_rust_foreign_sandbox(registry)!
     workspace: jet_cli_rust_foreign_workspace(source)!
     defer close(workspace)
-    root: cli_files.open_directory(workspace.path) !! return Err(jet_cli_rust_foreign_io("couldn't hold private FFI workspace: {err}"))
-    private_source: root.create_directory("source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI sources: {err}"))
-    private_src: private_source.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI src folder: {err}"))
-    private_output: root.create_directory("output", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI output: {err}"))
+    root: cli_files.open_directory(workspace.path) !! return Err(jet_cli_rust_foreign_io("couldn't hold private FFI workspace: {err:Debug}"))
+    private_source: root.create_directory("source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI sources: {err:Debug}"))
+    private_src: private_source.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI src folder: {err:Debug}"))
+    private_output: root.create_directory("output", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI output: {err:Debug}"))
     jet_cli_rust_foreign_write(private_source, "Cargo.toml", plan.manifest.bytes())!
     jet_cli_rust_foreign_write(private_src, "lib.rs", plan.source.bytes())!
-    shared: cli_files.open_directory(target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't hold shared Cargo output: {err}"))
+    shared: cli_files.open_directory(target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't hold shared Cargo output: {err:Debug}"))
     jet_cli_rust_foreign_snapshot(shared, private_output, target_dir)!
     resolved: jet_cli_rust_foreign_resolve(plan, cache, bwrap, cargo, registry, private_source, private_output)!
     built: jet_cli_rust_foreign_run(bwrap, cargo, private_source.path, private_output.path, registry, [String]{"build", "--release", "--target", plan.target, "--manifest-path", "/work/source/Cargo.toml"})!
@@ -704,11 +704,11 @@ jet_cli_rust_foreign_build: fn(plan: JetDriverRustForeignPlan, cache: String, so
     // PID namespace have ended. The provenance is published last.
     jet_cli_rust_foreign_validate_output(private_output)!
     jet_cli_rust_foreign_publish_output(private_output, shared, target_dir)!
-    inputs: cli_files.open_directory(source) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI source folder: {err}"))
+    inputs: cli_files.open_directory(source) !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI source folder: {err:Debug}"))
     if !cli_files.is_dir("{source}/src") {
-        created: inputs.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create FFI src folder: {err}"))
+        created: inputs.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create FFI src folder: {err:Debug}"))
     }
-    src: inputs.open_directory("src") !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI src folder: {err}"))
+    src: inputs.open_directory("src") !! return Err(jet_cli_rust_foreign_io("couldn't hold FFI src folder: {err:Debug}"))
     jet_cli_rust_foreign_publish(inputs, "Cargo.toml", plan.manifest.bytes())!
     jet_cli_rust_foreign_publish(inputs, "Cargo.lock", resolved.lock)!
     jet_cli_rust_foreign_publish(src, "lib.rs", plan.source.bytes())!
@@ -723,13 +723,13 @@ jet_cli_rust_foreign_build: fn(plan: JetDriverRustForeignPlan, cache: String, so
 // that share a target build at once; each key still builds once, under its
 // key lock.
 jet_cli_rust_foreign_snapshot: fn(shared: cli_files.Directory, private_output: cli_files.Directory, target_dir: String) -[FS, Env]> JetDriverRustForeignError! {
-    publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err}"))
+    publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err:Debug}"))
     jet_cli_rust_foreign_copy_tree(shared, private_output)!
     Ok()
 }
 
 jet_cli_rust_foreign_publish_output: fn(private_output: cli_files.Directory, shared: cli_files.Directory, target_dir: String) -[FS, Env]> JetDriverRustForeignError! {
-    publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err}"))
+    publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err:Debug}"))
     jet_cli_rust_foreign_move_tree(private_output, shared)!
     Ok()
 }
@@ -738,8 +738,8 @@ jet_cli_rust_foreign_publish_output: fn(private_output: cli_files.Directory, sha
 // published under the same lock: another key's snapshot never lists its
 // staging temporary, which this writer renames away.
 jet_cli_rust_foreign_publish_provenance: fn(target_dir: String, release: String, crate_name: String, provenance: String) -[FS, Env]> JetDriverRustForeignError! {
-    publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err}"))
-    released: cli_files.open_directory(release) !! return Err(jet_cli_rust_foreign_io("couldn't hold published FFI artifacts: {err}"))
+    publication: cli_files.lock("{target_dir}/.jet-publication-lock") !! return Err(jet_cli_rust_foreign_io("couldn't lock shared Cargo output: {err:Debug}"))
+    released: cli_files.open_directory(release) !! return Err(jet_cli_rust_foreign_io("couldn't hold published FFI artifacts: {err:Debug}"))
     jet_cli_rust_foreign_publish(released, "{crate_name}.provenance", provenance.bytes())!
     Ok()
 }
@@ -773,11 +773,11 @@ jet_cli_rust_foreign_realize: fn(facts: JetDriverRustForeignFacts, link: JetDriv
     key: jet_cli_rust_foreign_key(facts, link)!
     cargo: jet_cli_rust_foreign_cargo()!
     jet_cli_rust_foreign_require_std()!
-    cli_files.create_dir_all(key.source) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI build folder: {err}"))
+    cli_files.create_dir_all(key.source) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI build folder: {err:Debug}"))
     // Native FileLock ownership releases on every error/return and process
     // death. No age-based stealing can admit two live writers to one key.
-    key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI build folder: {err}"))
-    cli_files.create_dir_all(key.target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI target folder: {err}"))
+    key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI build folder: {err:Debug}"))
+    cli_files.create_dir_all(key.target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI target folder: {err:Debug}"))
     jet_cli_rust_foreign_build(key.plan, key.cache, key.source, key.target_dir, key.release, key.toolchain, key.link_closure, cargo)!
     Ok(Val(JetCLIRustForeignArtifact{plan: key.plan, release: key.release}))
 }
@@ -792,14 +792,14 @@ jet_cli_rust_foreign_check: fn(facts: JetDriverRustForeignFacts, link: JetDriver
     jet_cli_rust_foreign_require_std()!
     registry: jet_cli_rust_foreign_registry(key.plan)!
     bwrap: jet_cli_rust_foreign_sandbox(registry)!
-    cli_files.create_dir_all(key.source) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI cache folder: {err}"))
-    key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI cache folder: {err}"))
+    cli_files.create_dir_all(key.source) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI cache folder: {err:Debug}"))
+    key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI cache folder: {err:Debug}"))
     workspace: jet_cli_rust_foreign_workspace(key.source)!
     defer close(workspace)
-    root: cli_files.open_directory(workspace.path) !! return Err(jet_cli_rust_foreign_io("couldn't hold private FFI workspace: {err}"))
-    private_source: root.create_directory("source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI sources: {err}"))
-    private_src: private_source.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI src folder: {err}"))
-    private_output: root.create_directory("output", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI output: {err}"))
+    root: cli_files.open_directory(workspace.path) !! return Err(jet_cli_rust_foreign_io("couldn't hold private FFI workspace: {err:Debug}"))
+    private_source: root.create_directory("source", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI sources: {err:Debug}"))
+    private_src: private_source.create_directory("src", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI src folder: {err:Debug}"))
+    private_output: root.create_directory("output", Val(448)) !! return Err(jet_cli_rust_foreign_io("couldn't create private FFI output: {err:Debug}"))
     jet_cli_rust_foreign_write(private_source, "Cargo.toml", key.plan.manifest.bytes())!
     jet_cli_rust_foreign_write(private_src, "lib.rs", key.plan.source.bytes())!
     _: jet_cli_rust_foreign_resolve(key.plan, key.cache, bwrap, cargo, registry, private_source, private_output)!

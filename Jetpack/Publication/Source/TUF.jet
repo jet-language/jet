@@ -62,29 +62,29 @@ PublicationMetadataFileSnapshot: struct {
 // Snapshot every destination before the first write; restore all snapshots on
 // ANY later failure, retaining rollback errors.
 publication_refresh_registry_metadata: fn(repo: String, registry_name: String) -[FS, Env, Time]> PublicationRegistryMetadataFiles PublicationDiagnosticError! {
-    root_key: publication_read_registry_root_key(registry_name) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
-    grouped: publication_tuf_all_index_entries(repo) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+    root_key: publication_read_registry_root_key(registry_name) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+    grouped: publication_tuf_all_index_entries(repo) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     if grouped.len() == 0 {
         return Err(publication_tuf_metadata_diagnostic("registry index has no package metadata to publish"))
     }
     ^touched: [String]{publication_tuf_transparency_log_path(repo), publication_tuf_checkpoint_path(repo)}
     loop name in grouped.keys() {
-        path: publication_registry_package_metadata_path(repo, name) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+        path: publication_registry_package_metadata_path(repo, name) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
         touched.push(path)
     }
     publication_tuf_sort_unique(^touched)
     ^snapshots: [PublicationMetadataFileSnapshot]{}
     loop path in touched {
-        snapshot: publication_tuf_snapshot_file(repo, path) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+        snapshot: publication_tuf_snapshot_file(repo, path) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
         snapshots.push(snapshot)
     }
     if publication_tuf_refresh_transaction(repo, registry_name, root_key, grouped) == {
         .Ok(files) -> return Ok(files)
         .Err(error) -> {
             if publication_tuf_restore_snapshots(repo, snapshots) == .Err(rollback) {
-                return Err(publication_tuf_metadata_diagnostic("{error}; registry metadata rollback failed: {rollback}"))
+                return Err(publication_tuf_metadata_diagnostic("{error:Debug}; registry metadata rollback failed: {rollback:Debug}"))
             }
-            return Err(publication_tuf_metadata_diagnostic("{error}"))
+            return Err(publication_tuf_metadata_diagnostic("{error:Debug}"))
         }
     }
 }
@@ -125,19 +125,19 @@ publication_tuf_refresh_transaction: fn(repo: String, registry_name: String, roo
 }
 
 publication_verify_registry_package: fn(repo: String, registry_name: String, name: String) -[FS, Env, Time]> [PublicationIndexEntry] PublicationDiagnosticError! {
-    metadata: publication_tuf_read_sparse_metadata(repo, name) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
-    root_key: publication_read_registry_root_key(registry_name) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+    metadata: publication_tuf_read_sparse_metadata(repo, name) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+    root_key: publication_read_registry_root_key(registry_name) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     if metadata.public_key != root_key {
         return Err(publication_tuf_metadata_diagnostic("registry sparse metadata is signed by an unpinned root key"))
     }
-    publication_tuf_verify_sparse_metadata(metadata) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
-    checkpoint: publication_tuf_read_checkpoint(repo) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
-    publication_tuf_verify_checkpoint(repo, root_key, checkpoint) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+    publication_tuf_verify_sparse_metadata(metadata) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+    checkpoint: publication_tuf_read_checkpoint(repo) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+    publication_tuf_verify_checkpoint(repo, root_key, checkpoint) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     if metadata.checkpoint != checkpoint.root {
         return Err(publication_tuf_metadata_diagnostic("sparse package metadata points at a different transparency checkpoint"))
     }
-    ^indexed: publication_read_entries(repo, name) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
-    publication_tuf_validate_entries(name, ^indexed) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+    ^indexed: publication_read_entries(repo, name) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+    publication_tuf_validate_entries(name, ^indexed) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     if metadata.entries != indexed {
         return Err(publication_tuf_metadata_diagnostic("sparse package metadata disagrees with its immutable index projection"))
     }
@@ -155,13 +155,13 @@ publication_verify_registry_package: fn(repo: String, registry_name: String, nam
         }
     }
     loop entry in metadata.entries {
-        actual: publication_referrer_index_digest(repo, entry) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+        actual: publication_referrer_index_digest(repo, entry) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
         if metadata.referrers.get(entry.version) != Val(actual) {
             return Err(publication_tuf_metadata_diagnostic("OCI referrer index digest disagrees with signed sparse metadata"))
         }
-        publication_verify_oci_referrers(repo, entry) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+        publication_verify_oci_referrers(repo, entry) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     }
-    publication_tuf_accept_checkpoint(registry_name, repo, checkpoint) !! return Err(publication_tuf_metadata_diagnostic("{err}"))
+    publication_tuf_accept_checkpoint(registry_name, repo, checkpoint) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     Ok(metadata.entries)
 }
 

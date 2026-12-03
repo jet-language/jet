@@ -1328,7 +1328,7 @@ ArgsSpec: struct {
     }
 
     // `--help` prints the help and exits 0; a
-    // refusal goes through `Describe` (`CLIErrorReport`) to stderr and exits 2.
+    // refusal goes through `Display` and `Debug` (`CLIErrorReport`) to stderr and exits 2.
     parse_or_exit: fn(self, args: [String]) -[Env, Exec, Exec.Args, IO, Time.Wait]> ParsedArgs {
         ^out: args_parsed()
         refusal: args_parse_level(self, 0, args, 0, ^out)
@@ -1343,16 +1343,16 @@ ArgsSpec: struct {
         out
     }
 
-    // Formats any `Describe` failure into a two-audience CLI report: callers
-    // receive `error.public()` (plus usage when exit_code == 2), while operators
-    // receive `error.detail()` with its full cause chain.
-    report_error: fn<E: Describe>(self, error: E, exit_code: Int{1}) -> CLIErrorReport {
-        public_text: if exit_code == 2 { "{error.public()}\n\n{args_help(self, 0)}" } else { error.public() }
-        CLIErrorReport{exit_code: exit_code, public_message: public_text, detail: error.detail()}
+    // Formats any `Display` + `Debug` failure into a two-audience CLI report: callers
+    // receive `"{error}"` (`Display`) (plus usage when exit_code == 2), while operators
+    // receive `"{error:Debug}"` (`Debug`) with its full cause chain.
+    report_error: fn<E: [Display, Debug]>(self, error: E, exit_code: Int{1}) -> CLIErrorReport {
+        public_text: if exit_code == 2 { "{error}\n\n{args_help(self, 0)}" } else { "{error}" }
+        CLIErrorReport{exit_code: exit_code, public_message: public_text, detail: "{error:Debug}"}
     }
 
-    // Logs `error.detail()` for operators and exits with `error.public()` on stderr.
-    fail_described: fn<E: Describe>(self, error: E, exit_code: Int{1}) -[Exec, IO, Log, Time.Wait]> {
+    // Logs `"{error:Debug}"` (`Debug`) for operators and exits with `"{error}"` (`Display`) on stderr.
+    fail_described: fn<E: [Display, Debug]>(self, error: E, exit_code: Int{1}) -[Exec, IO, Log, Time.Wait]> {
         self.report_error(error, exit_code).exit()
     }
 }
@@ -1403,9 +1403,12 @@ ParsedArgs: struct {
 priv ArgsParseError: struct {
     message: String,
 
-    impl Describe {
-        public: fn(self) -> String { self.message.copy() }
-        detail: fn(self) -> String { self.message.copy() }
+    impl Display {
+        display: fn(self) -> String { self.message.copy() }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { self.message.copy() }
     }
 }
 
@@ -1417,8 +1420,8 @@ CLIErrorReport: struct {
     public_message: String,
     detail: String,
 
-    from_error: fn<E: Describe>(error: E, exit_code: Int{1}) -> CLIErrorReport {
-        CLIErrorReport{exit_code: exit_code, public_message: error.public(), detail: error.detail()}
+    from_error: fn<E: [Display, Debug]>(error: E, exit_code: Int{1}) -> CLIErrorReport {
+        CLIErrorReport{exit_code: exit_code, public_message: "{error}", detail: "{error:Debug}"}
     }
 
     log: fn(self) -[Log]> {

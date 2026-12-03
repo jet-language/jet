@@ -60,17 +60,19 @@ JobError: struct {
     reason: String,
     detail: String?,
 
-    /// Builds a two-audience job failure from any `Describe` error:
+    /// Builds a two-audience job failure from any `Display` + `Debug` error:
     /// `reason` (exposed on `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`)
-    /// carries only `error.public()`, while `detail` carries `error.detail()` for operators.
-    from_describe: fn<E: Describe>(type_id: String, error: E) -> JobError {
-        JobError{type_id: type_id, reason: error.public(), detail: Val(error.detail())}
+    /// carries only `"{error}"` (`Display`), while `detail` carries `"{error:Debug}"` (`Debug`) for operators.
+    from_describe: fn<E: [Display, Debug]>(type_id: String, error: E) -> JobError {
+        JobError{type_id: type_id, reason: "{error}", detail: Val("{error:Debug}")}
     }
 
-    impl Describe {
-        public: fn(self) -> String { "Background job failed." }
+    impl Display {
+        display: fn(self) -> String { "Background job failed." }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self.detail == .Val(op) && op != "" { return "job error [{self.type_id}]: {self.reason} ({op})" }
             "job error [{self.type_id}]: {self.reason}"
         }
@@ -306,16 +308,16 @@ JobQueue: struct {
         Ok(committed.receipt)
     }
 
-    /// Records a job failure from any `Describe` error: caller-facing receipt
-    /// and event `reason` receive only `error.public()`, while the operator
-    /// record's `error.detail` preserves `error.detail()` with its cause chain.
-    fail_described: fn<E: Describe>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Time]> JobQueueReceipt ServiceError! {
+    /// Records a job failure from any `Display` + `Debug` error: caller-facing receipt
+    /// and event `reason` receive only `"{error}"` (`Display`), while the operator
+    /// record's `error.detail` preserves `"{error:Debug}"` (`Debug`) with its cause chain.
+    fail_described: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Time]> JobQueueReceipt ServiceError! {
         self.fail(claim, JobError.from_describe(type_id, error))!
     }
 
     /// Same as `fail_described`, and also emits a structured `core.log` record
-    /// carrying `error.detail()` for operators.
-    fail_described_logged: fn<E: Describe>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time]> JobQueueReceipt ServiceError! {
+    /// carrying `"{error:Debug}"` (`Debug`) for operators.
+    fail_described_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time]> JobQueueReceipt ServiceError! {
         failure: JobError.from_describe(type_id, error)
         detail_text: failure.detail ?? ""
         log.error_fields(
@@ -432,17 +434,17 @@ priv queue_validate_nonnegative_limit: fn(limit: Int, label: String) ServiceErro
 
 priv queue_mkdir_error: fn(error: IOError) -> ServiceError {
     cause: if error == {
-        .InvalidInput(context) -> context.cause ?? "{error}"
-        .NotFound(context) -> context.cause ?? "{error}"
-        .PermissionDenied(context) -> context.cause ?? "{error}"
-        .TimedOut(context) -> context.cause ?? "{error}"
-        .Canceled(context) -> context.cause ?? "{error}"
-        .Closed(context) -> context.cause ?? "{error}"
-        .Protocol(context) -> context.cause ?? "{error}"
-        .Other(context) -> context.cause ?? "{error}"
-        .AlreadyExists(context) -> context.cause ?? "{error}"
-        .Unsupported(context) -> context.cause ?? "{error}"
-        .ResourceLimit(_) -> "{error}"
+        .InvalidInput(context) -> context.cause ?? "{error:Debug}"
+        .NotFound(context) -> context.cause ?? "{error:Debug}"
+        .PermissionDenied(context) -> context.cause ?? "{error:Debug}"
+        .TimedOut(context) -> context.cause ?? "{error:Debug}"
+        .Canceled(context) -> context.cause ?? "{error:Debug}"
+        .Closed(context) -> context.cause ?? "{error:Debug}"
+        .Protocol(context) -> context.cause ?? "{error:Debug}"
+        .Other(context) -> context.cause ?? "{error:Debug}"
+        .AlreadyExists(context) -> context.cause ?? "{error:Debug}"
+        .Unsupported(context) -> context.cause ?? "{error:Debug}"
+        .ResourceLimit(_) -> "{error:Debug}"
     }
     queue_unavailable("queue SQLite directory failed: {cause}")
 }
@@ -2185,11 +2187,11 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     ^driver: db.__driver_open(":memory:") ?? panic("open memory db")
     authority: "sa-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     queue_name: "sync"
-    queue_initialize_on_driver(driver, authority, queue_name, 16) !! panic("init: {err}")
+    queue_initialize_on_driver(driver, authority, queue_name, 16) !! panic("init: {err:Debug}")
     payload: JobPayload{type_id: "String", bytes: [U8]{1, 2, 3}, publish: false}
     req: EnqueueRequest{job_type: "sync_job", payload: payload, idempotency_key: Val("k1"), request_id: None, delay_ms: 0}
-    _: queue_enqueue_on_driver(driver, authority, queue_name, 16, false, [EnqueueRequest]{req}, 1000) !! panic("enqueue: {err}")
-    claimed: queue_claim_on_driver(driver, authority, queue_name, "worker-1", 1, 3, 30000, 1000) !! panic("claim: {err}")
+    _: queue_enqueue_on_driver(driver, authority, queue_name, 16, false, [EnqueueRequest]{req}, 1000) !! panic("enqueue: {err:Debug}")
+    claimed: queue_claim_on_driver(driver, authority, queue_name, "worker-1", 1, 3, 30000, 1000) !! panic("claim: {err:Debug}")
     assert_eq(claimed.claims.len(), 1)
 
     secret_path: "/etc/jet-secret/vault.key"
@@ -2197,7 +2199,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     inner: Err("open {secret_path}: EACCES")
     wrapped: Err("query {secret_sql} failed", code: "ERR_JOB_500", cause: inner)
     failure: JobError.from_describe("SyncJobError", wrapped)
-    failed: queue_fail_on_driver(driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err}")
+    failed: queue_fail_on_driver(driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err:Debug}")
 
     reason: failed.receipt.error_reason ?? panic("missing receipt.error_reason")
     assert_eq(reason, "Request failed (ERR_JOB_500).")
@@ -2205,14 +2207,14 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     assert(!reason.contains(secret_sql))
     assert(!reason.contains("caused by:"))
 
-    events: queue_events_on_driver(driver, authority, queue_name, failed.receipt.id) !! panic("events: {err}")
+    events: queue_events_on_driver(driver, authority, queue_name, failed.receipt.id) !! panic("events: {err:Debug}")
     assert(events.len() >= 1)
     ev_reason: events[events.len() - 1].reason ?? panic("missing event.reason")
     assert_eq(ev_reason, "Request failed (ERR_JOB_500).")
     assert(!ev_reason.contains(secret_path))
     assert(!ev_reason.contains(secret_sql))
 
-    records: queue_inspect_on_driver(driver, authority, queue_name, 10, false) !! panic("inspect: {err}")
+    records: queue_inspect_on_driver(driver, authority, queue_name, 10, false) !! panic("inspect: {err:Debug}")
     assert_eq(records.len(), 1)
     rec_err: records[0].error ?? panic("missing JobQueueRecord.error")
     assert_eq(rec_err.reason, "Request failed (ERR_JOB_500).")

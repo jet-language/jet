@@ -38,18 +38,18 @@ pkg_bundle_native_free: fn(path: String) -[FS]> BundleMaterializeError! {
         .Ok(_) -> { Err(BundleMaterializeError{reason: "package output `{path}` already exists"}) }
         .Err(error) -> {
             if error == .NotFound(_) { Ok() } else {
-                Err(BundleMaterializeError{reason: "could not inspect package output `{path}`: {error}"})
+                Err(BundleMaterializeError{reason: "could not inspect package output `{path}`: {error:Debug}"})
             }
         }
     }
 }
 
 pkg_bundle_native_regular: fn(path: String) -[FS]> String BundleMaterializeError! {
-    stat: files.stat(path) !! return Err(BundleMaterializeError{reason: "could not inspect package file `{path}`: {err}"})
+    stat: files.stat(path) !! return Err(BundleMaterializeError{reason: "could not inspect package file `{path}`: {err:Debug}"})
     if stat.is_symlink || !stat.is_file {
         return Err(BundleMaterializeError{reason: "package file `{path}` is not a regular file"})
     }
-    files.canonicalize(path) !! return Err(BundleMaterializeError{reason: "could not canonicalize package file `{path}`: {err}"})
+    files.canonicalize(path) !! return Err(BundleMaterializeError{reason: "could not canonicalize package file `{path}`: {err:Debug}"})
 }
 
 pkg_bundle_native_tool: fn(name: String, signing: Bool) -[FS, Env]> String BundleMaterializeError! {
@@ -72,7 +72,7 @@ pkg_bundle_native_tool: fn(name: String, signing: Bool) -[FS, Env]> String Bundl
                 if error == {
                     .NotFound(_) -> {}
                     .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> {
-                        return Err(BundleMaterializeError{reason: "could not inspect package materializer tool `{candidate}`: {error}"})
+                        return Err(BundleMaterializeError{reason: "could not inspect package materializer tool `{candidate}`: {error:Debug}"})
                     }
                 }
             }
@@ -82,13 +82,13 @@ pkg_bundle_native_tool: fn(name: String, signing: Bool) -[FS, Env]> String Bundl
 }
 
 pkg_bundle_native_hash: fn(path: String) -[FS]> String BundleMaterializeError! {
-    bytes: files.read_bytes(path) !! return Err(BundleMaterializeError{reason: "could not hash package file `{path}`: {err}"})
+    bytes: files.read_bytes(path) !! return Err(BundleMaterializeError{reason: "could not hash package file `{path}`: {err:Debug}"})
     Ok(pkg_sha256_hex(bytes))
 }
 
 pkg_bundle_native_run: fn(tool: String, args: [String], source: String, output: String) -[FS, Env, Exec, Time, Time.Wait]> NativeSandboxOutput BundleMaterializeError! {
     environment: [String:String]{"LC_ALL": "C", "SOURCE_DATE_EPOCH": "0", "TZ": "UTC"}
-    foundation_run_native_sandboxed(tool, args, source, Val(output), environment, false) !! return Err(BundleMaterializeError{reason: "checked native process authority could not run package tool: {err}"})
+    foundation_run_native_sandboxed(tool, args, source, Val(output), environment, false) !! return Err(BundleMaterializeError{reason: "checked native process authority could not run package tool: {err:Debug}"})
 }
 
 // The first 4096 bytes of a tool's captured text (lossy at a cut character).
@@ -198,10 +198,10 @@ pkg_bundle_native_tree: fn(plan: BundlePlan, stage: String, strip: Bool) -[FS, E
         seen.push(relative.copy())
         destination: files.join(stage, relative)
         pkg_bundle_native_free(destination)!
-        files.create_dir_all(files.dirname(destination)) !! return Err(BundleMaterializeError{reason: "could not create package path `{destination}`: {err}"})
-        files.write_bytes(destination, file.bytes) !! return Err(BundleMaterializeError{reason: "could not write package file `{destination}`: {err}"})
+        files.create_dir_all(files.dirname(destination)) !! return Err(BundleMaterializeError{reason: "could not create package path `{destination}`: {err:Debug}"})
+        files.write_bytes(destination, file.bytes) !! return Err(BundleMaterializeError{reason: "could not write package file `{destination}`: {err:Debug}"})
         if sys.is_unix() {
-            files.set_mode(destination, file.mode) !! return Err(BundleMaterializeError{reason: "could not set package mode on `{destination}`: {err}"})
+            files.set_mode(destination, file.mode) !! return Err(BundleMaterializeError{reason: "could not set package mode on `{destination}`: {err:Debug}"})
         }
     }
     Ok()
@@ -252,7 +252,7 @@ pkg_bundle_native_builtin: fn(plan: BundlePlan, compiler_version: String) -[FS, 
 // Cleanup is attempted after both successful publication and all failure rails.
 pkg_bundle_materialize: fn(plan: BundlePlan, output: String, compiler_version: String) -[FS, Env, Exec, Time, Time.Wait]> BundleNativeFacts BundleMaterializeError! {
     parent: files.dirname(output)
-    files.create_dir_all(parent) !! return Err(BundleMaterializeError{reason: "could not create package output directory `{parent}`: {err}"})
+    files.create_dir_all(parent) !! return Err(BundleMaterializeError{reason: "could not create package output directory `{parent}`: {err:Debug}"})
     pkg_bundle_native_free(output)!
     name: files.basename(output)
     if name == "" {
@@ -302,11 +302,11 @@ pkg_bundle_materialize: fn(plan: BundlePlan, output: String, compiler_version: S
 }
 
 pkg_bundle_native_materialize: fn(plan: BundlePlan, output: String, parent: String, name: String, stage: String, output_stage: String, staged_msix: String, compiler_version: String) -[FS, Env, Exec, Time, Time.Wait]> BundleNativeFacts BundleMaterializeError! {
-    files.create_dir_all(stage) !! return Err(BundleMaterializeError{reason: "could not stage package `{stage}`: {err}"})
+    files.create_dir_all(stage) !! return Err(BundleMaterializeError{reason: "could not stage package `{stage}`: {err:Debug}"})
     mac: plan.target == BundleTarget.MacOSApp
     linux: plan.target == BundleTarget.LinuxAppImage
     if linux {
-        files.create_dir_all(output_stage) !! return Err(BundleMaterializeError{reason: "could not stage AppImage output `{output_stage}`: {err}"})
+        files.create_dir_all(output_stage) !! return Err(BundleMaterializeError{reason: "could not stage AppImage output `{output_stage}`: {err:Debug}"})
     }
     pkg_bundle_native_tree(plan, stage, mac)!
     writable: if linux { output_stage } else { parent }
@@ -317,7 +317,7 @@ pkg_bundle_native_materialize: fn(plan: BundlePlan, output: String, parent: Stri
         pkg_bundle_native_hooks(plan, SigningPhase.PostSign, stage, writable, ^signing)!
         pkg_bundle_native_hooks(plan, SigningPhase.Verify, stage, writable, ^signing)!
         facts.signing = pkg_bundle_native_signing(signing)!
-        files.rename(stage, output) !! return Err(BundleMaterializeError{reason: "could not publish macOS app `{output}`: {err}"})
+        files.rename(stage, output) !! return Err(BundleMaterializeError{reason: "could not publish macOS app `{output}`: {err:Debug}"})
         return Ok(facts)
     }
     tool_name: if linux { "appimagetool" } else { "makeappx.exe" }
@@ -344,9 +344,9 @@ pkg_bundle_native_materialize: fn(plan: BundlePlan, output: String, parent: Stri
         return Err(BundleMaterializeError{reason: "declared package tool `{tool}` failed to materialize `{name}`: {pkg_bundle_native_detail(packaged)}"})
     }
     _: pkg_bundle_native_regular(artifact)!
-    metadata: files.stat(artifact) !! return Err(BundleMaterializeError{reason: "could not inspect materialized package `{artifact}`: {err}"})
+    metadata: files.stat(artifact) !! return Err(BundleMaterializeError{reason: "could not inspect materialized package `{artifact}`: {err:Debug}"})
     if linux {
-        files.set_mode(artifact, 493) !! return Err(BundleMaterializeError{reason: "could not set package mode on `{artifact}`: {err}"})
+        files.set_mode(artifact, 493) !! return Err(BundleMaterializeError{reason: "could not set package mode on `{artifact}`: {err:Debug}"})
     }
     // AppImage facts precede post-sign hooks; MSIX hashes after hooks.
     ^digest: if linux { pkg_bundle_native_hash(artifact)! } else { "" }
@@ -354,7 +354,7 @@ pkg_bundle_native_materialize: fn(plan: BundlePlan, output: String, parent: Stri
     pkg_bundle_native_hooks(plan, SigningPhase.Verify, stage, writable, ^signing)!
     if !linux { digest = pkg_bundle_native_hash(artifact)! }
     fact: pkg_bundle_native_signing(signing)!
-    files.rename(artifact, output) !! return Err(BundleMaterializeError{reason: "could not publish materialized package `{output}`: {err}"})
+    files.rename(artifact, output) !! return Err(BundleMaterializeError{reason: "could not publish materialized package `{output}`: {err:Debug}"})
     Ok(
         BundleNativeFacts{
             sha256: digest,

@@ -77,7 +77,7 @@ run: fn() {
 repo_root: fn() -[Env, FS]> String CheckError! {
     script: sys.executable()
     if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
-    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err}"))
+    ^dir: files.cwd() !! return Err(problem("the working directory cannot be read: {err:Debug}"))
     loop {
         if files.exists("{dir}{TOOL}") { return dir }
         if dir == "/" || dir == "" { return Err(problem("run from inside the Jet checkout")) }
@@ -97,7 +97,7 @@ option: fn(args: [String], name: String) -> String? {
 // The importable Core modules, once each, from `structure` (the output of
 // `jet inspect structure --core --json`).
 core_modules: fn(structure: String) -> [String] CheckError! {
-    answer: json.parse(structure) !! return Err(problem("`jet inspect structure --core --json` printed no JSON: {err}"))
+    answer: json.parse(structure) !! return Err(problem("`jet inspect structure --core --json` printed no JSON: {err:Debug}"))
     core: answer.get("core") ?? return Err(problem("`jet inspect structure --core --json` printed no `core` object"))
     listed: core.get("modules") ?? return Err(problem("`jet inspect structure --core --json` printed no Core modules"))
     rows: if listed == .Array(entries) { entries.copy() } else {
@@ -205,8 +205,8 @@ lowered_ceilings: fn(committed: [Ceiling]?, results: [Summary]) -> Lowered {
 }
 
 read_ceilings: fn(path: String) -[FS]> [Ceiling] CheckError! {
-    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err}"))
-    tree: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err}"))
+    text: files.read(path) !! return Err(problem("`{path}` cannot be read: {err:Debug}"))
+    tree: json.parse(text) !! return Err(problem("`{path}` is not JSON: {err:Debug}"))
     ^ceilings: [Ceiling]{}
     if tree == .Object(entries) {
         loop entry in entries {
@@ -236,7 +236,7 @@ sweep: fn(jet: String, root: String, modules: [String], every: Bool, jobs: Int, 
     ^names: [String]{}
     loop name in modules {
         file: "{scratch}/{name.replace(".", "_")}.jet"
-        files.write(file, probe_source(name)) !! return Err(problem("`{file}` cannot be written: {err}"))
+        files.write(file, probe_source(name)) !! return Err(problem("`{file}` cannot be written: {err:Debug}"))
         specs.push(check_spec(jet, root, file, scratch))
         names.push(name.copy())
     }
@@ -244,13 +244,13 @@ sweep: fn(jet: String, root: String, modules: [String], every: Bool, jobs: Int, 
         specs.push(check_spec(jet, root, "{root}/Core", scratch))
         names.push(EVERY_BODY)
     }
-    ran: process.run_all(specs, jobs) !! return Err(problem("the probes cannot run: {err}"))
+    ran: process.run_all(specs, jobs) !! return Err(problem("the probes cannot run: {err:Debug}"))
     ^results: [Summary]{}
     loop at in 0..<names.len() {
         results.push(
             if ran[at] == {
                 .Ok(receipt) -> check_summary(names[at], "{receipt.output}{receipt.errors}", if receipt.signal != None || receipt.timed_out { 128 } else { receipt.code })
-                .Err(failure) -> check_summary(names[at], "spawn failed: {failure}", 127)
+                .Err(failure) -> check_summary(names[at], "spawn failed: {failure:Debug}", 127)
             },
         )
     }
@@ -275,7 +275,7 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int CheckError! 
         return Err(problem("--jobs takes 1..{MAX_JOBS}"))
     }
     root: repo_root() !! return Err(err)
-    asked: process.cmd([String]{jet, "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(4194304).run() !! return Err(problem("`{jet} inspect structure --core --json` could not start: {err}"))
+    asked: process.cmd([String]{jet, "inspect", "structure", "--core", "--json"}).env("NO_COLOR", "1").output_limit(4194304).run() !! return Err(problem("`{jet} inspect structure --core --json` could not start: {err:Debug}"))
     if asked.code != 0 || asked.signal != None {
         return Err(problem("`{jet} inspect structure --core --json` failed: {process.combined_output(asked).trim()}"))
     }
@@ -288,14 +288,14 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int CheckError! 
     ceilings: committed ?? [Ceiling]{}
     base: option(args, "--scratch") ?? roots.value("JET_SCRATCH_ROOT")
     scratch: "{base}/core-module-check-{sys.pid()}-{time.unix_ns()}"
-    files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err}"))
+    files.create_dir_all(scratch) !! return Err(problem("`{scratch}` cannot be created: {err:Debug}"))
     ^results: [Summary]{}
     ^failure: ""
     if sweep(jet, root, modules, option(args, "--only") == None, jobs, scratch) == {
         .Ok(found) -> { results = found }
         .Err(problem_found) -> { failure = problem_found.message.copy() }
     }
-    files.remove_all(scratch) !! return Err(problem("`{scratch}` cannot be removed: {err}"))
+    files.remove_all(scratch) !! return Err(problem("`{scratch}` cannot be removed: {err:Debug}"))
     if failure != "" { return Err(problem(failure)) }
     failing: results.filter(fn(result) { result.errors > 0 })
     loop result in failing { print("{result.name}: {result.errors} errors; {result.first}") }
@@ -306,7 +306,7 @@ main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int CheckError! 
             loop rise in lowered.rises { term.eprint("core-module-check: {rise}") }
             return 1
         }
-        files.write(ratchet_path, ceilings_text(lowered.kept)) !! return Err(problem("`{ratchet_path}` cannot be written: {err}"))
+        files.write(ratchet_path, ceilings_text(lowered.kept)) !! return Err(problem("`{ratchet_path}` cannot be written: {err:Debug}"))
         print("wrote {RATCHET}")
         return 0
     }

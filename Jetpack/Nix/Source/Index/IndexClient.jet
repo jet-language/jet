@@ -242,7 +242,7 @@ NixIndexClient: struct {
         }
         index_root: files.join(self.root, NIX_INDEX_LOCAL_INDEX_ROOT)
         nix_index_ensure_real_directory(index_root)!
-        entries: files.list_dir(index_root) !! return Err(NixIndexError.Transport("read local index: {err}"))
+        entries: files.list_dir(index_root) !! return Err(NixIndexError.Transport("read local index: {err:Debug}"))
         ^revision: String?{None}
         loop index in 0..<entries.len() {
             if index >= NIX_INDEX_MAX_LOCAL_REVISIONS {
@@ -313,11 +313,11 @@ NixIndexClient: struct {
             return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog has no target for {key.revision} on {key.system}"))
         }
         nix_index_ensure_real_directory(target_dir)!
-        entries: files.list_dir(target_dir) !! return Err(NixIndexError.Transport("read local unofficial nixpkgs catalog target directory {target_dir}: {err}"))
+        entries: files.list_dir(target_dir) !! return Err(NixIndexError.Transport("read local unofficial nixpkgs catalog target directory {target_dir}: {err:Debug}"))
         ^found_digest: String?{None}
         ^found_document: NixIndexDocument?{None}
         loop entry in entries {
-            info: files.stat(entry.path) !! return Err(NixIndexError.Transport("inspect local catalog entry: {err}"))
+            info: files.stat(entry.path) !! return Err(NixIndexError.Transport("inspect local catalog entry: {err:Debug}"))
             if info.is_symlink {
                 return Err(NixIndexError.Invalid("local unofficial nixpkgs catalog contains a symlink"))
             }
@@ -525,14 +525,14 @@ nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Tim
         return Err(NixIndexError.Transport("signed nix index target changes the endpoint scheme"))
     }
     request: http_client.request("GET", url).total_timeout(NIX_INDEX_TRANSPORT_TIMEOUT_MS).redirects(0)
-    response: http_client.send(request) !! return Err(NixIndexError.Transport("{err}"))
+    response: http_client.send(request) !! return Err(NixIndexError.Transport("{err:Debug}"))
     status: response.status()
     if status != 200 { return Err(NixIndexError.Transport("index endpoint returned HTTP {status}")) }
     declared: nix_index_content_length(response)
     if (declared ?? 0) > max_bytes {
         return Err(NixIndexError.Invalid("index response exceeds its bound"))
     }
-    bytes: response.body().bytes(max_bytes + 1) !! return Err(NixIndexError.Transport("read index endpoint: {err}"))
+    bytes: response.body().bytes(max_bytes + 1) !! return Err(NixIndexError.Transport("read index endpoint: {err:Debug}"))
     if bytes.len() > max_bytes {
         return Err(NixIndexError.Invalid("index response exceeds its bound"))
     }
@@ -645,7 +645,7 @@ nix_index_path_exists: fn(path: String) -[FS]> Bool NixIndexError! {
         .Ok(_) -> Ok(true)
         .Err(error) -> {
             if nix_io_is_not_found(error) { return Ok(false) }
-            Err(NixIndexError.Transport("inspect {path}: {error}"))
+            Err(NixIndexError.Transport("inspect {path}: {error:Debug}"))
         }
     }
 }
@@ -666,9 +666,9 @@ nix_index_ensure_real_directory: fn(path: String) -[FS]> NixIndexError! {
             }
             .Err(error) -> {
                 if !nix_io_is_not_found(error) {
-                    return Err(NixIndexError.Transport("inspect {current}: {error}"))
+                    return Err(NixIndexError.Transport("inspect {current}: {error:Debug}"))
                 }
-                files.create_dir_all(current) !! return Err(NixIndexError.Transport("create {current}: {err}"))
+                files.create_dir_all(current) !! return Err(NixIndexError.Transport("create {current}: {err:Debug}"))
             }
         }
     }
@@ -677,28 +677,28 @@ nix_index_ensure_real_directory: fn(path: String) -[FS]> NixIndexError! {
 // A bounded no-follow read of one regular file whose identity is unchanged
 // from before the open to after the read.
 nix_index_read_regular: fn(path: String, limit: Int) -[FS]> [U8] NixIndexError! {
-    expected: files.stat(path) !! return Err(NixIndexError.Transport("read {path}: {err}"))
+    expected: files.stat(path) !! return Err(NixIndexError.Transport("read {path}: {err:Debug}"))
     if expected.is_symlink || !expected.is_file {
         return Err(NixIndexError.Invalid("read {path}: file is not a regular file"))
     }
     if expected.size > limit {
         return Err(NixIndexError.Invalid("read {path}: file exceeds its read bound"))
     }
-    ^reader: files.open(path, links: .Refuse) !! return Err(NixIndexError.Transport("read {path}: {err}"))
-    opened: reader.stat() !! return Err(NixIndexError.Transport("read {path}: {err}"))
+    ^reader: files.open(path, links: .Refuse) !! return Err(NixIndexError.Transport("read {path}: {err:Debug}"))
+    opened: reader.stat() !! return Err(NixIndexError.Transport("read {path}: {err:Debug}"))
     if !opened.is_file || opened.id != expected.id {
         return Err(NixIndexError.Transport("read {path}: file changed before reading"))
     }
     ^bytes: [U8]{}
     loop {
-        chunk: reader.read_bytes(65536) !! return Err(NixIndexError.Transport("read {path}: {err}"))
+        chunk: reader.read_bytes(65536) !! return Err(NixIndexError.Transport("read {path}: {err:Debug}"))
         if chunk.len() == 0 { break }
         loop byte in chunk { bytes.push(byte) }
         if bytes.len() > limit {
             return Err(NixIndexError.Invalid("read {path}: file exceeds its read bound"))
         }
     }
-    after: files.stat(path) !! return Err(NixIndexError.Transport("read {path}: {err}"))
+    after: files.stat(path) !! return Err(NixIndexError.Transport("read {path}: {err:Debug}"))
     if bytes.len() != expected.size || after.id != expected.id {
         return Err(NixIndexError.Transport("read {path}: file changed while reading"))
     }
@@ -741,24 +741,24 @@ nix_index_write_atomic: fn(path: String, bytes: [U8], replace: Bool) -[FS, Env]>
 }
 
 nix_index_publish: fn(temporary: String, path: String, parent: String, bytes: [U8], replace: Bool) -[FS]> NixIndexError! {
-    ^out: files.create(temporary, if_exists: .Refuse, mode: 0o600, links: .Refuse) !! return Err(NixIndexError.Transport("write {path}: {err}"))
-    out.write_bytes(bytes) !! return Err(NixIndexError.Transport("write {path}: {err}"))
-    out.fsync() !! return Err(NixIndexError.Transport("write {path}: {err}"))
+    ^out: files.create(temporary, if_exists: .Refuse, mode: 0o600, links: .Refuse) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
+    out.write_bytes(bytes) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
+    out.fsync() !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
     if replace {
-        files.rename(temporary, path) !! return Err(NixIndexError.Transport("write {path}: {err}"))
-        files.fsync(parent) !! return Err(NixIndexError.Transport("write {path}: {err}"))
+        files.rename(temporary, path) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
+        files.fsync(parent) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
         return
     }
     if files.hard_link(temporary, path) == {
         .Ok(_) -> {
-            files.remove(temporary) !! return Err(NixIndexError.Transport("write {path}: {err}"))
-            files.fsync(parent) !! return Err(NixIndexError.Transport("write {path}: {err}"))
+            files.remove(temporary) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
+            files.fsync(parent) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
         }
         .Err(error) -> {
             if !nix_io_is_already_exists(error) {
-                return Err(NixIndexError.Transport("write {path}: {error}"))
+                return Err(NixIndexError.Transport("write {path}: {error:Debug}"))
             }
-            info: files.stat(path) !! return Err(NixIndexError.Transport("write {path}: {err}"))
+            info: files.stat(path) !! return Err(NixIndexError.Transport("write {path}: {err:Debug}"))
             if info.is_symlink || !info.is_file {
                 return Err(NixIndexError.Transport("write {path}: immutable nix index object is not a regular file"))
             }

@@ -509,13 +509,13 @@ connect: fn(width: Int, height: Int, title: String) -[Env, Net, Time]> Connectio
         return Err(UIError.Connect("XDG_RUNTIME_DIR is not set"))
     }
     path: if display.starts_with("/") { display } else { "{runtime}/{display}" }
-    stream: net.unix_connect(path) !! return Err(UIError.Connect("{path}: {err}"))
-    ^wake: sys.open_pipe() !! return Err(UIError.Protocol("opening the window's wake pipe failed: {err}"))
+    stream: net.unix_connect(path) !! return Err(UIError.Connect("{path}: {err:Debug}"))
+    ^wake: sys.open_pipe() !! return Err(UIError.Protocol("opening the window's wake pipe failed: {err:Debug}"))
     wake_write: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no write end"))
     wake_read: wake.pop() ?? return Err(UIError.Protocol("opening the window's wake pipe gave no read end"))
     // Replaced by the first `allocate`; a page until then.
-    memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err}"))
-    chrome_memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err}"))
+    memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err:Debug}"))
+    chrome_memory: sys.shared_memory(4096) !! return Err(UIError.Protocol("allocating window buffers failed: {err:Debug}"))
     look: frame.FrameLook{
         title: title.copy(),
         active: true,
@@ -1186,7 +1186,7 @@ flush: fn(c: ^Connection) -[Net, Time]> {
         return
     }
     net.unix_send(^c.stream, c.out, c.out_fds) !! {
-        fail(^c, UIError.Protocol("sending to the compositor failed: {err}"))
+        fail(^c, UIError.Protocol("sending to the compositor failed: {err:Debug}"))
         return
     }
     c.out.clear()
@@ -1204,7 +1204,7 @@ receive: fn(c: ^Connection, timeout_ns: Int) -[Env, Net, Time]> {
     }
     wait_ns: portal_wait(c, repeat_wait(c, timeout_ns))
     ready: net.unix_wait_wake(^c.stream, c.wake_read, wait_ns) !! {
-        fail(^c, UIError.Protocol("waiting for the compositor failed: {err}"))
+        fail(^c, UIError.Protocol("waiting for the compositor failed: {err:Debug}"))
         return
     }
     if (ready & 2) != 0 {
@@ -1214,7 +1214,7 @@ receive: fn(c: ^Connection, timeout_ns: Int) -[Env, Net, Time]> {
     }
     if (ready & 1) != 0 {
         message: net.unix_receive(^c.stream, RECEIVE_MAX) !! {
-            fail(^c, UIError.Protocol("reading from the compositor failed: {err}"))
+            fail(^c, UIError.Protocol("reading from the compositor failed: {err:Debug}"))
             return
         }
         if message.bytes.len() == 0 && message.fds.len() == 0 {
@@ -1723,7 +1723,7 @@ load_keymap: fn(c: ^Connection, fd: sys.Fd, format: Int, size: Int) -[Env]> {
     }
     max: Int(1..16777216).from_int(size) !! return
     ^bytes: fd.read_at(0, max) !! {
-        fail(^c, UIError.Protocol("reading the keymap failed: {err}"))
+        fail(^c, UIError.Protocol("reading the keymap failed: {err:Debug}"))
         return
     }
     loop bytes.len() > 0 && (Int{bytes[bytes.len() - 1]}) == 0 { _: bytes.pop() }
@@ -2145,7 +2145,7 @@ clipboard_text: fn(c: ^Connection) -[Env, Net, Time]> String UIError! {
 // The data of `offer` as `kind`, read through a pipe whose write end goes
 // to its source (wl_data_offer.receive).
 offer_text: fn(c: ^Connection, offer: Int, kind: String) -[Env, Net, Time]> String UIError! {
-    ^ends: sys.open_pipe() !! return Err(UIError.Protocol("opening a pipe for the clipboard failed: {err}"))
+    ^ends: sys.open_pipe() !! return Err(UIError.Protocol("opening a pipe for the clipboard failed: {err:Debug}"))
     writer: ends.pop() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed"))
     reader: ends.pop() ?? return Err(UIError.Protocol("opening a pipe for the clipboard failed"))
     // receive(mime_type, fd): the write end rides along, and flush closes
@@ -2166,7 +2166,7 @@ read_text: fn(reader: sys.Fd) -[Env, Time]> String UIError! {
         if left <= 0 {
             return Err(UIError.Protocol("the clipboard's holder did not send its text within {CLIPBOARD_WAIT_NS /% 1000000} ms"))
         }
-        chunk: reader.read(65536, left) !! return Err(UIError.Protocol("reading the clipboard failed: {err}"))
+        chunk: reader.read(65536, left) !! return Err(UIError.Protocol("reading the clipboard failed: {err:Debug}"))
         if chunk.len() == 0 { break }
         if bytes.len() + chunk.len() > CLIPBOARD_MAX {
             return Err(UIError.Size("the clipboard holds more than {CLIPBOARD_MAX} bytes of text"))
@@ -2421,13 +2421,13 @@ set_icon: fn(c: ^Connection, icon: UIIcon) -[Env]> UIError! {
         ^total: 0
         loop image in icon.images { total += image.pixels.len() }
         room: Int(1..1073741824).from_int(total) !! return Err(UIError.Size("the icon's {total} bytes do not fit one pool of 1 GiB"))
-        ^memory: sys.shared_memory(room) !! return Err(UIError.Protocol("allocating the icon failed: {err}"))
+        ^memory: sys.shared_memory(room) !! return Err(UIError.Protocol("allocating the icon failed: {err:Debug}"))
         ^offset: 0
         loop image in icon.images {
             shm_write(^memory, offset, premultiplied_argb(image.pixels), "writing the icon") !! return Err(err)
             offset += image.pixels.len()
         }
-        descriptor: memory.descriptor() !! return Err(UIError.Protocol("sharing the icon failed: {err}"))
+        descriptor: memory.descriptor() !! return Err(UIError.Protocol("sharing the icon failed: {err:Debug}"))
         pool = new_id(^c)
         // wl_shm.create_pool(new_id, fd, size): the descriptor rides along.
         request(^c, c.shm, 0, words([Int]{pool, total}))
@@ -2610,11 +2610,11 @@ allocate: fn(c: ^Connection, width: Int, height: Int) -[Env, Net, Time]> {
         return
     }
     memory: sys.shared_memory(room) !! {
-        fail(^c, UIError.Protocol("allocating window buffers failed: {err}"))
+        fail(^c, UIError.Protocol("allocating window buffers failed: {err:Debug}"))
         return
     }
     descriptor: memory.descriptor() !! {
-        fail(^c, UIError.Protocol("sharing window buffers failed: {err}"))
+        fail(^c, UIError.Protocol("sharing window buffers failed: {err:Debug}"))
         return
     }
     c.logical_width = logical_w
@@ -2874,11 +2874,11 @@ allocate_chrome: fn(c: ^Connection, width: Int, height: Int) -[Env]> {
         return
     }
     memory: sys.shared_memory(room) !! {
-        fail(^c, UIError.Protocol("allocating the window frame failed: {err}"))
+        fail(^c, UIError.Protocol("allocating the window frame failed: {err:Debug}"))
         return
     }
     descriptor: memory.descriptor() !! {
-        fail(^c, UIError.Protocol("sharing the window frame failed: {err}"))
+        fail(^c, UIError.Protocol("sharing the window frame failed: {err:Debug}"))
         return
     }
     c.chrome_pool = new_id(^c)
@@ -2955,18 +2955,18 @@ shm_span: fn(n: Int, what: String) -> Int(0..1073741824) UIError! {
 }
 
 shm_write: fn(memory: ^sys.SharedMemory, at: Int, bytes: [U8], what: String) -[Env]> UIError! {
-    memory.write(shm_span(at, what)!, bytes) !! return Err(UIError.Protocol("{what} failed: {err}"))
+    memory.write(shm_span(at, what)!, bytes) !! return Err(UIError.Protocol("{what} failed: {err:Debug}"))
     Ok()
 }
 
 shm_read: fn(memory: sys.SharedMemory, at: Int, count: Int, what: String) -[Env]> [U8] UIError! {
-    Ok(memory.read(shm_span(at, what)!, shm_span(count, what)!) !! return Err(UIError.Protocol("{what} failed: {err}")))
+    Ok(memory.read(shm_span(at, what)!, shm_span(count, what)!) !! return Err(UIError.Protocol("{what} failed: {err:Debug}")))
 }
 
 shm_fill: fn(memory: ^sys.SharedMemory, at: Int, count: Int, value: Int, what: String) -[Env]> UIError! {
     pixels: Int(0..268435456).from_int(count) !! return Err(UIError.Protocol("{what} failed: {count} pixels do not fit shared memory"))
     word: Int(0..4294967295).from_int(value) !! return Err(UIError.Protocol("{what} failed: {value} is not a 32-bit pixel"))
-    memory.fill_u32(shm_span(at, what)!, pixels, word) !! return Err(UIError.Protocol("{what} failed: {err}"))
+    memory.fill_u32(shm_span(at, what)!, pixels, word) !! return Err(UIError.Protocol("{what} failed: {err:Debug}"))
     Ok()
 }
 
@@ -2980,7 +2980,7 @@ shm_pixels: fn(memory: ^sys.SharedMemory, offset: Int, pixels: [U8], stride: Int
     top: Int(0..16384).from_int(y) !! return Err(outside)
     across: Int(0..16384).from_int(width) !! return Err(outside)
     down: Int(0..16384).from_int(height) !! return Err(outside)
-    memory.write_pixels(shm_span(offset, what)!, pixels, row, left, top, across, down, format) !! return Err(UIError.Protocol("{what} failed: {err}"))
+    memory.write_pixels(shm_span(offset, what)!, pixels, row, left, top, across, down, format) !! return Err(UIError.Protocol("{what} failed: {err:Debug}"))
     Ok()
 }
 

@@ -566,7 +566,7 @@ is_name: fn(text: String) -> Bool {
 packages: fn(options: Options, verb: String) -> [String] {
     tool: files.join(options.tree, "Tools/Agent/CompilerPackages.jet")
     receipt: process.cmd([String]{options.tool, tool, "--root", options.tree, verb}).output_limit(GIB).run() !! {
-        term.eprint("Throughput.jet: cannot run {options.tool}: {err}")
+        term.eprint("Throughput.jet: cannot run {options.tool}: {err:Debug}")
         process.exit(1)
         return [String]{}
     }
@@ -629,7 +629,7 @@ corpus_source: fn(options: Options, inputs: [String]) -> Source {
 copy_project: fn(options: Options, inputs: [String], project: String) -> String? {
     loop folder in ([String]{"Compiler", "Core"}) {
         root: files.join(options.tree, folder)
-        entries: files.walk_files(root, None, [String]{".jet"}).list() !! return Val("cannot list {root}: {err}")
+        entries: files.walk_files(root, None, [String]{".jet"}).list() !! return Val("cannot list {root}: {err:Debug}")
         loop entry in entries {
             if copy_input(options.tree, project, "{folder}/{entry.relative}") == .Val(problem) {
                 return Val(problem)
@@ -646,8 +646,8 @@ copy_project: fn(options: Options, inputs: [String], project: String) -> String?
 // Copies the file `input` of `tree` to the same place under `project`.
 copy_input: fn(tree: String, project: String, input: String) -> String? {
     target: files.join(project, input)
-    files.create_dir_all(files.dirname(target)) !! return Val("cannot create {files.dirname(target)}: {err}")
-    files.copy(files.join(tree, input), target) !! return Val("cannot copy {input}: {err}")
+    files.create_dir_all(files.dirname(target)) !! return Val("cannot create {files.dirname(target)}: {err:Debug}")
+    files.copy(files.join(tree, input), target) !! return Val("cannot copy {input}: {err:Debug}")
     None
 }
 
@@ -671,7 +671,7 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     ^failed: Run{mode: mode, repeat: repeat, compiler: compiler, rc: 1, wall_ns: 0, cpu_ns: 0, instructions: -1, cycles: -1, peak_bytes: 0, lines: lines, trace: None, note: "", budget: ""}
     loop dir in ([String]{project, cache}) {
         files.create_dir_all(dir) !! {
-            failed.note = "cannot create {dir}: {err}"
+            failed.note = "cannot create {dir}: {err:Debug}"
             return failed
         }
     }
@@ -688,7 +688,7 @@ measure: fn(options: Options, inputs: [String], lines: Int, jet: String, identit
     if options.cpus.len() > 0 { spec = spec.cpu_affinity(options.cpus.copy()) }
     started: time.unix_ns()
     receipt: spec.run() !! {
-        failed.note = "cannot run {jet}: {err}"
+        failed.note = "cannot run {jet}: {err:Debug}"
         return failed
     }
     wall: time.unix_ns() - started
@@ -753,7 +753,7 @@ check_budget: fn(options: Options, base: String, lines: Int, outside_ns: Int) ->
     // `jet run FILE --` hands every flag after `--` to the checker; before it,
     // jet reads them as its own flags and refuses them.
     argv: [String]{options.tool, "run", files.join(options.tree, "Tools/Perf/Budget/Check/run.jet"), "--", files.join(base, "trace.jsonl"), "--budget", budget_file, "--column", options.budget, "--clock", clock, "--lines", "{lines}"}
-    receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! return "error {err}"
+    receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! return "error {err:Debug}"
     ^report_value: "{receipt.output}{receipt.errors}"
     files.write(files.join(base, "budget.txt"), report_value) !! ()
     if receipt.code > 1 { return "error {receipt.code}" }
@@ -883,7 +883,7 @@ keep_run: fn(options: Options, run_value: Run, commit: String, jet: String, load
     stamp: "{time.now().to_unix_ms() /% 1000}"
     ^text: if files.is_file(options.out) { "" } else { "kind\tunix_s\tcommit\tjet\tload\t{RUN_HEADER.join("\t")}\n" }
     loop row in tsv_rows(run_value, stamp, commit, jet, load) { text = "{text}{row}\n" }
-    files.append_all(options.out, text) !! term.eprint("Throughput.jet: cannot append to {options.out}: {err}")
+    files.append_all(options.out, text) !! term.eprint("Throughput.jet: cannot append to {options.out}: {err:Debug}")
 }
 
 // The first form: the corpus in each mode. Returns the exit code.
@@ -1276,15 +1276,15 @@ batch_build: fn(report_value: String, trace: String, instructions: Int) -> Batch
 // uncounted.
 batch_dir: fn(dir: String) -> BatchBuild? {
     report_value: files.read(files.join(dir, "time.txt")) !! {
-        term.eprint("Throughput.jet: cannot read {dir}/time.txt: {err}")
+        term.eprint("Throughput.jet: cannot read {dir}/time.txt: {err:Debug}")
         return None
     }
     trace: files.read(files.join(dir, "trace.txt")) !! {
-        term.eprint("Throughput.jet: cannot read {dir}/trace.txt: {err}")
+        term.eprint("Throughput.jet: cannot read {dir}/trace.txt: {err:Debug}")
         return None
     }
     counts: files.read(files.join(dir, "counts.jettrace")) !! {
-        term.eprint("Throughput.jet: cannot read {dir}/counts.jettrace: {err}")
+        term.eprint("Throughput.jet: cannot read {dir}/counts.jettrace: {err:Debug}")
         ""
     }
     build: batch_build(report_value, trace, trace_counts(counts).instructions_u ?? -1) ?? {
@@ -1403,7 +1403,7 @@ batch_ab: fn(options: Options) -> String {
         ab.work = files.join(sys.temp_dir(), "jet-batch-ab-{time.now().to_unix_ms()}")
     }
     files.create_dir_all(ab.work) !! {
-        term.eprint("Throughput.jet: cannot create the work directory {ab.work}: {err}")
+        term.eprint("Throughput.jet: cannot create the work directory {ab.work}: {err:Debug}")
         return "INCONCLUSIVE"
     }
     previous_identity: identity_of(previous_jet)
@@ -1495,7 +1495,7 @@ run_batch: fn(options: Options) -> Int {
             cells: batch_cells(row)
             text = "{text}batch\t{stamp}\t{options.batch}\t{options.current}\t{cells[0]}\t{cells[1]}\t{cells[2]}\t{cells[4]}\n"
         }
-        files.append_all(options.out, text) !! term.eprint("Throughput.jet: cannot append to {options.out}: {err}")
+        files.append_all(options.out, text) !! term.eprint("Throughput.jet: cannot append to {options.out}: {err:Debug}")
     }
     print("")
     ^verdicts: rows.map(fn(r) { r.status.partition(" ").head.copy() })
@@ -2297,7 +2297,7 @@ prepare_bench: fn(options: Options, pins: BenchFile, id: String, dir: String) ->
     generator: [String]{"jet", "run", "Tools/Perf/Scaling/Generate/run.jet", "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}"}
     argv: [String]{options.tool, "run", files.join(options.tree, "Tools/Perf/Scaling/Generate/run.jet"), "--", "mixed", "--code-lines", "{pin.code_lines}", "--seed", "{pin.seed}", project}
     receipt: process.cmd(argv).cwd(options.tree).output_limit(GIB).run() !! {
-        prepared.failures.push("{id}: cannot run the generator: {err}")
+        prepared.failures.push("{id}: cannot run the generator: {err:Debug}")
         return prepared
     }
     if receipt.code != 0 {
@@ -2329,7 +2329,7 @@ prepare_selfhost: fn(options: Options, inputs: [String]) -> Prepared {
 
 // Copies every file under `from` to the same place under `to`.
 copy_tree: fn(from: String, to: String) -> String? {
-    entries: files.walk_files(from).list() !! return Val("cannot list {from}: {err}")
+    entries: files.walk_files(from).list() !! return Val("cannot list {from}: {err:Debug}")
     loop entry in entries {
         if copy_input(from, to, entry.relative) == .Val(problem) { return Val(problem) }
     }
@@ -2361,7 +2361,7 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     trace_file: files.join(dir, "trace.jsonl")
     loop path in ([String]{project, cache}) {
         files.create_dir_all(path) !! {
-            sample.problems.push("cannot create {path}: {err}")
+            sample.problems.push("cannot create {path}: {err:Debug}")
             return sample
         }
     }
@@ -2381,7 +2381,7 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     spawned_ms: time.now().to_unix_ms()
     started: time.unix_ns()
     receipt: spec.run() !! {
-        sample.problems.push("cannot run {jet}: {err}")
+        sample.problems.push("cannot run {jet}: {err:Debug}")
         return sample
     }
     sample.wall_ns = time.unix_ns() - started
@@ -2417,13 +2417,13 @@ cell_sample: fn(options: Options, inputs: [String], jet: String, identity: Strin
     }
     if built.len() != 1 { return sample }
     bytes: files.read_bytes(built[0]) !! {
-        sample.problems.push("cannot read {built[0]}: {err}")
+        sample.problems.push("cannot read {built[0]}: {err:Debug}")
         return sample
     }
     sample.artifact_sha256 = crypto.sha256(bytes).hex()
     if !prepared.program.golden || sample.problems.len() > 0 { return sample }
     ran: process.cmd([String]{built[0].copy()}).cwd(dir).env("NO_COLOR", "1").timeout(time.duration_seconds(120)).output_limit(GIB).run() !! {
-        sample.problems.push("cannot run the artifact: {err}")
+        sample.problems.push("cannot run the artifact: {err:Debug}")
         return sample
     }
     sample.run_exit = ran.code
@@ -2466,7 +2466,7 @@ run_lane: fn(options: Options, jet: String, identity: String) -> Int {
     budgets: json.decode<BudgetFile>(files.read(files.join(options.tree, BUDGET_FILE)) !! "") !! usage("cannot read {BUDGET_FILE}")
     manifest: json.decode<Manifest>(files.read(files.join(options.tree, "Tools/Gauntlet/measurement-manifest.json")) !! "") !! usage("cannot read Tools/Gauntlet/measurement-manifest.json")
     cell: manifest.axes.compile_throughput
-    compiler_bytes: files.read_bytes(jet) !! usage("cannot read JET={jet}: {err}")
+    compiler_bytes: files.read_bytes(jet) !! usage("cannot read JET={jet}: {err:Debug}")
     profile: if {
         options.profile != "" -> { options.profile.copy() }
         identity != "" -> { "IDENTITY {identity}" }
@@ -2537,12 +2537,12 @@ run_lane: fn(options: Options, jet: String, identity: String) -> Int {
     receipt.passed = receipt.failures.len() == 0
     if options.lane == "quick" && options.write_baseline != "" && receipt.passed {
         text: json.to_string_pretty(quick_baseline(receipt)) !! usage("cannot encode the baseline: {err.reason}")
-        files.write(options.write_baseline, "{text}\n") !! usage("cannot write {options.write_baseline}: {err}")
+        files.write(options.write_baseline, "{text}\n") !! usage("cannot write {options.write_baseline}: {err:Debug}")
     }
     receipt_file: if options.receipt != "" { options.receipt.copy() } else { files.join(options.work, "receipt.json") }
     files.create_dir_all(files.dirname(receipt_file)) !! ()
     text: json.to_string_pretty(receipt) !! usage("cannot encode the receipt: {err.reason}")
-    files.write(receipt_file, "{text}\n") !! usage("cannot write {receipt_file}: {err}")
+    files.write(receipt_file, "{text}\n") !! usage("cannot write {receipt_file}: {err:Debug}")
     loop line in lane_report(receipt) { print(line) }
     print("receipt: {receipt_file}")
     loop failure in receipt.failures { term.eprint("FAIL {failure}") }
@@ -2578,7 +2578,7 @@ run: fn() {
     if options.work == "" {
         options.work = files.join(sys.temp_dir(), "jet-throughput-{time.now().to_unix_ms()}")
     }
-    files.create_dir_all(options.work) !! usage("cannot create the work directory {options.work}: {err}")
+    files.create_dir_all(options.work) !! usage("cannot create the work directory {options.work}: {err:Debug}")
     identity: identity_of(jet)
     if {
         options.lane != "" -> process.exit(run_lane(options, jet, identity))
@@ -2652,7 +2652,7 @@ test_run: fn(repeat: Int, rc: Int, wall_s: Int) -> Run {
 }
 
 #Test("the phase budget table is budget.json's target column, composes to its rate and is the reference's") {
-    file: json.decode<BudgetFile>(files.read(BUDGET_FILE) !! panic("read {BUDGET_FILE}: {err}")) !! panic("decode {BUDGET_FILE}")
+    file: json.decode<BudgetFile>(files.read(BUDGET_FILE) !! panic("read {BUDGET_FILE}: {err:Debug}")) !! panic("decode {BUDGET_FILE}")
     column: file.target.column
     ^total: Float{0.0}
     loop pin in file.rows {
@@ -2665,7 +2665,7 @@ test_run: fn(repeat: Int, rc: Int, wall_s: Int) -> Run {
     assert(rate * 100 < file.target.lines_per_second * 101)
     table: budget_table(file)
     assert_eq(table[table.len() - 1], "| total | end to end | | 33.3 | 30.0M | |")
-    reference: files.read("Docs/Spec/Reference/compiler-speed.md") !! panic("read the compiler-speed reference: {err}")
+    reference: files.read("Docs/Spec/Reference/compiler-speed.md") !! panic("read the compiler-speed reference: {err:Debug}")
     assert(reference.contains(table.join("\n")))
 }
 

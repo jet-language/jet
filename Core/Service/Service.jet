@@ -42,11 +42,7 @@ ServiceError: enum {
     Expired(String),
 
     impl Display {
-        display: fn(self) -> String { self.detail() }
-    }
-
-    impl Describe {
-        public: fn(self) -> String {
+        display: fn(self) -> String {
             if self == {
                 .Full(_) -> "Service capacity exceeded."
                 .Ambiguous(_) -> "Service target is ambiguous."
@@ -60,8 +56,10 @@ ServiceError: enum {
                 .Expired(_) -> "Service lease expired."
             }
         }
+    }
 
-        detail: fn(self) -> String {
+    impl Debug {
+        debug: fn(self) -> String {
             if self == {
                 .Full(message) -> message.copy()
                 .Ambiguous(message) -> message.copy()
@@ -88,13 +86,11 @@ Refused: struct<Q> {
     value: Q?,
 
     impl Display {
-        display: fn(self) -> String { self.reason.detail() }
+        display: fn(self) -> String { self.reason.display() }
     }
 
-    impl Describe {
-        public: fn(self) -> String { self.reason.public() }
-
-        detail: fn(self) -> String { self.reason.detail() }
+    impl Debug {
+        debug: fn(self) -> String { self.reason.debug() }
     }
 }
 
@@ -111,8 +107,8 @@ ToolErrorReport: struct {
         ToolErrorReport{tool: tool, is_error: false, public_content: content, operator_detail: ""}
     }
 
-    from_error: fn<E: Describe>(tool: String, error: E) -> ToolErrorReport {
-        ToolErrorReport{tool: tool, is_error: true, public_content: error.public(), operator_detail: error.detail()}
+    from_error: fn<E: [Display, Debug]>(tool: String, error: E) -> ToolErrorReport {
+        ToolErrorReport{tool: tool, is_error: true, public_content: "{error}", operator_detail: "{error:Debug}"}
     }
 
     /// Renders the caller-facing MCP tool result JSON (`isError` + `content`)
@@ -690,16 +686,16 @@ priv observe: fn(tree: ServiceTree) -> String {
 }
 
 #Test("service errors keep every message and delivery receipts keep every field") {
-    assert((ServiceError.Full("full")).detail() == "full")
-    assert((ServiceError.Ambiguous("ambiguous")).detail() == "ambiguous")
-    assert((ServiceError.Unknown("unknown")).detail() == "unknown")
-    assert((ServiceError.NotStarted("not started")).detail() == "not started")
-    assert((ServiceError.Policy("policy")).detail() == "policy")
-    assert((ServiceError.Unavailable("unavailable")).detail() == "unavailable")
-    assert((ServiceError.Partitioned("partitioned")).detail() == "partitioned")
-    assert((ServiceError.Revoked("revoked")).detail() == "revoked")
-    assert((ServiceError.Stale("stale")).detail() == "stale")
-    assert((ServiceError.Expired("expired")).detail() == "expired")
+    assert((ServiceError.Full("full")).debug() == "full")
+    assert((ServiceError.Ambiguous("ambiguous")).debug() == "ambiguous")
+    assert((ServiceError.Unknown("unknown")).debug() == "unknown")
+    assert((ServiceError.NotStarted("not started")).debug() == "not started")
+    assert((ServiceError.Policy("policy")).debug() == "policy")
+    assert((ServiceError.Unavailable("unavailable")).debug() == "unavailable")
+    assert((ServiceError.Partitioned("partitioned")).debug() == "partitioned")
+    assert((ServiceError.Revoked("revoked")).debug() == "revoked")
+    assert((ServiceError.Stale("stale")).debug() == "stale")
+    assert((ServiceError.Expired("expired")).debug() == "expired")
     receipt: DeliveryReceipt{id: "id", state: DeliveryState.Delivered, attempts: 3, retention_until: 4, deadline: 5, idempotency_key: "key", duplicate: true, authority: "authority", generation: 6, signature: "signature"}
     assert(delivery_receipt_show(receipt) == "DeliveryReceipt(id=id, state=Delivered, attempts=3, retention_until=4, deadline=5, key=key, duplicate=true, authority=authority, generation=6, signature=signature)")
 }
@@ -1327,30 +1323,30 @@ priv service_current_dir: fn() -> String? {
     service_sleep_ms(30)
     assert(service_now() >= stamp + 30)
     assert_eq(service_time_rt.workflow_sleep_wait(1000000), 0)
-    authority: service_issue_authority() !! panic("authority: {err}")
+    authority: service_issue_authority() !! panic("authority: {err:Debug}")
     assert_eq(authority.len(), 67)
     assert(authority.starts_with("sa-"))
-    assert(authority != (service_issue_authority() !! panic("authority: {err}")))
+    assert(authority != (service_issue_authority() !! panic("authority: {err:Debug}")))
     assert_eq(service_pid(), service_sys.pid())
-    assert_eq(service_current_dir() ?? "", service_sys.current_dir() !! panic("current_dir: {err}"))
-    dir: service_files.mkdtemp("jet-service-leaves") !! panic("no temp dir: {err}")
+    assert_eq(service_current_dir() ?? "", service_sys.current_dir() !! panic("current_dir: {err:Debug}"))
+    dir: service_files.mkdtemp("jet-service-leaves") !! panic("no temp dir: {err:Debug}")
     nested: "{dir}/a/b"
-    service_create_dirs(nested) !! panic("create_dirs: {err}")
+    service_create_dirs(nested) !! panic("create_dirs: {err:Debug}")
     assert_eq(service_path_kind(nested) !! -1, 1)
     file: "{nested}/state"
-    service_create_private(file, "one".bytes()) !! panic("create_private: {err}")
+    service_create_private(file, "one".bytes()) !! panic("create_private: {err:Debug}")
     assert_eq(service_path_kind(file) !! -1, 0)
-    row: service_stat(file) !! panic("stat: {err}")
+    row: service_stat(file) !! panic("stat: {err:Debug}")
     assert_eq(row[0], 0)
     assert_eq(row[1], 3)
     assert_eq(row[2] % 512, 384)
     assert(service_create_private(file, "two".bytes()) == .Err(.AlreadyExists(_)))
-    service_append_private(file, " two".bytes()) !! panic("append_private: {err}")
-    assert_eq(String.from_bytes(service_read_bytes(file) !! panic("read: {err}")) !! "", "one two")
-    service_replace_private(file, "{nested}/state.tmp", "three".bytes()) !! panic("replace_private: {err}")
-    assert_eq(String.from_bytes(service_read_bytes(file) !! panic("read: {err}")) !! "", "three")
+    service_append_private(file, " two".bytes()) !! panic("append_private: {err:Debug}")
+    assert_eq(String.from_bytes(service_read_bytes(file) !! panic("read: {err:Debug}")) !! "", "one two")
+    service_replace_private(file, "{nested}/state.tmp", "three".bytes()) !! panic("replace_private: {err:Debug}")
+    assert_eq(String.from_bytes(service_read_bytes(file) !! panic("read: {err:Debug}")) !! "", "three")
     assert(service_path_kind("{nested}/state.tmp") == .Err(.NotFound(_)))
-    service_remove(file) !! panic("remove: {err}")
+    service_remove(file) !! panic("remove: {err:Debug}")
     assert(service_read_bytes(file) == .Err(.NotFound(_)))
     service_files.remove_all(dir) !! ()
 }
@@ -1398,7 +1394,7 @@ priv authority_validate_store_path: fn(store: String) ServiceError! {
             }
         }
         .Err(.NotFound(_)) -> {}
-        .Err(error) -> return Err(ServiceError.Unavailable("could not inspect service authority store: {error}"))
+        .Err(error) -> return Err(ServiceError.Unavailable("could not inspect service authority store: {error:Debug}"))
     }
     ^parent: state_parent_lex(store, false)
     loop {
@@ -1411,7 +1407,7 @@ priv authority_validate_store_path: fn(store: String) ServiceError! {
                     }
                 }
                 .Err(.NotFound(_)) -> {}
-                .Err(error) -> return Err(ServiceError.Unavailable("could not inspect service store parent: {error}"))
+                .Err(error) -> return Err(ServiceError.Unavailable("could not inspect service store parent: {error:Debug}"))
             }
         }
         parent = state_parent_lex(directory, false)
@@ -1450,7 +1446,7 @@ priv authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock S
         .Val(parent) -> {
             if parent != "" {
                 if service_create_dirs(parent) == {
-                    .Err(error) -> return Err(ServiceError.Unavailable("could not create service lock directory: {error}"))
+                    .Err(error) -> return Err(ServiceError.Unavailable("could not create service lock directory: {error:Debug}"))
                     .Ok(_) -> {}
                 }
             }
@@ -1472,7 +1468,7 @@ priv authority_file_lock: fn(store: String, suffix: String) -> ServiceFileLock S
                 }
                 service_sleep_ms(1)
             }
-            .Err(error) -> return Err(ServiceError.Unavailable("could not create service authority lock: {error}"))
+            .Err(error) -> return Err(ServiceError.Unavailable("could not create service authority lock: {error:Debug}"))
         }
     }
 }
@@ -1808,7 +1804,7 @@ priv package_authority_read: fn(path: String) -[Env, FS]> String ServiceError! {
 }
 
 priv package_authority_io: fn(path: String, error: IOError) -> ServiceError {
-    ServiceError.Unavailable("job queue authority `{path}` cannot be read or created: {error}")
+    ServiceError.Unavailable("job queue authority `{path}` cannot be read or created: {error:Debug}")
 }
 
 // The issuing authority token of an endpoint, for Core providers (core.jobs)
@@ -2069,8 +2065,8 @@ priv stat_cause: fn(error: IOError) -> String {
         .AlreadyExists(value) -> Val(value)
         .Unsupported(value) -> Val(value)
         .ResourceLimit(_) -> None
-    } ?? return "{error}"
-    context.cause ?? "{error}"
+    } ?? return "{error:Debug}"
+    context.cause ?? "{error:Debug}"
 }
 
 // The path grammar of the machine running the call: a state path names a
@@ -2378,10 +2374,10 @@ priv state_read_unlocked: fn(authority: TreeStateAuthority, adapter: TreeStateAd
     if service_stat(authority.store) == {
         .Ok(value) -> row = value
         .Err(.NotFound(_)) -> return Ok([String]{})
-        .Err(error) -> return Err(state_error("cannot inspect service state store: {error}"))
+        .Err(error) -> return Err(state_error("cannot inspect service state store: {error:Debug}"))
     }
     if row[1] > 134217728 { return Err(state_error("service state store exceeds its byte limit")) }
-    bytes: service_read_bytes(authority.store) !! return Err(state_error("cannot read service state store: {err}"))
+    bytes: service_read_bytes(authority.store) !! return Err(state_error("cannot read service state store: {err:Debug}"))
     state_decode(authority, adapter, bytes)!
 }
 
@@ -2417,7 +2413,7 @@ priv state_create_parent: fn(path: String, label: String) ServiceError! {
     parent: state_parent_lex(path, state_path_windows()) ?? return Ok()
     if parent == "" { return Ok() }
     if service_create_dirs(parent) == {
-        .Err(error) -> { Err(state_error("cannot create service {label} directory: {error}")) }
+        .Err(error) -> { Err(state_error("cannot create service {label} directory: {error:Debug}")) }
         .Ok(_) -> Ok()
     }
 }
@@ -2428,14 +2424,14 @@ priv state_publish: fn(path: String, temporary: String, bytes: [U8], label: Stri
     if service_create_private(temporary, bytes) == {
         .Err(error) -> {
             service_remove(temporary).drop("the temporary is removed best-effort")
-            return Err(state_error("cannot write service {label}: {error}"))
+            return Err(state_error("cannot write service {label}: {error:Debug}"))
         }
         .Ok(_) -> {}
     }
     if service_files_rt.atomic_rename(temporary, path) == {
         .Err(error) -> {
             service_remove(temporary).drop("the temporary is removed best-effort")
-            Err(state_error("cannot publish service {label}: {error}"))
+            Err(state_error("cannot publish service {label}: {error:Debug}"))
         }
         .Ok(_) -> Ok()
     }
@@ -2455,18 +2451,18 @@ priv state_append: fn(authority: TreeStateAuthority, record: String) ServiceErro
     if service_stat(authority.store) == {
         .Ok(value) -> row = value
         .Err(.NotFound(_)) -> return state_write_unlocked(authority, TreeStateAdapter.EventLog, [String]{record})!
-        .Err(error) -> return Err(state_error("cannot inspect service state store before append: {error}"))
+        .Err(error) -> return Err(state_error("cannot inspect service state store before append: {error:Debug}"))
     }
     frame: workflow_frame(record).bytes()
     if row[1] > 134217728 - frame.len() {
         return Err(ServiceError.Policy("service state store exceeds its byte limit"))
     }
     if service_files_rt.append_bytes_os(authority.store, frame) == {
-        .Err(error) -> return Err(state_error("cannot append state event: {error}"))
+        .Err(error) -> return Err(state_error("cannot append state event: {error:Debug}"))
         .Ok(_) -> {}
     }
     if service_files_rt.fsync_raw(authority.store) == {
-        .Err(error) -> { Err(state_error("cannot sync state event: {error}")) }
+        .Err(error) -> { Err(state_error("cannot sync state event: {error:Debug}")) }
         .Ok(_) -> Ok()
     }
 }
@@ -2802,7 +2798,7 @@ priv rollout_store_load: fn(tree: ServiceTree) -> RolloutState? ServiceError! {
         .Err(_) -> return Ok(None)
     }
     if row[1] > 4194304 { return Err(state_error("service rollout journal exceeds its byte limit")) }
-    bytes: service_read_bytes(path) !! return Err(state_error("cannot read service rollout journal: {err}"))
+    bytes: service_read_bytes(path) !! return Err(state_error("cannot read service rollout journal: {err:Debug}"))
     Ok(Val(rollout_decode(tree.name, bytes)!))
 }
 
@@ -4201,12 +4197,12 @@ priv authority_read: fn(runtime: ServiceRuntime) -> [DeliveryRecord] ServiceErro
     if service_stat(runtime.store) == {
         .Ok(value) -> row = value
         .Err(.NotFound(_)) -> return Ok([DeliveryRecord]{})
-        .Err(error) -> return Err(authority_error("could not open service store: {error}"))
+        .Err(error) -> return Err(authority_error("could not open service store: {error:Debug}"))
     }
     if row[1] > 134217728 {
         return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
     }
-    bytes: service_read_bytes(runtime.store) !! return Err(authority_error("could not read service store: {err}"))
+    bytes: service_read_bytes(runtime.store) !! return Err(authority_error("could not read service store: {err:Debug}"))
     if !service_utf8(bytes) {
         return Err(authority_error("could not read service store: stream did not contain valid UTF-8"))
     }
@@ -4248,11 +4244,11 @@ priv authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String])
                 return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
             }
             if service_create_private(runtime.store, record) == {
-                .Err(error) -> return Err(authority_error("could not open service store: {error}"))
+                .Err(error) -> return Err(authority_error("could not open service store: {error:Debug}"))
                 .Ok(_) -> return Ok()
             }
         }
-        .Err(error) -> return Err(authority_error("could not read service store before append: {error}"))
+        .Err(error) -> return Err(authority_error("could not read service store before append: {error:Debug}"))
     }
     if existing.len() > 134217728 - record.len() {
         return Err(ServiceError.Policy("service authority log exceeds its byte limit"))
@@ -4270,16 +4266,16 @@ priv authority_append: fn(runtime: ServiceRuntime, op: String, fields: [String])
         loop byte in record { repaired.push(byte) }
         temporary: "{runtime.store}.jet-repair-{service_pid()}-{service_now()}-{state_temp_sequence()}"
         if service_replace_private(runtime.store, temporary, repaired) == {
-            .Err(error) -> return Err(authority_error("could not repair service authority log tail: {error}"))
+            .Err(error) -> return Err(authority_error("could not repair service authority log tail: {error:Debug}"))
             .Ok(_) -> return Ok()
         }
     }
     if service_files_rt.append_bytes_os(runtime.store, record) == {
-        .Err(error) -> return Err(authority_error("could not append service receipt: {error}"))
+        .Err(error) -> return Err(authority_error("could not append service receipt: {error:Debug}"))
         .Ok(_) -> {}
     }
     if service_files_rt.fsync_raw(runtime.store) == {
-        .Err(error) -> { Err(authority_error("could not commit service receipt: {error}")) }
+        .Err(error) -> { Err(authority_error("could not commit service receipt: {error:Debug}")) }
         .Ok(_) -> Ok()
     }
 }
@@ -5066,13 +5062,13 @@ priv pending_rollback_error: fn(error: ServiceError, authority_error: ServiceErr
     if authority_error == {
         .Val(rollback) -> {
             if mailbox_error == {
-                .Val(mailbox) -> return ServiceError.Policy("{error.detail()}; authority rollback failed: {rollback.detail()}; mailbox rollback failed: {mailbox.detail()}")
-                .None -> return ServiceError.Policy("{error.detail()}; authority rollback failed: {rollback.detail()}; unmarked receipts remain recoverable from the authority log")
+                .Val(mailbox) -> return ServiceError.Policy("{error.debug()}; authority rollback failed: {rollback.debug()}; mailbox rollback failed: {mailbox.debug()}")
+                .None -> return ServiceError.Policy("{error.debug()}; authority rollback failed: {rollback.debug()}; unmarked receipts remain recoverable from the authority log")
             }
         }
         .None -> {
             if mailbox_error == {
-                .Val(mailbox) -> return ServiceError.Policy("{error.detail()}; mailbox rollback failed: {mailbox.detail()}")
+                .Val(mailbox) -> return ServiceError.Policy("{error.debug()}; mailbox rollback failed: {mailbox.debug()}")
                 .None -> return error.copy()
             }
         }
@@ -5084,10 +5080,10 @@ priv pending_rollback_error: fn(error: ServiceError, authority_error: ServiceErr
     requeue_error: ServiceError.Policy("requeue")
     restore_error: ServiceError.Policy("restore")
     both: pending_rollback_error(send_error, Val(requeue_error), Val(restore_error))
-    assert(both.detail() == "service authority delivery exceeded mailbox capacity; authority rollback failed: requeue; mailbox rollback failed: restore")
+    assert(both.debug() == "service authority delivery exceeded mailbox capacity; authority rollback failed: requeue; mailbox rollback failed: restore")
     recoverable: pending_rollback_error(send_error, Val(requeue_error), None)
-    assert(recoverable.detail() == "service authority delivery exceeded mailbox capacity; authority rollback failed: requeue; unmarked receipts remain recoverable from the authority log")
-    assert((pending_rollback_error(send_error, None, Val(restore_error)).detail()) == "service authority delivery exceeded mailbox capacity; mailbox rollback failed: restore")
+    assert(recoverable.debug() == "service authority delivery exceeded mailbox capacity; authority rollback failed: requeue; unmarked receipts remain recoverable from the authority log")
+    assert((pending_rollback_error(send_error, None, Val(restore_error)).debug()) == "service authority delivery exceeded mailbox capacity; mailbox rollback failed: restore")
     assert(pending_rollback_error(send_error, None, None) == send_error)
 }
 
@@ -6400,7 +6396,7 @@ priv fail_worker: fn(tree: ^ServiceTree, endpoint: ServiceEndpoint) ServiceError
                     }
                 }
                 if rollback == {
-                    .Val(failure) -> return Err(ServiceError.Policy("{error.detail()}; service failure authority rollback failed: {failure.detail()}"))
+                    .Val(failure) -> return Err(ServiceError.Policy("{error.debug()}; service failure authority rollback failed: {failure.debug()}"))
                     .None -> return Err(error)
                 }
             }
@@ -6463,7 +6459,7 @@ priv bind_delivery_endpoint: fn(tree: ServiceTree, endpoint: ServiceEndpoint) Se
 // `error`, or a Policy that also names the failed recovery `step`.
 priv recovery_error: fn(error: ^^ServiceError, recovery: ServiceError?, step: String) -> ServiceError {
     failure: recovery ?? return error
-    ServiceError.Policy("{error.detail()}; {step} failed: {failure.detail()}")
+    ServiceError.Policy("{error.debug()}; {step} failed: {failure.debug()}")
 }
 
 priv names_remove: fn(names: ^[String], name: String) {
@@ -6827,7 +6823,7 @@ priv discard_rollback_store: fn(path: String) -> ServiceError? {
     if path == "" { return None }
     if service_remove(path) == {
         .Err(.NotFound(_)) -> None
-        .Err(error) -> Val(state_error("cannot retire failed service rollback store: {error}"))
+        .Err(error) -> Val(state_error("cannot retire failed service rollback store: {error:Debug}"))
         .Ok(_) -> None
     }
 }
@@ -6835,14 +6831,14 @@ priv discard_rollback_store: fn(path: String) -> ServiceError? {
 priv rollout_failure: fn(primary: ^^ServiceError, authority: ServiceError?, cleanup: ServiceError?) -> ServiceError {
     ^failures: [String]{}
     if authority == .Val(error) {
-        failures.push("authority rollback failed: {error.detail()}")
+        failures.push("authority rollback failed: {error.debug()}")
     }
     if cleanup == .Val(error) {
-        failures.push("rollback store cleanup failed: {error.detail()}")
+        failures.push("rollback store cleanup failed: {error.debug()}")
     }
     if failures.len() == 0 { return primary }
     joined: failures.join("; ")
-    ServiceError.Policy("{primary.detail()}; {joined}")
+    ServiceError.Policy("{primary.debug()}; {joined}")
 }
 
 // Re-register a worker's pre-rollout route after a failed rollout.
@@ -7004,7 +7000,7 @@ priv restore_rollback: fn(tree: ^ServiceTree, from: Int, plan: RollbackPlan) Ser
         tree.snapshot = if records.len() == 0 { None } else { Val(records[0]) }
     } else if tree.state_adapter == TreeStateAdapter.EventLog { tree.event_log = records }
     if service_remove(plan.store) == {
-        .Err(error) -> return Err(state_error("cannot retire service rollback store: {error}"))
+        .Err(error) -> return Err(state_error("cannot retire service rollback store: {error:Debug}"))
         .Ok(_) -> {}
     }
 }

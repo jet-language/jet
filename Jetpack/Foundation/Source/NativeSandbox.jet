@@ -187,7 +187,7 @@ foundation_linux_bwrap_probe: fn(bwrap: String, pinned: Bool) -[FS, Env, Exec, T
     }
     ^argv: foundation_linux_sandbox_argv(bwrap, None, None, [String:String]{}, false, false, false, mounts, None)
     loop part in command { argv.push(part) }
-    receipt: process.cmd(argv).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS)).run() !! return Val("bubblewrap backend probe failed: {err}")
+    receipt: process.cmd(argv).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS)).run() !! return Val("bubblewrap backend probe failed: {err:Debug}")
     if receipt.timed_out {
         return Val("bubblewrap backend probe timed out after {NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS}ms")
     }
@@ -257,13 +257,13 @@ foundation_pinned_bwrap: fn() -[FS, Env]> String NativeSandboxError! {
                 }
                 return Ok(path)
             }
-            .Err(error) -> return Err(NativeSandboxError.IO("read Jet's pinned bubblewrap `{path}`: {error}"))
+            .Err(error) -> return Err(NativeSandboxError.IO("read Jet's pinned bubblewrap `{path}`: {error:Debug}"))
         }
     }
     beside: foundation_beside_jet(asset.file) ?? {
         return Err(NativeSandboxError.Unsupported("Jet's pinned bubblewrap `{asset.file}` is not in the Hangar (`{path}`) or beside jet"))
     }
-    bytes: files.read_bytes(beside) !! return Err(NativeSandboxError.IO("read Jet's pinned bubblewrap `{beside}`: {err}"))
+    bytes: files.read_bytes(beside) !! return Err(NativeSandboxError.IO("read Jet's pinned bubblewrap `{beside}`: {err:Debug}"))
     foundation_install_pinned_bwrap(bytes, asset, "`{beside}`") !! return Err(err)
     Ok(path)
 }
@@ -297,11 +297,11 @@ foundation_install_pinned_bwrap: fn(bytes: [U8], asset: NativeSandboxBwrapAsset,
     }
     path: foundation_pinned_bwrap_path(asset)
     directory: files.dirname(path)
-    files.create_dir_all(directory) !! return Err(NativeSandboxError.IO("create `{directory}`: {err}"))
+    files.create_dir_all(directory) !! return Err(NativeSandboxError.IO("create `{directory}`: {err:Debug}"))
     staging: files.join(directory, ".{NATIVE_SANDBOX_BWRAP_NAME}.partial-{process.current_pid()}")
-    files.write_bytes(staging, bytes) !! return Err(NativeSandboxError.IO("write `{staging}`: {err}"))
-    files.set_mode(staging, 0o555) !! return Err(NativeSandboxError.IO("set the mode of `{staging}`: {err}"))
-    files.rename(staging, path) !! return Err(NativeSandboxError.IO("install Jet's pinned bubblewrap at `{path}`: {err}"))
+    files.write_bytes(staging, bytes) !! return Err(NativeSandboxError.IO("write `{staging}`: {err:Debug}"))
+    files.set_mode(staging, 0o555) !! return Err(NativeSandboxError.IO("set the mode of `{staging}`: {err:Debug}"))
+    files.rename(staging, path) !! return Err(NativeSandboxError.IO("install Jet's pinned bubblewrap at `{path}`: {err:Debug}"))
 }
 
 // Download the pinned Bubblewrap into the Hangar from `JET_BWRAP_URL`, else
@@ -317,7 +317,7 @@ foundation_fetch_pinned_bwrap: fn(asset: NativeSandboxBwrapAsset) -[FS, Env, IO,
     }
     if url.starts_with("file://") {
         local: url.removeprefix("file://")
-        bytes: files.read_bytes(local) !! return Err(NativeSandboxError.IO("read `{local}`: {err}"))
+        bytes: files.read_bytes(local) !! return Err(NativeSandboxError.IO("read `{local}`: {err:Debug}"))
         foundation_install_pinned_bwrap(bytes, asset, url) !! return Err(err)
         return Ok()
     }
@@ -326,12 +326,12 @@ foundation_fetch_pinned_bwrap: fn(asset: NativeSandboxBwrapAsset) -[FS, Env, IO,
     }
     term.eprint("first use: fetching Jet's sandbox, bubblewrap ({terminal_human_size(asset.size)})")
     request: http_client.request("GET", url).total_timeout(NATIVE_SANDBOX_FETCH_TIMEOUT_MS).redirects(NATIVE_SANDBOX_FETCH_MAX_REDIRECTS).header("Accept-Encoding", "identity")
-    response: http_client.send(request) !! return Err(NativeSandboxError.IO("could not fetch {url}: {err}"))
+    response: http_client.send(request) !! return Err(NativeSandboxError.IO("could not fetch {url}: {err:Debug}"))
     status: response.status()
     if status < 200 || status >= 300 {
         return Err(NativeSandboxError.IO("{url} returned HTTP {status}"))
     }
-    bytes: response.body().bytes(asset.size + 1) !! return Err(NativeSandboxError.IO("download {url}: {err}"))
+    bytes: response.body().bytes(asset.size + 1) !! return Err(NativeSandboxError.IO("download {url}: {err:Debug}"))
     foundation_install_pinned_bwrap(bytes, asset, url) !! return Err(err)
 }
 
@@ -351,7 +351,7 @@ foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandbox
         return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS backend `{NATIVE_SANDBOX_MACOS_EXEC}` is unavailable")
     }
     probe_profile: "(version 1)\n(deny default)\n(import \"system.sb\")\n(allow process-exec (literal \"/usr/bin/true\"))\n(allow file-read* (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/nix/store\"))\n"
-    receipt: process.cmd([String]{NATIVE_SANDBOX_MACOS_EXEC, "-p", probe_profile, "/usr/bin/true"}).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS)).run() !! return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe failed: {err}")
+    receipt: process.cmd([String]{NATIVE_SANDBOX_MACOS_EXEC, "-p", probe_profile, "/usr/bin/true"}).env_clear().stdout(.Capture).stderr(.Capture).timeout(time.duration_ms(NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS)).run() !! return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe failed: {err:Debug}")
     if receipt.timed_out {
         return NativeSandboxStatus.unavailable("macos-seatbelt-unavailable", "native macOS Seatbelt backend probe timed out after {NATIVE_SANDBOX_STATUS_PROBE_TIMEOUT_MS}ms")
     }
@@ -390,7 +390,7 @@ foundation_run_native_sandboxed_with_mounts: fn(executable: String, args: [Strin
 // process group survives the group kill there.
 foundation_run_native_sandboxed_with_timeout_and_mounts: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
     command: foundation_native_sandbox_command(executable, args, source_dir, output_dir, env, share_network, mounts, [String]{}, timeout)!
-    receipt: command.spec.run() !! return Err(NativeSandboxError.IO("{err}"))
+    receipt: command.spec.run() !! return Err(NativeSandboxError.IO("{err:Debug}"))
     foundation_native_sandbox_finish(command, receipt)!
 }
 
@@ -447,7 +447,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
 
 // The canonical path of an executable a sandboxed child runs.
 foundation_sandbox_executable: fn(executable: String) -[FS, Env]> String NativeSandboxError! {
-    program: files.canonicalize(executable) !! return Err(NativeSandboxError.Unsupported("sandbox executable is unavailable: {err}"))
+    program: files.canonicalize(executable) !! return Err(NativeSandboxError.Unsupported("sandbox executable is unavailable: {err:Debug}"))
     if !files.is_file(program) {
         return Err(NativeSandboxError.Unsupported("sandbox executable `{program}` is not a file"))
     }
@@ -687,7 +687,7 @@ foundation_sbpl_path: fn(path: String) -> String NativeSandboxError! {
 }
 
 foundation_sandbox_real_directory: fn(path: String) -[FS, Env]> String NativeSandboxError! {
-    canonical: files.canonicalize(path) !! return Err(NativeSandboxError.IO("sandbox directory `{path}`: {err}"))
+    canonical: files.canonicalize(path) !! return Err(NativeSandboxError.IO("sandbox directory `{path}`: {err:Debug}"))
     if !files.is_dir(canonical) {
         return Err(NativeSandboxError.IO("sandbox path `{path}` is not a directory"))
     }
@@ -727,11 +727,11 @@ foundation_sandbox_has_control: fn(text: String) -> Bool {
 foundation_validate_read_only_mounts: fn(mounts: [NativeSandboxMount]) -[FS, Env]> [NativeSandboxMount] NativeSandboxError! {
     ^checked: [NativeSandboxMount]{}
     loop mount in mounts {
-        info: files.stat(mount.source) !! return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err}"))
+        info: files.stat(mount.source) !! return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err:Debug}"))
         if info.is_symlink || (!info.is_dir && !info.is_file) {
             return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is not a real directory or regular file"))
         }
-        source: if info.is_dir { foundation_sandbox_real_directory(mount.source)! } else { files.canonicalize(mount.source) !! return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err}")) }
+        source: if info.is_dir { foundation_sandbox_real_directory(mount.source)! } else { files.canonicalize(mount.source) !! return Err(NativeSandboxError.Unsupported("sandbox mount source `{mount.source}` is unavailable: {err:Debug}")) }
         if !foundation_is_normalized_mount_destination(mount.destination) {
             return Err(NativeSandboxError.Unsupported("sandbox mount destination `{mount.destination}` is not an absolute, normalized path"))
         }

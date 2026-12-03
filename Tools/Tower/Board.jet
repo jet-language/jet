@@ -175,7 +175,7 @@ EventRow: struct {
 
 // The record's compact JSON (`dumps` renders the tree itself, uncopied).
 compact: fn(tree: Dyn) -> String [FieldError]! {
-    record: json.dumps(tree) !! return Err([FieldError]{FieldError{path: "", reason: "the record cannot be encoded: {err}"}})
+    record: json.dumps(tree) !! return Err([FieldError]{FieldError{path: "", reason: "the record cannot be encoded: {err:Debug}"}})
     Ok(record)
 }
 
@@ -473,7 +473,7 @@ limits: fn() -> EncodingLimits {
 }
 
 read_source: fn(path: String, label: String) -[FS]> String Failure! {
-    bytes: files.read_bytes(path) !! return Err(fail("E_IO", "cannot read {label}: {path}: {err}"))
+    bytes: files.read_bytes(path) !! return Err(fail("E_IO", "cannot read {label}: {path}: {err:Debug}"))
     if bytes.len() > MAX_JSON_BYTES {
         return Err(fail("E_INVALID", "{label} is larger than Tower reads: {path}"))
     }
@@ -485,7 +485,7 @@ read_source: fn(path: String, label: String) -[FS]> String Failure! {
 parse_file: fn(path: String, label: String) -[FS]> Dyn Failure! {
     if !files.exists(path) { return Ok(Dyn.Null) }
     source: read_source(path, label) !! return Err(err)
-    tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
+    tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err:Debug}"))
     Ok(tree)
 }
 
@@ -496,7 +496,7 @@ read_board: fn(path: String, label: String) -[FS]> BoardFile Failure! {
     source: read_source(path, label) !! return Err(err)
     if json.decode<BoardFile>(source) == .Ok(board) { return Ok(board) }
     // Only a file the typed read refuses is parsed whole, to say why.
-    tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err}"))
+    tree: json.parse(source, limits()) !! return Err(fail("E_INVALID", "{label} is not JSON: {path}: {err:Debug}"))
     if tree == .Null { return Ok(empty) }
     if !(tree == .Object(_)) { return Err(fail("E_INVALID", "{label} must be an object")) }
     ^reasons: [String]{}
@@ -536,7 +536,7 @@ ArchiveKeep: enum {
 load_archive: fn(place: Place, keep_value: ArchiveKeep) -[FS]> Archive Failure! {
     path: "{place.dir}/history.json"
     if !files.exists(path) { return Ok(Archive{cards: [CardRow]{}, decisions: [DecisionRow]{}}) }
-    size: files.stat(path) !! return Err(fail("E_IO", "cannot read history store: {path}: {err}"))
+    size: files.stat(path) !! return Err(fail("E_IO", "cannot read history store: {path}: {err:Debug}"))
     if size.size <= MANIFEST_BYTES {
         manifest: parse_file(path, "history store") !! return Err(err)
         if has(manifest, "layout") { return load_shards(place, manifest, keep_value)! }
@@ -581,7 +581,7 @@ load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Arc
             file: text(field(shard, "file"))
             path: "{place.dir}/history/{file}"
             if !files.exists(path) { return Err(shard_failure(file)) }
-            bytes: files.read_bytes(path) !! return Err(fail("E_IO", "cannot read unsafe history shard {place.dir}/history/{file}: {err}"))
+            bytes: files.read_bytes(path) !! return Err(fail("E_IO", "cannot read unsafe history shard {place.dir}/history/{file}: {err:Debug}"))
             if (integer(field(shard, "bytes")) ?? -1) != bytes.len() || !is_text(field(shard, "sha256"), crypto.sha256(bytes).hex()) {
                 return Err(shard_failure(file))
             }
@@ -611,7 +611,7 @@ load_shards: fn(place: Place, manifest: Dyn, keep_value: ArchiveKeep) -[FS]> Arc
 
 // A printed record parsed back from its row.
 record_tree: fn(record: String) -> Dyn Failure! {
-    tree: json.parse(record, limits()) !! return Err(fail("E_INVALID", "a board record does not read back: {err}"))
+    tree: json.parse(record, limits()) !! return Err(fail("E_INVALID", "a board record does not read back: {err:Debug}"))
     Ok(tree)
 }
 
@@ -1012,7 +1012,7 @@ project_card: fn(live: Live, at: Int, hidden: [String]) -> Dyn Failure! {
 // --- Verbs -------------------------------------------------------------------
 
 pretty: fn(value: Dyn) -> String Failure! {
-    text_value: json.to_string_pretty(value) !! return Err(fail("E_INVALID", "the answer cannot be encoded: {err}"))
+    text_value: json.to_string_pretty(value) !! return Err(fail("E_INVALID", "the answer cannot be encoded: {err:Debug}"))
     Ok(text_value)
 }
 
@@ -1151,7 +1151,7 @@ docs_findings: fn(place: Place, docs: String) -[FS]> [Dyn] Failure! {
     ^cards: Citations{order: [String]{}, slots: [String:Int]{}, locations: [[String]]{}}
     ^decisions: Citations{order: [String]{}, slots: [String:Int]{}, locations: [[String]]{}}
     loop path in paths {
-        source: files.read(path) !! return Err(fail("E_IO", "cannot read {path}: {err}"))
+        source: files.read(path) !! return Err(fail("E_IO", "cannot read {path}: {err:Debug}"))
         shown: "{DOCS_DIR}/{path.removeprefix("{docs}/")}"
         loop (index, line) in source.split("\n").to_list() {
             bytes: line.bytes()
@@ -1208,7 +1208,7 @@ finding: fn(rule: String, ref: String, msg: String) -> Dyn {
 // The text spec files under `dir` as lint.mjs walks them: entries in
 // localeCompare order, dot names skipped, symlinked directories not entered.
 spec_files: fn(dir: String, out: ^[String]) -[FS]> Failure! {
-    ^listed: files.list_dir(dir) !! return Err(fail("E_IO", "cannot list {dir}: {err}"))
+    ^listed: files.list_dir(dir) !! return Err(fail("E_IO", "cannot list {dir}: {err:Debug}"))
     listed.sort_by(fn(left: DirEntry, right: DirEntry) { unicode.collate(left.name, right.name) })
     loop entry in listed {
         if entry.name.starts_with(".") { skip }
@@ -1350,16 +1350,16 @@ fixture_history: fn() -> String {
 fixture_place: fn(name: String, history: String) -[Env, FS]> Place {
     dir: "{process.env_get_or("JET_TEST_SCRATCH_DIR", sys.temp_dir())}/tower-board-{name}"
     files.remove_all(dir) !! ()
-    files.create_dir_all(dir) !! panic("fixture: {err}")
-    files.write("{dir}/tower.json", fixture_live()) !! panic("fixture: {err}")
-    if history != "" { files.write("{dir}/history.json", history) !! panic("fixture: {err}") }
+    files.create_dir_all(dir) !! panic("fixture: {err:Debug}")
+    files.write("{dir}/tower.json", fixture_live()) !! panic("fixture: {err:Debug}")
+    if history != "" { files.write("{dir}/history.json", history) !! panic("fixture: {err:Debug}") }
     Place{dir: dir.copy(), file: "{dir}/tower.json", note: ""}
 }
 
 ask: fn(place: Place, args: [String]) -[FS]> Dyn {
     request: parse_request(args) !! panic("request: {err.message}")
     answer: answer_request(request, place) !! panic("answer: {err.message}")
-    json.parse(answer) !! panic("answer is not JSON: {err}")
+    json.parse(answer) !! panic("answer is not JSON: {err:Debug}")
 }
 
 refusal: fn(place: Place, args: [String]) -[FS]> String {
@@ -1399,7 +1399,7 @@ refusal: fn(place: Place, args: [String]) -[FS]> String {
     lists: [[String]]{[String]{"card", "list", "--json"}, [String]{"decision", "list", "--json", "--drafts"}}
     loop args in lists {
         listed: answer_request(parse_request(args) !! panic("request"), place) !! panic("answer: {err.message}")
-        whole: json.parse(listed, limits()) !! panic("answer is not JSON: {err}")
+        whole: json.parse(listed, limits()) !! panic("answer is not JSON: {err:Debug}")
         assert_eq(listed, pretty(whole) !! panic("pretty"))
     }
     files.remove_all(place.dir) !! ()
@@ -1407,11 +1407,11 @@ refusal: fn(place: Place, args: [String]) -[FS]> String {
 
 #Test("board refuses a store that is not in Tower's format") {
     place: fixture_place("shape", "")
-    files.write(place.file, "{{\"cards\":{{}}}}") !! panic("fixture: {err}")
+    files.write(place.file, "{{\"cards\":{{}}}}") !! panic("fixture: {err:Debug}")
     assert_eq(refusal(place, [String]{"card", "show", "#7", "--json"}).starts_with("E_INVALID: live store is not in Tower's format: {place.file}: "), true)
-    files.write(place.file, "[1]") !! panic("fixture: {err}")
+    files.write(place.file, "[1]") !! panic("fixture: {err:Debug}")
     assert_eq(refusal(place, [String]{"card", "show", "#7", "--json"}), "E_INVALID: live store must be an object")
-    files.write(place.file, "{{\"cards\":[") !! panic("fixture: {err}")
+    files.write(place.file, "{{\"cards\":[") !! panic("fixture: {err:Debug}")
     assert_eq(refusal(place, [String]{"card", "show", "#7", "--json"}).starts_with("E_INVALID: live store is not JSON: {place.file}: "), true)
     files.remove_all(place.dir) !! ()
 }
@@ -1461,12 +1461,12 @@ refusal: fn(place: Place, args: [String]) -[FS]> String {
         "\"events\":{{\"shards\":[]}}}}",
     }.join("")
     place: fixture_place("shards", manifest)
-    files.create_dir_all("{place.dir}/history") !! panic("fixture: {err}")
-    files.write("{place.dir}/history/decisions-001.json", empty_decisions) !! panic("fixture: {err}")
-    files.write("{place.dir}/history/cards-001.json", shard) !! panic("fixture: {err}")
+    files.create_dir_all("{place.dir}/history") !! panic("fixture: {err:Debug}")
+    files.write("{place.dir}/history/decisions-001.json", empty_decisions) !! panic("fixture: {err:Debug}")
+    files.write("{place.dir}/history/cards-001.json", shard) !! panic("fixture: {err:Debug}")
     old: ask(place, [String]{"card", "show", "#3", "--json"})
     assert_eq(field(old, "archived") == .Bool(true), true)
-    files.write("{place.dir}/history/cards-001.json", shard.replace("done", "open")) !! panic("fixture: {err}")
+    files.write("{place.dir}/history/cards-001.json", shard.replace("done", "open")) !! panic("fixture: {err:Debug}")
     assert_eq(refusal(place, [String]{"card", "show", "#3"}).starts_with("E_INVALID: history shard history/cards-001.json is missing or does not match"), true)
     files.remove_all(place.dir) !! ()
 }
@@ -1490,16 +1490,16 @@ refusal: fn(place: Place, args: [String]) -[FS]> String {
 #Test("board lints Docs/Spec references the way tower lint --docs did") {
     place: fixture_place("lint", fixture_history())
     docs: "{place.dir}/project/Docs"
-    files.create_dir_all("{docs}/Spec/nested") !! panic("fixture: {err}")
-    files.write("{docs}/Spec/law.md", "Card #7 and #99 cite D-OPEN, D-MISSING1 and D-XXX.\nNo context here: #95.\nIssue `#98` stays code; D-Lower, xD-NOPE and D-AB_C are no IDs; D-OLD is archived.\n") !! panic("fixture: {err}")
-    files.write("{docs}/Spec/nested/more.md", "cards #99 and #0100 and D-MISSING1\n") !! panic("fixture: {err}")
-    files.write("{docs}/Spec/.hidden.md", "card #55 D-HIDDEN\n") !! panic("fixture: {err}")
-    files.write("{docs}/Spec/skip.rs", "card #53 D-SKIPPED\n") !! panic("fixture: {err}")
+    files.create_dir_all("{docs}/Spec/nested") !! panic("fixture: {err:Debug}")
+    files.write("{docs}/Spec/law.md", "Card #7 and #99 cite D-OPEN, D-MISSING1 and D-XXX.\nNo context here: #95.\nIssue `#98` stays code; D-Lower, xD-NOPE and D-AB_C are no IDs; D-OLD is archived.\n") !! panic("fixture: {err:Debug}")
+    files.write("{docs}/Spec/nested/more.md", "cards #99 and #0100 and D-MISSING1\n") !! panic("fixture: {err:Debug}")
+    files.write("{docs}/Spec/.hidden.md", "card #55 D-HIDDEN\n") !! panic("fixture: {err:Debug}")
+    files.write("{docs}/Spec/skip.rs", "card #53 D-SKIPPED\n") !! panic("fixture: {err:Debug}")
     request: parse_request([String]{"lint", "--docs", "--docs-root", docs, "--json"}) !! panic("request: {err.message}")
     linted: lint_request(request, place) !! panic("lint: {err.message}")
     assert_eq(linted.findings, 3)
     ^shown: [String]{}
-    loop item in items(json.parse(linted.shown) !! panic("lint is not JSON: {err}")) {
+    loop item in items(json.parse(linted.shown) !! panic("lint is not JSON: {err:Debug}")) {
         shown.push("{text(field(item, "rule"))}|{text(field(item, "ref"))}|{text(field(item, "msg"))}")
     }
     assert_eq(

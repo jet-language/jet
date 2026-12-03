@@ -158,22 +158,22 @@ command: fn(root: String, name: String, args: [String]) -[Env, Exec, FS, IO, Tim
             ^texts: [String]{}
             if {
                 args.len() == 1 && args[0] == "-" -> {
-                    texts = framed_texts(term.read_all_input() !! return Err(PackagesError{message: "stdin: {err}"}))!
+                    texts = framed_texts(term.read_all_input() !! return Err(PackagesError{message: "stdin: {err:Debug}"}))!
                 }
                 else -> {
                     loop path in args {
-                        texts.push(files.read(files.join(root, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err}"}))
+                        texts.push(files.read(files.join(root, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"}))
                     }
                 }
             }
             loop text in texts {
                 ^bytes: unblock_uses(text).bytes()
                 bytes.push(U8{0})
-                out.write_bytes(bytes) !! return Err(PackagesError{message: "stdout: {err}"})
+                out.write_bytes(bytes) !! return Err(PackagesError{message: "stdout: {err:Debug}"})
             }
         }
         "unit" -> {
-            out.write(compiler_fixture_unit(root, entries(args))!) !! return Err(PackagesError{message: "stdout: {err}"})
+            out.write(compiler_fixture_unit(root, entries(args))!) !! return Err(PackagesError{message: "stdout: {err:Debug}"})
         }
         "unit-inputs" -> {
             loop input in compiler_fixture_inputs(root, entries(args))! {
@@ -228,7 +228,7 @@ package_tree: fn(repo: String, directory: String) -[FS]> [String] PackagesError!
 }
 
 walk_tree: fn(repo: String, directory: String, found: ^[String]) -[FS]> PackagesError! {
-    listed: files.list_dir(files.join(repo, directory)) !! return Err(PackagesError{message: "`{directory}` cannot be listed: {err}"})
+    listed: files.list_dir(files.join(repo, directory)) !! return Err(PackagesError{message: "`{directory}` cannot be listed: {err:Debug}"})
     ^names: [String]{}
     loop entry in listed { names.push(entry.name) }
     names.sort()
@@ -349,7 +349,7 @@ compiler_packages: fn(repo: String, entry: String) -[FS]> [Package] PackagesErro
 }
 
 visit_package: fn(repo: String, directory: String, packages: ^[Package], visiting: ^[String]) -[FS]> PackagesError! {
-    manifest: files.read(files.join(repo, "{directory}/package.jet")) !! return Err(PackagesError{message: "{directory}/package.jet cannot be read: {err}"})
+    manifest: files.read(files.join(repo, "{directory}/package.jet")) !! return Err(PackagesError{message: "{directory}/package.jet cannot be read: {err:Debug}"})
     name: quoted_line(manifest, "name")
     if name == "" { return Err(PackagesError{message: "{directory}/package.jet names no package"}) }
     loop known in packages {
@@ -379,7 +379,7 @@ compiler_sources: fn(repo: String, packages: [Package]) -[FS]> [Sources] Package
         loop path in package_tree(repo, package.directory)! {
             base: path.rpartition("/").tail
             if !base.ends_with(".jet") || RESERVED_SOURCE_NAMES.contains(base) { skip }
-            bytes: files.read_bytes(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+            bytes: files.read_bytes(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
             if bytes.len() >= 3 && bytes[0] == (U8{35}) && bytes[1] == (U8{33}) && bytes[2] == (U8{47}) {
                 skip
             }
@@ -460,7 +460,7 @@ compiler_source_identity: fn(repo: String) -[FS]> String PackagesError! {
     message.extend(SOURCE_DOMAIN.bytes())
     message.push(U8{0})
     loop path in inputs {
-        bytes: files.read_bytes(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+        bytes: files.read_bytes(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
         key: path.bytes()
         push_u64(^message, key.len())
         message.extend(key)
@@ -516,7 +516,7 @@ compiler_fixture_unit: fn(repo: String, entries: [String]) -[FS]> String Package
     }
     ^units: [UnitFile]{}
     loop path in fixture_files(repo, packages)! {
-        text: files.read(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+        text: files.read(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
         units.push(UnitFile{path: path, text: text})
     }
     fixture_unit(units, names)!
@@ -808,7 +808,7 @@ compiler_fixture_inputs: fn(repo: String, entries: [String]) -[Env, FS]> [UnitFi
     ^at: [String:Int]{}
     ^clashes: [String]{}
     loop path in fixture_files(repo, packages)! {
-        text: files.read(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err}"})
+        text: files.read(files.join(repo, path)) !! return Err(PackagesError{message: "`{path}` cannot be read: {err:Debug}"})
         loop literal in embed_literals(text) {
             target: normalize_join("{root}/{path.rpartition("/").head}", literal)
             if target == "" || !files.exists(target) { skip }
@@ -961,7 +961,7 @@ unblock_uses: fn(text: String) -> String {
 }
 
 #Test("the source identity hashes every compiler input and skips nested projects") {
-    repo: files.mkdtemp("packages-identity") !! panic("a temporary directory cannot be made: {err}")
+    repo: files.mkdtemp("packages-identity") !! panic("a temporary directory cannot be made: {err:Debug}")
     fixture: [String]{
         "Compiler/package.jet",
         "workspace\n",
@@ -980,8 +980,8 @@ unblock_uses: fn(text: String) -> String {
     }
     loop at in 0..<(fixture.len() /% 2) {
         path: files.join(repo, fixture[2 * at])
-        files.create_dir_all(files.dirname(path)) !! panic("{path}: {err}")
-        files.write(path, fixture[2 * at + 1]) !! panic("{path}: {err}")
+        files.create_dir_all(files.dirname(path)) !! panic("{path}: {err:Debug}")
+        files.write(path, fixture[2 * at + 1]) !! panic("{path}: {err:Debug}")
     }
     packages: compiler_packages(repo, ENTRY_PACKAGE) !! panic(err.message)
     roots: compiler_input_roots(packages)

@@ -37,7 +37,7 @@ kit_exec_select_ids: fn(all_ids: [String], options: KitOptions) -> KitSelection 
     ^requested: [String]{}
     listed: options.cases != ""
     if listed {
-        text: files.read(options.cases) !! return KitSelection{ids: [], error: "read cases file: {err}"}
+        text: files.read(options.cases) !! return KitSelection{ids: [], error: "read cases file: {err:Debug}"}
         loop raw in text.split("\n") {
             id: raw.trim().copy()
             if id == "" || id.starts_with("#") { skip }
@@ -123,12 +123,12 @@ KIT_STACK_BYTES: 8388608
 // kit's own main stack can then grow only that far, and the kit, which
 // recurses shallowly, needs no more.
 kit_exec_stack_limit: fn() -> String? {
-    limit: sys.stack_limit() !! return Val("{err}")
+    limit: sys.stack_limit() !! return Val("{err:Debug}")
     ^soft: KIT_STACK_BYTES
     if limit.hard == .Val(most) {
         if most < soft { soft = most }
     }
-    sys.set_stack_limit(Val(soft), limit.hard) !! return Val("{err}")
+    sys.set_stack_limit(Val(soft), limit.hard) !! return Val("{err:Debug}")
     None
 }
 
@@ -229,10 +229,10 @@ kit_exec_path_without: fn(path: String, hidden: [String], scratch: String) -> St
         }
         mirror: files.join(scratch, "path/{index}")
         if !files.is_dir(mirror) {
-            files.create_dir_all(mirror) !! panic("testkit PATH mirror {mirror}: {err}")
+            files.create_dir_all(mirror) !! panic("testkit PATH mirror {mirror}: {err:Debug}")
             loop entry in files.list_dir_or(directory, [files.DirEntry]{}) {
                 if hidden.contains(entry.name) { skip }
-                files.symlink(entry.path, files.join(mirror, entry.name)) !! panic("testkit PATH mirror link {entry.path}: {err}")
+                files.symlink(entry.path, files.join(mirror, entry.name)) !! panic("testkit PATH mirror link {entry.path}: {err:Debug}")
             }
         }
         kept.push(mirror)
@@ -349,8 +349,8 @@ kit_exec_prepare: fn(env: KitEnv, cwd: String, scratch: String, overlay: [KitEnv
     if kit_exec_home_refusal(env, cwd, scratch, overlay) == .Val(reason) {
         return Val(kit_exec_refused(reason))
     }
-    files.create_dir_all(files.join(scratch, "tmp")) !! return Val(kit_exec_failed("create child temp directory: {err}"))
-    files.create_dir_all(kit_exec_home(scratch)) !! return Val(kit_exec_failed("create child home directory: {err}"))
+    files.create_dir_all(files.join(scratch, "tmp")) !! return Val(kit_exec_failed("create child temp directory: {err:Debug}"))
+    files.create_dir_all(kit_exec_home(scratch)) !! return Val(kit_exec_failed("create child home directory: {err:Debug}"))
     None
 }
 
@@ -471,7 +471,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     if terminal == .Val(shape) {
         spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
     }
-    child: kit_exec_spawn(spec, env.timeout) !! return kit_exec_failed("spawn: {err}")
+    child: kit_exec_spawn(spec, env.timeout) !! return kit_exec_failed("spawn: {err:Debug}")
     // A row's files on a memory-backed scratch are memory it holds: the guard
     // counts them beside the child's resident memory.
     files_in_memory: if env.scratch_memory { scratch.copy() } else { "" }
@@ -491,7 +491,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
                         skip
                     }
                     session.resize(TerminalSize{cols: event.cols, rows: event.rows}) !! {
-                        if input_error == "" { input_error = "terminal resize: {err}" }
+                        if input_error == "" { input_error = "terminal resize: {err:Debug}" }
                         ()
                     }
                 } else if event.kind == "close" {
@@ -518,7 +518,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
     ^read_error: kit_exec_read_stdout(child.stdout, ^output)
     errors_read: kit_exec_read_stderr(child.stderr, ^errors)
     if read_error == "" { read_error = errors_read }
-    receipt: child.wait() !! return kit_exec_failed("wait: {err}")
+    receipt: child.wait() !! return kit_exec_failed("wait: {err:Debug}")
     if read_error != "" { return kit_exec_failed(read_error) }
     if signal_error != "" { return kit_exec_failed(signal_error) }
     // The entry's claim: the child's resident peak and, on a memory-backed
@@ -552,7 +552,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
 // other cannot stall the child.
 kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
     loop {
-        chunk: stream.read_bytes(1048576) !! return "read stdout: {err}"
+        chunk: stream.read_bytes(1048576) !! return "read stdout: {err:Debug}"
         if chunk.len() == 0 { return "" }
         bytes.extend(chunk)
     }
@@ -561,7 +561,7 @@ kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
 
 kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
     loop {
-        chunk: stream.read_bytes(1048576) !! return "read stderr: {err}"
+        chunk: stream.read_bytes(1048576) !! return "read stderr: {err:Debug}"
         if chunk.len() == 0 { return "" }
         bytes.extend(chunk)
     }
@@ -639,11 +639,11 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
     loop {
         if kit_exec_running_child(pid) == .Val(target) {
             #Unsafe("the testkit signals the child of its own step child, as the row's `@signal_child` asks") {
-                sys.kill(target, signal) !! return "@signal_child: can't signal process {target}: {err}"
+                sys.kill(target, signal) !! return "@signal_child: can't signal process {target}: {err:Debug}"
             }
             return ""
         }
-        exited: child.exited() !! return "@signal_child: can't poll the step's process: {err}"
+        exited: child.exited() !! return "@signal_child: can't poll the step's process: {err:Debug}"
         if exited { return "@signal_child: the step's process ended before a child of it ran" }
         at: started.elapsed().ns
         if at >= deadline {
@@ -951,16 +951,16 @@ kit_exec_seconds: fn(ns: Int) -> String {
 }
 
 kit_exec_write: fn(path: String, contents: String) {
-    files.create_dir_all(files.dirname(path)) !! panic("mkdir {path}: {err}")
-    files.write(path, contents) !! panic("write {path}: {err}")
+    files.create_dir_all(files.dirname(path)) !! panic("mkdir {path}: {err:Debug}")
+    files.write(path, contents) !! panic("write {path}: {err:Debug}")
 }
 
 kit_exec_copy_file: fn(source: String, destination: String) {
-    bytes: files.read_bytes(source) !! panic("read {source}: {err}")
-    files.create_dir_all(files.dirname(destination)) !! panic("mkdir {destination}: {err}")
-    files.write_bytes(destination, bytes) !! panic("copy {source}: {err}")
-    info: files.stat(source) !! panic("stat {source}: {err}")
-    files.chmod(destination, info.mode % 512) !! panic("copy mode {source}: {err}")
+    bytes: files.read_bytes(source) !! panic("read {source}: {err:Debug}")
+    files.create_dir_all(files.dirname(destination)) !! panic("mkdir {destination}: {err:Debug}")
+    files.write_bytes(destination, bytes) !! panic("copy {source}: {err:Debug}")
+    info: files.stat(source) !! panic("stat {source}: {err:Debug}")
+    files.chmod(destination, info.mode % 512) !! panic("copy mode {source}: {err:Debug}")
 }
 
 // Case scratch may hold trees a tool made read-only on purpose (Hangar objects
@@ -969,7 +969,7 @@ kit_exec_copy_file: fn(source: String, destination: String) {
 kit_exec_remove_tree: fn(path: String) -> Bool Err! {
     if files.remove_all(path) == .Ok(_) { return Ok(true) }
     kit_exec_make_writable(path)
-    files.remove_all(path) !! return Err("{err}")
+    files.remove_all(path) !! return Err("{err:Debug}")
     Ok(true)
 }
 
@@ -1010,7 +1010,7 @@ kit_exec_make_writable: fn(path: String) {
 
 kit_exec_optional: fn(path: String) -> String? {
     if !files.exists(path) { return None }
-    Val(files.read(path) !! panic("read {path}: {err}"))
+    Val(files.read(path) !! panic("read {path}: {err:Debug}"))
 }
 
 // Copy a fixture or source tree. `fixture_state` stages `state/` and
@@ -1019,8 +1019,8 @@ kit_exec_optional: fn(path: String) -> String? {
 // and UI source trees may hold local compiler caches, so they copy only the
 // checked-in state the compiler reads there (KIT_EXEC_CHECKED_IN_STATE).
 kit_exec_copy_tree: fn(source: String, destination: String, fixture_state: Bool, authored_jet: Bool) {
-    files.create_dir_all(destination) !! panic("mkdir {destination}: {err}")
-    entries: files.list_dir(source) !! panic("list {source}: {err}")
+    files.create_dir_all(destination) !! panic("mkdir {destination}: {err:Debug}")
+    entries: files.list_dir(source) !! panic("list {source}: {err:Debug}")
     loop entry in entries { kit_exec_copy_entry(entry, destination, fixture_state, authored_jet) }
 }
 

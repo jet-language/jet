@@ -117,7 +117,7 @@ launch: fn(request: Request) -[Env, Exec, FS, IO, Time.Wait]> Int {
     ^spec: process.cmd(command).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
     loop (name, value) in vars { spec = spec.env(name, value) }
     receipt: spec.run() !! {
-        term.eprint("JetEnv: {command[0]} could not start: {err}")
+        term.eprint("JetEnv: {command[0]} could not start: {err:Debug}")
         return 127
     }
     if receipt.signal == .Val(number) { return 128 + number }
@@ -173,7 +173,7 @@ scratch_on_tmp: fn(values: [String:String]) -[FS]> String? {
 dev_shell: fn(repo: String, shell: String) -[Env, Exec, FS, IO, Time.Wait]> [String:String] Err! {
     ^nix_bytes: [U8]{}
     loop name in FLAKE_FILES {
-        bytes: files.read_bytes(files.join(repo, name)) !! return Err("cannot read {repo}/{name}: {err}")
+        bytes: files.read_bytes(files.join(repo, name)) !! return Err("cannot read {repo}/{name}: {err:Debug}")
         nix_bytes.extend(crypto.sha256(bytes).hex().bytes())
         nix_bytes.push(10)
     }
@@ -183,27 +183,27 @@ dev_shell: fn(repo: String, shell: String) -[Env, Exec, FS, IO, Time.Wait]> [Str
     if !files.exists(profile) && build_profile(repo, cache, key, shell, profile) == .Err(why) {
         return Err(why)
     }
-    text: files.read(profile) !! return Err("cannot read the dev-shell profile {profile}: {err}")
+    text: files.read(profile) !! return Err("cannot read the dev-shell profile {profile}: {err:Debug}")
     shell_vars: exported(text) !! return Err("the dev-shell profile {profile} is not a Nix shell environment: {err.message}")
     Ok(shell_vars)
 }
 
 build_profile: fn(repo: String, cache: String, key: String, shell: String, profile: String) -[Env, Exec, FS, IO, Time.Wait]> Err! {
-    files.create_dir_all(cache) !! return Err("cannot create {cache}: {err}")
+    files.create_dir_all(cache) !! return Err("cannot create {cache}: {err:Debug}")
     snapshot: files.join(cache, "src-{key}")
     // Held until this returns: one builder per key machine-wide.
-    _held: files.lock("{snapshot}.lock") !! return Err("cannot lock {snapshot}.lock: {err}")
+    _held: files.lock("{snapshot}.lock") !! return Err("cannot lock {snapshot}.lock: {err:Debug}")
     if files.exists(profile) { return Ok() }
     if !files.exists(snapshot) {
         staging: "{snapshot}.{sys.pid()}"
         files.remove_all(staging) !! ()
-        files.create_dir_all(staging) !! return Err("cannot create {staging}: {err}")
+        files.create_dir_all(staging) !! return Err("cannot create {staging}: {err:Debug}")
         loop name in FLAKE_FILES {
-            files.copy(files.join(repo, name), files.join(staging, name)) !! return Err("cannot copy {name} into {staging}: {err}")
+            files.copy(files.join(repo, name), files.join(staging, name)) !! return Err("cannot copy {name} into {staging}: {err:Debug}")
         }
-        files.rename(staging, snapshot) !! return Err("cannot move {staging} to {snapshot}: {err}")
+        files.rename(staging, snapshot) !! return Err("cannot move {staging} to {snapshot}: {err:Debug}")
     }
-    built: process.cmd([String]{"nix", "print-dev-env", "--profile", profile, "path:{snapshot}#{shell}"}).cwd(repo).stdout(.Capture).stderr(.Inherit).run() !! return Err("nix could not start: {err}")
+    built: process.cmd([String]{"nix", "print-dev-env", "--profile", profile, "path:{snapshot}#{shell}"}).cwd(repo).stdout(.Capture).stderr(.Inherit).run() !! return Err("nix could not start: {err:Debug}")
     if !built.success {
         return Err("`nix print-dev-env --profile {profile} path:{snapshot}#{shell}` failed (exit {built.code})")
     }
@@ -213,7 +213,7 @@ build_profile: fn(repo: String, cache: String, key: String, shell: String, profi
 // The `exported` variables of a Nix shell environment
 // (`{"variables": {NAME: {"type": T, "value": V}}}`).
 exported: fn(text: String) -> [String:String] Err! {
-    tree: json.parse(text) !! return Err("not JSON: {err}")
+    tree: json.parse(text) !! return Err("not JSON: {err:Debug}")
     ^out: [String:String]{}
     if field(tree, "variables") == .Object(variables) {
         loop entry in variables {

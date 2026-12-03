@@ -287,7 +287,7 @@ loader_memfd: fn(exec: Bool) -> Int {
 }
 
 loader_fill: fn(fd: Int, bytes: [U8]) -> String {
-    loader_files.write_bytes("/proc/self/fd/{fd}", bytes) !! return "couldn't fill the image memfd: {err}"
+    loader_files.write_bytes("/proc/self/fd/{fd}", bytes) !! return "couldn't fill the image memfd: {err:Debug}"
     ""
 }
 
@@ -510,7 +510,7 @@ x64_image_perf_map: fn(bytes: [U8], pid: Int) -> String {
         out.push(separators[1])
     }
     path: "/tmp/perf-{pid}.map"
-    loader_files.write_bytes(path, out) !! return "couldn't write {path}: {err}"
+    loader_files.write_bytes(path, out) !! return "couldn't write {path}: {err:Debug}"
     ""
 }
 
@@ -848,7 +848,7 @@ x64_image_file_read: fn(path: String) -> X64ImageFile {
     before: loader_file_stamp(path)
     if before.len() > 0 {
         size: before[2]
-        ^head: loader_files.read_at(path, 0, OS_PAGE_SIZE) !! return loader_image_file_failed("{err}")
+        ^head: loader_files.read_at(path, 0, OS_PAGE_SIZE) !! return loader_image_file_failed("{err:Debug}")
         plan: loader_segments(head, head, 0, size)
         ^load_end: 0
         loop segment in plan.segments {
@@ -857,7 +857,7 @@ x64_image_file_read: fn(path: String) -> X64ImageFile {
             }
         }
         if plan.failure == "" && load_end > head.len() {
-            tail: loader_files.read_at(path, load_end, size - load_end) !! return loader_image_file_failed("{err}")
+            tail: loader_files.read_at(path, load_end, size - load_end) !! return loader_image_file_failed("{err:Debug}")
             after: loader_file_stamp(path)
             if tail.len() == size - load_end && loader_same_stamp(before, after) {
                 gap_at: head.len()
@@ -1067,8 +1067,8 @@ x64_executable_image_head: fn(exe: ^X64Executable, image: [U8]) {
 loader_image_file_whole: fn(path: String, at: Int, size: Int) -> X64ImageFile {
     before: loader_file_stamp(path)
     ^bytes: [U8]{}
-    if size < 0 { bytes = loader_files.read_bytes(path) !! return loader_image_file_failed("{err}") } else {
-        bytes = loader_files.read_at(path, at, size) !! return loader_image_file_failed("{err}")
+    if size < 0 { bytes = loader_files.read_bytes(path) !! return loader_image_file_failed("{err:Debug}") } else {
+        bytes = loader_files.read_at(path, at, size) !! return loader_image_file_failed("{err:Debug}")
     }
     if size >= 0 && bytes.len() != size {
         return loader_image_file_failed("the file ends before the image's {size} bytes from offset {at}")
@@ -1123,7 +1123,7 @@ loader_image_part_whole: fn(exe: X64Executable) -> X64ImageFile {
 // part of a larger file, is written from memory.
 x64_executable_write: fn(exe: X64Executable, path: String) -> String {
     if exe.image_end == 0 {
-        loader_files.write_bytes(path, exe.tail) !! return "{err}"
+        loader_files.write_bytes(path, exe.tail) !! return "{err:Debug}"
         return ""
     }
     if exe.image_stamp.len() == 0 || exe.image_at != 0 || exe.image_stamp[2] != exe.image.len() + exe.image_gap || exe.image_stamp[2] > exe.tail_at + exe.tail.len() {
@@ -1131,7 +1131,7 @@ x64_executable_write: fn(exe: X64Executable, path: String) -> String {
         ^whole: exe.copy()
         complete: x64_executable_complete(^whole)
         if complete != "" { return complete }
-        loader_files.write_bytes(path, x64_executable_bytes(whole)) !! return "{err}"
+        loader_files.write_bytes(path, x64_executable_bytes(whole)) !! return "{err:Debug}"
         return ""
     }
     ^named: [U8]{}
@@ -1150,23 +1150,23 @@ x64_executable_write: fn(exe: X64Executable, path: String) -> String {
     }
     changed: "the runtime image {exe.image_path} changed while jet ran"
     if !loader_same_stamp(loader_file_stamp(exe.image_path), exe.image_stamp) { return changed }
-    loader_files.copy(exe.image_path, path) !! return "{err}"
+    loader_files.copy(exe.image_path, path) !! return "{err:Debug}"
     // A pack file is replaced whole, never rewritten in place: the same
     // identity after the copy means the copy has that file's bytes.
     if !loader_same_stamp(loader_file_stamp(exe.image_path), exe.image_stamp) { return changed }
     loop (k, at) in exe.patch_at {
-        loader_files.write_at(path, at, exe.patch_bytes[k]) !! return "{err}"
+        loader_files.write_at(path, at, exe.patch_bytes[k]) !! return "{err:Debug}"
     }
     // The image file's bytes past its loaded segments read as zeros up to
     // the program part; the program part overwrites the rest.
     ^zeros: [U8]{}
     link_pad_to(^zeros, exe.tail_at - exe.image_end, 0)
-    if zeros.len() > 0 { loader_files.write_at(path, exe.image_end, zeros) !! return "{err}" }
+    if zeros.len() > 0 { loader_files.write_at(path, exe.image_end, zeros) !! return "{err:Debug}" }
     if exe.image_symbols_left {
-        loader_files.write_at(path, exe.tail_at, named) !! return "{err}"
+        loader_files.write_at(path, exe.tail_at, named) !! return "{err:Debug}"
         return ""
     }
-    if exe.tail.len() > 0 { loader_files.write_at(path, exe.tail_at, exe.tail) !! return "{err}" }
+    if exe.tail.len() > 0 { loader_files.write_at(path, exe.tail_at, exe.tail) !! return "{err:Debug}" }
     ""
 }
 
@@ -1524,7 +1524,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     ^rows: [Int]{}
     if fork { loader_fork_records(^rows, launch) }
     if fds.len() > 0 { loader_fd_records(^rows, fds) } else {
-        listed: loader_files.list_dir("/proc/self/fd") !! return loader_plan_failed(plan, "couldn't list /proc/self/fd: {err}")
+        listed: loader_files.list_dir("/proc/self/fd") !! return loader_plan_failed(plan, "couldn't list /proc/self/fd: {err:Debug}")
         loop entry in listed {
             fd: Int.parse(entry.name) !! skip
             flags: Int{os_fcntl_i64(I64{fd}, I64{1}, I64{0})}
@@ -1609,7 +1609,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     loop address in env { words.push(address) }
     words.push(0)
     // This process's auxiliary vector, less what describes the image.
-    auxv: loader_files.read_bytes("/proc/self/auxv") !! return loader_plan_failed(plan, "couldn't read /proc/self/auxv: {err}")
+    auxv: loader_files.read_bytes("/proc/self/auxv") !! return loader_plan_failed(plan, "couldn't read /proc/self/auxv: {err:Debug}")
     ^pair: 0
     loop pair + 16 <= auxv.len() {
         kind: x64_comptime_word(auxv, pair)

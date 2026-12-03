@@ -162,23 +162,23 @@ provider_sparse_member_fetch_in: fn(remote: RemoteSource, want_package: String, 
 
 // Publish a checkout by path (the entry used by tests).
 provider_publish_remote_checkout: fn(tmp: String, cache: String) -[FS, Env, Rand]> ProviderReason! {
-    source: HeldDirectoryEntry.open(tmp) !! return Err(ProviderReason{message: "{err}"})
-    cache_parent: HeldCacheParent.open_or_create(cache) !! return Err(ProviderReason{message: "{err}"})
+    source: HeldDirectoryEntry.open(tmp) !! return Err(ProviderReason{message: "{err:Debug}"})
+    cache_parent: HeldCacheParent.open_or_create(cache) !! return Err(ProviderReason{message: "{err:Debug}"})
     provider_publish_remote_checkout_held(source, cache_parent)!
 }
 
 // Validate the checkout tree (no links, no multiply-linked files) and move
 // it into the cache; when the rename fails, copy it through held handles.
 provider_publish_remote_checkout_held: fn(source: HeldDirectoryEntry, cache: HeldCacheParent) -[FS, Rand]> ProviderReason! {
-    cache.validate_existing() !! return Err(ProviderReason{message: "{err}"})
+    cache.validate_existing() !! return Err(ProviderReason{message: "{err:Debug}"})
     provider_tree_fingerprint_held(source.directory)!
     if source.rename_into(cache) == {
         .Ok(_) -> {}
         .Err(rename_error) -> {
-            destination: cache.open_or_create_directory() !! return Err(ProviderReason{message: "{err}"})
+            destination: cache.open_or_create_directory() !! return Err(ProviderReason{message: "{err:Debug}"})
             if provider_copy_tree_held(source.directory, destination) == {
                 .Ok(_) -> {}
-                .Err(copy_error) -> return Err(ProviderReason{message: "rename failed: {rename_error}; checked copy failed: {copy_error.message}"})
+                .Err(copy_error) -> return Err(ProviderReason{message: "rename failed: {rename_error:Debug}; checked copy failed: {copy_error.message}"})
             }
         }
     }
@@ -196,10 +196,10 @@ provider_fetch_remote_repo: fn(remote: RemoteSource, ctx: ProviderCtx) -[FS, Env
     if !provider_git_available() {
         return Err(ProviderError.CoreBuild("remote `core` sources need the `git` command to fetch source repos"))
     }
-    cache_parent: HeldCacheParent.open_or_create(cache) !! return Err(ProviderError.CoreBuild("could not create source cache: {err}"))
-    present: cache_parent.is_real_directory() !! return Err(ProviderError.CoreBuild("could not inspect source cache: {err}"))
+    cache_parent: HeldCacheParent.open_or_create(cache) !! return Err(ProviderError.CoreBuild("could not create source cache: {err:Debug}"))
+    present: cache_parent.is_real_directory() !! return Err(ProviderError.CoreBuild("could not inspect source cache: {err:Debug}"))
     if present { return Ok(cache) }
-    staging: HeldDirectoryEntry.create_temp(cache_parent.directory, "jetpack-source") !! return Err(ProviderError.CoreBuild("could not create temporary source checkout: {err}"))
+    staging: HeldDirectoryEntry.create_temp(cache_parent.directory, "jetpack-source") !! return Err(ProviderError.CoreBuild("could not create temporary source checkout: {err:Debug}"))
     if provider_clone_into_staging(remote, cache, cache_parent, staging) == {
         .Ok(path) -> {
             staging.remove()
@@ -217,7 +217,7 @@ provider_fetch_remote_repo: fn(remote: RemoteSource, ctx: ProviderCtx) -[FS, Env
 provider_clone_into_staging: fn(remote: RemoteSource, cache: String, cache_parent: HeldCacheParent, staging: HeldDirectoryEntry) -[FS, Env, Exec, Net, Time.Wait, Rand]> String ProviderError! {
     tmp: files.join(staging.directory.path, "checkout")
 
-    cloned: foundation_hardened_git_command().args_extend([String]{"clone", "--quiet", "--", remote.url}).arg(tmp).run() !! return Err(ProviderError.CoreBuild("could not run `git clone`: {err}"))
+    cloned: foundation_hardened_git_command().args_extend([String]{"clone", "--quiet", "--", remote.url}).arg(tmp).run() !! return Err(ProviderError.CoreBuild("could not run `git clone`: {err:Debug}"))
     if !cloned.success {
         return Err(ProviderError.CoreBuild("failed to fetch `{remote.label}`: {provider_last_line(cloned.errors, "git clone failed")}"))
     }
@@ -226,14 +226,14 @@ provider_clone_into_staging: fn(remote: RemoteSource, cache: String, cache_paren
             if !provider_remote_revision_is_safe(Val(rev)) {
                 return Err(ProviderError.CoreBuild("remote revision is not allowed"))
             }
-            checked: foundation_hardened_git_command().args_extend([String]{"-C", tmp, "checkout", "--quiet", rev}).run() !! return Err(ProviderError.CoreBuild("could not run `git checkout`: {err}"))
+            checked: foundation_hardened_git_command().args_extend([String]{"-C", tmp, "checkout", "--quiet", rev}).run() !! return Err(ProviderError.CoreBuild("could not run `git checkout`: {err:Debug}"))
             if !checked.success {
                 return Err(ProviderError.CoreBuild("failed to check out `{rev}` from `{remote.label}`: {provider_last_line(checked.errors, "git checkout failed")}"))
             }
         }
         .None -> {}
     }
-    checkout: HeldDirectoryEntry.from_child(staging.directory, "checkout") !! return Err(ProviderError.CoreBuild("could not open fetched source checkout: {err}"))
+    checkout: HeldDirectoryEntry.from_child(staging.directory, "checkout") !! return Err(ProviderError.CoreBuild("could not open fetched source checkout: {err:Debug}"))
     provider_publish_remote_checkout_held(checkout, cache_parent) !! return Err(ProviderError.CoreBuild("could not place fetched source in cache: {err.message}"))
     Ok(cache)
 }
@@ -252,10 +252,10 @@ provider_cache_is_real_directory: fn(cache: String) -[FS]> Bool ProviderError! {
         .Ok(opened) -> opened
         .Err(error) -> {
             if store_io_is_not_found(error) { return Ok(false) }
-            return Err(ProviderError.CoreBuild("source cache parent must contain only real directories: {error}"))
+            return Err(ProviderError.CoreBuild("source cache parent must contain only real directories: {error:Debug}"))
         }
     }
-    present: parent.is_real_directory() !! return Err(ProviderError.CoreBuild("source cache must contain only real directories: {err}"))
+    present: parent.is_real_directory() !! return Err(ProviderError.CoreBuild("source cache must contain only real directories: {err:Debug}"))
     Ok(present)
 }
 
@@ -442,13 +442,13 @@ provider_read_all: fn(reader: ^FileReader) -[FS]> [U8] IOError! {
 // packages never collide in the store. Links, special files, and multiply
 // linked files are refused.
 provider_tree_fingerprint: fn(root: String) -[FS]> String ProviderReason! {
-    source: HeldDirectoryEntry.open(root) !! return Err(ProviderReason{message: "{err}"})
+    source: HeldDirectoryEntry.open(root) !! return Err(ProviderReason{message: "{err:Debug}"})
     provider_tree_fingerprint_held(source.directory)!
 }
 
 provider_tree_fingerprint_held: fn(root: Directory) -[FS]> String ProviderReason! {
     ^found: [{relative: String, bytes: [U8], mode: Int}]{}
-    provider_collect_fingerprint_files(root, "", ^found) !! return Err(ProviderReason{message: "{err}"})
+    provider_collect_fingerprint_files(root, "", ^found) !! return Err(ProviderReason{message: "{err:Debug}"})
     found.sort_by(fn(file) { file.relative })
     ^input: [U8]{}
     loop file in found {
@@ -493,26 +493,26 @@ provider_collect_fingerprint_files: fn(directory: Directory, relative: String, o
 // executable). Every source and destination operation is relative to a held
 // directory.
 provider_copy_tree: fn(src: String, dst: String) -[FS, Rand]> ProviderReason! {
-    source: HeldDirectoryEntry.open(src) !! return Err(ProviderReason{message: "{err}"})
-    destination_parent: HeldCacheParent.open_or_create(dst) !! return Err(ProviderReason{message: "{err}"})
-    destination: destination_parent.open_or_create_directory() !! return Err(ProviderReason{message: "{err}"})
+    source: HeldDirectoryEntry.open(src) !! return Err(ProviderReason{message: "{err:Debug}"})
+    destination_parent: HeldCacheParent.open_or_create(dst) !! return Err(ProviderReason{message: "{err:Debug}"})
+    destination: destination_parent.open_or_create_directory() !! return Err(ProviderReason{message: "{err:Debug}"})
     provider_copy_tree_held(source.directory, destination)!
 }
 
 provider_copy_tree_held: fn(source: Directory, destination: Directory) -[FS, Rand]> ProviderReason! {
-    entries: source.list() !! return Err(ProviderReason{message: "{err}"})
+    entries: source.list() !! return Err(ProviderReason{message: "{err:Debug}"})
     loop entry in entries {
         source_path: files.join(source.path, entry.name)
-        info: source.entry_stat(entry.name) !! return Err(ProviderReason{message: "{err}"})
+        info: source.entry_stat(entry.name) !! return Err(ProviderReason{message: "{err:Debug}"})
         if info.is_symlink {
             return Err(ProviderReason{message: "refusing symlink in copied package tree: {source_path}"})
         }
         if info.is_dir {
-            child_destination: provider_open_or_create_child(destination, entry.name) !! return Err(ProviderReason{message: "{err}"})
-            child_source: source.open_directory(entry.name) !! return Err(ProviderReason{message: "{err}"})
+            child_destination: provider_open_or_create_child(destination, entry.name) !! return Err(ProviderReason{message: "{err:Debug}"})
+            child_source: source.open_directory(entry.name) !! return Err(ProviderReason{message: "{err:Debug}"})
             provider_copy_tree_held(child_source, child_destination)!
         } else if info.is_file {
-            provider_copy_held_file(source, entry.name, destination, entry.name) !! return Err(ProviderReason{message: "{err}"})
+            provider_copy_held_file(source, entry.name, destination, entry.name) !! return Err(ProviderReason{message: "{err:Debug}"})
         } else {
             return Err(ProviderReason{message: "refusing non-file in copied package tree: {source_path}"})
         }

@@ -111,21 +111,21 @@ OverlayAuthority: struct {
                 if env_overlay_is_symlink(parent_handle, name) {
                     return Err(OverlayError.Patch("{label} `{path}` contains a symlink"))
                 }
-                return Err(OverlayError.IO("could not read {label} `{path}`: {error}"))
+                return Err(OverlayError.IO("could not read {label} `{path}`: {error:Debug}"))
             }
         }
-        info: handle.stat() !! return Err(OverlayError.IO("could not inspect {label} `{path}`: {err}"))
+        info: handle.stat() !! return Err(OverlayError.IO("could not inspect {label} `{path}`: {err:Debug}"))
         if !info.is_file {
             return Err(OverlayError.Patch("{label} `{path}` must be a regular file"))
         }
         identity: env_overlay_identity(info) ?? return Err(OverlayError.Patch("{label} `{path}` {ENV_OVERLAY_HARD_LINKED}"))
         ^bytes: [U8]{}
         loop {
-            chunk: handle.read_bytes(65536) !! return Err(OverlayError.IO("could not read {label} `{path}`: {err}"))
+            chunk: handle.read_bytes(65536) !! return Err(OverlayError.IO("could not read {label} `{path}`: {err:Debug}"))
             if chunk.len() == 0 { break }
             bytes.extend(chunk)
         }
-        after: handle.stat() !! return Err(OverlayError.IO("could not revalidate {label} `{path}`: {err}"))
+        after: handle.stat() !! return Err(OverlayError.IO("could not revalidate {label} `{path}`: {err:Debug}"))
         unchanged: after.is_file && if env_overlay_identity(after) == {
             .Val(current) -> current == identity
             .None -> false
@@ -318,12 +318,12 @@ env_overlay_commit_staged: fn(source: OverlayAuthority, stage: OverlayStage, aft
                 done_key: committed[at]
                 rollback_parent: source.resolver.directory_handle(stage.entries[done_key].parent)
                 if env_overlay_write_atomically(stage.entries[done_key], root_handle, rollback_parent, stage.entries[done_key].original, false) == .Err(rollback) {
-                    rollback_errors.push("{stage.entries[done_key].path}: {rollback}")
+                    rollback_errors.push("{stage.entries[done_key].path}: {rollback:Debug}")
                 }
                 at -= 1
             }
             suffix: if rollback_errors.len() == 0 { "" } else { "; rollback failed: {rollback_errors.join("; ")}" }
-            return Err(OverlayError.IO("could not commit patched file `{stage.entries[key].path}`: {error}{suffix}"))
+            return Err(OverlayError.IO("could not commit patched file `{stage.entries[key].path}`: {error:Debug}{suffix}"))
         }
         committed.push(key.copy())
         after_commit(stage.entries[key].path)
@@ -390,7 +390,7 @@ env_overlay_write_atomically: fn(entry: OverlayStagedFile, root_handle: Director
         if parent.remove(temporary) == .Err(cleanup) {
             if cleanup == {
                 .NotFound(_) -> {}
-                .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(env_overlay_io("{write_error}; temporary cleanup failed: {cleanup}"))
+                .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return Err(env_overlay_io("{write_error}; temporary cleanup failed: {cleanup:Debug}"))
             }
         }
         return Err(write_error)

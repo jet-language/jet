@@ -301,7 +301,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
     }
     tests: read_manifest(config, "tests.list", ^embeds)!
     if config.areas == .Val(selected) {
-        listing: files.read("{config.root}/Jetpack/Bootstrap/sources.list") !! return Err("cannot read Jetpack/Bootstrap/sources.list: {err}")
+        listing: files.read("{config.root}/Jetpack/Bootstrap/sources.list") !! return Err("cannot read Jetpack/Bootstrap/sources.list: {err:Debug}")
         ^known: [String:Bool]{}
         loop line in split_lines(listing) {
             if section_header(line.trim()) == .Val(header) { known[header.name] = true }
@@ -381,7 +381,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
     }
     if config.mode == "hosted" {
         path: "Jetpack/run.jet"
-        bytes: files.read_bytes("{config.root}/{path}") !! return Err("cannot read {path}: {err}")
+        bytes: files.read_bytes("{config.root}/{path}") !! return Err("cannot read {path}: {err:Debug}")
         text: String.from_bytes(bytes) !! return Err("{path}: source is not valid UTF-8")
         units.push(Entry{path: path, bytes: bytes, text: text, place: path, section: ""})
     }
@@ -467,19 +467,19 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
         if project_removal_refusal(project, protected) == .Val(why) {
             return Err("refusing to remove {project}: {why}")
         }
-        files.remove_all(project) !! return Err("cannot remove {project}: {err}")
+        files.remove_all(project) !! return Err("cannot remove {project}: {err:Debug}")
     }
-    files.create_dir_all(source_dir) !! return Err("cannot create {source_dir}: {err}")
+    files.create_dir_all(source_dir) !! return Err("cannot create {source_dir}: {err:Debug}")
     loop staged in embeds.copies {
         target: embeds.targets.get(staged) ?? ""
         destination: "{source_dir}/{staged}"
-        files.create_dir_all(files.dirname(destination)) !! return Err("cannot create {files.dirname(destination)}: {err}")
-        files.copy(target, destination) !! return Err("cannot copy embedded file {relative_to(config.root, target)}: {err}")
+        files.create_dir_all(files.dirname(destination)) !! return Err("cannot create {files.dirname(destination)}: {err:Debug}")
+        files.copy(target, destination) !! return Err("cannot copy embedded file {relative_to(config.root, target)}: {err:Debug}")
     }
-    files.write_bytes("{source_dir}/jetpack.jet", output) !! return Err("cannot write {source_dir}/jetpack.jet: {err}")
-    files.write("{project}/package.jet", PACKAGE_SOURCE) !! return Err("cannot write {project}/package.jet: {err}")
-    map_text: json.to_string_pretty(source_map(config, mapped, embeds, claims)) !! return Err("the source map cannot be encoded: {err}")
-    files.write("{config.scratch}/jetpack.map.json", "{map_text}\n") !! return Err("cannot write {config.scratch}/jetpack.map.json: {err}")
+    files.write_bytes("{source_dir}/jetpack.jet", output) !! return Err("cannot write {source_dir}/jetpack.jet: {err:Debug}")
+    files.write("{project}/package.jet", PACKAGE_SOURCE) !! return Err("cannot write {project}/package.jet: {err:Debug}")
+    map_text: json.to_string_pretty(source_map(config, mapped, embeds, claims)) !! return Err("the source map cannot be encoded: {err:Debug}")
+    files.write("{config.scratch}/jetpack.map.json", "{map_text}\n") !! return Err("cannot write {config.scratch}/jetpack.map.json: {err:Debug}")
     stage_toolchain(config.root, config.scratch, protected) !! return Err(err.message)
     Assembled{units: units.len(), claims: claims.len(), skipped: skipped}
 }
@@ -496,14 +496,14 @@ project_removal_refusal: fn(project: String, protected: [String]) -> String? {
     }
     if files.is_symlink(project) { return Val("it is a link, not a directory an assembly made") }
     if !files.is_dir(project) { return Val("it is not a directory") }
-    real: files.canonicalize(project) !! return Val("it cannot be resolved: {err}")
+    real: files.canonicalize(project) !! return Val("it cannot be resolved: {err:Debug}")
     if real == "/" { return Val("it is the filesystem root") }
     loop guarded in protected {
         if guarded == "" { skip }
         held: files.canonicalize(guarded) !! guarded.copy()  // copy: an unresolvable path compares as given
         if contained(real, held) { return Val("it is or holds {guarded}") }
     }
-    entries: files.list_dir(project) !! return Val("it cannot be listed: {err}")
+    entries: files.list_dir(project) !! return Val("it cannot be listed: {err:Debug}")
     loop entry in entries {
         if !PROJECT_NAMES.contains(entry.name) {
             return Val("it holds {entry.name}, which no assembly writes")
@@ -612,7 +612,7 @@ listed_problems: fn(root: String) -> [String] Err! {
     ^problems: [String]{}
     loop name in MANIFESTS {
         label: "Jetpack/Bootstrap/{name}"
-        text: files.read("{root}/{label}") !! return Err("cannot read {label}: {err}")
+        text: files.read("{root}/{label}") !! return Err("cannot read {label}: {err:Debug}")
         loop (index, line) in split_lines(text) {
             path: line.trim()
             if path == "" || path.starts_with("#") { skip }
@@ -786,7 +786,7 @@ merged_manifest: fn(config: Config, working: String, name: String) -> String Err
 
 // HEAD's bytes of `path` in the source root.
 head_file: fn(root: String, path: String) -> [U8] Err! {
-    shown: process.cmd([String]{"git", "show", "HEAD:{path}"}).cwd(root).output_limit(268435456).run() !! return Err("--deps-from-head: {path} is not in HEAD ({err})")
+    shown: process.cmd([String]{"git", "show", "HEAD:{path}"}).cwd(root).output_limit(268435456).run() !! return Err("--deps-from-head: {path} is not in HEAD ({err:Debug})")
     if !shown.success {
         return Err("--deps-from-head: {path} is not in HEAD ({shown.errors.partition("\n").head})")
     }
@@ -797,7 +797,7 @@ head_file: fn(root: String, path: String) -> [U8] Err! {
 // their embeds staged.
 read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err! {
     label: "Jetpack/Bootstrap/{name}"
-    working: files.read("{config.root}/{label}") !! return Err("cannot read {label}: {err}")
+    working: files.read("{config.root}/{label}") !! return Err("cannot read {label}: {err:Debug}")
     text: merged_manifest(config, working, name) !! return Err(err.message)
     ^entries: [Entry]{}
     ^misplaced: [String]{}
@@ -846,10 +846,10 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
 
 // The live bytes of `path`: a regular file whose real path stays in the root.
 live_source: fn(root: String, path: String, place: String) -> [U8] Err! {
-    canonical: files.canonicalize("{root}/{path}") !! return Err("{place}: missing source {path}: {err}")
+    canonical: files.canonicalize("{root}/{path}") !! return Err("{place}: missing source {path}: {err:Debug}")
     if !contained(root, canonical) { return Err("{path}: source resolves outside the source root") }
     if !files.is_file(canonical) { return Err("{path}: source is not a regular file") }
-    files.read_bytes(canonical) !! return Err("{place}: missing source {path}: {err}")
+    files.read_bytes(canonical) !! return Err("{place}: missing source {path}: {err:Debug}")
 }
 
 // The area folder of a `Jetpack/<Area>/…` path, "" for any other.
@@ -926,7 +926,7 @@ stage_toolchain: fn(root: String, scratch: String, protected: [String]) Err! {
         if toolchain_removal_refusal(path, staged, protected) == .Val(why) {
             return Err("refusing to remove {path}: {why}")
         }
-        files.remove_all(path) !! return Err("cannot remove {path}: {err}")
+        files.remove_all(path) !! return Err("cannot remove {path}: {err:Debug}")
     }
     loop tree in ([String]{"Core", "Compiler/Prelude", "Compiler/JetFoundation/Data/Syntax"}) {
         if !files.is_dir("{root}/{tree}") {
@@ -934,7 +934,7 @@ stage_toolchain: fn(root: String, scratch: String, protected: [String]) Err! {
         }
         copy_tree("{root}/{tree}", "{scratch}/{tree}") !! return Err(err.message)
     }
-    files.write("{scratch}/Compiler/package.jet", TOOLCHAIN_WORKSPACE) !! return Err("cannot write {scratch}/Compiler/package.jet: {err}")
+    files.write("{scratch}/Compiler/package.jet", TOOLCHAIN_WORKSPACE) !! return Err("cannot write {scratch}/Compiler/package.jet: {err:Debug}")
     Ok()
 }
 
@@ -946,7 +946,7 @@ stage_toolchain: fn(root: String, scratch: String, protected: [String]) Err! {
 toolchain_removal_refusal: fn(path: String, name: String, protected: [String]) -> String? {
     if files.is_symlink(path) { return Val("it is a link, not a directory an assembly made") }
     if !files.is_dir(path) { return Val("it is not a directory") }
-    real: files.canonicalize(path) !! return Val("it cannot be resolved: {err}")
+    real: files.canonicalize(path) !! return Val("it cannot be resolved: {err:Debug}")
     loop guarded in protected {
         if guarded == "" { skip }
         held: files.canonicalize(guarded) !! guarded.copy()  // copy: an unresolvable path compares as given
@@ -959,8 +959,8 @@ toolchain_removal_refusal: fn(path: String, name: String, protected: [String]) -
 // Every regular file under `from`, copied to the same path under `to`;
 // dot-named entries (build caches) are left out.
 copy_tree: fn(from: String, to: String) Err! {
-    files.create_dir_all(to) !! return Err("cannot create {to}: {err}")
-    listed: files.list_dir(from) !! return Err("cannot list {from}: {err}")
+    files.create_dir_all(to) !! return Err("cannot create {to}: {err:Debug}")
+    listed: files.list_dir(from) !! return Err("cannot list {from}: {err:Debug}")
     loop entry in listed {
         if entry.name.starts_with(".") { skip }
         source: "{from}/{entry.name}"
@@ -970,7 +970,7 @@ copy_tree: fn(from: String, to: String) Err! {
             skip
         }
         if !files.is_file(source) { skip }
-        files.copy(source, target) !! return Err("cannot stage {source}: {err}")
+        files.copy(source, target) !! return Err("cannot stage {source}: {err:Debug}")
     }
     Ok()
 }
@@ -1091,7 +1091,7 @@ Sections: struct {
 }
 
 manifest_sections: fn(root: String, file: String) -> Sections Err! {
-    text: files.read("{root}/Jetpack/Bootstrap/{file}") !! return Err("cannot read Jetpack/Bootstrap/{file}: {err}")
+    text: files.read("{root}/Jetpack/Bootstrap/{file}") !! return Err("cannot read Jetpack/Bootstrap/{file}: {err:Debug}")
     ^found: Sections{names: [String]{}, paths: [String:[String]]{}}
     ^current: ""
     ^inside: false
@@ -1113,7 +1113,7 @@ manifest_sections: fn(root: String, file: String) -> Sections Err! {
 }
 
 area_graph: fn(root: String) -> AreaGraph Err! {
-    text: files.read("{root}/Jetpack/Bootstrap/areas.list") !! return Err("cannot read Jetpack/Bootstrap/areas.list: {err}")
+    text: files.read("{root}/Jetpack/Bootstrap/areas.list") !! return Err("cannot read Jetpack/Bootstrap/areas.list: {err:Debug}")
     ^order: [String]{}
     ^deps: [String:[String]]{}
     loop (index, raw) in split_lines(text) {
@@ -1203,7 +1203,7 @@ areas_command: fn(root: String, args: [String]) -> String Err! {
 // with the tree as an explicit `--root`.
 compiler_members: fn(root: String, repo: String) -> [String] Err! {
     jet: tool_jet()
-    listed: process.cmd([String]{jet, "{repo}/{COMPILER_PACKAGES}", "--root", root, "sources"}).output_limit(1073741824).run() !! return Err("couldn't run `{jet} {COMPILER_PACKAGES} sources`: {err}")
+    listed: process.cmd([String]{jet, "{repo}/{COMPILER_PACKAGES}", "--root", root, "sources"}).output_limit(1073741824).run() !! return Err("couldn't run `{jet} {COMPILER_PACKAGES} sources`: {err:Debug}")
     if !listed.success {
         return Err("`{COMPILER_PACKAGES} sources` exited {listed.code}: {process.combined_output(listed).trim_end()}")
     }
@@ -2003,14 +2003,14 @@ FIXTURE_MANIFEST: "# == Foundation ==\nJetpack/Foundation/Source/Fixture.jet\n# 
 
 put: fn(root: String, name: String, text: String) {
     path: "{root}/{name}"
-    files.create_dir_all(files.dirname(path)) !! panic("{path}: {err}")
-    files.write(path, text) !! panic("{path}: {err}")
+    files.create_dir_all(files.dirname(path)) !! panic("{path}: {err:Debug}")
+    files.write(path, text) !! panic("{path}: {err:Debug}")
 }
 
 // The fixture tree: three areas and one Store test. No compiler, provider or
 // runtime executes.
 area_fixture: fn() -> String {
-    area_fixture_at(normalize_join("/", files.mkdtemp("jetpack-assembly") !! panic("a temporary directory cannot be made: {err}")))
+    area_fixture_at(normalize_join("/", files.mkdtemp("jetpack-assembly") !! panic("a temporary directory cannot be made: {err:Debug}")))
 }
 
 // The fixture tree written into `root`, which is created.
@@ -2054,8 +2054,8 @@ map_texts: fn(tree: Dyn, key: String) -> [String] {
 }
 
 read_map: fn(root: String, mode: String) -> Dyn {
-    text: files.read("{root}/scratch/{mode}/jetpack.map.json") !! panic("the map: {err}")
-    json.parse(text) !! panic("the map is not JSON: {err}")
+    text: files.read("{root}/scratch/{mode}/jetpack.map.json") !! panic("the map: {err:Debug}")
+    json.parse(text) !! panic("the map is not JSON: {err:Debug}")
 }
 
 #Test("check and aot units hold every source and the proved area's claims") {
@@ -2070,11 +2070,11 @@ read_map: fn(root: String, mode: String) -> Dyn {
         assert_eq(map_texts(map, "files").join(","), "Jetpack/Foundation/Source/Fixture.jet,Jetpack/Store/Source/Fixture.jet,Jetpack/CLI/Source/Fixture.jet,Jetpack/Store/Tests/Fixture.jet")
         assert_eq(map_texts(map, "tests").join(","), "store fixture")
         assert_eq(map_texts(map, "test_areas").join(","), "Engine")
-        source: files.read("{root}/scratch/{mode}/project/src/jetpack.jet") !! panic("{err}")
+        source: files.read("{root}/scratch/{mode}/project/src/jetpack.jet") !! panic("{err:Debug}")
         assert(source.contains("cli_fixture"))
         assert(source.contains("#Test(\"store fixture\")"))
         assert(!source.contains("run: fn()"))
-        assert_eq(files.read("{root}/scratch/{mode}/Compiler/package.jet") !! panic("{err}"), TOOLCHAIN_WORKSPACE)
+        assert_eq(files.read("{root}/scratch/{mode}/Compiler/package.jet") !! panic("{err:Debug}"), TOOLCHAIN_WORKSPACE)
     }
     ^_: assemble(fixture_config(root, "aot", Val("Engine"), Val([String]{"Engine"})), [String]{}) !! panic(err.message)
     assert_eq(map_texts(read_map(root, "aot"), "test_areas").join(","), "Engine")
@@ -2090,11 +2090,11 @@ read_map: fn(root: String, mode: String) -> Dyn {
     put(root, "Jetpack/Foundation/Source/Fixture.jet", "FoundationFixture: struct {{\n    tag: Int,\n}}\n")
     put(root, "Jetpack/Store/Source/Fixture.jet", "StoreFixture: struct {{\n    size: Int,\n}}\n")
     ^_: assemble(fixture_config(root, "check", Val("Engine"), None), [String]{}) !! panic(err.message)
-    source: files.read("{root}/scratch/check/project/src/jetpack.jet") !! panic("{err}")
+    source: files.read("{root}/scratch/check/project/src/jetpack.jet") !! panic("{err:Debug}")
     assert(source.contains("\n#{STRUCT_ALLOW} FoundationFixture: struct"))
     assert(source.contains("\nStoreFixture: struct"))
     ^_: assemble(fixture_config(root, "check", None, None), [String]{}) !! panic(err.message)
-    whole: files.read("{root}/scratch/check/project/src/jetpack.jet") !! panic("{err}")
+    whole: files.read("{root}/scratch/check/project/src/jetpack.jet") !! panic("{err:Debug}")
     assert(!whole.contains(STRUCT_ALLOW))
     files.remove_all(root) !! ()
 }
@@ -2147,7 +2147,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
 }
 
 #Test("an assembly removes only a project directory an assembly made") {
-    base: normalize_join("/", files.mkdtemp("jetpack-removal") !! panic("a temporary directory cannot be made: {err}"))
+    base: normalize_join("/", files.mkdtemp("jetpack-removal") !! panic("a temporary directory cannot be made: {err:Debug}"))
     // A scratch whose project lands on the source tree (an empty or stale
     // scratch variable): refused, and the tree stays whole.
     root: area_fixture_at("{base}/project")
@@ -2173,9 +2173,9 @@ read_map: fn(root: String, mode: String) -> Dyn {
     assert_eq(project_removal_refusal("{base}/made", [String]{made}) ?? "", "it is or holds {made}")
     put(made, "notes.txt", "")
     assert_eq(project_removal_refusal(made, [String]{}) ?? "", "it holds notes.txt, which no assembly writes")
-    files.remove("{made}/notes.txt") !! panic("{err}")
+    files.remove("{made}/notes.txt") !! panic("{err:Debug}")
     link: "{base}/link"
-    files.symlink(made, link) !! panic("{err}")
+    files.symlink(made, link) !! panic("{err:Debug}")
     assert_eq(project_removal_refusal(link, [String]{}) ?? "", "it is a link, not a directory an assembly made")
     // A project an assembly made is replaced whole.
     replaced: Config{mode: "check", root: root.copy(), areas: None, own: None, test_sections: None, deps_from_head: false, scratch: "{base}/made"}
@@ -2222,7 +2222,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
 }
 
 #Test("the unit's toolchain tree is copied from the source root and restaged whole") {
-    root: normalize_join("/", files.mkdtemp("jetpack-toolchain") !! panic("a temporary directory cannot be made: {err}"))
+    root: normalize_join("/", files.mkdtemp("jetpack-toolchain") !! panic("a temporary directory cannot be made: {err:Debug}"))
     put(root, "Core/Effects/Effects.jet", "// effects\n")
     put(root, "Core/.jet/cache.bin", "cache\n")
     put(root, "Compiler/Prelude/Core.rows", "// prelude\n")
@@ -2231,12 +2231,12 @@ read_map: fn(root: String, mode: String) -> Dyn {
     scratch: "{root}/scratch/aot"
     put(scratch, "Core/Stale.jet", "// stale\n")
     stage_toolchain(root, scratch, [String]{root}) !! panic(err.message)
-    assert_eq(files.read("{scratch}/Core/Effects/Effects.jet") !! panic("{err}"), "// effects\n")
+    assert_eq(files.read("{scratch}/Core/Effects/Effects.jet") !! panic("{err:Debug}"), "// effects\n")
     // jet reads a toolchain file only while it has one hard link.
-    assert_eq((files.stat("{scratch}/Core/Effects/Effects.jet") !! panic("{err}")).links, 1)
-    assert_eq(files.read("{scratch}/Compiler/Prelude/Core.rows") !! panic("{err}"), "// prelude\n")
-    assert_eq(files.read("{scratch}/Compiler/JetFoundation/Data/Syntax/Core.jet") !! panic("{err}"), "// syntax\n")
-    assert_eq(files.read("{scratch}/Compiler/package.jet") !! panic("{err}"), TOOLCHAIN_WORKSPACE)
+    assert_eq((files.stat("{scratch}/Core/Effects/Effects.jet") !! panic("{err:Debug}")).links, 1)
+    assert_eq(files.read("{scratch}/Compiler/Prelude/Core.rows") !! panic("{err:Debug}"), "// prelude\n")
+    assert_eq(files.read("{scratch}/Compiler/JetFoundation/Data/Syntax/Core.jet") !! panic("{err:Debug}"), "// syntax\n")
+    assert_eq(files.read("{scratch}/Compiler/package.jet") !! panic("{err:Debug}"), TOOLCHAIN_WORKSPACE)
     assert(!files.exists("{scratch}/Core/Stale.jet"))
     assert(!files.exists("{scratch}/Core/.jet"))
     assert(!files.exists("{scratch}/Compiler/JetFoundation/Source"))
@@ -2248,7 +2248,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
         .Ok(_) -> assert(false)
     }
     assert(files.exists("{root}/Core/Effects/Effects.jet"))
-    files.remove_all("{root}/Compiler/Prelude") !! panic("{err}")
+    files.remove_all("{root}/Compiler/Prelude") !! panic("{err:Debug}")
     if stage_toolchain(root, scratch, [String]{root}) == {
         .Err(error) -> {
             assert_eq(error.message, "cannot stage the unit's toolchain tree: the source root has no Compiler/Prelude/")
@@ -2259,7 +2259,7 @@ read_map: fn(root: String, mode: String) -> Dyn {
 }
 
 compiler_fixture: fn(items: String) -> String {
-    root: normalize_join("/", files.mkdtemp("jetpack-compiler-slice") !! panic("a temporary directory cannot be made: {err}"))
+    root: normalize_join("/", files.mkdtemp("jetpack-compiler-slice") !! panic("a temporary directory cannot be made: {err:Debug}"))
     fixture: [String]{
         "Compiler/JetCLI/package.jet",
         "name: \"jet-cli\"\n",

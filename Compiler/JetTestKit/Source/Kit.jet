@@ -553,7 +553,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         .Val(value) -> return KitOutcome{verdict: value, run: state.last}
         .None -> {}
     }
-    files.create_dir_all(files.join(context.scratch, "tmp")) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "create case temp directory: {err}"))
+    files.create_dir_all(files.join(context.scratch, "tmp")) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "create case temp directory: {err:Debug}"))
     if plan.fixture != "" {
         fixture: files.join(context.snapshots, plan.fixture)
         // A missing fixture would stop the copy, and with it the pool task, without a verdict.
@@ -635,7 +635,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             state = kit_steps_loop_initialize(original, state)
         }
         if original.action == "for" {
-            values: kit_steps_loop_values(kit_steps_resolve_step(original, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "loop token unavailable")), context, state) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "{err}"))
+            values: kit_steps_loop_values(kit_steps_resolve_step(original, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "loop token unavailable")), context, state) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "{err:Debug}"))
             end: kit_steps_block_end(plan.steps, index)
             if values.len() == 0 {
                 cursor = end + 1
@@ -942,9 +942,9 @@ KitLimits: struct {
 kit_run_limits: fn(seconds: Int) -> KitLimits Err! {
     // A representable `seconds` is at most about 9e9, so the two products
     // below cannot overflow.
-    _: Duration.seconds(seconds) !! return Err("{err}")
-    cpu: Duration.seconds(seconds * sys.cpu_count()) !! return Err("{err}")
-    wall: Duration.seconds(seconds * KIT_WALL_GUARD) !! return Err("{err}")
+    _: Duration.seconds(seconds) !! return Err("{err:Debug}")
+    cpu: Duration.seconds(seconds * sys.cpu_count()) !! return Err("{err:Debug}")
+    wall: Duration.seconds(seconds * KIT_WALL_GUARD) !! return Err("{err:Debug}")
     Ok(KitLimits{cpu: cpu, wall: wall})
 }
 
@@ -955,7 +955,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     if selected_suites.len() == 0 || selected_suites.any(fn(suite) { !kit_expect_named(kit_suites(), suite) }) {
         return kit_execution_refused("REFUSED\tselection\t\tsuite not installed: {options.suite}")
     }
-    limits: kit_run_limits(options.timeout) !! return kit_execution_refused("REFUSED\tselection\t\ttimeout: {err}")
+    limits: kit_run_limits(options.timeout) !! return kit_execution_refused("REFUSED\tselection\t\ttimeout: {err:Debug}")
     discovery_env: KitEnv{root: root, scratch: "", jet: options.jet, jetpack: options.jetpack, timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0}
     discovery_ctx: KitCtx{options: options, env: discovery_env, root: root, scratch: "", bless: options.bless, known: [String:String]{}}
     ^corpus: [KitSelected]{}
@@ -983,8 +983,8 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     if options.jet == "" {
         return kit_execution_refused("ERROR\tselection\t\tJET must name the compiler under test")
     }
-    jet: files.canonicalize(options.jet) !! return kit_execution_refused("ERROR\tselection\t\tcompiler: {err}")
-    jetpack: if options.jetpack == "" { "" } else { files.canonicalize(options.jetpack) !! return kit_execution_refused("ERROR\tselection\t\tjetpack: {err}") }
+    jet: files.canonicalize(options.jet) !! return kit_execution_refused("ERROR\tselection\t\tcompiler: {err:Debug}")
+    jetpack: if options.jetpack == "" { "" } else { files.canonicalize(options.jetpack) !! return kit_execution_refused("ERROR\tselection\t\tjetpack: {err:Debug}") }
     // One stack limit for every child, whatever started the run.
     if kit_exec_stack_limit() == .Val(why) {
         return kit_execution_refused("ERROR\tselection\t\tstack limit: {why}")
@@ -994,15 +994,15 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
         options.opt_in -> kit_disk_root() ?? return kit_execution_refused("ERROR\tselection\t\tscratch: set HOME or pass --scratch")
         else -> kit_scratch_root() ?? return kit_execution_refused("ERROR\tselection\t\tscratch: set HOME or pass --scratch")
     }
-    canonical: kit_execute_scratch_dir(base, root) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
+    canonical: kit_execute_scratch_dir(base, root) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err:Debug}")
     // What outlives a run: each suite's measurements, and the FFI directory
     // (Cargo's own incremental build) when the rows stage on disk.
-    state: kit_state_dir(root) !! return kit_execution_refused("ERROR\tselection\t\tstate: {err}")
+    state: kit_state_dir(root) !! return kit_execution_refused("ERROR\tselection\t\tstate: {err:Debug}")
     run_scratch: files.join(canonical, "testkit-{process.current_pid()}-{selected_suites.join("-")}")
     if files.exists(run_scratch) {
         return kit_execution_refused("ERROR\tselection\t\tscratch already exists: {run_scratch}")
     }
-    files.create_dir_all(run_scratch) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err}")
+    files.create_dir_all(run_scratch) !! return kit_execution_refused("ERROR\tselection\t\tscratch: {err:Debug}")
     // A run staged in memory keeps its FFI directory there too, for that run
     // only: a cold foreign Rust helper builds in about a second in memory, but
     // takes over a minute in a shared on-disk directory under host I/O load
@@ -1042,7 +1042,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
         print("bless: ids={options.bless.ids} all={options.bless.all} reason={options.bless.reason}")
     }
     kit_exec_remove_tree(run_scratch) !! {
-        results.push(KitCaseResult{suite: "kit", case: "cleanup", tier: "-", status: "ERROR", detail: "{err}", exit: -1})
+        results.push(KitCaseResult{suite: "kit", case: "cleanup", tier: "-", status: "ERROR", detail: "{err:Debug}", exit: -1})
         kit_report_row(results[results.len() - 1])
         false
     }
@@ -1112,8 +1112,8 @@ kit_execute_disk_dir: fn(path: String, root: String) -> String Err! {
 // Creates the scratch directory `path` and returns it canonical, refusing the
 // checkout: rows never write it.
 kit_execute_scratch_dir: fn(path: String, root: String) -> String Err! {
-    files.create_dir_all(path) !! return Err("{err}")
-    canonical: files.canonicalize(path) !! return Err("{err}")
+    files.create_dir_all(path) !! return Err("{err:Debug}")
+    canonical: files.canonicalize(path) !! return Err("{err:Debug}")
     if canonical == root || canonical.starts_with("{root}/") {
         return Err("{canonical} must be outside the checkout")
     }
@@ -1388,11 +1388,11 @@ kit_pool_child: fn(index: Int, spec: ProcessSpec, done: Sender<KitPoolRun>) {
             loop outcome in outcomes {
                 if outcome == {
                     .Ok(receipt) -> { run.receipt = Val(receipt) }
-                    .Err(error) -> { run.error = "{error}" }
+                    .Err(error) -> { run.error = "{error:Debug}" }
                 }
             }
         }
-        .Err(error) -> { run.error = "{error}" }
+        .Err(error) -> { run.error = "{error:Debug}" }
     }
     elapsed: started.elapsed().ns /% 1000000
     run.wall_ms = if elapsed > 0 { elapsed } else { 1 }
@@ -1424,7 +1424,7 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     ^run: KitEntryRun{index: index, suite: item.suite, ran: false, done: true, results: [KitCaseResult]{}}
     scratch: files.join(run_scratch, "{index}")
     files.create_dir_all(scratch) !! {
-        run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "case scratch: {err}", exit: -1})
+        run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "case scratch: {err:Debug}", exit: -1})
         return run
     }
     run.ran = true
@@ -1437,7 +1437,7 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     }
     kit_exec_stop_strays(scratch)
     kit_exec_remove_tree(scratch) !! {
-        run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "remove case scratch: {err}", exit: -1})
+        run.results.push(KitCaseResult{suite: entry.suite, case: entry.path, tier: "-", status: "ERROR", detail: "remove case scratch: {err:Debug}", exit: -1})
         false
     }
     held: claim.guard_read()

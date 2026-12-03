@@ -372,7 +372,7 @@ priv jet_native_test_fault_err: fn(message: String, path: String, cause: String)
 jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contracts: ^[JetNativeTestContract]) -> [JetNativeTestRecord] JetNativeTestError! {
     text: native_test_files.read(path) !! {
         native_test_files.remove(path).drop("the record read already failed")
-        return Err(jet_native_test_fault_err("couldn't read native test records: {err}", path, jet_cli_io_error_text(err)))
+        return Err(jet_native_test_fault_err("couldn't read native test records: {err:Debug}", path, jet_cli_io_error_text(err)))
     }
     native_test_files.remove(path).drop("child records are process-private and one-shot")
     // Exit 103: the child couldn't write its records (BuildTests.jet
@@ -583,7 +583,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
         else -> {
             batch_path: "{records_path}.batch"
             native_test_files.write(batch_path, "") !! {
-                return Err(jet_native_test_fault_err("couldn't create native test records: {err}", batch_path, jet_cli_io_error_text(err)))
+                return Err(jet_native_test_fault_err("couldn't create native test records: {err:Debug}", batch_path, jet_cli_io_error_text(err)))
             }
             ^batch_spec: clean.env(ENV_JET_NATIVE_TEST_RECORDS_PATH, batch_path)
             if time_limit == .Val(limit) {
@@ -591,7 +591,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
             }
             batch: batch_spec.run() !! {
                 native_test_files.remove(batch_path).drop("native test spawn already failed")
-                return Err(jet_native_test_err("couldn't run native tests: {err}"))
+                return Err(jet_native_test_err("couldn't run native tests: {err:Debug}"))
             }
             outputs.push(batch.output)
             errors.push(batch.errors)
@@ -639,11 +639,11 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
             loop test in missing {
                 path: "{records_path}.{test.id}"
                 native_test_files.write(path, "") !! {
-                    return Err(jet_native_test_fault_err("couldn't create selected native test records: {err}", path, jet_cli_io_error_text(err)))
+                    return Err(jet_native_test_fault_err("couldn't create selected native test records: {err:Debug}", path, jet_cli_io_error_text(err)))
                 }
                 receipt: jet_native_test_alone_run(alone.copy().env(ENV_JET_NATIVE_TEST_ID, "{test.id}").env(ENV_JET_NATIVE_TEST_RECORDS_PATH, path)) !! {
                     native_test_files.remove(path).drop("selected native test spawn already failed")
-                    return Err(jet_native_test_err("couldn't run native test {test.name}: {err}"))
+                    return Err(jet_native_test_err("couldn't run native test {test.name}: {err:Debug}"))
                 }
                 wire: jet_native_test_one(test, receipt, path, ^observed)!
                 if !receipt.success { fatal_attributed = true }
@@ -670,12 +670,12 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                     test: missing[index]
                     path: "{records_path}.{test.id}"
                     native_test_files.write(path, "") !! {
-                        spawn_error = Val(jet_native_test_fault_err("couldn't create selected native test records: {err}", path, jet_cli_io_error_text(err)))
+                        spawn_error = Val(jet_native_test_fault_err("couldn't create selected native test records: {err:Debug}", path, jet_cli_io_error_text(err)))
                         break
                     }
                     child: alone.copy().env(ENV_JET_NATIVE_TEST_ID, "{test.id}").env(ENV_JET_NATIVE_TEST_RECORDS_PATH, path).spawn() !! {
                         native_test_files.remove(path).drop("selected native test spawn already failed")
-                        spawn_error = Val(jet_native_test_err("couldn't run native test {test.name}: {err}"))
+                        spawn_error = Val(jet_native_test_err("couldn't run native test {test.name}: {err:Debug}"))
                         break
                     }
                     children.push(JetNativeTestChild{test: test, child: child, path: path})
@@ -684,7 +684,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                 loop running in children {
                     receipt: running.child.wait() !! {
                         native_test_files.remove(running.path).drop("selected native test wait already failed")
-                        wait_error = Val(jet_native_test_err("couldn't wait for native test {running.test.name}: {err}"))
+                        wait_error = Val(jet_native_test_err("couldn't wait for native test {running.test.name}: {err:Debug}"))
                         skip
                     }
                     wire: jet_native_test_one(running.test, receipt, running.path, ^observed) !! {
@@ -734,11 +734,11 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
 jet_cli_native_test_report: fn(spec: ^^ProcessSpec, outcomes: JetNativeTestOutcomes, records_path: String) -> JetNativeTestRun JetNativeTestError! {
     clean: spec.env_remove(ENV_JET_NATIVE_TEST_ID).env_remove(ENV_JET_NATIVE_TEST_REPORT_PATH).env_remove(ENV_JET_NATIVE_TEST_RECORDS_PATH)
     native_test_files.write(records_path, outcomes.wires.join("")) !! {
-        return Err(jet_native_test_fault_err("couldn't write native test outcomes: {err}", records_path, jet_cli_io_error_text(err)))
+        return Err(jet_native_test_fault_err("couldn't write native test outcomes: {err:Debug}", records_path, jet_cli_io_error_text(err)))
     }
     reported: clean.env(ENV_JET_NATIVE_TEST_REPORT_PATH, records_path).run() !! {
         native_test_files.remove(records_path).drop("report already failed")
-        return Err(jet_native_test_err("couldn't run native test report: {err}"))
+        return Err(jet_native_test_err("couldn't run native test report: {err:Debug}"))
     }
     native_test_files.remove(records_path).drop("the outcome file is process-private and one-shot")
     if reported.signal != None {
@@ -798,16 +798,16 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String {
     if !native_test_files.is_dir("/proc/self") {
         return
     }
-    scratch: native_test_files.temp_dir("jet-native-test-sweep") !! panic("a scratch directory: {err}")
+    scratch: native_test_files.temp_dir("jet-native-test-sweep") !! panic("a scratch directory: {err:Debug}")
     dir: scratch.path
     live: native_test_sys.pid()
     kept: [String]{".test_a.{live}", ".test_a.{live}.records.batch", ".test_a.{live}.coverage", ".test_a", "notes.4194305"}
     gone: [String]{".test_a.4194305", ".test_a.4194305.records.batch", ".test_a.4194305.records.7", ".test_a.4194305.4194305.new"}
     loop name in kept {
-        native_test_files.write("{dir}/{name}", "") !! panic("write {name}: {err}")
+        native_test_files.write("{dir}/{name}", "") !! panic("write {name}: {err:Debug}")
     }
     loop name in gone {
-        native_test_files.write("{dir}/{name}", "") !! panic("write {name}: {err}")
+        native_test_files.write("{dir}/{name}", "") !! panic("write {name}: {err:Debug}")
     }
     jet_cli_native_test_sweep(dir)
     loop name in kept { assert(native_test_files.exists("{dir}/{name}")) }

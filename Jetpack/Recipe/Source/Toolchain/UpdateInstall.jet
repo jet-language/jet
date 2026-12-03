@@ -151,7 +151,7 @@ recipe_update_install_verified: fn(current_exe: String, bytes: [U8], plan: Toolc
         return Err(RecipeError.Update("verified toolchain artifact changed before installation"))
     }
     recipe_update_validate_release_policy(plan.version, plan.min_version, plan.published_at, plan.expires_at, running_version, recipe_update_now_seconds()!)!
-    metadata: files.stat(current_exe) !! return Err(RecipeError.Update("inspect current Jet executable: {err}"))
+    metadata: files.stat(current_exe) !! return Err(RecipeError.Update("inspect current Jet executable: {err:Debug}"))
     if metadata.is_symlink || !metadata.is_file {
         return Err(RecipeError.Update("current Jet executable is not a regular file"))
     }
@@ -164,7 +164,7 @@ recipe_update_install_verified: fn(current_exe: String, bytes: [U8], plan: Toolc
     if lock_root == "" {
         return Err(RecipeError.Update("toolchain update state has no lock parent"))
     }
-    _update_lock: env_acquire_lock(lock_root, "toolchain-update") !! return Err(RecipeError.Update("lock toolchain update: {err}"))
+    _update_lock: env_acquire_lock(lock_root, "toolchain-update") !! return Err(RecipeError.Update("lock toolchain update: {err:Debug}"))
     if {
         sys.is_windows() -> recipe_update_install_windows_deferred(current_exe, parent, bytes, plan, state_path, running_version)
         sys.is_unix() -> {
@@ -183,7 +183,7 @@ recipe_update_reject_existing: fn(path: String, label: String) -[FS]> RecipeErro
             if store_io_is_not_found(error) {
                 return
             }
-            Err(RecipeError.Update("inspect {label}: {error}"))
+            Err(RecipeError.Update("inspect {label}: {error:Debug}"))
         }
     }
 }
@@ -192,19 +192,19 @@ recipe_update_reject_existing: fn(path: String, label: String) -[FS]> RecipeErro
 recipe_update_stage_executable: fn(staged: String, bytes: [U8], mode: Int) -[FS, Env]> RecipeError! {
     recipe_update_reject_existing(staged, "self-update staging file")!
     recipe_update_validate_no_symlink_ancestors(staged, "self-update staging file")!
-    ^out: files.create(staged, if_exists: .Refuse) !! return Err(RecipeError.Update("stage Jet executable: {err}"))
+    ^out: files.create(staged, if_exists: .Refuse) !! return Err(RecipeError.Update("stage Jet executable: {err:Debug}"))
     if recipe_update_write_all_synced(^out, bytes) == {
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(staged).drop("the staged executable is private")
-            return Err(RecipeError.Update("write staged Jet executable: {error}"))
+            return Err(RecipeError.Update("write staged Jet executable: {error:Debug}"))
         }
     }
     if files.set_mode(staged, mode) == {
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(staged).drop("the staged executable is private")
-            return Err(RecipeError.Update("set staged Jet executable permissions: {error}"))
+            return Err(RecipeError.Update("set staged Jet executable permissions: {error:Debug}"))
         }
     }
 }
@@ -232,12 +232,12 @@ recipe_update_install_unix: fn(current_exe: String, parent: String, mode: Int, b
 recipe_update_activate_unix: fn(current_exe: String, parent: String, staged: String, rollback: String, plan: ToolchainUpdatePlan, state_path: String, state_before: ToolchainUpdateState?, running_version: String) -[FS, Env, Exec, Time, Time.Wait]> RecipeError! {
     recipe_update_validate_release_policy(plan.version, plan.min_version, plan.published_at, plan.expires_at, running_version, recipe_update_now_seconds()!)!
     recipe_update_health_check(staged)!
-    files.hard_link(current_exe, rollback) !! return Err(RecipeError.Update("preserve current Jet executable for rollback: {err}"))
+    files.hard_link(current_exe, rollback) !! return Err(RecipeError.Update("preserve current Jet executable for rollback: {err:Debug}"))
     if files.rename(staged, current_exe) == {
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(rollback).drop("the unused rollback link is private")
-            return Err(RecipeError.Update("activate staged Jet executable: {error}"))
+            return Err(RecipeError.Update("activate staged Jet executable: {error:Debug}"))
         }
     }
     if recipe_update_sync_parent(parent) == {
@@ -274,12 +274,12 @@ recipe_update_rollback_unix: fn(current_exe: String, rollback: String, parent: S
 }
 
 recipe_update_restore_previous: fn(current_exe: String, rollback: String, parent: String, state_path: String, state_before: ToolchainUpdateState?) -[FS, Env]> RecipeError! {
-    info: files.stat(current_exe) !! return Err(RecipeError.Update("inspect activated Jet executable during rollback: {err}"))
+    info: files.stat(current_exe) !! return Err(RecipeError.Update("inspect activated Jet executable during rollback: {err:Debug}"))
     if info.is_symlink || !info.is_file {
         return Err(RecipeError.Update("activated Jet executable became unsafe during rollback"))
     }
-    files.remove(current_exe) !! return Err(RecipeError.Update("remove failed Jet executable: {err}"))
-    files.rename(rollback, current_exe) !! return Err(RecipeError.Update("restore previous Jet executable: {err}"))
+    files.remove(current_exe) !! return Err(RecipeError.Update("remove failed Jet executable: {err:Debug}"))
+    files.rename(rollback, current_exe) !! return Err(RecipeError.Update("restore previous Jet executable: {err:Debug}"))
     recipe_update_sync_parent(parent)!
     recipe_update_restore_state(state_path, state_before)!
 }
@@ -294,7 +294,7 @@ recipe_update_restore_state: fn(path: String, previous: ToolchainUpdateState?) -
                     if info.is_symlink || !info.is_file {
                         return Err(RecipeError.Update("toolchain update state became unsafe during rollback"))
                     }
-                    files.remove(path) !! return Err(RecipeError.Update("remove new toolchain update state: {err}"))
+                    files.remove(path) !! return Err(RecipeError.Update("remove new toolchain update state: {err:Debug}"))
                     parent: files.dirname(path)
                     if parent != "" { recipe_update_sync_parent(parent)! }
                 }
@@ -302,7 +302,7 @@ recipe_update_restore_state: fn(path: String, previous: ToolchainUpdateState?) -
                     if store_io_is_not_found(error) {
                         return
                     }
-                    Err(RecipeError.Update("inspect toolchain update state during rollback: {error}"))
+                    Err(RecipeError.Update("inspect toolchain update state during rollback: {error:Debug}"))
                 }
             }
         }
@@ -312,7 +312,7 @@ recipe_update_restore_state: fn(path: String, previous: ToolchainUpdateState?) -
 // `<exe> --version` must exit successfully; the helper marker is removed so
 // the checked binary cannot re-enter the Windows helper.
 recipe_update_health_check: fn(path: String) -[Exec, Time.Wait]> RecipeError! {
-    receipt: process.cmd([String]{path, "--version"}).env_remove(TOOLCHAIN_WINDOWS_HELPER_ENV).stdout(.Capture).stderr(.Capture).run() !! return Err(RecipeError.Update("health-check staged Jet executable: {err}"))
+    receipt: process.cmd([String]{path, "--version"}).env_remove(TOOLCHAIN_WINDOWS_HELPER_ENV).stdout(.Capture).stderr(.Capture).run() !! return Err(RecipeError.Update("health-check staged Jet executable: {err:Debug}"))
     if !receipt.success {
         return Err(RecipeError.Update("health-check staged Jet executable exited with exit status: {receipt.code}"))
     }
@@ -394,19 +394,19 @@ recipe_update_install_windows_deferred: fn(current_exe: String, parent: String, 
             files.remove(staged).drop("the staged executable is private")
             files.remove(rollback).drop("the rollback copy is private")
             files.remove(helper).drop("the helper copy is private")
-            Err(RecipeError.Update("start deferred Windows self-update helper: {error}"))
+            Err(RecipeError.Update("start deferred Windows self-update helper: {error:Debug}"))
         }
     }
 }
 
 recipe_update_stage_windows_file: fn(staged: String, bytes: [U8]) -[FS]> RecipeError! {
     recipe_update_reject_existing(staged, "self-update staging file")!
-    ^out: files.create(staged, if_exists: .Refuse) !! return Err(RecipeError.Update("stage Jet executable: {err}"))
+    ^out: files.create(staged, if_exists: .Refuse) !! return Err(RecipeError.Update("stage Jet executable: {err:Debug}"))
     if recipe_update_write_all_synced(^out, bytes) == {
         .Ok(_) -> {}
         .Err(error) -> {
             files.remove(staged).drop("the staged executable is private")
-            Err(RecipeError.Update("write staged Jet executable: {error}"))
+            Err(RecipeError.Update("write staged Jet executable: {error:Debug}"))
         }
     }
 }
@@ -415,13 +415,13 @@ recipe_update_stage_windows_file: fn(staged: String, bytes: [U8]) -[FS]> RecipeE
 recipe_update_copy_regular_file: fn(source: String, destination: String, label: String) -[FS, Env]> RecipeError! {
     recipe_update_validate_no_symlink_ancestors(source, label)!
     recipe_update_validate_no_symlink_ancestors(destination, label)!
-    info: files.stat(source) !! return Err(RecipeError.Update("inspect {label}: {err}"))
+    info: files.stat(source) !! return Err(RecipeError.Update("inspect {label}: {err:Debug}"))
     if info.is_symlink || !info.is_file {
         return Err(RecipeError.Update("{label} source is not a regular file"))
     }
     recipe_update_reject_existing(destination, label)!
-    files.copyfile(source, destination) !! return Err(RecipeError.Update("write {label}: {err}"))
-    files.fsync(destination) !! return Err(RecipeError.Update("flush {label}: {err}"))
+    files.copyfile(source, destination) !! return Err(RecipeError.Update("write {label}: {err:Debug}"))
+    files.fsync(destination) !! return Err(RecipeError.Update("flush {label}: {err:Debug}"))
 }
 
 // The deferred Windows helper: re-verify the staged image against the plan
@@ -459,7 +459,7 @@ recipe_update_windows_helper_run: fn() -[FS, Env, Exec, Time, Time.Wait]> Recipe
     if lock_root == "" {
         return Err(RecipeError.Update("Windows self-update state has no lock parent"))
     }
-    _update_lock: env_acquire_lock(lock_root, "toolchain-update") !! return Err(RecipeError.Update("lock Windows self-update: {err}"))
+    _update_lock: env_acquire_lock(lock_root, "toolchain-update") !! return Err(RecipeError.Update("lock Windows self-update: {err:Debug}"))
     recipe_update_helper_regular(current, "Windows self-update current executable")!
     staged_info: recipe_update_helper_regular(staged, "Windows self-update staging file")!
     if staged_info.size != size {
@@ -483,7 +483,7 @@ recipe_update_windows_helper_run: fn() -[FS, Env, Exec, Time, Time.Wait]> Recipe
                 break
             }
             .Err(error) -> {
-                last_error = "{error}"
+                last_error = "{error:Debug}"
                 time.sleep(time.duration_ms(TOOLCHAIN_WINDOWS_HANDOFF_WAIT_MS))
             }
         }
@@ -516,13 +516,13 @@ recipe_update_windows_commit: fn(current: String, state_path: String, state: Too
 }
 
 recipe_update_windows_rollback: fn(current: String, rollback: String, state_path: String, previous_state: ToolchainUpdateState?) -[FS, Env]> RecipeError! {
-    files.remove(current) !! return Err(RecipeError.Update("remove failed Windows Jet executable: {err}"))
-    files.rename(rollback, current, if_exists: .Replace) !! return Err(RecipeError.Update("restore previous Windows Jet executable: {err}"))
+    files.remove(current) !! return Err(RecipeError.Update("remove failed Windows Jet executable: {err:Debug}"))
+    files.rename(rollback, current, if_exists: .Replace) !! return Err(RecipeError.Update("restore previous Windows Jet executable: {err:Debug}"))
     recipe_update_restore_state(state_path, previous_state)!
 }
 
 recipe_update_helper_regular: fn(path: String, label: String) -[FS]> Stat RecipeError! {
-    info: files.stat(path) !! return Err(RecipeError.Update("inspect {label}: {err}"))
+    info: files.stat(path) !! return Err(RecipeError.Update("inspect {label}: {err:Debug}"))
     if info.is_symlink || !info.is_file {
         return Err(RecipeError.Update("{label} is not a regular file"))
     }

@@ -97,7 +97,7 @@ kit_steps_session_pull: fn(stream: ProcessStdoutStream, out: Sender<[U8]>) -> St
     loop {
         chunk: stream.read_bytes(65536) !! {
             kit_steps_send_chunk(out, [U8]{}).drop("nobody reads a gone session")
-            return "{err}"
+            return "{err:Debug}"
         }
         if chunk.len() == 0 {
             kit_steps_send_chunk(out, [U8]{}).drop("nobody reads a gone session")
@@ -208,7 +208,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
         } else {
             loop !matched && failure == "" {
                 found: kit_steps_recv_unit(buffer, unit, ended) !! {
-                    failure = "{err}"
+                    failure = "{err:Debug}"
                     break
                 }
                 if found.size == 0 { break }
@@ -286,7 +286,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
     if step.action == "session" {
         policy: kit_steps_policy(step, context.env) ?? return kit_steps_action_error(state, "invalid session policy")
         overlay: kit_steps_environment(context.plan, policy, context.work, context.scratch, state.built)
-        prepared: kit_steps_prepare(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay) !! return kit_steps_action_error(state, "{err}")
+        prepared: kit_steps_prepare(step, context.env, context.work, context.scratch, context.snapshots, context.plan.fixture, state.built, overlay) !! return kit_steps_action_error(state, "{err:Debug}")
         if kit_exec_prepare(prepared.env, prepared.cwd, context.scratch, prepared.overlay) == .Val(stopped) {
             return kit_steps_action_stopped(state, stopped)
         }
@@ -295,7 +295,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         if step.terminal == .Val(shape) {
             spec = spec.terminal(TerminalPolicy{size: TerminalSize{cols: shape.cols, rows: shape.rows}, mode: .Cooked})
         }
-        child: kit_exec_spawn(spec, prepared.env.timeout) !! return kit_steps_action_error(state, "session spawn: {err}")
+        child: kit_exec_spawn(spec, prepared.env.timeout) !! return kit_steps_action_error(state, "session spawn: {err:Debug}")
         if step.stdin == "null" { child.stdin.close() }
         input_error: if step.stdin == "null" { "" } else { kit_exec_feed(child, prepared.stdin, "session stdin") }
         state.children.push(KitPendingChild{label: step.label, child: child, started: started, step: step, joined: false, input_error: input_error})
@@ -306,7 +306,7 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         if state.children[index].label != step.label || state.children[index].joined { skip }
         pending: state.children[index]
         if step.action == "send" {
-            payload: if step.literal_input { step.argv[0] } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err}") }
+            payload: if step.literal_input { step.argv[0] } else { files.read(kit_steps_snapshot_path(context.snapshots, context.plan.fixture, step.argv[0])) !! return kit_steps_action_error(state, "send file: {err:Debug}") }
             if kit_steps_build_target_text(payload) {
                 return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build-target")}
             }
@@ -315,11 +315,11 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
             framed: if step.session_mode == "raw" { expanded } else if pending.step.session_mode == "content-length" { "Content-Length: {expanded.count_bytes()}{cr}\n{cr}\n{expanded}" } else if pending.step.session_mode == "line" { "{expanded}\n" } else { expanded }
             // A child that has closed its input fails the step, as a child
             // whose output ended before a recv was satisfied does.
-            pending.child.stdin.write(framed) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "session send: {err}")}
+            pending.child.stdin.write(framed) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "session send: {err:Debug}")}
             return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
         if step.action == "signal" {
-            delivered: kit_steps_signal(pending.child.id(), step.argv[0]) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "signal delivery: {err}")}
+            delivered: kit_steps_signal(pending.child.id(), step.argv[0]) !! return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "signal delivery: {err:Debug}")}
             state.children[index].signaled = delivered
             return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
@@ -334,14 +334,14 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
         if step.duration > 0 {
             started: time.instant()
             deadline: kit_steps_answer_deadline(context.env, step.duration)
-            loop !(pending.child.exited() !! return kit_steps_action_error(state, "wait status: {err}")) {
+            loop !(pending.child.exited() !! return kit_steps_action_error(state, "wait status: {err:Debug}")) {
                 if started.elapsed().ns >= deadline {
                     return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "wait deadline exceeded")}
                 }
                 time.sleep(1ms)
             }
         }
-        receipt: pending.child.wait() !! return kit_steps_action_error(state, "session wait: {err}")
+        receipt: pending.child.wait() !! return kit_steps_action_error(state, "session wait: {err:Debug}")
         state.last = kit_exec_receipt(receipt, pending.started.elapsed().ns, pending.input_error)
         if pending.signaled { state.last.signal = None }
         if pending.taken > 0 {

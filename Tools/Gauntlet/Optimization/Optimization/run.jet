@@ -149,7 +149,7 @@ parse_options: fn(argv: [String], paths: Paths) -[Env, Exec.Exit, FS, IO, Time.W
         if VALUE_OPTIONS.contains(arg) {
             value: argv.get(at) ?? return Err("{arg} needs a value")
             at += 1
-            path: files.resolve(value) !! return Err("{err}")
+            path: files.resolve(value) !! return Err("{err:Debug}")
             if arg == {
                 "--manifest" -> options.manifest = path
                 "--output" -> options.output = Val(path)
@@ -181,8 +181,8 @@ parse_options: fn(argv: [String], paths: Paths) -[Env, Exec.Exit, FS, IO, Time.W
 }
 
 read_json: fn(path: String) -[FS]> Dyn Err! {
-    source: files.read(path) !! return Err("{err}")
-    Ok(parse_json(source) !! return Err("{path}: {err}"))
+    source: files.read(path) !! return Err("{err:Debug}")
+    Ok(parse_json(source) !! return Err("{path}: {err:Debug}"))
 }
 
 // The SHA-256 of the file at `path`; null when there is none.
@@ -296,8 +296,8 @@ load_family: fn(root: String, record: Dyn, id: String, hashes: {manifest: Dyn, h
     if !files.exists(input_path) || !files.exists(expected_path) || peer_paths.any(fn(peer) { !files.exists(peer.path) }) {
         return Err("{id}: input, expected, and all required peer fixtures are required")
     }
-    input: files.read(input_path) !! return Err("{id}: input is not JSON: {err}")
-    ^_: parse_json(input) !! return Err("{id}: input is not JSON: {err}")
+    input: files.read(input_path) !! return Err("{id}: input is not JSON: {err:Debug}")
+    ^_: parse_json(input) !! return Err("{id}: input is not JSON: {err:Debug}")
 
     input_sha256: file_sha256(input_path)
     expected_sha256: file_sha256(expected_path)
@@ -412,7 +412,7 @@ run_process: fn(command: String, args: [String], cwd: String, timeout_ms: Int) -
         out["exit_code"] = Dyn.Null
         out["signal"] = Dyn.Null
         out["timed_out"] = false
-        out["error"] = Dyn.Text("{err}")
+        out["error"] = Dyn.Text("{err:Debug}")
         out["stdout"] = ""
         out["stderr"] = ""
         return out
@@ -493,22 +493,22 @@ harness_entry: fn(family: Family, variant: Variant, entry_dir: String) -> Dyn {
 // directory.
 stage_entries: fn(context: Context, scratch: String) -[FS]> String Err! {
     entries: files.join(scratch, "entries")
-    files.create_dir_all(entries) !! return Err("{err}")
+    files.create_dir_all(entries) !! return Err("{err:Debug}")
     loop family in context.families {
         loop variant in family.variants {
             entry_dir: files.join(entries, "{family.id}--{variant.id}")
             jet_dir: files.join(entry_dir, language_source_dir("jet"))
-            files.create_dir_all(jet_dir) !! return Err("{err}")
-            files.copy(variant.source_path, files.join(jet_dir, "run.jet")) !! return Err("{err}")
+            files.create_dir_all(jet_dir) !! return Err("{err:Debug}")
+            files.copy(variant.source_path, files.join(jet_dir, "run.jet")) !! return Err("{err:Debug}")
             loop peer in family.peer_paths {
                 language: peer.language.copy()
                 staged: PEER_FILES.find(fn(row) { row.language == language }) ?? return Err("{family.id}: no staged file name for peer {peer.language}")
                 peer_dir: files.join(entry_dir, language_source_dir(peer.language))
-                files.create_dir_all(peer_dir) !! return Err("{err}")
-                files.copy(peer.path, files.join(peer_dir, staged.file)) !! return Err("{err}")
+                files.create_dir_all(peer_dir) !! return Err("{err:Debug}")
+                files.copy(peer.path, files.join(peer_dir, staged.file)) !! return Err("{err:Debug}")
             }
-            files.copy(family.expected_path, files.join(entry_dir, "expected.out")) !! return Err("{err}")
-            files.write(files.join(entry_dir, "entry.json"), "{json.stringify(harness_entry(family, variant, entry_dir), 2)}\n") !! return Err("{err}")
+            files.copy(family.expected_path, files.join(entry_dir, "expected.out")) !! return Err("{err:Debug}")
+            files.write(files.join(entry_dir, "entry.json"), "{json.stringify(harness_entry(family, variant, entry_dir), 2)}\n") !! return Err("{err:Debug}")
         }
     }
     Ok(entries)
@@ -529,7 +529,7 @@ results_path: fn(stdout: String) -> String? {
 execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait]> Dyn Err! {
     stamp: time.now_utc().format(ISO_FORMAT).replace("-", "").replace(":", "").replace(".", "")
     scratch: options.scratch ?? files.join_all([sys.cache_dir() ?? "", "jet-optimization", "runs", "{stamp}-{sys.pid()}"])
-    files.create_dir_all(scratch) !! return Err("{err}")
+    files.create_dir_all(scratch) !! return Err("{err:Debug}")
     root: context.paths.root
     runner: context.paths.runner
     target: target_identity(options.jet_bin)
@@ -537,7 +537,7 @@ execute: fn(context: Context, options: Options) -[Env, Exec, FS, Time, Time.Wait
     compiler: text_at(target, "compiler_path") ?? "jet"
     ^variants: [Dyn]{}
     loop family in context.families {
-        expected: files.read_bytes(family.expected_path) !! return Err("{err}")
+        expected: files.read_bytes(family.expected_path) !! return Err("{err:Debug}")
         loop variant in family.variants {
             ^inspected: run_process(runner, ["full", compiler.copy(), "inspect", "compiler", "check", variant.source_path], root, options.timeout_ms)
             ^direct: run_process(runner, ["full", compiler.copy(), "run", variant.source_path], root, options.timeout_ms)
@@ -735,7 +735,7 @@ report: fn(context: Context, raw: Dyn) -> Dyn Err! {
 emit: fn(record: Dyn, output: String?) -[FS, IO]> Err! {
     serialized: "{json.stringify(record, 2)}\n"
     if output == .Val(path) {
-        files.write(path, serialized) !! return Err("{err}")
+        files.write(path, serialized) !! return Err("{err:Debug}")
         print("output\t{path}")
         return
     }

@@ -342,7 +342,7 @@ Ran: struct {
 run_in: fn(dir: String, argv: [String], index: String) -[Exec, Time.Wait]> Ran {
     ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
     if index != "" { spec = spec.env("GIT_INDEX_FILE", index) }
-    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err:Debug}"}
     code: if receipt.signal == .Val(_) { 128 } else { receipt.code }
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
@@ -607,7 +607,7 @@ check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool 
     if compiler { targets = [String]{""} }
     if targets.len() == 0 {
         receipt: process.cmd([String]{jet, "Tools/Agent/ScriptPairing.jet", "--check"}).cwd(dir).env("JET_TOOLCHAIN_ROOT", dir).run() !! {
-            term.eprint("check: cannot run {jet}: {err}")
+            term.eprint("check: cannot run {jet}: {err:Debug}")
             return false
         }
         if receipt.code == 0 && receipt.signal == None {
@@ -624,7 +624,7 @@ check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool 
         if target != "" { argv.push(target.copy()) }
         label: if target == "" { "the compiler" } else { target.copy() }
         receipt: process.cmd(argv).cwd(dir).env("JET", jet).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456).run() !! {
-            term.eprint("check: cannot run {jet}: {err}")
+            term.eprint("check: cannot run {jet}: {err:Debug}")
             return false
         }
         if receipt.code == 0 && receipt.signal == None {
@@ -722,7 +722,7 @@ queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
     }
     queue: "{run_root()}/land-queue"
     files.create_dir_all("{queue}/taken") !! {
-        term.eprint("NOT QUEUED: cannot create {queue}: {err}")
+        term.eprint("NOT QUEUED: cannot create {queue}: {err:Debug}")
         return 2
     }
     ^start: time.now().to_timestamp()
@@ -739,11 +739,11 @@ queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
             name = "{start + at}-{lane}{suffix}"
         }
         ^writer: files.create("{queue}/{name}.job", if_exists: .Refuse) !! {
-            term.eprint("NOT QUEUED: cannot create {queue}/{name}.job: {err}")
+            term.eprint("NOT QUEUED: cannot create {queue}/{name}.job: {err:Debug}")
             return 2
         }
         writer.write_bytes("{lane}\t{base}.msg\t{base}.patch\n".bytes()) !! {
-            term.eprint("NOT QUEUED: cannot write {queue}/{name}.job: {err}")
+            term.eprint("NOT QUEUED: cannot write {queue}/{name}.job: {err:Debug}")
             return 2
         }
         writer.fsync() !! ()
@@ -937,7 +937,7 @@ run_spec: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting], 
     loop setting in env { spec = spec.env(setting.name, setting.value) }
     results: process.run_all([ProcessSpec]{spec}, 1) !! {
         files.write("{log}.out", "") !! ()
-        files.write("{log}.err", "{program} cannot start: {err}\n") !! ()
+        files.write("{log}.err", "{program} cannot start: {err:Debug}\n") !! ()
         return 127
     }
     if results[0] == {
@@ -955,7 +955,7 @@ run_spec: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting], 
                 .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .AlreadyExists(_) | .Unsupported(_) -> 127
             }
             what: if stopped == 125 { "stopped at its memory cap" } else { "cannot start" }
-            files.write("{log}.err", "{program} {what}: {error}\n") !! ()
+            files.write("{log}.err", "{program} {what}: {error:Debug}\n") !! ()
             stopped
         }
     }
@@ -968,7 +968,7 @@ compile_env: fn(identity: String, tree: String) -> [Setting] {
 
 // COMMIT of the checkout `repo` (only `paths` when there are any) unpacked into `dir`.
 export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Exec, FS, Time.Wait]> LandError! {
-    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err}"})
+    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err:Debug}"})
     archive: "{dir}.tar"
     ^argv: [String]{"archive", "--format=tar", "-o", archive, commit}
     if paths.len() > 0 {
@@ -1001,7 +1001,7 @@ git_view: fn(repo: String, commit: String, dir: String) -[Exec, FS, Time.Wait]> 
     if made.code != 0 {
         return Err(LandError{message: "git init in {dir} failed: {first_line(made)}"})
     }
-    files.write("{dir}/.git/objects/info/alternates", "{common.output.trim()}/objects\n") !! return Err(LandError{message: "the snapshot's alternates cannot be written: {err}"})
+    files.write("{dir}/.git/objects/info/alternates", "{common.output.trim()}/objects\n") !! return Err(LandError{message: "the snapshot's alternates cannot be written: {err:Debug}"})
     indexed: git(dir, [String]{"read-tree", commit})
     if indexed.code != 0 {
         return Err(LandError{message: "git read-tree {commit} in {dir} failed: {first_line(indexed)}"})
@@ -1094,13 +1094,13 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     }
     r14: "{scratch_root()}/discovery/r14"
     files.create_dir_all(r14) !! {
-        print("census: `{r14}` cannot be created: {err}")
+        print("census: `{r14}` cannot be created: {err:Debug}")
         return 2
     }
     // One census at a time owns the snapshot; `publish latest` and
     // `Tools/Agent/Chain.jet seed-published` read the census output beside it.
     _held: files.lock("{r14}/census-snap.lock") !! {
-        print("census: the snapshot lock cannot be taken: {err}")
+        print("census: the snapshot lock cannot be taken: {err:Debug}")
         return 2
     }
     snap: "{r14}/snap"
@@ -1108,7 +1108,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
     files.remove_all(snap) !! ()
     files.remove_all(out) !! ()
     files.create_dir_all(out) !! {
-        print("census: `{out}` cannot be created: {err}")
+        print("census: `{out}` cannot be created: {err:Debug}")
         return 2
     }
     compiler_dir: process.env_nonempty("CENSUS_JET_DIR") ?? seed_dir()
@@ -1140,7 +1140,7 @@ census: fn(named: [String], passes: Passes) -[Exec, Env, FS, IO, Time, Time.Wait
         }
         files.create_dir_all(files.dirname(target)) !! ()
         files.copy(source, target) !! {
-            print("EXPORT FAILED: {path}: {err}")
+            print("EXPORT FAILED: {path}: {err:Debug}")
             return 2
         }
     }
@@ -1296,7 +1296,7 @@ core_bodies_pass: fn(out: String, self_jet: String, identity: String) -[Exec, FS
     watch: time.start()
     log: "{out}/core-bodies"
     dir: files.mkdtemp("land-core-bodies") !! {
-        return PassRun{name: "core-bodies", rc: 1, seconds: 0, peak: 0, note: "", lines: [String]{"core-bodies rc=1 (a temporary directory cannot be made: {err})"}}
+        return PassRun{name: "core-bodies", rc: 1, seconds: 0, peak: 0, note: "", lines: [String]{"core-bodies rc=1 (a temporary directory cannot be made: {err:Debug})"}}
     }
     files.write("{dir}/hello.jet", CORE_BODIES_HELLO) !! ()
     env: [Setting]{Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()}}
@@ -1391,7 +1391,7 @@ build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out
     }
     receipt: process.cmd([String]{seed_jet, "Tools/Agent/RuntimeGenerators.jet", "--check"}).cwd(snap).env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", snap).timeout(time.duration_seconds(900)).run() !! {
         run.rc = 1
-        run.lines.push("runtime generators could not run: {err}")
+        run.lines.push("runtime generators could not run: {err:Debug}")
         return run
     }
     if receipt.code != 0 || receipt.timed_out {
@@ -1815,7 +1815,7 @@ census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int {
             }
         }
     }
-    files.write("{out}/phases.tsv", phase_rows(runs)) !! print("census: {out}/phases.tsv cannot be written: {err}")
+    files.write("{out}/phases.tsv", phase_rows(runs)) !! print("census: {out}/phases.tsv cannot be written: {err:Debug}")
     code: census_rc(runs)
     print("census rc={code} phases {out}/phases.tsv")
     code
@@ -2038,14 +2038,14 @@ ratchets: fn(worktree: String) -[Exec, Env, FS, IO, Time.Wait]> Int {
         specs.push(spec)
     }
     results: process.run_all(specs, RATCHET_JOBS) !! {
-        print("PRECOMMIT: the ratchets cannot start: {err}")
+        print("PRECOMMIT: the ratchets cannot start: {err:Debug}")
         return RATCHETS.len()
     }
     ^failed: 0
     loop index in 0..<RATCHETS.len() {
         tool: RATCHETS[index]
         receipt: results[index] !! {
-            print("PRECOMMIT: {tool} cannot start: {err}")
+            print("PRECOMMIT: {tool} cannot start: {err:Debug}")
             failed += 1
             skip
         }
@@ -2271,7 +2271,7 @@ seed_run: fn(dir: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wa
     argv.extend(args.copy())
     ^spec: process.cmd(argv).cwd(dir).env("JET_COMPILER_IDENTITY", read_identity(seed)).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456)
     if seconds > 0 { spec = spec.timeout(time.duration_seconds(seconds)) }
-    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err:Debug}"}
     code: if {
         receipt.timed_out -> 124
         receipt.signal == .Val(_) -> 128
@@ -2412,7 +2412,7 @@ share_groups: fn(paths: [[String]]) -> [Int] {
 batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     if args.len() != 1 { usage() }
     text: files.read(args[0]) !! {
-        term.eprint("batch: {args[0]} cannot be read: {err}")
+        term.eprint("batch: {args[0]} cannot be read: {err:Debug}")
         return 2
     }
     worktree: dev_worktree()
@@ -2442,7 +2442,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     log: "{run}/batch-land.log"
     files.write(log, "") !! ()
     _held: files.lock("{run}/commit.lock") !! {
-        say(log, "the commit lock cannot be taken: {err}")
+        say(log, "the commit lock cannot be taken: {err:Debug}")
         return 2
     }
     dirty: git(dir, [String]{"status", "--porcelain", "--untracked-files=no"})
@@ -2463,7 +2463,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
     files.set_mode("{work}/sealed", 0o755) !! ()
     files.remove_all(work) !! ()
     files.create_dir_all(work) !! {
-        say(log, "{work} cannot be created: {err}")
+        say(log, "{work} cannot be created: {err:Debug}")
         return 2
     }
     ^stages: [Stage]{}
@@ -2607,7 +2607,7 @@ batch: fn(tools: String, dir: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Ti
             job: applied[at].job
             name: files.basename(job.patch)
             text: files.read(job.message) !! {
-                failure = "the message {job.message} cannot be read: {err}"
+                failure = "the message {job.message} cannot be read: {err:Debug}"
                 break
             }
             if members.len() > 1 && message == "" {
@@ -2935,13 +2935,13 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
     }
     say(log, "gate: the seed's check of {packages.join(" ")}")
     results: process.run_all(specs, GATE_JOBS) !! {
-        say(log, "gate: the checks cannot start: {err}")
+        say(log, "gate: the checks cannot start: {err:Debug}")
         return red
     }
     package_dirs: compiler_package_dirs(dir) !! [String]{}
     loop at in 0..<packages.len() {
         receipt: results[at] !! {
-            say(log, "gate {packages[at]}: cannot start: {err}")
+            say(log, "gate {packages[at]}: cannot start: {err:Debug}")
             skip
         }
         ^bases: package_dirs.copy()
@@ -3076,7 +3076,7 @@ seal: fn(dir: String, pre: String, composed: Composed, work: String, from: Strin
             skip
         }
         files.create_dir_all(files.dirname(target)) !! ()
-        files.copy(files.join(dir, path), target) !! return "{path}: {err}"
+        files.copy(files.join(dir, path), target) !! return "{path}: {err:Debug}"
     }
     export_tree(dir, pre, "{sealed}/base", [String]{}) !! return err.message
     // The batch's compiler (the directory `from`: the census s1 and its
@@ -3084,21 +3084,21 @@ seal: fn(dir: String, pre: String, composed: Composed, work: String, from: Strin
     // else the seed), with the seed's C/C++ toolchain pack beside it.
     seed: seed_dir()
     jet: "{sealed}/jet"
-    files.create_dir_all(jet) !! return "{jet}: {err}"
-    files.copy("{from}/jet", "{jet}/jet") !! return "{from}/jet: {err}"
-    files.set_mode("{jet}/jet", 0o755) !! return "{jet}/jet: {err}"
+    files.create_dir_all(jet) !! return "{jet}: {err:Debug}"
+    files.copy("{from}/jet", "{jet}/jet") !! return "{from}/jet: {err:Debug}"
+    files.set_mode("{jet}/jet", 0o755) !! return "{jet}/jet: {err:Debug}"
     // jet's DWARF, which its `.gnu_debuglink` names for `jet debug`.
     if files.is_file("{from}/jet.debug") {
-        files.copy("{from}/jet.debug", "{jet}/jet.debug") !! return "{from}/jet.debug: {err}"
+        files.copy("{from}/jet.debug", "{jet}/jet.debug") !! return "{from}/jet.debug: {err:Debug}"
     }
     if files.is_dir("{from}/jet-runtime") {
-        files.copy_dir("{from}/jet-runtime", "{jet}/jet-runtime") !! return "{from}/jet-runtime: {err}"
+        files.copy_dir("{from}/jet-runtime", "{jet}/jet-runtime") !! return "{from}/jet-runtime: {err:Debug}"
     }
     pack: "{seed}/jet-cc-pack-x86_64-linux.tar.zst"
     if files.is_file(pack) {
-        files.copy(pack, "{jet}/jet-cc-pack-x86_64-linux.tar.zst") !! return "{pack}: {err}"
+        files.copy(pack, "{jet}/jet-cc-pack-x86_64-linux.tar.zst") !! return "{pack}: {err:Debug}"
     }
-    files.set_mode(sealed, 0o555) !! return "{sealed} cannot be sealed: {err}"
+    files.set_mode(sealed, 0o555) !! return "{sealed} cannot be sealed: {err:Debug}"
     ""
 }
 
@@ -3385,7 +3385,7 @@ ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: S
     }
     s2_snap: "{work}/s2-snap"
     files.remove_all(s2_snap) !! ()
-    files.copy_dir(tree, s2_snap) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 snapshot copy failed: {err}"}
+    files.copy_dir(tree, s2_snap) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 snapshot copy failed: {err:Debug}"}
     files.remove_all("{s2_snap}/Compiler/JetCLI/.jet/build") !! ()
     ^env: compile_env(identity, s2_snap)
     env.push(Setting{name: "JET", value: s1_jet.copy()})
@@ -3399,18 +3399,18 @@ ensure_s2: fn(tree: String, s1_dir: String, identity: String, source_identity: S
     }
     stage: "{cache}.tmp.{sys.pid()}"
     files.remove_all(stage) !! ()
-    files.create_dir_all(stage) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 cache dir cannot be created: {err}"}
-    files.copy("{built_dir}/jet", "{stage}/jet") !! return S2Build{ok: false, reused: false, dir: "", error: "s2 jet copy failed: {err}"}
+    files.create_dir_all(stage) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 cache dir cannot be created: {err:Debug}"}
+    files.copy("{built_dir}/jet", "{stage}/jet") !! return S2Build{ok: false, reused: false, dir: "", error: "s2 jet copy failed: {err:Debug}"}
     files.set_mode("{stage}/jet", 0o755) !! ()
     if files.is_file("{built_dir}/jet.debug") {
         files.copy("{built_dir}/jet.debug", "{stage}/jet.debug") !! ()
     }
-    files.copy_dir("{built_dir}/jet-runtime", "{stage}/jet-runtime") !! return S2Build{ok: false, reused: false, dir: "", error: "s2 jet-runtime copy failed: {err}"}
+    files.copy_dir("{built_dir}/jet-runtime", "{stage}/jet-runtime") !! return S2Build{ok: false, reused: false, dir: "", error: "s2 jet-runtime copy failed: {err:Debug}"}
     files.write("{stage}/IDENTITY", "{identity}\n") !! ()
     files.write("{stage}/SOURCE_IDENTITY", "{source_identity}\n") !! ()
     files.remove_all(cache) !! ()
     files.create_dir_all(files.dirname(cache)) !! ()
-    files.rename(stage, cache) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 cache rename failed: {err}"}
+    files.rename(stage, cache) !! return S2Build{ok: false, reused: false, dir: "", error: "s2 cache rename failed: {err:Debug}"}
     say(log, "s2-probe: built s2 from s1 at {cache} (source identity {source_identity})")
     S2Build{ok: true, reused: false, dir: cache, error: ""}
 }
@@ -3421,7 +3421,7 @@ run_probe_suite: fn(tree: String, jet_dir: String, identity: String, suite: Stri
     ^spec: process.cmd(argv).cwd(tree).timeout(time.duration_seconds(S2_PROBE_SECONDS)).output_limit(67108864)
     spec = spec.env("PATH", "{jet_dir}:{path}").env("JET", "{jet_dir}/jet").env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", tree)
     receipt: spec.run() !! {
-        files.write(out_log, "s2-probe could not start {jet_dir}/jet: {err}\n") !! ()
+        files.write(out_log, "s2-probe could not start {jet_dir}/jet: {err:Debug}\n") !! ()
         return parse_probe_rows(suite, "", 127)
     }
     combined: process.combined_output(receipt)
@@ -3481,7 +3481,7 @@ batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s
         }
         files.create_dir_all(files.dirname(target)) !! ()
         files.copy(files.join(dir, path), target) !! {
-            return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{"{path}: {err}"}, summary: "s2-probe copy failed: {path}: {err}"}
+            return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{"{path}: {err:Debug}"}, summary: "s2-probe copy failed: {path}: {err:Debug}"}
         }
     }
     source_identity: compiler_source_identity(tree) !! {
@@ -3532,14 +3532,14 @@ run_lines: fn(lines: [TestLine], picked: [Int], tree: String, jet_dir: String, g
     ^codes: [Int]{}
     results: process.run_all(specs, width) !! {
         loop at in picked {
-            files.write("{out}/{at}{suffix}.out", "the test lines cannot start: {err}\n") !! ()
+            files.write("{out}/{at}{suffix}.out", "the test lines cannot start: {err:Debug}\n") !! ()
             codes.push(127)
         }
         return codes
     }
     loop k in 0..<picked.len() {
         receipt: results[k] !! {
-            files.write("{out}/{picked[k]}{suffix}.out", "cannot start: {err}\n") !! ()
+            files.write("{out}/{picked[k]}{suffix}.out", "cannot start: {err:Debug}\n") !! ()
             codes.push(127)
             skip
         }
@@ -3662,7 +3662,7 @@ chain_commit: fn(dir: String, index: String, tip: String, what: String, paths: [
         return Err(LandError{message: "{what}: would be an empty commit (its net change is nothing, or an earlier commit of this batch took it: a grouping bug)"})
     }
     file: "{index}.msg"
-    files.write(file, stripspace(message)) !! return Err(LandError{message: "{what}: the message cannot be written to {file}: {err}"})
+    files.write(file, stripspace(message)) !! return Err(LandError{message: "{what}: the message cannot be written to {file}: {err:Debug}"})
     made: git(dir, [String]{"commit-tree", tree.output.trim(), "-p", tip, "-F", file})
     files.remove(file) !! ()
     if made.code != 0 {
@@ -3736,7 +3736,7 @@ serve_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     made: [String]{"{queue}/taken", results}
     loop dir in made {
         files.create_dir_all(dir) !! {
-            term.eprint("serve: {dir} cannot be created: {err}")
+            term.eprint("serve: {dir} cannot be created: {err:Debug}")
             return 2
         }
     }
@@ -3964,20 +3964,20 @@ publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step {
     }
     staged: "{b2}/install-latest.new.{sys.pid()}"
     files.remove_all(staged) !! ()
-    files.create_dir_all(staged) !! return Step{ok: false, line: "publish-latest: {staged} cannot be created: {err}"}
-    files.copy(s1, "{staged}/jet") !! return Step{ok: false, line: "publish-latest: {s1} cannot be copied: {err}"}
-    files.set_mode("{staged}/jet", 0o755) !! return Step{ok: false, line: "publish-latest: {staged}/jet cannot be made executable: {err}"}
+    files.create_dir_all(staged) !! return Step{ok: false, line: "publish-latest: {staged} cannot be created: {err:Debug}"}
+    files.copy(s1, "{staged}/jet") !! return Step{ok: false, line: "publish-latest: {s1} cannot be copied: {err:Debug}"}
+    files.set_mode("{staged}/jet", 0o755) !! return Step{ok: false, line: "publish-latest: {staged}/jet cannot be made executable: {err:Debug}"}
     if files.is_file("{s1}.debug") {
-        files.copy("{s1}.debug", "{staged}/jet.debug") !! return Step{ok: false, line: "publish-latest: {s1}.debug cannot be copied: {err}"}
+        files.copy("{s1}.debug", "{staged}/jet.debug") !! return Step{ok: false, line: "publish-latest: {s1}.debug cannot be copied: {err:Debug}"}
     }
-    files.copy_dir(pack, "{staged}/jet-runtime") !! return Step{ok: false, line: "publish-latest: the runtime pack {pack} cannot be copied: {err}"}
+    files.copy_dir(pack, "{staged}/jet-runtime") !! return Step{ok: false, line: "publish-latest: the runtime pack {pack} cannot be copied: {err:Debug}"}
     commit: git(dir, [String]{"rev-parse", "HEAD"}).output.trim()
-    files.write("{staged}/COMMIT", "{commit}\n") !! return Step{ok: false, line: "publish-latest: COMMIT cannot be written: {err}"}
-    files.copy("{seed_dir()}/IDENTITY", "{staged}/IDENTITY") !! return Step{ok: false, line: "publish-latest: the seed's IDENTITY cannot be copied: {err}"}
+    files.write("{staged}/COMMIT", "{commit}\n") !! return Step{ok: false, line: "publish-latest: COMMIT cannot be written: {err:Debug}"}
+    files.copy("{seed_dir()}/IDENTITY", "{staged}/IDENTITY") !! return Step{ok: false, line: "publish-latest: the seed's IDENTITY cannot be copied: {err:Debug}"}
     current: "{b2}/install-latest"
     files.remove_all("{current}.old") !! ()
     if files.is_dir(current) { files.rename(current, "{current}.old") !! () }
-    files.rename(staged, current) !! return Step{ok: false, line: "publish-latest: {staged} cannot become {current}: {err}"}
+    files.rename(staged, current) !! return Step{ok: false, line: "publish-latest: {staged} cannot become {current}: {err:Debug}"}
     files.remove_all("{current}.old") !! ()
     Step{ok: true, line: "published install-latest at {first_line_of("{current}/COMMIT")}"}
 }
@@ -3990,7 +3990,7 @@ publish_latest: fn(dir: String) -[Exec, Env, FS, Time.Wait]> Step {
 publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Step {
     latest: "{scratch_root()}/discovery/b2/install-latest"
     base: base_root()
-    files.create_dir_all(base) !! return Step{ok: false, line: "publish-base: {base} cannot be created: {err}"}
+    files.create_dir_all(base) !! return Step{ok: false, line: "publish-base: {base} cannot be created: {err:Debug}"}
     parsed: git(repo, [String]{"rev-parse", "--verify", "{commit}^{{commit}}"})
     if parsed.code != 0 { return Step{ok: false, line: "publish-base: unknown commit {commit}"} }
     sha: parsed.output.trim()
@@ -4035,16 +4035,16 @@ publish_base: fn(tools: String, repo: String, commit: String) -[Exec, Env, FS, I
 // Copy the compiler of the install `from` into the new directory `to`; "" or
 // what failed. jet.debug, jet's DWARF, goes with it when the install has one.
 copy_install: fn(from: String, to: String) -[FS]> String {
-    files.create_dir_all(to) !! return "{to}: {err}"
+    files.create_dir_all(to) !! return "{to}: {err:Debug}"
     names: [String]{"jet", "IDENTITY", "COMMIT"}
     loop name in names {
-        files.copy("{from}/{name}", "{to}/{name}") !! return "{from}/{name}: {err}"
+        files.copy("{from}/{name}", "{to}/{name}") !! return "{from}/{name}: {err:Debug}"
     }
-    files.set_mode("{to}/jet", 0o755) !! return "{to}/jet: {err}"
+    files.set_mode("{to}/jet", 0o755) !! return "{to}/jet: {err:Debug}"
     if files.is_file("{from}/jet.debug") {
-        files.copy("{from}/jet.debug", "{to}/jet.debug") !! return "{from}/jet.debug: {err}"
+        files.copy("{from}/jet.debug", "{to}/jet.debug") !! return "{from}/jet.debug: {err:Debug}"
     }
-    files.copy_dir("{from}/jet-runtime", "{to}/jet-runtime") !! return "{from}/jet-runtime: {err}"
+    files.copy_dir("{from}/jet-runtime", "{to}/jet-runtime") !! return "{from}/jet-runtime: {err:Debug}"
     ""
 }
 
@@ -4075,9 +4075,9 @@ prune_bases: fn(base: String) -[FS]> {
 // Want one golden census of `sha`, and start the golden worker unless one is
 // alive (a live worker re-reads the want, under the same lock, before it exits).
 want_goldens: fn(tools: String, base: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String {
-    _want: files.lock("{base}/.golden-want.lock") !! return "golden run not wanted: the want lock cannot be taken: {err}"
-    files.write("{base}/.golden-want.new", "{sha}\n") !! return "golden run not wanted: {err}"
-    files.rename("{base}/.golden-want.new", "{base}/.golden-want") !! return "golden run not wanted: {err}"
+    _want: files.lock("{base}/.golden-want.lock") !! return "golden run not wanted: the want lock cannot be taken: {err:Debug}"
+    files.write("{base}/.golden-want.new", "{sha}\n") !! return "golden run not wanted: {err:Debug}"
+    files.rename("{base}/.golden-want.new", "{base}/.golden-want") !! return "golden run not wanted: {err:Debug}"
     if !lock_free("{base}/.golden-worker.lock") {
         return "golden run wanted (worker busy; it takes the newest)"
     }
@@ -4103,7 +4103,7 @@ golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int
     worker: if files.try_lock("{base}/.golden-worker.lock") == { .Val(worker) -> worker, .None -> return 0, .Err(_) -> return 0 }
     loop {
         want: files.lock("{base}/.golden-want.lock") !! {
-            print("{stamp()} worker: the want lock cannot be taken: {err}")
+            print("{stamp()} worker: the want lock cannot be taken: {err:Debug}")
             return 1
         }
         if golden_wanted(base) == "" {
@@ -4119,7 +4119,7 @@ golden_worker_main: fn(tools: String) -[Exec, Env, FS, IO, Time, Time.Wait]> Int
         ^spec: process.cmd(argv).cwd(tools).env("SLOT_SMALL", "0").output_limit(268435456)
         loop setting in unit_env(tools) { spec = spec.env(setting.name, setting.value) }
         receipt: spec.run() !! {
-            print("{stamp()} worker: the build slot cannot start: {err}")
+            print("{stamp()} worker: the build slot cannot start: {err:Debug}")
             return 1
         }
         if receipt.output.trim() != "" { print(receipt.output.trim_end()) }
@@ -4214,7 +4214,7 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
 run_in_env: fn(dir: String, argv: [String], env: [Setting]) -[Exec, Time.Wait]> Ran {
     ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
     loop setting in env { spec = spec.env(setting.name, setting.value) }
-    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err:Debug}"}
     code: if receipt.signal == .Val(_) { 128 } else { receipt.code }
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
@@ -4388,9 +4388,9 @@ release_train_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> In
 // train unless Main paused it; returns at once.
 release_train: fn(tools: String, sha: String) -[Exec, Env, FS, Time, Time.Wait]> String {
     work: release_root()
-    files.create_dir_all(work) !! return "release train: {work} cannot be created: {err}"
-    files.write("{work}/pending.new", "{sha}\n") !! return "release train: {err}"
-    files.rename("{work}/pending.new", "{work}/pending") !! return "release train: {err}"
+    files.create_dir_all(work) !! return "release train: {work} cannot be created: {err:Debug}"
+    files.write("{work}/pending.new", "{sha}\n") !! return "release train: {err:Debug}"
+    files.rename("{work}/pending.new", "{work}/pending") !! return "release train: {err:Debug}"
     // Main pauses the train while a known blocker fails every gate; the pending HEAD stays recorded.
     if files.exists("{work}/paused") { return "release train paused; pending {short_sha(sha)}" }
     started: start_unit(tools, "release-train-{epoch()}", [String]{"LimitCORE=0"}, [String]{"release-train", "--run"}, "{work}/train.log")
@@ -4457,7 +4457,7 @@ receipt_path: fn(source_identity: String, dir: String) -> String {
 // the seed of `seed_identity`, with every row it ran (receipt_rows). Written
 // whole (a temporary file renamed).
 write_receipt: fn(source_identity: String, seed_identity: String, commit: String, named: [String], rows: [Dyn], dir: String) -[Env, FS, Time]> String LandError! {
-    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err}"})
+    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err:Debug}"})
     path: receipt_path(source_identity, dir)
     receipt: Dyn.Object(
         [String:Dyn]{
@@ -4470,10 +4470,10 @@ write_receipt: fn(source_identity: String, seed_identity: String, commit: String
             "finished": Dyn.Text("{time.isoformat(time.now_utc())}Z"),
         },
     )
-    text: json.to_string_pretty(receipt) !! return Err(LandError{message: "the receipt cannot be encoded: {err}"})
+    text: json.to_string_pretty(receipt) !! return Err(LandError{message: "the receipt cannot be encoded: {err:Debug}"})
     temp: "{path}.{sys.pid()}.tmp"
-    files.write(temp, "{text}\n") !! return Err(LandError{message: "`{temp}` cannot be written: {err}"})
-    files.rename(temp, path) !! return Err(LandError{message: "`{path}` cannot be written: {err}"})
+    files.write(temp, "{text}\n") !! return Err(LandError{message: "`{temp}` cannot be written: {err:Debug}"})
+    files.rename(temp, path) !! return Err(LandError{message: "`{path}` cannot be written: {err:Debug}"})
     path
 }
 
@@ -4490,8 +4490,8 @@ gate: fn(source_identity: String, seed_identity: String, dir: String) -[FS]> Adm
     if !files.exists(path) {
         return Admission{admitted: false, reason: "no preflight receipt for source identity {source_identity}"}
     }
-    text: files.read(path) !! return Admission{admitted: false, reason: "receipt {path} cannot be read ({err})"}
-    tree: json.parse(text) !! return Admission{admitted: false, reason: "receipt {path} is not JSON ({err})"}
+    text: files.read(path) !! return Admission{admitted: false, reason: "receipt {path} cannot be read ({err:Debug})"}
+    tree: json.parse(text) !! return Admission{admitted: false, reason: "receipt {path} is not JSON ({err:Debug})"}
     if text_field(tree, "schema") != RECEIPT_SCHEMA || text_field(tree, "sourceIdentity") != source_identity {
         return Admission{admitted: false, reason: "receipt {path} is not a {RECEIPT_SCHEMA} receipt for {source_identity}"}
     }
@@ -4648,7 +4648,7 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
 }
 
 #Test("a receipt admits only the source identity and the seed its census ran") {
-    dir: files.mkdtemp("land-receipt") !! panic("a temporary directory cannot be made: {err}")
+    dir: files.mkdtemp("land-receipt") !! panic("a temporary directory cannot be made: {err:Debug}")
     source: "jet@a0.0.43#aaaa"
     seed: "jet@a0.0.43#bbbb"
     assert_eq(gate(source, seed, dir).reason, "no preflight receipt for source identity jet@a0.0.43#aaaa")
@@ -4681,9 +4681,9 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
     assert_eq(gate(source, seed, dir).reason, "the preflight receipt {written} lists failing rows: areas rc=1, area:CLI rc=1; has no row for check, build")
     write_receipt(source, seed, "0123456789abcdef", [String]{}, [Dyn]{}, dir) !! panic(err.message)
     assert_eq(gate(source, seed, dir).reason, "the preflight receipt {written} has no row for {RECEIPT_PASSES.join(", ")}")
-    files.write(written, "{{\"schema\": \"{RECEIPT_SCHEMA}\", \"sourceIdentity\": \"{source}\", \"seedIdentity\": \"{seed}\", \"rows\": [{{\"name\": \"check\", \"rc\": \"0\"}}]}}") !! panic("{written}: {err}")
+    files.write(written, "{{\"schema\": \"{RECEIPT_SCHEMA}\", \"sourceIdentity\": \"{source}\", \"seedIdentity\": \"{seed}\", \"rows\": [{{\"name\": \"check\", \"rc\": \"0\"}}]}}") !! panic("{written}: {err:Debug}")
     assert(gate(source, seed, dir).reason.contains("lists failing rows: check rc=-1; has no row for build, "))
-    files.write(written, "{{") !! panic("{written}: {err}")
+    files.write(written, "{{") !! panic("{written}: {err:Debug}")
     assert(gate(source, seed, dir).reason.starts_with("receipt {written} is not JSON ("))
     files.remove_all(dir) !! ()
 }
@@ -4720,10 +4720,10 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
 }
 
 #Test("census rows name the file and line of each span") {
-    tree: files.mkdtemp("land-census") !! panic("a temporary directory cannot be made: {err}")
-    files.create_dir_all("{tree}/Compiler/JetCLI/Source") !! panic("{tree}: {err}")
-    files.write("{tree}/Compiler/JetCLI/Source/Main.jet", "a\nb\nc\n") !! panic("{tree}: {err}")
-    files.write("{tree}/report.tsv", "span\tcode\tphase\tmessage\titem\n/elsewhere/Compiler/JetCLI/Source/Main.jet:4..5\tE0109\tsema\tmismatch\tmain\nSource/Main.jet:2..3\tE0109\tsema\tagain\tmain\n-\tE0505\tborrow\tmoved\tf\n") !! panic("{tree}: {err}")
+    tree: files.mkdtemp("land-census") !! panic("a temporary directory cannot be made: {err:Debug}")
+    files.create_dir_all("{tree}/Compiler/JetCLI/Source") !! panic("{tree}: {err:Debug}")
+    files.write("{tree}/Compiler/JetCLI/Source/Main.jet", "a\nb\nc\n") !! panic("{tree}: {err:Debug}")
+    files.write("{tree}/report.tsv", "span\tcode\tphase\tmessage\titem\n/elsewhere/Compiler/JetCLI/Source/Main.jet:4..5\tE0109\tsema\tmismatch\tmain\nSource/Main.jet:2..3\tE0109\tsema\tagain\tmain\n-\tE0505\tborrow\tmoved\tf\n") !! panic("{tree}: {err:Debug}")
     assert_eq(
         census_rows("{tree}/report.tsv", tree, [String]{"Compiler/JetCLI"}),
         [String]{
@@ -4905,37 +4905,37 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
 }
 
 #Test("s2 cache reuses a built compiler only for the same source identity") {
-    scratch: files.mkdtemp("land-s2-cache") !! panic("mkdtemp: {err}")
+    scratch: files.mkdtemp("land-s2-cache") !! panic("mkdtemp: {err:Debug}")
     id: "jet@a0.0.46#same"
     cache: s2_cache_dir(scratch, id)
     assert(!s2_cache_ready(cache, id))
-    files.create_dir_all("{cache}/jet-runtime") !! panic("{cache}: {err}")
-    files.write("{cache}/jet", "s2") !! panic("jet: {err}")
-    files.write("{cache}/jet-runtime/native.key", "k1\n") !! panic("key: {err}")
-    files.write("{cache}/SOURCE_IDENTITY", "{id}\n") !! panic("id: {err}")
+    files.create_dir_all("{cache}/jet-runtime") !! panic("{cache}: {err:Debug}")
+    files.write("{cache}/jet", "s2") !! panic("jet: {err:Debug}")
+    files.write("{cache}/jet-runtime/native.key", "k1\n") !! panic("key: {err:Debug}")
+    files.write("{cache}/SOURCE_IDENTITY", "{id}\n") !! panic("id: {err:Debug}")
     assert(s2_cache_ready(cache, id))
     assert(!s2_cache_ready(cache, "jet@a0.0.46#other"))
     files.remove_all(scratch) !! ()
 }
 
 #Test("s2 probe records row counts on a clean batch and fails naming s1/s2 split on an a0.0.30 ICE exit split") {
-    dir: files.mkdtemp("land-s2-probe") !! panic("mkdtemp: {err}")
+    dir: files.mkdtemp("land-s2-probe") !! panic("mkdtemp: {err:Debug}")
     s1_dir: "{dir}/s1"
     s2_ok_dir: "{dir}/s2-ok"
     s2_split_dir: "{dir}/s2-split"
     tree: "{dir}/tree"
-    files.create_dir_all(s1_dir) !! panic("s1: {err}")
-    files.create_dir_all(s2_ok_dir) !! panic("s2-ok: {err}")
-    files.create_dir_all(s2_split_dir) !! panic("s2-split: {err}")
-    files.create_dir_all(tree) !! panic("tree: {err}")
+    files.create_dir_all(s1_dir) !! panic("s1: {err:Debug}")
+    files.create_dir_all(s2_ok_dir) !! panic("s2-ok: {err:Debug}")
+    files.create_dir_all(s2_split_dir) !! panic("s2-split: {err:Debug}")
+    files.create_dir_all(tree) !! panic("tree: {err:Debug}")
     ok_script: "#!/usr/bin/env bash\nif [[ \"$*\" == *BackendIce* ]]; then\n  printf 'PASS\\tTests/Cases/BackendIce/user_asm_never_reaches_the_runtime_rails.case\\t-\\t\\n'\n  printf 'PASS\\tTests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case\\t-\\t\\n'\n  exit 0\nfi\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to0\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to1\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to2\\t\\n'\nexit 0\n"
     split_script: "#!/usr/bin/env bash\nif [[ \"$*\" == *BackendIce* ]]; then\n  printf 'PASS\\tTests/Cases/BackendIce/user_asm_never_reaches_the_runtime_rails.case\\t-\\t\\n'\n  printf 'FAIL\\tTests/Cases/BackendIce/link_failure_is_ice_101_with_a_native_link_row.case\\t-\\texit 1, not 101\\n'\n  exit 1\nfi\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to0\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to1\\t\\n'\nprintf 'PASS\\tExamples/Systems/Process/ProcessExitUnmapped.jet\\to2\\t\\n'\nexit 0\n"
-    files.write("{s1_dir}/jet", ok_script) !! panic("s1 jet: {err}")
-    files.set_mode("{s1_dir}/jet", 0o755) !! panic("chmod s1: {err}")
-    files.write("{s2_ok_dir}/jet", ok_script) !! panic("s2 ok jet: {err}")
-    files.set_mode("{s2_ok_dir}/jet", 0o755) !! panic("chmod s2 ok: {err}")
-    files.write("{s2_split_dir}/jet", split_script) !! panic("s2 split jet: {err}")
-    files.set_mode("{s2_split_dir}/jet", 0o755) !! panic("chmod s2 split: {err}")
+    files.write("{s1_dir}/jet", ok_script) !! panic("s1 jet: {err:Debug}")
+    files.set_mode("{s1_dir}/jet", 0o755) !! panic("chmod s1: {err:Debug}")
+    files.write("{s2_ok_dir}/jet", ok_script) !! panic("s2 ok jet: {err:Debug}")
+    files.set_mode("{s2_ok_dir}/jet", 0o755) !! panic("chmod s2 ok: {err:Debug}")
+    files.write("{s2_split_dir}/jet", split_script) !! panic("s2 split jet: {err:Debug}")
+    files.set_mode("{s2_split_dir}/jet", 0o755) !! panic("chmod s2 split: {err:Debug}")
 
     clean_log: "{dir}/clean.log"
     files.write(clean_log, "") !! ()

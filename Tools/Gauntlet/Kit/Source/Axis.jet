@@ -74,7 +74,7 @@ probe_axis_tools: fn(repo_dir: String, cwd: String, tools: Dyn, jet_bin: String)
 }
 
 load_probe_env: fn(env_runner: String, cwd: String) -[Exec, Time.Wait]> ProbeEnv {
-    receipt: process.cmd([env_runner, "env", "-0"]).cwd(cwd).timeout(30s).run() !! return ProbeEnv{loaded: true, vars: [String:String]{}, error: "{err}"}
+    receipt: process.cmd([env_runner, "env", "-0"]).cwd(cwd).timeout(30s).run() !! return ProbeEnv{loaded: true, vars: [String:String]{}, error: "{err:Debug}"}
     if receipt.timed_out {
         return ProbeEnv{loaded: true, vars: [String:String]{}, error: "timeout after 30s"}
     }
@@ -136,10 +136,10 @@ probe_jet_binary: fn(jet_bin: String) -> Dyn {
         if err == .NotFound(_) {
             return jet_probe("unavailable", "Jet binary is absent: {resolved}")
         }
-        return jet_probe("probe_failed", "could not inspect Jet binary {resolved}: {err}")
+        return jet_probe("probe_failed", "could not inspect Jet binary {resolved}: {err:Debug}")
     }
     if !stat.is_file { return jet_probe("probe_failed", "Jet binary is not a file: {resolved}") }
-    bytes: files.read_bytes(resolved) !! return jet_probe("probe_failed", "could not inspect Jet binary {resolved}: {err}")
+    bytes: files.read_bytes(resolved) !! return jet_probe("probe_failed", "could not inspect Jet binary {resolved}: {err:Debug}")
     ^out: Dyn.object()
     out["tool"] = Dyn.Text("jet")
     out["status"] = Dyn.Text("available")
@@ -163,7 +163,7 @@ run_probe_command: fn(env: ProbeEnv, cwd: String, command: [String]) -> ToolRun 
     if env.error != "" { return ToolRun{code: 127, stdout: "", stderr: env.error.copy()} }
     ^spec: process.cmd(command).cwd(cwd).timeout(10s)
     loop (name, value) in env.vars { spec = spec.env(name, value) }
-    receipt: spec.run() !! return ToolRun{code: 127, stdout: "", stderr: "{err}"}
+    receipt: spec.run() !! return ToolRun{code: 127, stdout: "", stderr: "{err:Debug}"}
     if receipt.timed_out {
         return ToolRun{code: 124, stdout: receipt.output, stderr: "timeout after 10s"}
     }
@@ -204,11 +204,11 @@ first_line: fn(text: String) -> String {
 }
 
 #Test("a runner that declares no tools is an error, and the Jet binary is probed as a file") {
-    dir: files.mkdtemp("axis-tools-") !! panic("{err}")
+    dir: files.mkdtemp("axis-tools-") !! panic("{err:Debug}")
     assert(probe_axis_tools(dir, dir, Dyn.Array([]), "jet") == .Err(_))
     assert(probe_axis_tools(dir, dir, Dyn.Text("jet"), "jet") == .Err(_))
     jet: files.join(dir, "jet")
-    files.write(jet, "jet") !! panic("{err}")
+    files.write(jet, "jet") !! panic("{err:Debug}")
     probes: probe_axis_tools(dir, dir, Dyn.Array([Dyn.Text("jet")]), jet) !! panic(err.message)
     assert_eq(text_at(probes[0], "status"), Val("available"))
     assert_eq(text_at(probes[0], "sha256"), Val(crypto.sha256("jet".bytes()).hex()))

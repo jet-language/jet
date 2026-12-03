@@ -45,6 +45,19 @@ BrowserError: struct {
     impl Display {
         display: fn(self) -> String {
             if self.kind == {
+                "invalid profile" -> "Unsupported browser profile."
+                "invalid timeout" -> "Invalid browser timeout."
+                "timeout" -> "Browser operation timed out."
+                "closed" -> "Browser session is closed."
+                "unknown engine" -> "Unsupported browser engine."
+                else -> "Browser automation failed."
+            }
+        }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            detail_msg: if self.kind == {
                 "invalid profile" -> "browser profile is not supported"
                 "invalid timeout" -> "browser timeout must be between 1 and 600000 milliseconds"
                 "unsupported protocol" -> "browser protocol is not available in this session"
@@ -59,22 +72,8 @@ BrowserError: struct {
                 "invalid lock" -> "browser lock entry is incomplete"
                 else -> "browser protocol failed"
             }
+            "browser error ({self.kind}): {detail_msg}"
         }
-    }
-
-    impl Describe {
-        public: fn(self) -> String {
-            if self.kind == {
-                "invalid profile" -> "Unsupported browser profile."
-                "invalid timeout" -> "Invalid browser timeout."
-                "timeout" -> "Browser operation timed out."
-                "closed" -> "Browser session is closed."
-                "unknown engine" -> "Unsupported browser engine."
-                else -> "Browser automation failed."
-            }
-        }
-
-        detail: fn(self) -> String { "browser error ({self.kind}): {self}" }
     }
 }
 
@@ -2041,13 +2040,13 @@ priv run_attempt: fn(config: BrowserTestConfig, test: String, engine: String, at
     started: time.instant()
     ^out: BrowserTestAttempt{test: test.copy(), engine: engine.copy(), attempt: attempt, passed: false, expected_failure: false, duration_ms: 0, source: source.copy(), actions: [BrowserTestAction]{}, snapshots: [BrowserTestSnapshot]{}, events: [BrowserTestEventFact]{}, artifacts: [BrowserTestArtifact]{}, trace: [String]{}, error: ""}
     fixture: begin_named(config, test, engine, attempt, source.path, source.line, source.column) !! {
-        out.error = "{err}"
+        out.error = "{err:Debug}"
         out.duration_ms = started.elapsed_millis()
         return out
     }
     out.error = if body(fixture.__page) == {
         .Ok(_) -> ""
-        .Err(err) -> "{err}"
+        .Err(err) -> "{err:Debug}"
     }
     out.passed = out.error == ""
     out.duration_ms = started.elapsed_millis()
@@ -2498,7 +2497,7 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
             .Ok(_) -> { panic("invalid profile accepted") }
             .Err(error) -> {
                 assert_eq(error.kind, "invalid profile")
-                assert_eq("{error}", "browser profile is not supported")
+                assert_eq("{error:Debug}", "browser error (invalid profile): browser profile is not supported")
             }
         }
     }
@@ -2513,7 +2512,7 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
         if timeout(invalid) == {
             .Ok(_) -> { panic("invalid timeout accepted") }
             .Err(error) -> {
-                assert_eq("{error}", "browser timeout must be between 1 and 600000 milliseconds")
+                assert_eq("{error:Debug}", "browser error (invalid timeout): browser timeout must be between 1 and 600000 milliseconds")
             }
         }
     }
@@ -2656,8 +2655,8 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
 }
 
 #Test("run_case runs each engine in order, retries a failed attempt, and skips a test the filter leaves out") {
-    root: files.temp_dir("jet-browser-run-") !! panic("a temporary project root: {err}")
-    ^config: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) !! panic("the default config: {err}")
+    root: files.temp_dir("jet-browser-run-") !! panic("a temporary project root: {err:Debug}")
+    ^config: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) !! panic("the default config: {err:Debug}")
     // Engines no lock can pin fail before any browser starts.
     config.engines = [String]{"lynx", "mosaic"}
     config.retries = 1
@@ -2678,10 +2677,10 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
 }
 
 #Test("a run with the browser tests off skips every case and starts no browser") {
-    root: files.temp_dir("jet-browser-off-") !! panic("a temporary project root: {err}")
-    on: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) !! panic("the default config: {err}")
+    root: files.temp_dir("jet-browser-off-") !! panic("a temporary project root: {err:Debug}")
+    on: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{}) !! panic("the default config: {err:Debug}")
     assert(on.enabled)
-    off: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{{name: "JET_TEST_BROWSER_TESTS".bytes(), value: "0".bytes()}}) !! panic("the config with the browser tests off: {err}")
+    off: config_from_snapshot(root.path, [{name: [U8], value: [U8]}]{{name: "JET_TEST_BROWSER_TESTS".bytes(), value: "0".bytes()}}) !! panic("the config with the browser tests off: {err:Debug}")
     assert(!off.enabled)
     case: run_case(off, "home", fn(page: BrowserPage) BrowserError! { Ok() })
     assert(!case.selected)

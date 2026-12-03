@@ -111,7 +111,7 @@ priv __AppCall: struct {
     __page: fn(self, page: WebPage) -> __AppReply { __AppReply.Page(page) }
 
     __json: fn<Value: Encode>(self, value: Value) -> __AppReply {
-        text: live_json.to_string(value.encode()) !! return __AppReply.Failed(WebRecordedError{public_text: err.public(), detail_text: err.detail()})
+        text: live_json.to_string(value.encode()) !! return __AppReply.Failed(WebRecordedError{public_text: err.display(), detail_text: err.debug()})
         __AppReply.JSON(text)
     }
 
@@ -130,10 +130,12 @@ priv WebRecordedError: struct {
     public_text: String,
     detail_text: String,
 
-    impl Describe {
-        public: fn(self) -> String { self.public_text.copy() }
+    impl Display {
+        display: fn(self) -> String { self.public_text.copy() }
+    }
 
-        detail: fn(self) -> String { self.detail_text.copy() }
+    impl Debug {
+        debug: fn(self) -> String { self.detail_text.copy() }
     }
 }
 
@@ -153,10 +155,10 @@ priv AppHandler: struct {
     __cell: Shared<AppHandlerCell>,
 
     // A handler failure is the route's 500 answer, never the server's: the
-    // caller receives only `err.public()` while operators receive `err.detail()`.
+    // caller receives only `"{err}"` (`Display`) while operators receive `"{err:Debug}"` (`Debug`).
     run: fn(self, call: __AppCall) -[Net, FS.Read]> __AppReply {
         guard: self.__cell.guard_read()
-        reply: guard.value.call(call) !! return __AppReply.Failed(WebRecordedError{public_text: err.public(), detail_text: err.detail()})
+        reply: guard.value.call(call) !! return __AppReply.Failed(WebRecordedError{public_text: err.display(), detail_text: err.debug()})
         reply
     }
 }
@@ -361,9 +363,9 @@ App: struct {
         app_table(self).error_records()
     }
 
-    /// Answers a request with `error.public()` while recording `error.detail()`
+    /// Answers a request with `"{error}"` (`Display`) while recording `"{error:Debug}"` (`Debug`)
     /// for operators on this app's HTTP mux.
-    respond_error: fn<E: Describe>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
+    respond_error: fn<E: [Display, Debug]>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         app_table(self).respond_error(request, status, error)
     }
 
@@ -945,7 +947,7 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
 // (app_settings, app_build_failure); a stop names `at`, the serving call.
 serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time]> {
     settings: app_settings<Settings>(prefix, at)
-    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err}"))
+    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_serve(app, __app_port(port, at), at)
 }
 
@@ -954,7 +956,7 @@ serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, 
 // export `serve` starts (`app_trace_start`).
 bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
-    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err}"))
+    app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_request_route(app)
     app_image_route(app)
     app_push_route(app)
@@ -1144,7 +1146,7 @@ priv app_serve: fn(app: App, chosen: AppPort, at: SourceLocation) -[Env, IO, Net
     trace: app_trace_start(app)
     core.term.eprint("web app port {chosen.port}: {chosen.source}")
     server: __app_listen(table, chosen.port, dev, at)
-    _: server.serve() !! panic("web app server failed: {err}")
+    _: server.serve() !! panic("web app server failed: {err:Debug}")
     if trace == .Val(export) { app_trace_flush(export) }
 }
 
@@ -1182,7 +1184,7 @@ priv __app_listen: fn(mux: HTTPMux, port: Int, dev: Bool, at: SourceLocation) -[
                 if dev && busy && candidate < 65535 && candidate - port + 1 < C_APP_DEV_PORT_TRIES {
                     candidate += 1
                 } else {
-                    reason: if busy { "another program is already listening on that port" } else { "{error}" }
+                    reason: if busy { "another program is already listening on that port" } else { "{error:Debug}" }
                     app_stop("E2809", "The web app can't listen on {address}: {reason}.", "", at)
                 }
             }
@@ -1264,7 +1266,7 @@ priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded
             .JSON(text) -> call.data = text
             .Rejected(message) -> return app_boundary(table, 400, route.error, "Route error", message, call)
             .Failed(failure) -> {
-                public_msg: failure.public()
+                public_msg: failure.display()
                 _: table.respond_error(call.request, 500, failure)
                 return app_boundary(table, 500, route.error, "Route error", public_msg, call)
             }
@@ -1282,7 +1284,7 @@ priv app_page_answer: fn(app: App, route: AppRoute, request: HTTPRequest, loaded
         }
         .Rejected(message) -> app_boundary(table, 400, route.error, "Route error", message, call)
         .Failed(failure) -> {
-            public_msg: failure.public()
+            public_msg: failure.display()
             _: table.respond_error(call.request, 500, failure)
             app_boundary(table, 500, route.error, "Route error", public_msg, call)
         }
@@ -1651,7 +1653,7 @@ priv InstallIcon: struct {
 // be read, or is no PNG or JPEG, stops the app before it serves.
 priv app_install_routes: fn(app: App) -[Net, FS.Read]> {
     install: calls.App.__graph().__install() ?? return
-    data: core.files.read_bytes(install.icon) !! panic("the app's icon `{install.icon}` can't be read: {err}")
+    data: core.files.read_bytes(install.icon) !! panic("the app's icon `{install.icon}` can't be read: {err:Debug}")
     if codec.inspect(data, C_IMAGE_LIMITS) == .Err(problem) {
         panic("the app's icon `{install.icon}` is no icon `.installable` can use: {install_icon_problem(problem)}")
     }
@@ -1942,9 +1944,9 @@ priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTP
         red.push(U8{0})
         red.push(U8{255})
     }
-    source: codec.encode(codec.Image{width: 4, height: 2, pixels: red}, .PNG, C_IMAGE_LIMITS) !! panic("encode: {err}")
+    source: codec.encode(codec.Image{width: 4, height: 2, pixels: red}, .PNG, C_IMAGE_LIMITS) !! panic("encode: {err:Debug}")
     plain: install_icon("digest", 192, None)
-    icon: codec.decode(install_icon_bytes(source, plain) !! panic("icon: {err}"), C_IMAGE_LIMITS) !! panic("decode: {err}")
+    icon: codec.decode(install_icon_bytes(source, plain) !! panic("icon: {err:Debug}"), C_IMAGE_LIMITS) !! panic("decode: {err:Debug}")
     assert_eq(icon.width, 192)
     assert_eq(icon.height, 192)
     // 4 by 2 fits as 192 by 96, centered: rows 48 to 143 are the image.
@@ -1958,7 +1960,7 @@ priv app_icon_response: fn(app: App, request: HTTPRequest) -[Net, FS.Read]> HTTP
     maskable: install_icon("digest", 512, Val(0x2a5bd7))
     assert(maskable.path != install_icon("digest", 512, None).path)
     assert(maskable.path.starts_with("/__jet/icons/") && maskable.path.ends_with(".512.png"))
-    masked: codec.decode(install_icon_bytes(source, maskable) !! panic("maskable: {err}"), C_IMAGE_LIMITS) !! panic("decode: {err}")
+    masked: codec.decode(install_icon_bytes(source, maskable) !! panic("maskable: {err:Debug}"), C_IMAGE_LIMITS) !! panic("decode: {err:Debug}")
     assert_eq(masked.width, 512)
     // The image is 409 by 205 inside the safe zone; the corners and the
     // margin beside it are the app's color, opaque.
@@ -2069,9 +2071,9 @@ priv screen_test_inbox_open: fn(graph: calls.App, fields: [String:String]) -> UI
     refused: http_server.__dispatch(table, web_http.server_request("GET", "/mail/mine", web_http.body_text(""), web_http.headers()))
     assert_eq(refused.status, 401)
     assert_eq(refused.header("cache-control"), Val("private, no-store"))
-    auth.register_user("web-screen-ben", "ben's hash") !! panic("ben registers: {err}")
+    auth.register_user("web-screen-ben", "ben's hash") !! panic("ben registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
-    session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) !! panic("ben signs in: {err}")
+    session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) !! panic("ben signs in: {err:Debug}")
     ^fields: web_http.headers_set(web_http.headers(), "authorization", "Bearer {auth.session_id(session)}")
     ^request: web_http.server_request("GET", "/mail/mine", web_http.body_text(""), fields)
     request.__received = now
@@ -2421,7 +2423,7 @@ priv app_image: fn(app: App, source: String, alt: String) -[FS.Read]> ImagePage 
     if image_url_stem(source) == None {
         return ImagePage{body: "", failure: "web.image can't use `{source}`: name a file with an extension under the working directory, through no hidden part and no `..`"}
     }
-    data: core.files.read_bytes(source) !! return ImagePage{body: "", failure: "web.image can't read `{source}`: {err}"}
+    data: core.files.read_bytes(source) !! return ImagePage{body: "", failure: "web.image can't read `{source}`: {err:Debug}"}
     ^guard: app.__state.guard_edit()
     node: image_node(source, data, guard.value.image_settings) !! return ImagePage{body: "", failure: "web.image can't use `{source}`: {image_problem(err)}"}
     markup: image_picture(node, alt)
@@ -2502,7 +2504,7 @@ priv app_boundary: fn(table: HTTPMux, status: Int, boundary: AppHandler?, title:
         .Page(rendered) -> app_html(status, rendered, "")
         .Rejected(failure) -> app_html(status, WebPage{title: title, body: "{message}\n{failure}"}, "")
         .Failed(failure) -> {
-            public_msg: failure.public()
+            public_msg: failure.display()
             _: table.respond_error(call.request, 500, failure)
             app_html(status, WebPage{title: title, body: "{message}\n{public_msg}"}, "")
         }
@@ -2601,7 +2603,7 @@ priv app_action_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPR
         .JSON(text) -> app_json(200, text)
         .Rejected(message) -> app_json(400, app_error_json(message))
         .Failed(failure) -> {
-            public_msg: failure.public()
+            public_msg: failure.display()
             _: table.respond_error(request, 500, failure)
             app_json(500, app_error_json(public_msg))
         }
@@ -2615,7 +2617,7 @@ priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRe
         .Page(rendered) -> app_html(200, rendered, "")
         .Rejected(message) -> app_json(400, app_error_json(message))
         .Failed(failure) -> {
-            public_msg: failure.public()
+            public_msg: failure.display()
             _: table.respond_error(request, 500, failure)
             app_json(500, app_error_json(public_msg))
         }
@@ -2804,7 +2806,7 @@ priv app_remote_get_response: fn(endpoint: AppRemote, request: HTTPRequest) -[Ne
     if calls.reply_cache.policy(endpoint.reply) == .Val(.Public(_)) {
         at: web_http.index_byte(request.path.bytes(), 63)
         if at < 0 { return app_remote_call(endpoint, request, Val("[]")) }
-        fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err}"}}))
+        fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err:Debug}"}}))
         return app_remote_call(endpoint, request, Val(web_http.query_get(fields, "args") ?? "[]"))
     }
     refused: app_json(405, app_error_json("`{request.path}` answers POST: only a method whose reply type is cached `.Public` answers GET"))
@@ -2833,9 +2835,9 @@ priv app_remote_call: fn(endpoint: AppRemote, request: HTTPRequest, query: Strin
     asked: if key == "" { calls.CallRequest?{None} } else { Val(calls.CallRequest{account: account, key: key, at: request.__received}) }
     ^text: query ?? ""
     if query == None {
-        text = request.text() !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments can't be read: {err}"}}))
+        text = request.text() !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments can't be read: {err:Debug}"}}))
     }
-    tree: live_json.parse(text) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
+    tree: live_json.parse(text) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
     policy: calls.reply_cache.policy(endpoint.reply)
     now: rt.clock_mono_ns()
     writes: calls.reply_cache.writes()
@@ -3004,7 +3006,7 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
         return app_upload_refused(app_json(413, app_error_json("an upload to `{request.path}` is at most {max} bytes")))
     }
     args: app_upload_query(request, "args", "[]") !! return app_upload_refused(app_json(422, app_invalid_json(err)))
-    tree: live_json.parse(args) !! return app_upload_refused(app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}})))
+    tree: live_json.parse(args) !! return app_upload_refused(app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}})))
     checked: app_transacted(None, None, fn() {
         reply: endpoint.upload.check(RemoteArgs{tree: tree.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         {response: app_json(if app_reply_failed(reply) { 403 } else { 200 }, reply), commit: false}
@@ -3017,7 +3019,7 @@ priv app_upload_checked: fn(endpoint: AppUploadEndpoint, request: HTTPRequest) -
 priv app_upload_query: fn(request: HTTPRequest, name: String, otherwise: String) -> String [FieldError]! {
     at: web_http.index_byte(request.path.bytes(), 63)
     if at < 0 { return Ok(otherwise.copy()) }
-    fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) !! return Err([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err}"}})
+    fields: web_http.query_decode_strict(request.path.slice(at + 1, request.path.len())) !! return Err([FieldError]{FieldError{path: "", reason: "the call's query is malformed: {err:Debug}"}})
     Ok(web_http.query_get(fields, name) ?? otherwise.copy())
 }
 
@@ -3053,7 +3055,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
         return app_json(500, app_error_json("An internal error occurred."))
     }
     claimed: endpoint.upload.files(calls.FileJob{step: .Claim(staged)}) !! {
-        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged: {err}"})
+        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be staged: {err:Debug}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
     if claimed.status != 200 {
@@ -3074,7 +3076,7 @@ priv app_upload_call: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: H
 priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HTTPRequest, bytes: Int, last: Shared<String>) -[Net, FS.Read]> HTTPResponse {
     args: app_upload_query(request, "args", "[]") !! return app_json(422, app_invalid_json(err))
     name: app_upload_query(request, "name", "upload") !! return app_json(422, app_invalid_json(err))
-    given: live_json.parse(args) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err}"}}))
+    given: live_json.parse(args) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not JSON: {err:Debug}"}}))
     ^items: [Dyn]{}
     if given == .Array(list) { items = list.copy() } else {
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call's arguments are not a JSON array"}}))
@@ -3084,7 +3086,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call has {items.len()} arguments besides its upload, short of {at}"}}))
     }
     file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") !! {
-        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be described: {err}"})
+        _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be described: {err:Debug}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
     ^spliced: [Dyn]{}
@@ -3265,10 +3267,10 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
 }
 
 #Test("a signed-in endpoint runs acting for the account whose session the call carries, and refuses every other call alike with 401") {
-    auth.register_user("web-test-ann", "ann's hash") !! panic("ann registers: {err}")
+    auth.register_user("web-test-ann", "ann's hash") !! panic("ann registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
-    live: auth.password_login("web-test-ann", "ann's hash", now * 1000, 60000) !! panic("ann signs in: {err}")
-    ended: auth.password_login("web-test-ann", "ann's hash", (now - 60) * 1000, 1) !! panic("ann signed in before: {err}")
+    live: auth.password_login("web-test-ann", "ann's hash", now * 1000, 60000) !! panic("ann signs in: {err:Debug}")
+    ended: auth.password_login("web-test-ann", "ann's hash", (now - 60) * 1000, 1) !! panic("ann signed in before: {err:Debug}")
     served: app().__remote_signed_in("/api/me", fn(args: RemoteArgs) { Ok(args.__reply_value<String>((calls.maybe_caller() ?? auth.AccountID.from_string("no one")).raw())) }, 0, 0)
     _: app_service_routes(served)
     table: app_table(served)
@@ -3413,11 +3415,11 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     sent: request.header(webhook_header(hook.signature)) ?? return unsigned
     text: request.text() !! return unsigned
     if !webhook_signed(hook.signature, key, sent, text) { return unsigned }
-    event: live_json.parse(text) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err}"}}))
+    event: live_json.parse(text) !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err:Debug}"}}))
     id: app_webhook_delivery(hook.signature, request.header("x-github-delivery"), event)
     delivery: if id == "" { calls.CallDelivery?{None} } else { Val(calls.CallDelivery{id: id, at: request.__received}) }
     values.push(text)
-    arguments: live_json.parse("[{values.join(",")}]") !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err}"}}))
+    arguments: live_json.parse("[{values.join(",")}]") !! return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the delivery is not JSON: {err:Debug}"}}))
     app_transacted(delivery, None, fn() {
         reply: hook.answer(RemoteArgs{tree: arguments.copy()}) !! return {response: app_json(422, app_invalid_json(err)), commit: false}
         if app_reply_failed(reply) { return {response: app_json(500, reply), commit: false} }
@@ -4055,16 +4057,11 @@ OpenAPIError: struct {
     message: String,
 
     impl Display {
-        display: fn(self) -> String { self.message.copy() }
+        display: fn(self) -> String { "API schema generation failed." }
     }
 
     impl Debug {
-        debug: fn(^^self) -> String { self.message }
-    }
-
-    impl Describe {
-        public: fn(self) -> String { "API schema generation failed." }
-        detail: fn(self) -> String { "openapi error: {self.message}" }
+        debug: fn(self) -> String { "openapi error: {self.message}" }
     }
 }
 
@@ -4752,9 +4749,9 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     // serves it.
     assert_eq(app_push_test_status("", 0, apns), 401)
     assert_eq(calls.as_caller(auth.AccountID.from_string("acct_ann"), fn() { app_push_test_status("", 0, "{{\"service\":\"apns\",\"token\":\"a1b2\"}}") }), 401)
-    auth.register_user("acct_ann", "ann's hash") !! panic("ann registers: {err}")
+    auth.register_user("acct_ann", "ann's hash") !! panic("ann registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
-    session: auth.password_login("acct_ann", "ann's hash", now * 1000, 60000) !! panic("ann signs in: {err}")
+    session: auth.password_login("acct_ann", "ann's hash", now * 1000, 60000) !! panic("ann signs in: {err:Debug}")
     ann: "Bearer {auth.session_id(session)}"
     statuses: [Int]{
         app_push_test_status(ann, now, apns),
@@ -4790,18 +4787,18 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
 }
 
 #Test("a job's retried run repeats each push's key in any row order, and two sends never share a key") {
-    apns_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    apns_port: (core.net.listener_local_socket_addr(apns_listener) !! panic("address: {err}")).port
-    fcm_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    fcm_port: (core.net.listener_local_socket_addr(fcm_listener) !! panic("address: {err}")).port
-    web_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err}")
-    web_port: (core.net.listener_local_socket_addr(web_listener) !! panic("address: {err}")).port
+    apns_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    apns_port: (core.net.listener_local_socket_addr(apns_listener) !! panic("address: {err:Debug}")).port
+    fcm_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    fcm_port: (core.net.listener_local_socket_addr(fcm_listener) !! panic("address: {err:Debug}")).port
+    web_listener: core.net.tcp_listen("127.0.0.1:0") !! panic("listen: {err:Debug}")
+    web_port: (core.net.listener_local_socket_addr(web_listener) !! panic("address: {err:Debug}")).port
     settings: push_wire.PushSettings{
         apns: Val(push_wire.PushAPNs{origin: "http://127.0.0.1:{apns_port}", team_id: "TEAM123456", key_id: "KEY1234567", key: push_wire.push_test_apns_key(), key_from: "the test key", topic: "com.example.crew"}),
         fcm: Val(push_wire.PushFCM{origin: "http://127.0.0.1:{fcm_port}", project: "crew-test", client_email: "push@crew-test.iam.gserviceaccount.com", token_uri: "http://127.0.0.1:{fcm_port}/token", key: push_wire.push_test_fcm_key(), key_from: "the test key"}),
         web: Val(push_wire.PushWeb{contact: "mailto:push@example.com", key: push_wire.push_test_apns_key(), key_from: "the test key"}),
     }
-    calls.push.configure(settings) !! panic("configure: {err}")
+    calls.push.configure(settings) !! panic("configure: {err:Debug}")
     ^rng: push_wire.push_test_rng()
     ua: push_wire.push_key_pair(push_wire.push_b64("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"), ^rng) !! panic("the subscription's key")
     subscription: calls.PushDevice{account: "acct_ann", service: "web", token: "http://127.0.0.1:{web_port}/push/ann", key: core.encoding.base64.encode_url(ua.public), auth: "BTBZMqHH6r4Tts7J_aSIgg"}
@@ -4855,7 +4852,7 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
     loop seen in sent { assert(!seen.contains("collapse_key")) }
     web_seen: web_server.join() !! panic("the Web Push fake failed")
     assert_eq(web_seen.map(fn(seen) { app_push_test_between(seen, "topic: ", "\r\n") }), [String]{ann_7, ann_8, ann_8, ann_7})
-    calls.push.configure(push_wire.PushSettings{apns: None, fcm: None, web: None}) !! panic("unconfigure: {err}")
+    calls.push.configure(push_wire.PushSettings{apns: None, fcm: None, web: None}) !! panic("unconfigure: {err:Debug}")
 }
 
 // One run of a job whose delivery is `key`: a push of each task of `order`
@@ -4898,18 +4895,18 @@ priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Ne
     served: app()
     app_session_routes(served)
     table: app_table(served)
-    auth.register_user("acct_dev", "dev's hash") !! panic("dev registers: {err}")
+    auth.register_user("acct_dev", "dev's hash") !! panic("dev registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
     assert_eq(app_session_test(table, "sign-in", now, "{{\"account\":\"acct_dev\",\"password\":\"wrong\",\"device\":\"laptop\"}}").status, 401)
     assert_eq(app_session_test(table, "sign-in", now, "[1]").status, 400)
-    first: live_json.decode<AppSessionTokens>(app_session_test(table, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err}")) !! panic("the sign-in answers tokens: {err}")
+    first: live_json.decode<AppSessionTokens>(app_session_test(table, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err:Debug}")) !! panic("the sign-in answers tokens: {err:Debug}")
     assert_eq(first.expires_in_ms, 60000)
-    assert_eq(auth.session_user(auth.session_validate(first.access, now * 1000) !! panic("the access token is a session: {err}")), "acct_dev")
+    assert_eq(auth.session_user(auth.session_validate(first.access, now * 1000) !! panic("the access token is a session: {err:Debug}")), "acct_dev")
     refresh: "{{\"refresh\":{app_json_string(first.refresh)}}}"
-    second: live_json.decode<AppSessionTokens>(app_session_test(table, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err}")) !! panic("the refresh answers tokens: {err}")
+    second: live_json.decode<AppSessionTokens>(app_session_test(table, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err:Debug}")) !! panic("the refresh answers tokens: {err:Debug}")
     assert(second.refresh != first.refresh)
     assert_eq(app_session_test(table, "refresh", now, refresh).status, 401)
-    assert(auth.revoke_device("acct_dev", "laptop") !! panic("revoke: {err}"))
+    assert(auth.revoke_device("acct_dev", "laptop") !! panic("revoke: {err:Debug}"))
     assert_eq(app_session_test(table, "refresh", now, "{{\"refresh\":{app_json_string(second.refresh)}}}").status, 401)
 }
 

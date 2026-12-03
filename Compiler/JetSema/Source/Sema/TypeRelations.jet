@@ -99,6 +99,7 @@ use jet_foundation.[
     foundation_size_alias,
     function_metadata_is_once,
     interner,
+    ir_handle_laid_opaque,
     ir_host_value_name,
     ir_runtime_handle_row,
     is_compute_tensor_family,
@@ -2986,7 +2987,7 @@ sema_type_graph_trait_symbol_at: fn(type_delta: ^[InternerDelta], graph: SemaReg
 // Whether a trait value carrying the traits `carried` meets the bound
 // `bound_name`, both named as seen from `caller`: the trait identities are
 // compared, never their spellings, so a resolved value's canonical
-// `app.Describe` meets the bound written `Describe`. A compiler-owned trait
+// `app.Summary` meets the bound written `Summary`. A compiler-owned trait
 // no source declares is its builtin identity. An unresolved bound is unmet.
 sema_type_trait_value_meets: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, carried: [String], bound_name: String, caller: Int) -> Bool {
     wanted: sema_type_trait_identity(^type_delta, graph, caller, bound_name) ?? return false
@@ -3281,7 +3282,7 @@ sema_type_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], graph: SemaR
     return Val(false)
 }
 
-// A conditional impl (`impl Pair<T: Priced>.Describe`) applies at `actual`
+// A conditional impl (`impl Pair<T: Priced>.Summary`) applies at `actual`
 // only where its type arguments meet the impl's bounds, named as the impl's
 // module names them; an argument that is a type parameter of the caller meets
 // the bounds it declares. None while one is unknown.
@@ -3303,7 +3304,7 @@ sema_type_impl_conditions_met: fn(type_delta: ^[InternerDelta], graph: SemaRegis
 }
 
 // The head of the conditional impl of `bound_name` for `actual`'s type, as
-// written (`impl Pair<T: Priced>.Describe`), when one exists: an unmet
+// written (`impl Pair<T: Priced>.Summary`), when one exists: an unmet
 // bound then says that impl doesn't apply rather than asking for another
 // impl, which would overlap it (E0908).
 sema_type_conditional_impl_head: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, actual: TypeID, bound_name: String, caller_module: ModuleID) -> String? {
@@ -3402,19 +3403,18 @@ sema_type_builtin_bound_satisfied: fn(type_delta: ^[InternerDelta], graph: SemaR
     sema_type_builtin_bound_satisfied_nominal(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], bound_name)
 }
 
+sema_type_item_is_error: fn(ast_names: NameTable, item: Item) -> Bool {
+    if item == {
+        .Struct(definition) -> sema_failure_markers_name_error(ast_names, definition.type_markers)
+        .Enum(definition) -> sema_failure_markers_name_error(ast_names, definition.type_markers)
+        .Distinct(definition) -> sema_failure_markers_name_error(ast_names, definition.type_markers)
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> false
+    }
+}
+
 sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, bound_name: String) -> Bool? {
     // A caller that sees no declared `Close` reaches the same provider owners.
     if bound_name == "Close" && sema_type_provider_close_owner(graph, nominal) { return Val(true) }
-    // `Renderable` is anything interpolatable: a nominal that shows through
-    // Display or Printable, or implements Renderable itself.
-    if bound_name == "Renderable" {
-        if sema_type_builtin_bound_satisfied_nominal(^type_delta, graph, nominal, "Display") == (Val(true)) {
-            return Val(true)
-        }
-        if sema_type_builtin_bound_satisfied_nominal(^type_delta, graph, nominal, "Printable") == (Val(true)) {
-            return Val(true)
-        }
-    }
     ^unresolved_impl: false
     // Only impls declaring `bound_name` can match: with the registration index
     // built they are read from that name's rows instead of every impl.
@@ -3462,11 +3462,29 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         // An eligible type with no authored `Debug` has the derived one,
-        // unless a field it holds has none.
+        // unless it is secret-bearing, one-pass, an unrendered opaque Core
+        // runtime handle, or holds a blocked field.
         if bound_name == "Debug" {
-            if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
-                if sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).debug && !sema_comparability_rendering_blocked(^type_delta, graph, nominal.symbol.module_identity, item, "Debug") {
-                    return Val(true)
+            if !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Debug") {
+                if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
+                    if sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).debug && !sema_comparability_rendering_blocked(^type_delta, graph, nominal.symbol.module_identity, item, "Debug") {
+                        return Val(true)
+                    }
+                }
+            }
+        }
+        // An eligible non-`#Error` type with no authored `Display` has the
+        // derived one, unless it is secret-bearing, one-pass, an unrendered
+        // opaque Core runtime handle, or holds a blocked field. `#Error` types
+        // must write an explicit `impl Display` (or explicit `#Display`) to
+        // satisfy a `Display` bound so caller-facing error boundaries never
+        // silently leak internal fields through structural auto-derivation.
+        if bound_name == "Display" {
+            if !sema_type_item_is_error(graph.interner.names, item) && !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Display") {
+                if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
+                    if sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display && !sema_comparability_rendering_blocked(^type_delta, graph, nominal.symbol.module_identity, item, "Display") {
+                        return Val(true)
+                    }
                 }
             }
         }
@@ -3475,6 +3493,18 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
         return None
     }
     Val(false)
+}
+
+// Whether `nominal` is a Core opaque runtime handle (`FileReader`, `TempFile`,
+// `Secret`) with no runtime renderer for `bound_name` (`Display` or `Debug`).
+sema_type_nominal_opaque_unrendered: fn(graph: SemaRegistrationGraph, nominal: SemaRegistrationNominal, bound_name: String) -> Bool {
+    if !module_is_core(nominal.symbol.module_identity) { return false }
+    key: "{module_text(graph.module_table, nominal.symbol.module_identity)}.{nominal.symbol.name}"
+    row: ir_runtime_handle_row(key) ?? return false
+    handle: IR_RUNTIME_HANDLES[row]
+    if !ir_handle_laid_opaque(handle, handle.jet_name, handle.jet_name, true) { return false }
+    if bound_name == "Debug" { return !handle.debug }
+    !handle.display && !handle.show
 }
 
 // Whether impl `implementation` declares `bound_name` for `nominal`; None when
@@ -3528,11 +3558,17 @@ sema_type_bound_satisfied_at: fn(type_delta: ^[InternerDelta], graph: SemaRegist
         return Val(sema_registration_quantity_bound_satisfied(type_delta, graph, actual_resolved, bound_name))
     }
     // A runtime handle whose Core declaration implements Display (an exact
-    // number, as a `3.5` literal is a Decimal, and `Path`) interpolates
-    // through that Display, so it meets Display and every trait Display
-    // requires even where no row resolves.
-    if owned_trait_implies("Display", bound_name) && types_view(graph.interner, type_delta, actual_resolved) == .Named(name) && core_type_displays(name) && ir_runtime_handle_row(name) != None && sema_type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
-        return Val(true)
+    // number, as a `3.5` literal is a Decimal, `Path`, or Prelude error
+    // handles like `Err` and `IOError`) or carries a runtime Display/Debug
+    // renderer satisfies `Display` / `Debug` even where no nominal row
+    // resolves.
+    if (bound_name == "Display" || bound_name == "Debug") && types_view(graph.interner, type_delta, actual_resolved) == .Named(name) && sema_type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
+        if ir_runtime_handle_row(name) == .Val(handle_row) {
+            handle: IR_RUNTIME_HANDLES[handle_row]
+            if (bound_name == "Display" && (handle.display || core_type_displays(name))) || (bound_name == "Debug" && handle.debug) {
+                return Val(true)
+            }
+        }
     }
     // A pool `ID<T>` is a compiler-owned slot and generation whose built-in
     // `==` compares only those two numbers and never touches `T`, so it meets
@@ -3540,17 +3576,6 @@ sema_type_bound_satisfied_at: fn(type_delta: ^[InternerDelta], graph: SemaRegist
     // declared `ID` has one.
     if bound_name == "Equatable" && types_view(graph.interner, type_delta, actual_resolved) == .Apply(name, _) && symbol_key_leaf(name) == "ID" && sema_type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) == None {
         return Val(true)
-    }
-    // Interpolation prints a list or optional through its elements and a
-    // nominal through its Display, so both are Printable the same way.
-    if bound_name == "Printable" {
-        if types_view(graph.interner, type_delta, actual_resolved) == {
-            .List(inner) | .Option(inner) | .FixedList(inner, _) -> return sema_type_bound_satisfied_at(^type_delta, graph, inner, bound_name, caller, generic_params)
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
-        }
-        if sema_type_resolve_nominal_row_at(^type_delta, graph, actual_resolved, caller) != None && sema_type_bound_satisfied_at(^type_delta, graph, actual_resolved, "Display", caller, generic_params) == (Val(true)) {
-            return Val(true)
-        }
     }
     // A scalar satisfies the builtin trait family by name even where Core
     // declares the trait (`Encode`); a scalar has no nominal row to carry an

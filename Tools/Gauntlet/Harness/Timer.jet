@@ -72,7 +72,7 @@ run: fn() {
         .Val(at) -> sequence_of(args.get(at + 1) ?? refuse("sequence-json requires a value"))
         None -> [Dyn]{Dyn.from(single_of(args))}
     }
-    scratch: files.temp_dir("jet-timer") !! refuse("cannot make the timer's scratch directory: {err}")
+    scratch: files.temp_dir("jet-timer") !! refuse("cannot make the timer's scratch directory: {err:Debug}")
     launch: launcher(scratch.path)
     report: files.join(scratch.path, "report")
     ^wall_ns: 0
@@ -84,7 +84,7 @@ run: fn() {
     ^error: String?{None}
     loop words in commands {
         command: words.decode<[String]>()!
-        step: run_child(launch, report, command.copy()) !! return Err("{err}")
+        step: run_child(launch, report, command.copy()) !! return Err("{err:Debug}")
         if first_ns == None {
             first_ns = step.times.time_to_first_stdout_ns.map(fn(gap) { wall_ns + gap })
         }
@@ -125,7 +125,7 @@ single_of: fn(args: [String]) -> [String] {
 // The commands of a --sequence-json value, a non-empty JSON list of
 // non-empty lists; as with Python's json, a repeated key keeps its last value.
 sequence_of: fn(encoded: String) -> [Dyn] {
-    tree: json.parse_allow_duplicates(encoded) !! refuse("invalid sequence JSON: {err}")
+    tree: json.parse_allow_duplicates(encoded) !! refuse("invalid sequence JSON: {err:Debug}")
     commands: tree.decode<[[Dyn]]>() !! [[Dyn]]{}
     if commands.len() == 0 || commands.contains([Dyn]{}) {
         refuse("sequence must be a non-empty list of commands")
@@ -139,7 +139,7 @@ launcher: fn(scratch: String) -> String {
     if sys.get("JET_GAUNTLET_LAUNCHER") == .Val(built) && built != "" { return built }
     path: files.join(scratch, "launch")
     source: files.join(files.dirname(sys.executable()), "launch.c")
-    receipt: process.cmd([String]{"cc", "-O2", "-o", path, source}).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! refuse("cannot build the launcher from {source}: {err}")
+    receipt: process.cmd([String]{"cc", "-O2", "-o", path, source}).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! refuse("cannot build the launcher from {source}: {err:Debug}")
     if receipt.code != 0 {
         refuse("cannot build the launcher from {source}: cc exited {receipt.code}")
     }
@@ -156,7 +156,7 @@ run_child: fn(launch: String, report: String, command: [String]) -> Launched IOE
 
     }
     receipt: child.wait()!
-    text: files.read(report) !! refuse("the launcher exited {receipt.code} without its report: {err}")
+    text: files.read(report) !! refuse("the launcher exited {receipt.code} without its report: {err:Debug}")
     launched_of(text) ?? refuse("the launcher exited {receipt.code} without its report")
 }
 
@@ -188,14 +188,14 @@ times_of: fn(wall_ns: Int, first_ns: Int?, exit_code: Int) -> Times {
 
 // Prints the refusal as timer.py does, `{"error": message}`, and exits 64.
 refuse: fn(message: String) -> Never {
-    print("{{\"error\": {json.dumps(Dyn.Text(message.copy())) !! panic("timer refusal: {err}")}}}")
+    print("{{\"error\": {json.dumps(Dyn.Text(message.copy())) !! panic("timer refusal: {err:Debug}")}}}")
     process.exit(64)
 }
 
 #Test("a sample flattens its times beside the schema, clock and steps") {
     times: Times{wall_time_ns: 500000000, wall_seconds: 0.5, exit_code: 3, time_to_first_stdout_ns: None, time_to_first_stdout_seconds: None}
     sample: Sample{schema: "s", clock: Dyn.Text("c"), times: times, peak_rss_kb: 7, cycles_u: Val(9), steps: Val([Times]{times}), error: None}
-    assert_eq(json.to_string(sample) !! panic("sample: {err}"), "{{\"schema\":\"s\",\"clock\":\"c\",\"wall_time_ns\":500000000,\"wall_seconds\":0.5,\"exit_code\":3,\"peak_rss_kb\":7,\"cycles_u\":9,\"steps\":[{{\"wall_time_ns\":500000000,\"wall_seconds\":0.5,\"exit_code\":3}}]}}")
+    assert_eq(json.to_string(sample) !! panic("sample: {err:Debug}"), "{{\"schema\":\"s\",\"clock\":\"c\",\"wall_time_ns\":500000000,\"wall_seconds\":0.5,\"exit_code\":3,\"peak_rss_kb\":7,\"cycles_u\":9,\"steps\":[{{\"wall_time_ns\":500000000,\"wall_seconds\":0.5,\"exit_code\":3}}]}}")
 }
 
 #Test("a launcher report gives the command's times, peak and exec errno") {
@@ -228,7 +228,7 @@ refuse: fn(message: String) -> Never {
 #Test("a sequence is a list of word lists, decoded to strings at each command's turn") {
     commands: sequence_of("[[\"sh\", \"-c\", \"exit 3\"], [7], [\"true\"]]")
     assert_eq(commands.len(), 3)
-    assert_eq(commands[0].decode<[String]>() !! panic("words: {err}"), [String]{"sh", "-c", "exit 3"})
+    assert_eq(commands[0].decode<[String]>() !! panic("words: {err:Debug}"), [String]{"sh", "-c", "exit 3"})
     assert_eq(commands[1].decode<[String]>() !! [String]{"not text"}, [String]{"not text"})
     assert_eq(single_of([String]{"ignored", "--", "true", "--"}), [String]{"true", "--"})
 }

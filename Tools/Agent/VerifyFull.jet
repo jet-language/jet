@@ -78,24 +78,24 @@ Ran: struct {
 run: fn() {
     jet: process.env_nonempty("JET") ?? ""
     if jet == "" { return abort("verify-full: JET must name the admitted compiler binary") }
-    binary: files.realpath(jet) !! return abort("verify-full: JET `{jet}` cannot be resolved: {err}")
+    binary: files.realpath(jet) !! return abort("verify-full: JET `{jet}` cannot be resolved: {err:Debug}")
     repo: repo_root()
     parent: process.env_nonempty("JET_VERIFY_TMPDIR") ?? (process.env_nonempty("TMPDIR") ?? scratch_root())
-    files.create_dir_all(parent) !! return abort("verify-full: scratch parent `{parent}` cannot be created: {err}")
-    base: files.realpath(parent) !! return abort("verify-full: scratch parent `{parent}` cannot be resolved: {err}")
-    checkout: files.realpath(repo) !! return abort("verify-full: checkout `{repo}` cannot be resolved: {err}")
+    files.create_dir_all(parent) !! return abort("verify-full: scratch parent `{parent}` cannot be created: {err:Debug}")
+    base: files.realpath(parent) !! return abort("verify-full: scratch parent `{parent}` cannot be resolved: {err:Debug}")
+    checkout: files.realpath(repo) !! return abort("verify-full: checkout `{repo}` cannot be resolved: {err:Debug}")
     if inside(checkout, base) || inside(files.realpath("/tmp") !! "/tmp", base) {
         return abort("verify-full: scratch must be external and disk-backed")
     }
     scratch: "{base}/jet-verify-{sys.pid()}-{time.unix_ns()}"
-    files.create_dir_all(scratch) !! return abort("verify-full: scratch `{scratch}` cannot be created: {err}")
+    files.create_dir_all(scratch) !! return abort("verify-full: scratch `{scratch}` cannot be created: {err:Debug}")
     evidence_dir: process.env_nonempty("JET_CI_EVIDENCE_DIR") ?? "{scratch}/evidence"
-    evidence: files.absolute(evidence_dir) !! return abort("verify-full: evidence directory `{evidence_dir}` cannot be resolved: {err}")
+    evidence: files.absolute(evidence_dir) !! return abort("verify-full: evidence directory `{evidence_dir}` cannot be resolved: {err:Debug}")
     if inside(checkout, evidence) {
         return abort("verify-full: evidence must be outside the checkout")
     }
-    files.create_dir_all(evidence) !! return abort("verify-full: evidence directory `{evidence}` cannot be created: {err}")
-    compiler: files.read_bytes(binary) !! return abort("verify-full: `{binary}` cannot be read: {err}")
+    files.create_dir_all(evidence) !! return abort("verify-full: evidence directory `{evidence}` cannot be created: {err:Debug}")
+    compiler: files.read_bytes(binary) !! return abort("verify-full: `{binary}` cannot be read: {err:Debug}")
     timeout_text: process.env_nonempty("JET_VERIFY_TIMEOUT_MS") ?? "{DEFAULT_TIMEOUT_MS}"
     timeout_ms: Int.parse(timeout_text) !! return abort("verify-full: JET_VERIFY_TIMEOUT_MS `{timeout_text}` is not a number of milliseconds")
     ^state: Verify{
@@ -135,7 +135,7 @@ run: fn() {
     state.env.push(Setting{name: "JET_SCRATCH_ROOT", value: scratch_root()})
 
     suites: shard_suites(state)
-    files.write("{evidence}/test-targets.txt", "{suites.join("\n")}\n") !! return abort("verify-full: test-targets.txt cannot be written: {err}")
+    files.write("{evidence}/test-targets.txt", "{suites.join("\n")}\n") !! return abort("verify-full: test-targets.txt cannot be written: {err:Debug}")
     loop gate in
         ([[String]]{
         [String]{"unsafe-ratchet", binary, "UnsafeRatchet.jet"},
@@ -260,12 +260,12 @@ run_child: fn(state: ^Verify, scope: String, argv: [String]) -[Env, Exec, FS, IO
     loop setting in state.env { spec = spec.env(setting.name, setting.value) }
     ^row: Row{scope: scope.copy(), status: "FAIL", ran: true, code: None, signal: None, reason: None, log: log.copy(), total: None, passed: None}
     receipt: spawn(spec) !! {
-        state.unsafe = "unsafe child {err} in {scope}"
-        files.write(log, "{err}\n") !! return abort("verify-full: `{log}` cannot be written: {err}")
+        state.unsafe = "unsafe child {err:Debug} in {scope}"
+        files.write(log, "{err:Debug}\n") !! return abort("verify-full: `{log}` cannot be written: {err:Debug}")
         row.reason = Val(state.unsafe.copy())
         return Ran{row: row, output: ""}
     }
-    files.write(log, "{receipt.output}{receipt.errors}") !! return abort("verify-full: `{log}` cannot be written: {err}")
+    files.write(log, "{receipt.output}{receipt.errors}") !! return abort("verify-full: `{log}` cannot be written: {err:Debug}")
     signal: receipt.signal ?? -1
     if receipt.timed_out { state.unsafe = "unsafe child timeout in {scope}" }
     if !receipt.timed_out && signal >= 0 {
@@ -288,12 +288,12 @@ run_child: fn(state: ^Verify, scope: String, argv: [String]) -[Env, Exec, FS, IO
 pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool {
     inherited: "{files.dirname(state.repo)}/source.manifest.json"
     if files.exists(inherited) {
-        text: files.read(inherited) !! return abort("verify-full: `{inherited}` cannot be read: {err}")
-        tree: json.parse(text) !! return abort("verify-full: `{inherited}` is not JSON: {err}")
+        text: files.read(inherited) !! return abort("verify-full: `{inherited}` cannot be read: {err:Debug}")
+        tree: json.parse(text) !! return abort("verify-full: `{inherited}` is not JSON: {err:Debug}")
         state.pin = Val(text_field(tree, "commit"))
         return true
     }
-    head: process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(state.repo).run() !! return abort("verify-full: cannot pin full verification source: {err}")
+    head: process.cmd([String]{"git", "rev-parse", "HEAD"}).cwd(state.repo).run() !! return abort("verify-full: cannot pin full verification source: {err:Debug}")
     if head.code != 0 || head.signal != None {
         return abort("verify-full: cannot pin full verification source: {head.errors.trim_end()}")
     }
@@ -312,7 +312,7 @@ pin_source: fn(state: ^Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> Bool {
 shard_suites: fn(state: Verify) -[Env, Exec, FS, IO, Time, Time.Wait]> [String] {
     ^spec: process.cmd([String]{state.binary, "{state.repo}/Tools/CI/TestShards.jet", state.shard_index, state.shard_count}).cwd(state.repo)
     loop setting in state.env { spec = spec.env(setting.name, setting.value) }
-    receipt: spawn(spec) !! return abort("verify-full: native suite inventory failed: {err}")
+    receipt: spawn(spec) !! return abort("verify-full: native suite inventory failed: {err:Debug}")
     if receipt.code != 0 || receipt.signal != None || receipt.timed_out {
         return abort("verify-full: native suite inventory failed: {receipt.errors.trim_end()}")
     }
@@ -340,7 +340,7 @@ check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool {
         row.reason = Val(reason.copy())
         text = "{reason}\n"
     }
-    files.write(log, text) !! return abort("verify-full: `{log}` cannot be written: {err}")
+    files.write(log, text) !! return abort("verify-full: `{log}` cannot be written: {err:Debug}")
     passed: row.status == "PASS"
     record(^state, row)
     passed
@@ -351,8 +351,8 @@ check_pin: fn(state: ^Verify, scope: String) -[FS, Exec, IO]> Bool {
 // differs, or the manifest names another commit. None when it is.
 pinned_source_problem: fn(source: String, expected: String) -[FS]> String? {
     manifest: "{files.dirname(source)}/source.manifest.json"
-    text: files.read(manifest) !! return Val("proof source manifest `{manifest}` cannot be read: {err}")
-    tree: json.parse(text) !! return Val("proof source manifest `{manifest}` is not JSON: {err}")
+    text: files.read(manifest) !! return Val("proof source manifest `{manifest}` cannot be read: {err:Debug}")
+    tree: json.parse(text) !! return Val("proof source manifest `{manifest}` is not JSON: {err:Debug}")
     entries: array_field(tree, "files")
     if expected == "" || text_field(tree, "commit") != expected || text_field(tree, "schema") != SOURCE_SCHEMA || entries.len() == 0 {
         return Val("proof source manifest is not pinned to {expected}")
@@ -518,9 +518,9 @@ publish: fn(state: Verify) -[FS, Exec, IO]> () {
             "rows": Dyn.Array(rows.copy()),
         },
     )
-    text: json.to_string_pretty(receipt) !! return abort("verify-full: the receipt cannot be encoded: {err}")
-    files.write("{state.evidence}/verify-full-summary.tsv", summary) !! return abort("verify-full: the summary cannot be written: {err}")
-    files.write("{state.evidence}/verify-full.json", "{text}\n") !! return abort("verify-full: verify-full.json cannot be written: {err}")
+    text: json.to_string_pretty(receipt) !! return abort("verify-full: the receipt cannot be encoded: {err:Debug}")
+    files.write("{state.evidence}/verify-full-summary.tsv", summary) !! return abort("verify-full: the summary cannot be written: {err:Debug}")
+    files.write("{state.evidence}/verify-full.json", "{text}\n") !! return abort("verify-full: verify-full.json cannot be written: {err:Debug}")
 }
 
 // The runner's control flow, run for real with tiny fixture children: a fake
@@ -535,9 +535,9 @@ FIXTURE_GIT: "#!/usr/bin/env bash\n[[ $FIXTURE_MODE == pinned ]] && exit 19\npri
 
 fixture_put: fn(tree: String, path: String, text: String) -[FS]> () {
     file: "{tree}/{path}"
-    files.create_dir_all(files.dirname(file)) !! panic("fixture directory for {file}: {err}")
-    files.write(file, text) !! panic("fixture {file}: {err}")
-    files.set_mode(file, 0o755) !! panic("fixture mode {file}: {err}")
+    files.create_dir_all(files.dirname(file)) !! panic("fixture directory for {file}: {err:Debug}")
+    files.write(file, text) !! panic("fixture {file}: {err:Debug}")
+    files.set_mode(file, 0o755) !! panic("fixture mode {file}: {err:Debug}")
 }
 
 // One fixture tree: this runner, the fake compiler and git, and the gate
@@ -579,11 +579,11 @@ fixture_checkout: fn() -[FS, Env]> String {
 #Test("verify-full collects every row, blocks after an unsafe child, and refuses a changed source or a failed closeout gate") {
     checkout: fixture_checkout()
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? panic("a jet on PATH or in JET runs the fixture runner"))
-    runner: files.read("{checkout}/Tools/Agent/VerifyFull.jet") !! panic("runner source: {err}")
+    runner: files.read("{checkout}/Tools/Agent/VerifyFull.jet") !! panic("runner source: {err:Debug}")
     base: process.env_nonempty("JET_TEST_SCRATCH_DIR") ?? scratch_root()
     container: "{base}/verify-full-fixture-{sys.pid()}-{time.unix_ns()}"
     external: "{container}-evidence"
-    files.create_dir_all(external) !! panic("fixture evidence: {err}")
+    files.create_dir_all(external) !! panic("fixture evidence: {err:Debug}")
     // `work` runs with no manifest above it and exports to `pinned`, whose
     // sibling source.manifest.json pins every file it holds.
     work: "{container}/work/source"
@@ -594,18 +594,18 @@ fixture_checkout: fn() -[FS, Env]> String {
         tracked: fixture_tree(pinned, runner, pinned)
         ^listed: [Dyn]{}
         loop path in tracked {
-            bytes: files.read_bytes("{pinned}/{path}") !! panic("fixture bytes: {err}")
+            bytes: files.read_bytes("{pinned}/{path}") !! panic("fixture bytes: {err:Debug}")
             listed.push(Dyn.Object([String:Dyn]{"path": Dyn.Text(path.copy()), "mode": Dyn.Text("100755"), "blob": Dyn.Text(blob_hash(bytes))}))
         }
         manifest: Dyn.Object([String:Dyn]{"schema": Dyn.Text(SOURCE_SCHEMA), "commit": Dyn.Text(FIXTURE_COMMIT), "files": Dyn.Array(listed.copy())})
-        files.write("{container}/pinned/source.manifest.json", json.dumps(manifest) !! panic("manifest")) !! panic("fixture manifest: {err}")
+        files.write("{container}/pinned/source.manifest.json", json.dumps(manifest) !! panic("manifest")) !! panic("fixture manifest: {err:Debug}")
         tree: if mode == "pinned" { pinned } else { work }
         evidence: "{external}/{mode}"
         // The timeout only catches a hang; a loaded machine needs headroom.
         ran: process.cmd([String]{jet, "run", "-A", "{tree}/Tools/Agent/VerifyFull.jet"}).cwd(tree)
             .env("PATH", "{tree}/bin:{process.env_nonempty("PATH") ?? "/usr/bin:/bin"}").env("JET", "{tree}/bin/jet").env("FIXTURE_MODE", mode)
             .env("JET_VERIFY_TMPDIR", external).env("JET_CI_EVIDENCE_DIR", evidence).env("JET_TEST_SHARD", "0").env("JET_TEST_SHARD_COUNT", "1")
-            .env("JET_TOOLCHAIN_ROOT", checkout).timeout(300s).run() !! panic("{mode}: the runner could not start: {err}")
+            .env("JET_TOOLCHAIN_ROOT", checkout).timeout(300s).run() !! panic("{mode}: the runner could not start: {err:Debug}")
         assert_eq(ran.signal, None)
         expected: if mode == "pass" || mode == "pinned" { 0 } else { 1 }
         if ran.code != expected {
@@ -643,6 +643,6 @@ fixture_checkout: fn() -[FS, Env]> String {
             else -> panic("unknown fixture mode {mode}")
         }
     }
-    files.remove_all(container) !! panic("fixture cleanup: {err}")
-    files.remove_all(external) !! panic("fixture cleanup: {err}")
+    files.remove_all(container) !! panic("fixture cleanup: {err:Debug}")
+    files.remove_all(external) !! panic("fixture cleanup: {err:Debug}")
 }

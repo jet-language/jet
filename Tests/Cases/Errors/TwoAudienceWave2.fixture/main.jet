@@ -97,7 +97,7 @@ BoomUploads: struct {
 }
 
 // 1. Default operator sink (NO `on_error` registered):
-//    HTTP 500 body carries only `public()` while operator stderr receives full `detail()`.
+//    HTTP 500 body carries only `Display` while operator stderr receives full `Debug`.
 prove_default_operator_sink: fn() -[FS.Read, Net, Time]> (HTTPError | NetError | TaskFailure)! {
     srv: web.app()
     io_op: "default-sink open {SECRET_PATH}: EACCES"
@@ -130,7 +130,7 @@ prove_default_operator_sink: fn() -[FS.Read, Net, Time]> (HTTPError | NetError |
 }
 
 // 2. Handler, action, mount, and upload-admit 500 paths:
-//    Every HTTP 500 body stays safe (`public()`) while operator records capture `detail()`.
+//    Every HTTP 500 body stays safe (`Display`) while operator records capture `Debug`.
 prove_http_paths: fn() -[DB.Read, FS.Read, FS.Write, Net, Time]> (HTTPError | NetError | TaskFailure)! {
     _: app.new("BoomUploads").api<BoomUploads>("/upload-api", max_upload: 1024)
     captured: Shared{[HTTPErrorRecord]{}}
@@ -197,128 +197,128 @@ prove_http_paths: fn() -[DB.Read, FS.Read, FS.Write, Net, Time]> (HTTPError | Ne
     Ok()
 }
 
-// 3. Wave-2 Core `#Error` `impl Describe` coverage + `Notice.public()` leak check
+// 3. Wave-2 Core `#Error` `impl Display/Debug` coverage + `Notice.display()` leak check
 prove_wave2_describe: fn() {
     // Notice leak fix
     notice: app.Notice{text: "Couldn't take key: {SECRET_PATH}: EACCES", retry: true}
-    assert_no_leaks("Notice.public()", notice.public())
-    assert(notice.detail().contains(SECRET_PATH), "Notice.detail() missing secret path")
+    assert_no_leaks("Notice.display()", notice.display())
+    assert(notice.debug().contains(SECRET_PATH), "Notice.debug() missing secret path")
 
     // Archive gzip/zstd
-    assert_no_leaks("GzipFileError.public()", GzipFileError.Checksum.public())
-    assert(GzipFileError.Checksum.detail().contains("gzip"))
-    assert_no_leaks("ZstdFileError.public()", ZstdFileError.Malformed.public())
-    assert(ZstdFileError.Malformed.detail().contains("zstd"))
+    assert_no_leaks("GzipFileError.display()", GzipFileError.Checksum.display())
+    assert(GzipFileError.Checksum.debug().contains("gzip"))
+    assert_no_leaks("ZstdFileError.display()", ZstdFileError.Malformed.display())
+    assert(ZstdFileError.Malformed.debug().contains("zstd"))
 
     // Browser, Color, Compute, Math, Perf
     br: BrowserError{kind: "missing binary"}
-    assert_no_leaks("BrowserError.public()", br.public())
-    assert(br.detail().contains("missing binary"))
+    assert_no_leaks("BrowserError.display()", br.display())
+    assert(br.debug().contains("missing binary"))
 
     col: ColorError.InvalidHex(SECRET_PATH)
-    assert_no_leaks("ColorError.public()", col.public())
-    assert(col.detail().contains(SECRET_PATH))
+    assert_no_leaks("ColorError.display()", col.display())
+    assert(col.debug().contains(SECRET_PATH))
 
-    assert_no_leaks("ComputeError.public()", ComputeError.Singular.public())
-    assert(ComputeError.Singular.detail().contains("singular"))
+    assert_no_leaks("ComputeError.display()", ComputeError.Singular.display())
+    assert(ComputeError.Singular.debug().contains("singular"))
 
-    assert_no_leaks("MatrixError.public()", MatrixError.Singular.public())
+    assert_no_leaks("MatrixError.display()", MatrixError.Singular.display())
     tf: TransformError{message: "transform failed at {SECRET_PATH}"}
-    assert_no_leaks("TransformError.public()", tf.public())
-    assert(tf.detail().contains(SECRET_PATH))
+    assert_no_leaks("TransformError.display()", tf.display())
+    assert(tf.debug().contains(SECRET_PATH))
 
     pf: PerfError.OutOfRange(42.5)
-    assert_no_leaks("PerfError.public()", pf.public())
-    assert(pf.detail().contains("42.5"))
+    assert_no_leaks("PerfError.display()", pf.display())
+    assert(pf.debug().contains("42.5"))
 
     // Crypto KeyWrapError & VaultError
     kw: KeyWrapError{reason: "key at {SECRET_PATH}"}
-    assert_no_leaks("KeyWrapError.public()", kw.public())
-    assert(kw.detail().contains(SECRET_PATH))
+    assert_no_leaks("KeyWrapError.display()", kw.display())
+    assert(kw.debug().contains(SECRET_PATH))
 
     ve: VaultError.IO{operation: "open", redacted_path: SECRET_PATH}
-    assert_no_leaks("VaultError.IO.public()", ve.public())
-    assert(ve.detail().contains(SECRET_PATH))
+    assert_no_leaks("VaultError.IO.display()", ve.display())
+    assert(ve.debug().contains(SECRET_PATH))
     vi: VaultError.Internal{incident_id: "inc-{SECRET_HOST}"}
-    assert_no_leaks("VaultError.Internal.public()", vi.public())
-    assert(vi.detail().contains(SECRET_HOST))
+    assert_no_leaks("VaultError.Internal.display()", vi.display())
+    assert(vi.debug().contains(SECRET_HOST))
 
     // Encoding errors
     b32: Base32Error.new("bad byte at {SECRET_PATH}")
-    assert_no_leaks("Base32Error.public()", b32.public())
-    assert(b32.detail().contains(SECRET_PATH))
+    assert_no_leaks("Base32Error.display()", b32.display())
+    assert(b32.debug().contains(SECRET_PATH))
 
     b64: Base64Error.new("bad byte at {SECRET_PATH}")
-    assert_no_leaks("Base64Error.public()", b64.public())
-    assert(b64.detail().contains(SECRET_PATH))
+    assert_no_leaks("Base64Error.display()", b64.display())
+    assert(b64.debug().contains(SECRET_PATH))
 
-    assert_no_leaks("BinaryError.public()", BinaryError.Buffer.public())
-    assert(BinaryError.Buffer.detail().contains("buffer"))
+    assert_no_leaks("BinaryError.display()", BinaryError.Buffer.display())
+    assert(BinaryError.Buffer.debug().contains("buffer"))
 
     cbor: CBORError{kind: CBORErrorKind.Syntax, byte_offset: 7, path: SECRET_PATH, reason: SECRET_SQL}
-    assert_no_leaks("CBORError.public()", cbor.public())
-    assert(cbor.detail().contains(SECRET_SQL))
+    assert_no_leaks("CBORError.display()", cbor.display())
+    assert(cbor.debug().contains(SECRET_SQL))
 
     ini: INIError.new(12, "bad entry {SECRET_PATH}")
-    assert_no_leaks("INIError.public()", ini.public())
-    assert(ini.detail().contains(SECRET_PATH))
+    assert_no_leaks("INIError.display()", ini.display())
+    assert(ini.debug().contains(SECRET_PATH))
 
     xml: XMLError{kind: XMLReason.Malformed, byte_offset: Val(9), line: Val(2), column: Val(4), path: SECRET_PATH, reason: SECRET_SQL}
-    assert_no_leaks("XMLError.public()", xml.public())
-    assert(xml.detail().contains(SECRET_SQL))
+    assert_no_leaks("XMLError.display()", xml.display())
+    assert(xml.debug().contains(SECRET_SQL))
 
     ec: EncodingCause{kind: "io", os_code: Val(13), message: "open {SECRET_PATH}: EACCES"}
-    assert_no_leaks("EncodingCause.public()", ec.public())
-    assert(ec.detail().contains(SECRET_PATH))
+    assert_no_leaks("EncodingCause.display()", ec.display())
+    assert(ec.debug().contains(SECRET_PATH))
 
     // Jobs & NetDNSError
     je: JobError{type_id: "SecretJob", reason: "open {SECRET_PATH}", detail: Val(SECRET_SQL)}
-    assert_no_leaks("JobError.public()", je.public())
-    assert(je.detail().contains(SECRET_SQL))
+    assert_no_leaks("JobError.display()", je.display())
+    assert(je.debug().contains(SECRET_SQL))
 
     dns: NetDNSError.NotFound(SECRET_HOST)
-    assert_no_leaks("NetDNSError.public()", dns.public())
-    assert(dns.detail().contains(SECRET_HOST))
+    assert_no_leaks("NetDNSError.display()", dns.display())
+    assert(dns.debug().contains(SECRET_HOST))
 
     // Grammar
     ge: GrammarError{line: 3, column: 5, offset: 42, expected: [String]{"a"}, found: SECRET_PATH}
-    assert_no_leaks("GrammarError.public()", ge.public())
-    assert(ge.detail().contains(SECRET_PATH))
+    assert_no_leaks("GrammarError.display()", ge.display())
+    assert(ge.debug().contains(SECRET_PATH))
 
     gf: GrammarFault{kind: GrammarFaultKind.Notation, at: TextSpot{part: 0, offset: 1}, message: "bad rule {SECRET_SQL}", fix: "fix it"}
-    assert_no_leaks("GrammarFault.public()", gf.public())
-    assert(gf.detail().contains(SECRET_SQL))
+    assert_no_leaks("GrammarFault.display()", gf.display())
+    assert(gf.debug().contains(SECRET_SQL))
 
     gfs: GrammarFaults{faults: [GrammarFault]{gf}}
-    assert_no_leaks("GrammarFaults.public()", gfs.public())
-    assert(gfs.detail().contains(SECRET_SQL))
+    assert_no_leaks("GrammarFaults.display()", gfs.display())
+    assert(gfs.debug().contains(SECRET_SQL))
 
     // UI errors
     fe: FontError{reason: "open {SECRET_PATH}: EACCES"}
-    assert_no_leaks("FontError.public()", fe.public())
-    assert(fe.detail().contains(SECRET_PATH))
+    assert_no_leaks("FontError.display()", fe.display())
+    assert(fe.debug().contains(SECRET_PATH))
 
     ue: UIError.Connect("wayland socket {SECRET_PATH}: EACCES")
-    assert_no_leaks("UIError.public()", ue.public())
-    assert(ue.detail().contains(SECRET_PATH))
+    assert_no_leaks("UIError.display()", ue.display())
+    assert(ue.debug().contains(SECRET_PATH))
 
     up: UIPreviewError.UnknownPreview(SECRET_PATH)
-    assert_no_leaks("UIPreviewError.public()", up.public())
-    assert(up.detail().contains(SECRET_PATH))
+    assert_no_leaks("UIPreviewError.display()", up.display())
+    assert(up.debug().contains(SECRET_PATH))
 
     uh: UIHostError.HostFailure{service: "portal", message: "open {SECRET_PATH}: EACCES"}
-    assert_no_leaks("UIHostError.public()", uh.public())
-    assert(uh.detail().contains(SECRET_PATH))
+    assert_no_leaks("UIHostError.display()", uh.display())
+    assert(uh.debug().contains(SECRET_PATH))
 
     // Web submodule errors
-    assert_no_leaks("WebFormError.public()", WebFormError.Validation.public())
+    assert_no_leaks("WebFormError.display()", WebFormError.Validation.display())
     wfa: WebFormActionError{field_errors: [String:[String]]{"secret": [String]{SECRET_SQL}}, form_errors: [String]{SECRET_PATH}}
-    assert_no_leaks("WebFormActionError.public()", wfa.public())
-    assert(wfa.detail().contains(SECRET_SQL))
-    assert_no_leaks("WebQueryError.public()", WebQueryError.Conflict.public())
-    assert_no_leaks("WebRouterError.public()", WebRouterError.NotFound.public())
-    assert_no_leaks("WebStoreError.public()", WebStoreError.NotFound.public())
-    assert_no_leaks("WebTableError.public()", WebTableError.Invalid.public())
+    assert_no_leaks("WebFormActionError.display()", wfa.display())
+    assert(wfa.debug().contains(SECRET_SQL))
+    assert_no_leaks("WebQueryError.display()", WebQueryError.Conflict.display())
+    assert_no_leaks("WebRouterError.display()", WebRouterError.NotFound.display())
+    assert_no_leaks("WebStoreError.display()", WebStoreError.NotFound.display())
+    assert_no_leaks("WebTableError.display()", WebTableError.Invalid.display())
 }
 
 run: fn() -[DB.Read, FS.Read, FS.Write, IO, Net, Time]> (HTTPError | NetError | TaskFailure)! {

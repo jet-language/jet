@@ -69,10 +69,10 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
     }
     listed: items_at(tool, "cases")
     if listed.len() == 0 { issues.push("tool.cases is empty") }
-    entry_bytes: files.read_bytes(files.join(dir, "entry.json")) !! return Err("{err}")
+    entry_bytes: files.read_bytes(files.join(dir, "entry.json")) !! return Err("{err:Debug}")
     ^provenance: Dyn.object()
     provenance["entry_json_sha256"] = Dyn.Text(crypto.sha256(entry_bytes).hex())
-    provenance["corpus_tree_sha256"] = Dyn.Text(tree_sha256(dir) !! return Err("{err}"))
+    provenance["corpus_tree_sha256"] = Dyn.Text(tree_sha256(dir) !! return Err("{err:Debug}"))
     ^out: Dyn.object()
     put_present(^out, "name", value_at(entry, "name"))
     out["original"] = dyn_at(tool, "original")
@@ -104,7 +104,7 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
         expected_value: dyn_at(item, "expected")
         expected_name: if expected_value == .Null { "" } else { js_text(expected_value) }
         expected_path: path_joined(dir, expected_name)
-        expected: if files.exists(expected_path) { Val(files.read_bytes(expected_path) !! return Err("{err}")) } else { None }
+        expected: if files.exists(expected_path) { Val(files.read_bytes(expected_path) !! return Err("{err:Debug}")) } else { None }
         case: ToolCase{
             args: if dyn_at(item, "args") == .Array(list) { list.map(fn(arg) { js_text(arg) }) } else { [String]{} },
             env: inner.concat(settings),
@@ -147,9 +147,9 @@ run_tool_entry: fn(repo_dir: String, dir: String, entry: Dyn, jet_bin: String, w
 // or "" when it passes.
 run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String, cwd: String, fixtures: String, jet_bin: String, timeout_ms: Int) -> String Err! {
     files.remove_all(cwd).drop("a case directory that is absent is already clean")
-    files.create_dir_all(cwd) !! return Err("{err}")
+    files.create_dir_all(cwd) !! return Err("{err:Debug}")
     if fixtures != "" {
-        copied: process.cmd(["cp", "-a", "{fixtures}/.", cwd.copy()]).run() !! return Err("{err}")
+        copied: process.cmd(["cp", "-a", "{fixtures}/.", cwd.copy()]).run() !! return Err("{err:Debug}")
         if copied.code != 0 { return Err("the fixtures cannot be copied: {copied.errors.trim()}") }
     }
     run: run_tool_command(env_runner, cwd, command.concat(case.args), case.env, timeout_ms)
@@ -158,7 +158,7 @@ run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String,
     }
     if case.check == "" { return Ok(byte_mismatch(case.expected, run.stdout.bytes())) }
     printed: "{cwd}.stdout"
-    files.write(printed, run.stdout) !! return Err("{err}")
+    files.write(printed, run.stdout) !! return Err("{err:Debug}")
     checked: run_tool_command(env_runner, cwd, [jet_bin.copy(), path_joined(dir, case.check), printed.copy()], case.env, timeout_ms)
     files.remove(printed).drop("the printed output is scratch")
     if checked.code != 0 {
@@ -173,7 +173,7 @@ run_side: fn(env_runner: String, case: ToolCase, command: [String], dir: String,
 run_tool_command: fn(env_runner: String, cwd: String, command: [String], env: [EnvSetting], timeout_ms: Int) -> ToolRun {
     ^spec: process.cmd([env_runner].concat(command)).cwd(cwd).timeout(time.duration_ms(timeout_ms))
     loop setting in env { spec = spec.env(setting.name, setting.value) }
-    receipt: spec.run() !! return ToolRun{code: 127, stdout: "", stderr: "{err}"}
+    receipt: spec.run() !! return ToolRun{code: 127, stdout: "", stderr: "{err:Debug}"}
     if receipt.timed_out {
         return ToolRun{code: 124, stdout: receipt.output, stderr: "timeout after {seconds_text(timeout_ms)}s"}
     }
@@ -271,15 +271,15 @@ hash_tree: fn(hasher: ^crypto.Hasher, dir: String, relative: String) IOError! {
 }
 
 #Test("a tree digest covers each file path and its bytes, in name order") {
-    dir: files.mkdtemp("tool-cases-") !! panic("{err}")
-    files.create_dir_all(files.join(dir, "b")) !! panic("{err}")
-    files.write(files.join(dir, "b/x"), "x") !! panic("{err}")
-    files.write(files.join(dir, "a"), "a") !! panic("{err}")
+    dir: files.mkdtemp("tool-cases-") !! panic("{err:Debug}")
+    files.create_dir_all(files.join(dir, "b")) !! panic("{err:Debug}")
+    files.write(files.join(dir, "b/x"), "x") !! panic("{err:Debug}")
+    files.write(files.join(dir, "a"), "a") !! panic("{err:Debug}")
     ^want: crypto.Hasher.new()
     loop part in ["a", "a", "b/x", "x"] {
         want.update(part.bytes())
         want.update([U8{0}])
     }
-    assert_eq(tree_sha256(dir) !! panic("{err}"), want.digest())
+    assert_eq(tree_sha256(dir) !! panic("{err:Debug}"), want.digest())
     files.remove_all(dir)!
 }

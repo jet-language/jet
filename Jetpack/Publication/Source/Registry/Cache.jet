@@ -145,13 +145,13 @@ publication_validate_existing_index_clone: fn(registry: PublicationRegistryConfi
     if git_info.is_symlink || !git_info.is_dir {
         return Err(publication_registry_cache_error(registry, "the local registry cache has an invalid git directory"))
     }
-    authority: foundation_open_directory_authority(git_dir) !! return Err(publication_registry_cache_error(registry, "{err}"))
-    command: publication_registry_git_command(transport) !! return Err(publication_registry_cache_error(registry, "{err}"))
-    origin: command.args_extend([String]{"remote", "get-url", "origin"}).cwd(dir).run() !! return Err(publication_registry_cache_error(registry, "{err}"))
+    authority: foundation_open_directory_authority(git_dir) !! return Err(publication_registry_cache_error(registry, "{err:Debug}"))
+    command: publication_registry_git_command(transport) !! return Err(publication_registry_cache_error(registry, "{err:Debug}"))
+    origin: command.args_extend([String]{"remote", "get-url", "origin"}).cwd(dir).run() !! return Err(publication_registry_cache_error(registry, "{err:Debug}"))
     if !publication_registry_origin_matches(registry.url, origin.success, origin.output) {
         return Err(publication_registry_cache_error(registry, "the local registry cache belongs to a different remote"))
     }
-    authority.revalidate() !! return Err(publication_registry_cache_error(registry, "{err}"))
+    authority.revalidate() !! return Err(publication_registry_cache_error(registry, "{err:Debug}"))
     Ok(true)
 }
 
@@ -178,8 +178,8 @@ publication_registry_clone_failure: fn(registry: PublicationRegistryConfig, pare
 }
 
 publication_clone_registry_to: fn<N: PublicationRegistryNet>(registry: PublicationRegistryConfig, parent: FoundationDirectoryAuthority, path: String, transport: PublicationRegistryTransport, network: N) -[FS, Env, Exec, Time.Wait]> PublicationDiagnosticError! {
-    command: publication_registry_git_command(transport) !! return Err(publication_registry_clone_failure(registry, parent, path, "{err}"))
-    output: command.args_extend(publication_registry_clone_arguments(registry.url, network.fetch_remote(registry.url, transport), path)).run() !! return Err(publication_registry_clone_failure(registry, parent, path, "{err}"))
+    command: publication_registry_git_command(transport) !! return Err(publication_registry_clone_failure(registry, parent, path, "{err:Debug}"))
+    output: command.args_extend(publication_registry_clone_arguments(registry.url, network.fetch_remote(registry.url, transport), path)).run() !! return Err(publication_registry_clone_failure(registry, parent, path, "{err:Debug}"))
     if !output.success {
         return Err(publication_registry_clone_failure(registry, parent, path, "git clone exited with {output.code}"))
     }
@@ -188,7 +188,7 @@ publication_clone_registry_to: fn<N: PublicationRegistryNet>(registry: Publicati
 publication_install_registry_clone: fn(registry: PublicationRegistryConfig, dir: String, parent: FoundationDirectoryAuthority, partial_path: String, replace_existing: Bool) -[FS, Env, Time]> String PublicationDiagnosticError! {
     name: files.basename(dir)
     partial: files.basename(partial_path)
-    parent.revalidate() !! return Err(publication_registry_clone_failure(registry, parent, partial_path, "{err}"))
+    parent.revalidate() !! return Err(publication_registry_clone_failure(registry, parent, partial_path, "{err:Debug}"))
     if !replace_existing {
         if parent.rename(partial, name) == {
             .Ok(_) -> { return Ok(dir) }
@@ -208,22 +208,22 @@ publication_install_registry_clone: fn(registry: PublicationRegistryConfig, dir:
                         return Ok(dir)
                     }
                     .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .Unsupported(_) -> {
-                        return Err(publication_registry_clone_failure(registry, parent, partial_path, "{error}"))
+                        return Err(publication_registry_clone_failure(registry, parent, partial_path, "{error:Debug}"))
                     }
                 }
             }
         }
     }
     backup: publication_registry_clone_stage_name(registry.name, "backup", publication_registry_unique_suffix())
-    parent.rename(name, backup) !! return Err(publication_registry_clone_failure(registry, parent, partial_path, "couldn't stage the existing registry cache: {err}"))
+    parent.rename(name, backup) !! return Err(publication_registry_clone_failure(registry, parent, partial_path, "couldn't stage the existing registry cache: {err:Debug}"))
     if parent.rename(partial, name) == .Err(error) {
         detail: if parent.rename(backup, name) == {
-            .Ok(_) -> "couldn't install the refreshed registry cache: {error}"
-            .Err(restore_error) -> "couldn't install the refreshed registry cache: {error}; restoring the previous cache failed: {restore_error}"
+            .Ok(_) -> "couldn't install the refreshed registry cache: {error:Debug}"
+            .Err(restore_error) -> "couldn't install the refreshed registry cache: {error:Debug}; restoring the previous cache failed: {restore_error}"
         }
         return Err(publication_registry_clone_failure(registry, parent, partial_path, detail))
     }
-    publication_registry_clone_cleanup(parent, backup) !! return Err(publication_registry_cache_error(registry, "refreshed registry cache installed but old-cache cleanup failed: {err}"))
+    publication_registry_clone_cleanup(parent, backup) !! return Err(publication_registry_cache_error(registry, "refreshed registry cache installed but old-cache cleanup failed: {err:Debug}"))
     Ok(dir)
 }
 
@@ -251,8 +251,8 @@ publication_ensure_index_clone_with_network: fn<N: PublicationRegistryNet>(regis
     if parent_path == "" {
         return Err(publication_registry_cache_error(registry, "registry cache path has no parent"))
     }
-    authority: foundation_open_directory_authority(parent_path, true) !! return Err(publication_registry_cache_error(registry, "{err}"))
-    lock: publication_acquire_registry_lock(parent_path, publication_registry_cache_lock_name(registry.name), 50, 120000, "registry cache refresh is busy") !! return Err(publication_registry_cache_error(registry, "{err}"))
+    authority: foundation_open_directory_authority(parent_path, true) !! return Err(publication_registry_cache_error(registry, "{err:Debug}"))
+    lock: publication_acquire_registry_lock(parent_path, publication_registry_cache_lock_name(registry.name), 50, 120000, "registry cache refresh is busy") !! return Err(publication_registry_cache_error(registry, "{err:Debug}"))
     if publication_ensure_index_clone_locked(registry, dir, authority, transport, network) == {
         .Ok(path) -> {
             close(lock)
