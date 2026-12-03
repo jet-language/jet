@@ -1,0 +1,120 @@
+// Streaming gzip.reader, zstd.reader (with max_window default 128 MiB), and
+// archive.tar_reader / tar_writer over .tar.gz and .tar.zst archives containing
+// directories, regular files, symlinks, hardlinks, and PAX long-name entries.
+use {
+    ar: core.archive
+    gz: core.compress.gzip
+    zs: core.compress.zstd
+    files: core.files
+}
+
+kind_label: fn(k: ar.TarKind) -> String {
+    if k == {
+        .File -> "file"
+        .Directory -> "dir"
+        .Symlink -> "symlink"
+        .HardLink -> "hardlink"
+        .Other -> "other"
+    }
+}
+
+read_entry_text: fn<R: Reader>(tar: ^ar.TarReader<R>) -> String IOError! {
+    ^all: [U8]{}
+    loop {
+        chunk: tar.read_bytes(17)!
+        if chunk.len() == 0 { break }
+        loop b in chunk { all.push(b) }
+    }
+    Ok(String.from_bytes(all) !! "")
+}
+
+stream_and_describe: fn<R: Reader>(tar: ^ar.TarReader<R>, long_name: String) -> [String] IOError! {
+    ^lines: [String]{}
+    loop {
+        next: tar.next()!
+        entry: next ?? break
+        label: if entry.name == long_name { "<pax-long:{entry.name.bytes().len()}>" } else { entry.name }
+        target: if entry.link_target == .Val(t) { t } else { "-" }
+        // Intentionally skip reading the body of "pkg/skip.bin" to verify
+        // tar.next() drains unread entry bytes and alignment padding cleanly.
+        ^body: "-"
+        if entry.kind == .File && entry.name != "pkg/skip.bin" {
+            body = read_entry_text(^tar)!
+        }
+        lines.push("{kind_label(entry.kind)}|{label}|mode={entry.mode}|size={entry.size}|link={target}|body={body}")
+    }
+    Ok(lines)
+}
+
+run: fn() {
+    scratch: files.temp_dir("archive-stream") !! panic("temp_dir")
+    tar_path: files.join(scratch.path, "fixture.tar")
+    targz_path: files.join(scratch.path, "fixture.tar.gz")
+    tarzst_path: files.join(scratch.path, "fixture.tar.zst")
+    overwin_path: files.join(scratch.path, "overwindow.zst")
+
+    long_name: "pkg/deeply/nested/directory/structure/exceeding/one/hundred/bytes/in/total/length/to/exercise/posix/pax/extended/headers/note.txt"
+    long_link: "pkg/deeply/nested/directory/structure/exceeding/one/hundred/bytes/in/total/length/to/exercise/posix/pax/extended/headers/note.txt"
+
+    // 1. Write a deterministic streaming tar archive with dir, file, symlink,
+    //    hardlink, PAX long-name file, skipped file, and trailing file.
+    out_file: files.create(tar_path) !! panic("create tar")
+    ^tw: ar.tar_writer(out_file)
+    tw.add_dir("pkg/bin", mode: 493) !! panic("add_dir")
+    tw.add_file("pkg/bin/hello.sh", "#!/bin/sh\necho hi".bytes(), mode: 493) !! panic("add_file")
+    tw.add_symlink("pkg/current", "bin/hello.sh", mode: 511) !! panic("add_symlink")
+    tw.add_hardlink("pkg/bin/hello-link", "pkg/bin/hello.sh", mode: 420) !! panic("add_hardlink")
+    tw.add_file(long_name, "pax-payload".bytes(), mode: 420) !! panic("add_file long")
+    tw.add_symlink("pkg/long-link", long_link, mode: 511) !! panic("add_symlink long")
+    tw.add_file("pkg/skip.bin", "0123456789abcdef0123456789abcdef".bytes(), mode: 384) !! panic("add_file skip")
+    tw.add_file("pkg/tail.txt", "tail-ok".bytes(), mode: 416) !! panic("add_file tail")
+    tw.finish() !! panic("finish tar")
+
+    // 2. Produce .tar.gz and .tar.zst fixtures on disk.
+    tar_bytes: files.read_bytes(tar_path) !! panic("read tar")
+    gz_bytes: gz.compress(tar_bytes) !! panic("gz compress")
+    zst_bytes: zs.compress(tar_bytes) !! panic("zst compress")
+    files.write_bytes(targz_path, gz_bytes) !! panic("write tar.gz")
+    files.write_bytes(tarzst_path, zst_bytes) !! panic("write tar.zst")
+
+    // 3. Stream .tar.gz through gzip.reader -> archive.tar_reader.
+    gz_file: files.open(targz_path) !! panic("open tar.gz")
+    ^gz_tar: ar.tar_reader(gz.reader(gz_file))
+    gz_lines: stream_and_describe(^gz_tar, long_name) !! panic("stream tar.gz")
+
+    // 4. Stream .tar.zst through zstd.reader -> archive.tar_reader.
+    zst_file: files.open(tarzst_path) !! panic("open tar.zst")
+    ^zst_tar: ar.tar_reader(zs.reader(zst_file))
+    zst_lines: stream_and_describe(^zst_tar, long_name) !! panic("stream tar.zst")
+
+    print("tar.gz == tar.zst: {gz_lines == zst_lines}")
+    print("entry count: {gz_lines.len()}")
+    loop line in gz_lines { print(line) }
+
+    // 5. Verify zstd.reader default 128 MiB max_window rejects a 256 MiB window
+    //    frame as IOError.Unsupported, and explicit max_window enforces tighter bounds.
+    // Window descriptor 0x90 -> 1 << (10 + 18) = 256 MiB (> 128 MiB default).
+    over_default_frame: [U8]{40, 181, 47, 253, 0, 144, 1, 0, 0}
+    files.write_bytes(overwin_path, over_default_frame) !! panic("write overwin")
+    over_file: files.open(overwin_path) !! panic("open overwin")
+    ^over_reader: zs.reader(over_file)
+    ^over_default_unsupported: false
+    if over_reader.read_bytes(64) == {
+        .Ok(_) -> {}
+        .Err(error) -> {
+            if error == .Unsupported(_) { over_default_unsupported = true }
+        }
+    }
+    print("zstd default 128 MiB window cap: {over_default_unsupported}")
+
+    tight_file: files.open(tarzst_path) !! panic("open tight")
+    ^tight_reader: zs.reader(tight_file, max_window: 1024)
+    ^tight_unsupported: false
+    if tight_reader.read_bytes(64) == {
+        .Ok(_) -> {}
+        .Err(error) -> {
+            if error == .Unsupported(_) { tight_unsupported = true }
+        }
+    }
+    print("zstd custom max_window cap: {tight_unsupported}")
+}

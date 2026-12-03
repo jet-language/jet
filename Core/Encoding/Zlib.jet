@@ -23,6 +23,10 @@ C_ZLIB_CHECKSUM: 3
 
 C_INFLATE_LIMIT: 4
 
+C_STREAM_NEED_INPUT: 5
+
+C_STREAM_DONE: 6
+
 // CRC-32 of each byte value: entry n is n run through eight steps of the
 // reflected polynomial 0xEDB88320, so one lookup takes a whole byte.
 C_CRC_TABLE: [Int]{
@@ -1375,3 +1379,406 @@ deflate_into: fn(data: [U8], out: ^[U8]) -> Int {
     bw.align_byte(^out)
     C_INFLATE_OK
 }
+
+// ── Streaming CRC-32 and RFC 1951 inflate ──
+
+/// Advance an ongoing CRC-32 accumulator (initialized to `C_MASK32`,
+/// finalized by XORing with `C_MASK32`) over `data[start..<end]`.
+crc32_update: fn(state: Int, data: [U8], start: Int, end: Int) -> Int {
+    ^crc: state
+    loop i in start..<end { crc = (crc >> 8) ~ C_CRC_TABLE[(crc ~ u8_int(data[i])) & 255] }
+    crc
+}
+
+/// Incremental RFC 1951 deflate inflater with a bounded 32 KiB sliding window.
+/// Call `step(input, ^pos, max_step_bytes)` to decode up to `max_step_bytes`
+/// into `window[ready..]`, then `take_ready(limit)` to drain decoded bytes.
+InflateStream: struct {
+    bit_buf: Int,
+    bit_count: Int,
+    // 0: block header, 1: stored header, 2: stored body,
+    // 3: dynamic header, 4: huffman symbols, 5: done.
+    phase: Int,
+    bfinal: Bool,
+    stored_rem: Int,
+    is_fixed: Bool,
+    lit_len: [Int],
+    lit_codes: [Int],
+    dist_len: [Int],
+    dist_codes: [Int],
+    window: [U8],
+    ready: Int,
+
+    ensure_bits: fn(^self, input: [U8], pos: ^Int, n: Int) -> Bool {
+        loop self.bit_count < n {
+            if pos >= input.len() { return false }
+            self.bit_buf = self.bit_buf | (u8_int(input[pos]) << self.bit_count)
+            self.bit_count += 8
+            pos += 1
+        }
+        true
+    }
+
+    take_bits: fn(^self, n: Int) -> Int {
+        v: self.bit_buf & ((1 << n) - 1)
+        self.bit_buf = self.bit_buf >> n
+        self.bit_count -= n
+        v
+    }
+
+    align_byte_rewind: fn(^self, pos: ^Int) -> Bool {
+        whole: self.bit_count /% 8
+        pos -= whole
+        rem: self.bit_count % 8
+        pad: self.bit_buf & ((1 << rem) - 1)
+        self.bit_buf = 0
+        self.bit_count = 0
+        pad == 0
+    }
+
+    read_fixed_sym: fn(^self, input: [U8], pos: ^Int) -> Int {
+        if !self.ensure_bits(input, ^pos, 7) { return -2 }
+        ^code: 0
+        loop _ in 0..<7 { code = (code << 1) | self.take_bits(1) }
+        if code <= 23 { return 256 + code }
+        if !self.ensure_bits(input, ^pos, 1) { return -2 }
+        code = (code << 1) | self.take_bits(1)
+        if code >= 48 && code <= 191 { return code - 48 }
+        if code >= 192 && code <= 199 { return 280 + (code - 192) }
+        if !self.ensure_bits(input, ^pos, 1) { return -2 }
+        code = (code << 1) | self.take_bits(1)
+        if code >= 400 && code <= 511 { return 144 + (code - 400) }
+        -1
+    }
+
+    read_huff_sym: fn(^self, input: [U8], pos: ^Int, lengths: [Int], codes: [Int], max_bits: Int) -> Int {
+        ^acc: 0
+        ^ln: 0
+        loop ln < max_bits {
+            if !self.ensure_bits(input, ^pos, 1) { return -2 }
+            acc = (acc << 1) | self.take_bits(1)
+            ln += 1
+            sym: huff_sym(lengths, codes, acc, ln)
+            if sym >= 0 { return sym }
+        }
+        -1
+    }
+
+    read_lit_sym: fn(^self, input: [U8], pos: ^Int) -> Int {
+        ^acc: 0
+        ^ln: 0
+        loop ln < 15 {
+            if !self.ensure_bits(input, ^pos, 1) { return -2 }
+            acc = (acc << 1) | self.take_bits(1)
+            ln += 1
+            sym: huff_sym(self.lit_len, self.lit_codes, acc, ln)
+            if sym >= 0 { return sym }
+        }
+        -1
+    }
+
+    read_dist_sym: fn(^self, input: [U8], pos: ^Int) -> Int {
+        ^acc: 0
+        ^ln: 0
+        loop ln < 15 {
+            if !self.ensure_bits(input, ^pos, 1) { return -2 }
+            acc = (acc << 1) | self.take_bits(1)
+            ln += 1
+            sym: huff_sym(self.dist_len, self.dist_codes, acc, ln)
+            if sym >= 0 { return sym }
+        }
+        -1
+    }
+
+    step: fn(^self, input: [U8], pos: ^Int, max_step_bytes: Int) -> Int {
+        target: if max_step_bytes > 0 { max_step_bytes } else { 1 }
+        loop {
+            if self.phase == 5 { return C_STREAM_DONE }
+            if self.window.len() - self.ready >= target { return C_INFLATE_OK }
+            if self.phase == 0 {
+                s_pos: pos
+                s_buf: self.bit_buf
+                s_cnt: self.bit_count
+                if !self.ensure_bits(input, ^pos, 3) {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                self.bfinal = self.take_bits(1) != 0
+                btype: self.take_bits(2)
+                if btype == 0 {
+                    self.phase = 1
+                } else if btype == 1 {
+                    self.is_fixed = true
+                    self.phase = 4
+                } else if btype == 2 {
+                    self.is_fixed = false
+                    self.phase = 3
+                } else {
+                    return C_INFLATE_UNSUPPORTED
+                }
+            } else if self.phase == 1 {
+                whole: self.bit_count /% 8
+                aligned: pos - whole
+                if aligned + 4 > input.len() { return C_STREAM_NEED_INPUT }
+                pos = aligned
+                self.bit_buf = 0
+                self.bit_count = 0
+                ln: u8_int(input[pos]) | (u8_int(input[pos + 1]) << 8)
+                nlen: u8_int(input[pos + 2]) | (u8_int(input[pos + 3]) << 8)
+                pos += 4
+                if (ln ~ nlen) != 65535 { return C_INFLATE_MALFORMED }
+                self.stored_rem = ln
+                self.phase = 2
+            } else if self.phase == 2 {
+                if self.stored_rem == 0 {
+                    if self.bfinal {
+                        self.phase = 5
+                        return C_STREAM_DONE
+                    }
+                    self.phase = 0
+                    skip
+                }
+                avail: input.len() - pos
+                if avail <= 0 { return C_STREAM_NEED_INPUT }
+                need: target - (self.window.len() - self.ready)
+                ^take: if avail < self.stored_rem { avail } else { self.stored_rem }
+                if need < take { take = need }
+                loop k in 0..<take { self.window.push(input[pos + k]) }
+                pos += take
+                self.stored_rem -= take
+                if self.stored_rem == 0 {
+                    if self.bfinal {
+                        self.phase = 5
+                        return C_STREAM_DONE
+                    }
+                    self.phase = 0
+                }
+            } else if self.phase == 3 {
+                s_pos: pos
+                s_buf: self.bit_buf
+                s_cnt: self.bit_count
+                if !self.ensure_bits(input, ^pos, 14) {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                hlit: self.take_bits(5) + 257
+                hdist: self.take_bits(5) + 1
+                hclen: self.take_bits(4) + 4
+                if hlit < 257 || hlit > 286 || hdist < 1 || hdist > 32 || hclen < 4 || hclen > 19 {
+                    return C_INFLATE_MALFORMED
+                }
+                ^cl_len: [Int]{}
+                loop _ in 0..<19 { cl_len.push(0) }
+                ^cl_short: false
+                loop i in 0..<hclen {
+                    if !self.ensure_bits(input, ^pos, 3) {
+                        cl_short = true
+                        break
+                    }
+                    cl_len[C_CL_ORDER[i]] = self.take_bits(3)
+                }
+                if cl_short {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                if !huff_lengths_complete(cl_len) { return C_INFLATE_MALFORMED }
+                cl_codes: huff_codes(cl_len)
+                ^all_len: [Int]{}
+                need: hlit + hdist
+                ^prev: 0
+                ^hdr_status: C_INFLATE_OK
+                loop all_len.len() < need {
+                    sym: self.read_huff_sym(input, ^pos, cl_len, cl_codes, 7)
+                    if sym == -2 {
+                        hdr_status = C_STREAM_NEED_INPUT
+                        break
+                    }
+                    if sym < 0 {
+                        hdr_status = C_INFLATE_MALFORMED
+                        break
+                    }
+                    if sym <= 15 {
+                        all_len.push(sym)
+                        prev = sym
+                    } else if sym == 16 {
+                        if !self.ensure_bits(input, ^pos, 2) {
+                            hdr_status = C_STREAM_NEED_INPUT
+                            break
+                        }
+                        extra: self.take_bits(2) + 3
+                        if all_len.len() == 0 || all_len.len() + extra > need {
+                            hdr_status = C_INFLATE_MALFORMED
+                            break
+                        }
+                        loop _ in 0..<extra { all_len.push(prev) }
+                    } else if sym == 17 {
+                        if !self.ensure_bits(input, ^pos, 3) {
+                            hdr_status = C_STREAM_NEED_INPUT
+                            break
+                        }
+                        extra: self.take_bits(3) + 3
+                        if all_len.len() + extra > need {
+                            hdr_status = C_INFLATE_MALFORMED
+                            break
+                        }
+                        loop _ in 0..<extra { all_len.push(0) }
+                        prev = 0
+                    } else if sym == 18 {
+                        if !self.ensure_bits(input, ^pos, 7) {
+                            hdr_status = C_STREAM_NEED_INPUT
+                            break
+                        }
+                        extra: self.take_bits(7) + 11
+                        if all_len.len() + extra > need {
+                            hdr_status = C_INFLATE_MALFORMED
+                            break
+                        }
+                        loop _ in 0..<extra { all_len.push(0) }
+                        prev = 0
+                    } else {
+                        hdr_status = C_INFLATE_MALFORMED
+                        break
+                    }
+                }
+                if hdr_status == C_STREAM_NEED_INPUT {
+                    pos = s_pos
+                    self.bit_buf = s_buf
+                    self.bit_count = s_cnt
+                    return C_STREAM_NEED_INPUT
+                }
+                if hdr_status != C_INFLATE_OK || all_len.len() != need {
+                    return C_INFLATE_MALFORMED
+                }
+                ^lit_len: [Int]{}
+                loop i in 0..<hlit { lit_len.push(all_len[i]) }
+                ^dist_len: [Int]{}
+                loop i in hlit..<need { dist_len.push(all_len[i]) }
+                ^has_dist: false
+                loop ln in dist_len {
+                    if ln > 0 { has_dist = true }
+                }
+                if !huff_lengths_valid(lit_len) || !huff_lengths_valid(dist_len) || lit_len[256] == 0 || !has_dist {
+                    return C_INFLATE_MALFORMED
+                }
+                self.lit_len = lit_len
+                self.lit_codes = huff_codes(self.lit_len)
+                self.dist_len = dist_len
+                self.dist_codes = huff_codes(self.dist_len)
+                self.phase = 4
+            } else {
+                // Phase 4: Huffman symbol decoding (fixed or dynamic).
+                loop self.window.len() - self.ready < target {
+                    s_pos: pos
+                    s_buf: self.bit_buf
+                    s_cnt: self.bit_count
+                    sym: if self.is_fixed {
+                        self.read_fixed_sym(input, ^pos)
+                    } else {
+                        self.read_lit_sym(input, ^pos)
+                    }
+                    if sym == -2 {
+                        pos = s_pos
+                        self.bit_buf = s_buf
+                        self.bit_count = s_cnt
+                        return C_STREAM_NEED_INPUT
+                    }
+                    if sym < 0 { return C_INFLATE_MALFORMED }
+                    if sym < 256 {
+                        self.window.push(wrapping(U8{sym}))
+                    } else if sym == 256 {
+                        if self.bfinal {
+                            if !self.align_byte_rewind(^pos) { return C_INFLATE_MALFORMED }
+                            self.phase = 5
+                            return C_STREAM_DONE
+                        }
+                        self.phase = 0
+                        break
+                    } else if sym <= 285 {
+                        idx: sym - 257
+                        if idx < 0 || idx >= C_LEN_BASE.len() { return C_INFLATE_MALFORMED }
+                        extra_n: C_LEN_EXTRA[idx]
+                        if extra_n > 0 && !self.ensure_bits(input, ^pos, extra_n) {
+                            pos = s_pos
+                            self.bit_buf = s_buf
+                            self.bit_count = s_cnt
+                            return C_STREAM_NEED_INPUT
+                        }
+                        add: if extra_n > 0 { self.take_bits(extra_n) } else { 0 }
+                        length: C_LEN_BASE[idx] + add
+                        ^dcode: -1
+                        if self.is_fixed {
+                            if !self.ensure_bits(input, ^pos, 5) {
+                                pos = s_pos
+                                self.bit_buf = s_buf
+                                self.bit_count = s_cnt
+                                return C_STREAM_NEED_INPUT
+                            }
+                            ^dc: 0
+                            loop _ in 0..<5 { dc = (dc << 1) | self.take_bits(1) }
+                            dcode = dc
+                        } else {
+                            dcode = self.read_dist_sym(input, ^pos)
+                            if dcode == -2 {
+                                pos = s_pos
+                                self.bit_buf = s_buf
+                                self.bit_count = s_cnt
+                                return C_STREAM_NEED_INPUT
+                            }
+                        }
+                        if dcode < 0 || dcode >= C_DIST_BASE.len() { return C_INFLATE_MALFORMED }
+                        d_extra: C_DIST_EXTRA[dcode]
+                        if d_extra > 0 && !self.ensure_bits(input, ^pos, d_extra) {
+                            pos = s_pos
+                            self.bit_buf = s_buf
+                            self.bit_count = s_cnt
+                            return C_STREAM_NEED_INPUT
+                        }
+                        dadd: if d_extra > 0 { self.take_bits(d_extra) } else { 0 }
+                        dist: C_DIST_BASE[dcode] + dadd
+                        if dist <= 0 || dist > self.window.len() { return C_INFLATE_MALFORMED }
+                        loop _ in 0..<length { self.window.push(self.window[self.window.len() - dist]) }
+                    } else {
+                        return C_INFLATE_MALFORMED
+                    }
+                }
+            }
+        }
+    }
+
+    take_ready: fn(^self, limit: Int) -> [U8] {
+        if limit <= 0 || self.ready >= self.window.len() { return [U8]{} }
+        stop: if self.ready + limit < self.window.len() { self.ready + limit } else { self.window.len() }
+        out: self.window[self.ready..<stop].copy()
+        self.ready = stop
+        if self.ready >= 65536 {
+            drop: self.ready - 32768
+            self.window = self.window[drop..<self.window.len()].copy()
+            self.ready -= drop
+        }
+        out
+    }
+}
+
+inflate_stream: fn() -> InflateStream {
+    InflateStream{
+        bit_buf: 0,
+        bit_count: 0,
+        phase: 0,
+        bfinal: false,
+        stored_rem: 0,
+        is_fixed: false,
+        lit_len: [Int]{},
+        lit_codes: [Int]{},
+        dist_len: [Int]{},
+        dist_codes: [Int]{},
+        window: [U8]{},
+        ready: 0,
+    }
+}
+

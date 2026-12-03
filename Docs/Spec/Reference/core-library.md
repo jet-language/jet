@@ -416,8 +416,6 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.context`
 - `core.actor`
 - `core.archive`
-- `core.archive.gzip`
-- `core.archive.zstd`
 - `core.args`
 - `core.auth`
 - `core.build`
@@ -426,6 +424,9 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.collections`
 - `core.collections.set`
 - `core.color`
+- `core.compress`
+- `core.compress.gzip`
+- `core.compress.zstd`
 - `core.compute`
 - `core.compute.solve`
 - `core.crypto`

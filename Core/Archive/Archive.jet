@@ -2,7 +2,7 @@ package: {
     name: "core.archive"
     version: "0.0.1"
     edition: "2026"
-    description: "Zip/tar containers and checksums. Stream codecs are nested."
+    description: "Zip and tar containers and checksums."
     license: "MIT"
     outputs: {
         archive: .Library{ entry: archive }
@@ -13,12 +13,12 @@ use zlib: __core_encoding_zlib
 
 // core.archive — zip and tar containers.
 //
-// This package owns archive *containers*. Byte-stream codecs live in
-// `core.archive.gzip` and `core.archive.zstd`. CRC-32, Adler-32 and inflate
-// are the zlib kernel core.encoding shares (Core/Encoding/Zlib.jet). Deflate
-// encodes RFC 1951 streams via LZ77 + optimal Stored/Fixed/Dynamic Huffman
-// blocks in Core/Encoding/Zlib.jet. Zip/tar containers are Jet; file bytes
-// stay host cells.
+// This package owns archive *containers* (zip and tar, whole-buffer and
+// streaming). Byte-stream codecs live in `core.compress.gzip` and
+// `core.compress.zstd`. CRC-32, Adler-32 and inflate are the zlib kernel
+// core.encoding shares (Core/Encoding/Zlib.jet). Deflate encodes RFC 1951
+// streams via LZ77 + optimal Stored/Fixed/Dynamic Huffman blocks in
+// Core/Encoding/Zlib.jet.
 //
 // Checksums return the 32-bit value as a non-negative `Int` in `0..=2^32-1`.
 // Decoders return a typed `ArchiveError`; an empty byte list is therefore a
@@ -53,10 +53,6 @@ ArchiveError: enum {
         }
     }
 }
-
-gzip: module
-
-zstd: module
 
 priv C_MAX_OUTPUT: 67108864
 
@@ -898,3 +894,553 @@ priv u8_int: fn(b: U8) -> Int { Int{b} }
 create: fn(name: String, data: [U8]) -> [U8] ArchiveError! {
     zip_from_files([ZipFile]{ZipFile{name: name, data: data}})!
 }
+
+// ── Streaming tar reader and writer (ustar + PAX + GNU long names/links) ──
+
+priv C_TAR_READ_CHUNK: 65536
+
+priv C_TAR_META_MAX: 1048576
+
+priv C_TAR_OCTAL_SIZE_MAX: 8589934591
+
+/// The kind of an entry in a tar archive.
+#Equatable
+TarKind: enum {
+    File,
+    Directory,
+    Symlink,
+    HardLink,
+    Other,
+}
+
+/// Metadata for one tar archive entry yielded by `TarReader.next()`.
+#Equatable
+TarEntry: struct {
+    name: String,
+    kind: TarKind,
+    mode: Int,
+    size: Int,
+    link_target: String?,
+}
+
+priv tar_io_invalid: fn(reason: String) -> IOError {
+    IOError.InvalidInput(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(reason)})
+}
+
+priv tar_io_unsupported: fn(reason: String) -> IOError {
+    IOError.Unsupported(IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(reason)})
+}
+
+priv TarPaxFields: struct {
+    path: String?,
+    linkpath: String?,
+    size: Int?,
+    sparse_size: Int?,
+}
+
+/// Entry-by-entry streaming tar reader over any `Reader`. Calling `next()`
+/// returns the next entry's metadata (or `None` at end of archive) and
+/// automatically skips any unread bytes of the previous entry. While positioned
+/// on an entry, `TarReader` itself implements `Reader` to yield that entry's
+/// payload bytes.
+TarReader: struct<R: Reader> {
+    priv input: R,
+    priv buf: [U8],
+    priv at: Int,
+    priv eof: Bool,
+    priv remaining: Int,
+    priv padding: Int,
+    priv finished: Bool,
+    priv global_path: String?,
+    priv global_linkpath: String?,
+    priv global_size: Int?,
+
+    priv fill: fn(^self, need: Int) -> Bool IOError! {
+        loop self.buf.len() - self.at < need {
+            if self.eof { return Ok(false) }
+            if self.at > 0 {
+                self.buf = self.buf[self.at..<self.buf.len()].copy()
+                self.at = 0
+            }
+            chunk: self.input.read_bytes(C_TAR_READ_CHUNK)!
+            if chunk.len() == 0 {
+                self.eof = true
+                return Ok(self.buf.len() - self.at >= need)
+            }
+            loop b in chunk { self.buf.push(b) }
+        }
+        Ok(true)
+    }
+
+    priv read_exact: fn(^self, count: Int) -> [U8] IOError! {
+        if count <= 0 { return Ok([U8]{}) }
+        ^out: [U8]{}
+        ^left: count
+        loop left > 0 {
+            if !(self.fill(1)!) {
+                return Err(tar_io_invalid("tar archive is truncated"))
+            }
+            avail: self.buf.len() - self.at
+            take: if avail < left { avail } else { left }
+            loop k in 0..<take { out.push(self.buf[self.at + k]) }
+            self.at += take
+            left -= take
+        }
+        Ok(out)
+    }
+
+    priv skip_exact: fn(^self, count: Int) IOError! {
+        ^left: count
+        loop left > 0 {
+            if !(self.fill(1)!) {
+                return Err(tar_io_invalid("tar archive is truncated"))
+            }
+            avail: self.buf.len() - self.at
+            take: if avail < left { avail } else { left }
+            self.at += take
+            left -= take
+        }
+    }
+
+    /// Advance to the next archive entry, skipping any unread body bytes of the
+    /// previous entry. Returns `None` once the archive's end marker is reached.
+    next: fn(^self) -> TarEntry? IOError! {
+        if self.finished { return Ok(None) }
+        if self.remaining > 0 {
+            rem: self.remaining
+            self.remaining = 0
+            self.skip_exact(rem)!
+        }
+        if self.padding > 0 {
+            pad: self.padding
+            self.padding = 0
+            self.skip_exact(pad)!
+        }
+        ^pending_path: String?{None}
+        ^pending_linkpath: String?{None}
+        ^pending_size: Int?{None}
+        ^pending_sparse_size: Int?{None}
+        ^has_pending: false
+        loop {
+            if !(self.fill(1)!) {
+                if has_pending {
+                    return Err(tar_io_invalid("tar archive ended with dangling extended header"))
+                }
+                self.finished = true
+                return Ok(None)
+            }
+            if !(self.fill(512)!) {
+                return Err(tar_io_invalid("tar header is truncated"))
+            }
+            hdr: self.buf[self.at..<self.at + 512].copy()
+            self.at += 512
+            if tar_empty(hdr) {
+                if has_pending {
+                    return Err(tar_io_invalid("tar archive ended with dangling extended header"))
+                }
+                // Consume optional second 512-byte zero end-of-archive block.
+                if self.fill(512)! {
+                    hdr2: self.buf[self.at..<self.at + 512].copy()
+                    if !tar_empty(hdr2) {
+                        return Err(tar_io_invalid("non-zero block after tar end marker"))
+                    }
+                    self.at += 512
+                }
+                self.finished = true
+                return Ok(None)
+            }
+            if !tar_checksum_valid(hdr) {
+                return Err(tar_io_invalid("tar header checksum mismatch"))
+            }
+            typeflag: u8_int(hdr[156])
+            raw_size: tar_stream_parse_size(hdr, 124, 12)!
+            mode: tar_stream_parse_octal(hdr, 100, 8)!
+            pad: (512 - (raw_size % 512)) % 512
+            if typeflag == 120 || typeflag == 103 {
+                if raw_size > C_TAR_META_MAX {
+                    return Err(tar_io_unsupported("tar PAX extended header exceeds limit"))
+                }
+                body: self.read_exact(raw_size)!
+                if pad > 0 { self.skip_exact(pad)! }
+                parsed: tar_stream_parse_pax(body)!
+                if typeflag == 103 {
+                    if parsed.path != None { self.global_path = parsed.path }
+                    if parsed.linkpath != None { self.global_linkpath = parsed.linkpath }
+                    if parsed.size != None { self.global_size = parsed.size }
+                } else {
+                    if parsed.path != None { pending_path = parsed.path }
+                    if parsed.linkpath != None { pending_linkpath = parsed.linkpath }
+                    if parsed.size != None { pending_size = parsed.size }
+                    if parsed.sparse_size != None { pending_sparse_size = parsed.sparse_size }
+                    has_pending = true
+                }
+                skip
+            }
+            if typeflag == 76 || typeflag == 75 {
+                if raw_size > C_TAR_META_MAX {
+                    return Err(tar_io_unsupported("tar GNU long header exceeds limit"))
+                }
+                body: self.read_exact(raw_size)!
+                if pad > 0 { self.skip_exact(pad)! }
+                text: tar_stream_gnu_long(body)!
+                if typeflag == 76 {
+                    pending_path = Val(text)
+                } else {
+                    pending_linkpath = Val(text)
+                }
+                has_pending = true
+                skip
+            }
+            base_name: tar_stream_ustar_name(hdr)!
+            name: if pending_path == .Val(p) {
+                p
+            } else if self.global_path == .Val(gp) {
+                gp.copy()
+            } else {
+                base_name
+            }
+            base_link: tar_stream_cstr(hdr, 157, 100)!
+            link_str: if pending_linkpath == .Val(lp) {
+                lp
+            } else if self.global_linkpath == .Val(glp) {
+                glp.copy()
+            } else {
+                base_link
+            }
+            stored_size: if pending_size == .Val(ps) {
+                ps
+            } else if self.global_size == .Val(gs) {
+                gs
+            } else {
+                raw_size
+            }
+            ^logical_size: if pending_sparse_size == .Val(ss) { ss } else { stored_size }
+            kind: if typeflag == 0 || typeflag == 48 {
+                TarKind.File
+            } else if typeflag == 49 {
+                TarKind.HardLink
+            } else if typeflag == 50 {
+                TarKind.Symlink
+            } else if typeflag == 53 {
+                TarKind.Directory
+            } else if typeflag == 83 {
+                // GNU sparse file carries real logical size at bytes 483..495.
+                gnu_real: tar_stream_parse_size(hdr, 483, 12)!
+                if gnu_real > logical_size { logical_size = gnu_real }
+                TarKind.File
+            } else {
+                TarKind.Other
+            }
+            link_target: if kind == .Symlink || kind == .HardLink { Val(link_str) } else { None }
+            self.remaining = stored_size
+            self.padding = (512 - (stored_size % 512)) % 512
+            return Ok(Val(TarEntry{name: name, kind: kind, mode: mode, size: logical_size, link_target: link_target}))
+        }
+    }
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 || self.remaining <= 0 { return Ok([U8]{}) }
+            if !(self.fill(1)!) {
+                return Err(tar_io_invalid("tar entry payload is truncated"))
+            }
+            avail: self.buf.len() - self.at
+            ^take: if avail < self.remaining { avail } else { self.remaining }
+            if limit < take { take = limit }
+            out: self.buf[self.at..<self.at + take].copy()
+            self.at += take
+            self.remaining -= take
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop b in part { buffer.push(b) }
+            Ok(part.len())
+        }
+    }
+}
+
+/// Stream tar archive entries from any `Reader` (plain file, `gzip.reader`,
+/// `zstd.reader`, or a custom `Reader`).
+tar_reader: fn<R: Reader>(input: ^^R) -> TarReader<R> {
+    TarReader<R>{
+        input: input.move(),
+        buf: [U8]{},
+        at: 0,
+        eof: false,
+        remaining: 0,
+        padding: 0,
+        finished: false,
+        global_path: None,
+        global_linkpath: None,
+        global_size: None,
+    }
+}
+
+/// Deterministic streaming tar archive writer to any `Writer`. Writes ustar
+/// headers (mtime 0, uid 0, gid 0) and emits POSIX PAX extended headers
+/// whenever a path or link target exceeds 100 bytes or a size exceeds octal
+/// limits. Call `finish()` to write the 1024-byte zero end-of-archive marker.
+TarWriter: struct<W: Writer> {
+    priv output: W,
+    priv finished: Bool,
+
+    add_file: fn(^self, name: String, data: [U8], mode: Int{420}) IOError! {
+        self.write_entry(name, .File, mode, None, data)!
+    }
+
+    add_dir: fn(^self, name: String, mode: Int{493}) IOError! {
+        self.write_entry(name, .Directory, mode, None, [U8]{})!
+    }
+
+    add_symlink: fn(^self, name: String, target: String, mode: Int{511}) IOError! {
+        self.write_entry(name, .Symlink, mode, Val(target), [U8]{})!
+    }
+
+    add_hardlink: fn(^self, name: String, target: String, mode: Int{420}) IOError! {
+        self.write_entry(name, .HardLink, mode, Val(target), [U8]{})!
+    }
+
+    add_entry: fn(^self, entry: TarEntry, data: [U8]) IOError! {
+        self.write_entry(entry.name, entry.kind, entry.mode, entry.link_target, data)!
+    }
+
+    finish: fn(^self) IOError! {
+        if self.finished { return }
+        self.finished = true
+        ^zeros: [U8]{}
+        loop _ in 0..<1024 { zeros.push(U8{0}) }
+        self.output.write_bytes(zeros)!
+        self.output.flush()!
+    }
+
+    priv write_entry: fn(^self, name: String, kind: TarKind, mode: Int, link_target: String?, data: [U8]) IOError! {
+        if self.finished { return Err(tar_io_invalid("tar writer is already finished")) }
+        nb: name.bytes()
+        if nb.len() == 0 { return Err(tar_io_invalid("tar entry name cannot be empty")) }
+        loop b in nb {
+            if b == (U8{0}) { return Err(tar_io_invalid("tar entry name cannot contain NUL")) }
+        }
+        ^link_str: ""
+        if link_target == .Val(t) {
+            tb: t.bytes()
+            if tb.len() == 0 { return Err(tar_io_invalid("tar link target cannot be empty")) }
+            loop b in tb {
+                if b == (U8{0}) { return Err(tar_io_invalid("tar link target cannot contain NUL")) }
+            }
+            link_str = t
+        }
+        payload: if kind == .File { data } else { [U8]{} }
+        // Emit a POSIX PAX extended header whenever name, linkpath, or size
+        // cannot fit cleanly in a standard ustar header.
+        ^pax: [U8]{}
+        if nb.len() > 100 || !tar_is_ascii(nb) {
+            tar_pax_append(^pax, "path", name)
+        }
+        if link_str.bytes().len() > 100 || !tar_is_ascii(link_str.bytes()) {
+            tar_pax_append(^pax, "linkpath", link_str)
+        }
+        if payload.len() > C_TAR_OCTAL_SIZE_MAX {
+            tar_pax_append(^pax, "size", "{payload.len()}")
+        }
+        if pax.len() > 0 {
+            pax_hdr: tar_stream_make_header("PaxHeader", 120, 420, pax.len(), "")
+            self.output.write_bytes(pax_hdr)!
+            self.output.write_bytes(pax)!
+            pax_pad: (512 - (pax.len() % 512)) % 512
+            if pax_pad > 0 { self.write_zeros(pax_pad)! }
+        }
+        typeflag: if kind == {
+            .File -> 48
+            .HardLink -> 49
+            .Symlink -> 50
+            .Directory -> 53
+            .Other -> 48
+        }
+        hdr_size: if payload.len() > C_TAR_OCTAL_SIZE_MAX { 0 } else { payload.len() }
+        hdr: tar_stream_make_header(name, typeflag, mode & 4095, hdr_size, link_str)
+        self.output.write_bytes(hdr)!
+        if payload.len() > 0 {
+            self.output.write_bytes(payload)!
+            pad: (512 - (payload.len() % 512)) % 512
+            if pad > 0 { self.write_zeros(pad)! }
+        }
+    }
+
+    priv write_zeros: fn(^self, count: Int) IOError! {
+        ^z: [U8]{}
+        loop _ in 0..<count { z.push(U8{0}) }
+        self.output.write_bytes(z)!
+    }
+}
+
+/// Create a deterministic streaming tar writer targeting any `Writer`.
+tar_writer: fn<W: Writer>(output: ^^W) -> TarWriter<W> {
+    TarWriter<W>{output: output.move(), finished: false}
+}
+
+priv tar_is_ascii: fn(bytes: [U8]) -> Bool {
+    loop b in bytes {
+        if u8_int(b) >= 128 { return false }
+    }
+    true
+}
+
+priv tar_pax_append: fn(out: ^[U8], key: String, value: String) {
+    tail: " {key}={value}\n"
+    tail_bytes: tail.bytes()
+    ^total: tail_bytes.len() + 1
+    loop _ in 0..<4 {
+        digits: "{total}".bytes().len()
+        next_total: digits + tail_bytes.len()
+        if next_total == total { break }
+        total = next_total
+    }
+    loop b in "{total}".bytes() { out.push(b) }
+    loop b in tail_bytes { out.push(b) }
+}
+
+priv tar_stream_make_header: fn(name: String, typeflag: Int, mode: Int, size: Int, linkname: String) -> [U8] {
+    ^hdr: [U8]{}
+    loop _ in 0..<512 { hdr.push(U8{0}) }
+    nb: name.bytes()
+    loop i in 0..<nb.len() {
+        if i >= 100 { break }
+        hdr[i] = nb[i]
+    }
+    write_octal(^hdr, 100, 8, mode)
+    write_octal(^hdr, 108, 8, 0)
+    write_octal(^hdr, 116, 8, 0)
+    write_octal(^hdr, 124, 12, size)
+    write_octal(^hdr, 136, 12, 0)
+    hdr[156] = wrapping(U8{typeflag})
+    lb: linkname.bytes()
+    loop i in 0..<lb.len() {
+        if i >= 100 { break }
+        hdr[157 + i] = lb[i]
+    }
+    ustar: "ustar".bytes()
+    loop i in 0..<5 { hdr[257 + i] = ustar[i] }
+    hdr[262] = U8{0}
+    hdr[263] = U8{48}
+    hdr[264] = U8{48}
+    loop i in 148..<156 { hdr[i] = U8{32} }
+    ^sum: 0
+    loop b in hdr { sum += u8_int(b) }
+    write_octal(^hdr, 148, 7, sum)
+    hdr[155] = U8{32}
+    hdr
+}
+
+priv tar_stream_cstr: fn(hdr: [U8], off: Int, max_len: Int) -> String IOError! {
+    ^end: 0
+    loop end < max_len {
+        if hdr[off + end] == (U8{0}) { break }
+        end += 1
+    }
+    String.from_bytes(cut(hdr, off, off + end)) !! return Err(tar_io_invalid("tar header field is not valid UTF-8"))
+}
+
+priv tar_stream_ustar_name: fn(hdr: [U8]) -> String IOError! {
+    name: tar_stream_cstr(hdr, 0, 100)!
+    is_ustar: hdr[257] == (U8{117}) && hdr[258] == (U8{115}) && hdr[259] == (U8{116}) && hdr[260] == (U8{97}) && hdr[261] == (U8{114})
+    if is_ustar && hdr[345] != (U8{0}) {
+        prefix: tar_stream_cstr(hdr, 345, 155)!
+        if prefix != "" { return Ok("{prefix}/{name}") }
+    }
+    Ok(name)
+}
+
+priv tar_stream_parse_octal: fn(hdr: [U8], off: Int, width: Int) -> Int IOError! {
+    ^n: 0
+    ^seen: false
+    ^ended: false
+    loop i in 0..<width {
+        d: u8_int(hdr[off + i])
+        if d >= 48 && d <= 55 {
+            if ended { return Err(tar_io_invalid("malformed tar octal field")) }
+            n = n * 8 + (d - 48)
+            seen = true
+        } else if d == 0 || d == 32 {
+            if seen { ended = true }
+        } else {
+            return Err(tar_io_invalid("malformed tar octal field"))
+        }
+    }
+    Ok(n)
+}
+
+priv tar_stream_parse_size: fn(hdr: [U8], off: Int, width: Int) -> Int IOError! {
+    first: u8_int(hdr[off])
+    if (first & 128) != 0 {
+        // GNU base-256 big-endian integer.
+        if (first & 64) != 0 { return Err(tar_io_invalid("negative tar entry size")) }
+        ^n: first & 127
+        loop i in 1..<width {
+            if n > 36028797018963967 { return Err(tar_io_unsupported("tar entry size overflows 64-bit integer")) }
+            n = (n << 8) | u8_int(hdr[off + i])
+        }
+        return Ok(n)
+    }
+    tar_stream_parse_octal(hdr, off, width)!
+}
+
+priv tar_stream_gnu_long: fn(body: [U8]) -> String IOError! {
+    ^end: body.len()
+    loop end > 0 && body[end - 1] == (U8{0}) { end -= 1 }
+    String.from_bytes(cut(body, 0, end)) !! return Err(tar_io_invalid("tar GNU long name is not valid UTF-8"))
+}
+
+priv tar_stream_parse_decimal: fn(data: [U8], start: Int, end: Int) -> Int? {
+    if start >= end { return None }
+    ^n: 0
+    loop i in start..<end {
+        d: u8_int(data[i])
+        if d < 48 || d > 57 { return None }
+        if n > 922337203685477580 { return None }
+        n = n * 10 + (d - 48)
+    }
+    Val(n)
+}
+
+priv tar_stream_parse_pax: fn(body: [U8]) -> TarPaxFields IOError! {
+    ^path: String?{None}
+    ^linkpath: String?{None}
+    ^size: Int?{None}
+    ^sparse_size: Int?{None}
+    ^i: 0
+    loop i < body.len() {
+        ^sp: i
+        loop sp < body.len() && body[sp] != (U8{32}) { sp += 1 }
+        if sp == body.len() { return Err(tar_io_invalid("malformed PAX record length")) }
+        rec_len: tar_stream_parse_decimal(body, i, sp) ?? return Err(tar_io_invalid("malformed PAX record length"))
+        prefix_len: sp - i + 1
+        if rec_len <= prefix_len || i + rec_len > body.len() {
+            return Err(tar_io_invalid("invalid PAX record bounds"))
+        }
+        rec_end: i + rec_len
+        if body[rec_end - 1] != (U8{10}) { return Err(tar_io_invalid("PAX record missing newline")) }
+        ^eq: sp + 1
+        val_end: rec_end - 1
+        loop eq < val_end && body[eq] != (U8{61}) { eq += 1 }
+        if eq >= val_end { return Err(tar_io_invalid("PAX record missing '='")) }
+        key: String.from_bytes(cut(body, sp + 1, eq)) !! return Err(tar_io_invalid("PAX key is not valid UTF-8"))
+        val_str: String.from_bytes(cut(body, eq + 1, val_end)) !! return Err(tar_io_invalid("PAX value is not valid UTF-8"))
+        if key == "path" {
+            if val_str == "" { return Err(tar_io_invalid("PAX path cannot be empty")) }
+            path = Val(val_str)
+        } else if key == "linkpath" {
+            linkpath = Val(val_str)
+        } else if key == "size" {
+            parsed_sz: tar_stream_parse_decimal(body, eq + 1, val_end) ?? return Err(tar_io_invalid("malformed PAX size"))
+            size = Val(parsed_sz)
+        } else if key == "GNU.sparse.realsize" {
+            parsed_rsz: tar_stream_parse_decimal(body, eq + 1, val_end) ?? return Err(tar_io_invalid("malformed PAX GNU.sparse.realsize"))
+            sparse_size = Val(parsed_rsz)
+        }
+        i = rec_end
+    }
+    Ok(TarPaxFields{path: path, linkpath: linkpath, size: size, sparse_size: sparse_size})
+}
+

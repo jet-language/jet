@@ -57,8 +57,8 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.archive` | Host | Package bridge; comptime rejects unsupported host work. |
 | `core.args` | Kernel | `Core/Args/Args.jet`; comptime marshals values. |
 | `core.auth` | Kernel | `Core/Auth/Auth.jet` and the crypto entropy kernel; comptime marshals values. |
-| `core.archive.gzip` | Host | Native compression boundary; comptime rejects unavailable calls. |
-| `core.archive.zstd` | Host | Native compression boundary; comptime rejects unavailable calls. |
+| `core.compress.gzip` | Host | Native compression boundary; comptime rejects unavailable calls. |
+| `core.compress.zstd` | Host | Native compression boundary; comptime rejects unavailable calls. |
 | `core.compute` | Kernel | `Core/Compute/Compute.jet`; comptime marshals values. |
 | `core.crypto` | Kernel | `Core/Crypto/` owns typed crypto rules; every engine marshals values. |
 | `core.crypto.expert` | Kernel | The audited raw-byte route shares the crypto Prelude symbols; the `#Unsafe` gate is policy, not a second engine implementation. |

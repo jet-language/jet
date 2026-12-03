@@ -6017,7 +6017,7 @@ These helpers do not emulate POSIX semantics on Windows. Examples are
 
 ### Other core contracts
 
-`core.archive.gzip` and `core.archive.zstd` are the byte-stream codec homes;
+`core.compress.gzip` and `core.compress.zstd` are the byte-stream codec homes;
 `core.archive` owns ZIP and tar container operations and does not re-export a
 codec (D-CORE-COMPRESS1=A).
 

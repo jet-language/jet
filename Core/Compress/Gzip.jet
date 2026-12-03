@@ -1,0 +1,418 @@
+use {
+    core: core
+    zlib: __core_encoding_zlib
+}
+
+// core.compress.gzip — RFC 1952 gzip byte-stream codec.
+//
+// Header + deflate payload + CRC-32 + ISIZE. Uses the shared zlib kernel
+// (Core/Encoding/Zlib.jet) for deflate, CRC-32, and bounded/streaming inflate
+// across single- and multi-member gzip streams.
+#Error
+GzipFileError: enum {
+    Read,
+    Write,
+    Malformed,
+    Unsupported,
+    Checksum,
+
+    impl Describe {
+        public: fn(self) -> String {
+            if self == {
+                .Read -> "Failed to read gzip file."
+                .Write -> "Failed to write gzip file."
+                .Malformed -> "Invalid gzip archive data."
+                .Unsupported -> "Unsupported gzip format."
+                .Checksum -> "Gzip integrity check failed."
+            }
+        }
+
+        detail: fn(self) -> String {
+            if self == {
+                .Read -> "gzip file read failed"
+                .Write -> "gzip file write failed"
+                .Malformed -> "gzip stream malformed"
+                .Unsupported -> "gzip feature or format unsupported"
+                .Checksum -> "gzip CRC32/ISIZE checksum mismatch"
+            }
+        }
+    }
+}
+
+priv C_OUTPUT_MAX: 67108864
+
+priv C_READ_CHUNK: 65536
+
+/// Encode one RFC 1952 member. Input above the 64 MiB codec budget is
+/// `GzipFileError.Unsupported`, never an empty buffer.
+compress: fn(data: [U8]) -> [U8] GzipFileError! {
+    if data.len() > C_OUTPUT_MAX { return Err(GzipFileError.Unsupported) }
+    ^out: [U8]{}
+    out.push(U8{31})
+    out.push(U8{139})
+    out.push(U8{8})
+    out.push(U8{0})
+    loop _ in 0..<4 { out.push(U8{0}) }
+    out.push(U8{0})
+    out.push(U8{255})
+    ^payload: [U8]{}
+    status: zlib.deflate_into(data, ^payload)
+    if status != zlib.C_INFLATE_OK { return Err(GzipFileError.Unsupported) }
+    loop b in payload { out.push(b) }
+    crc_val: zlib.crc32(data)
+    loop k in 0..<4 { out.push(wrapping(U8{crc_val >> (k * 8)})) }
+    n: data.len()
+    loop k in 0..<4 { out.push(wrapping(U8{n >> (k * 8)})) }
+    Ok(out)
+}
+
+/// Decode one or more concatenated RFC 1952 gzip members. Malformed headers,
+/// deflate payloads, truncated trailers, and per-member CRC-32 or ISIZE
+/// mismatches return a typed `GzipFileError`; valid empty members return `Ok([])`.
+decompress: fn(data: [U8]) -> [U8] GzipFileError! {
+    if data.len() < 18 { return Err(GzipFileError.Malformed) }
+    ^out: [U8]{}
+    ^pos: 0
+    loop pos < data.len() {
+        member_start: pos
+        if pos + 18 > data.len() { return Err(GzipFileError.Malformed) }
+        if data[pos] != (U8{31}) || data[pos + 1] != (U8{139}) || data[pos + 2] != (U8{8}) {
+            return Err(GzipFileError.Malformed)
+        }
+        flags: u8_int(data[pos + 3])
+        if ((flags) & 224) != 0 { return Err(GzipFileError.Malformed) }
+        limit_end: data.len() - 8
+        ^i: pos + 10
+        if ((flags) & 4) != 0 {
+            if i + 2 > limit_end { return Err(GzipFileError.Malformed) }
+            xlen: (u8_int(data[i])) | (u8_int(data[i + 1]) << 8)
+            i += 2
+            if i + xlen > limit_end { return Err(GzipFileError.Malformed) }
+            i += xlen
+        }
+        if ((flags) & 8) != 0 {
+            ^terminated: false
+            loop i < limit_end {
+                if data[i] == (U8{0}) {
+                    i += 1
+                    terminated = true
+                    break
+                }
+                i += 1
+            }
+            if !terminated { return Err(GzipFileError.Malformed) }
+        }
+        if ((flags) & 16) != 0 {
+            ^terminated: false
+            loop i < limit_end {
+                if data[i] == (U8{0}) {
+                    i += 1
+                    terminated = true
+                    break
+                }
+                i += 1
+            }
+            if !terminated { return Err(GzipFileError.Malformed) }
+        }
+        if ((flags) & 2) != 0 {
+            if i + 2 > limit_end { return Err(GzipFileError.Malformed) }
+            header_crc: read_u16le(data, i)
+            if ((zlib.crc32(slice_u8(data, member_start, i))) & 65535) != header_crc {
+                return Err(GzipFileError.Checksum)
+            }
+            i += 2
+        }
+        if i > limit_end { return Err(GzipFileError.Malformed) }
+        // ISIZE is only the size modulo 2^32, so it cannot bound memory. The
+        // shared inflater enforces the remaining 64 MiB decoded-output budget;
+        // each member's CRC-32 and ISIZE trailer are checked right after its
+        // final deflate block.
+        remaining: C_OUTPUT_MAX - out.len()
+        bound: if remaining > 0 { remaining } else { 1 }
+        ^member_out: [U8]{}
+        step: zlib.inflate_into_at(data, i, ^member_out, bound)
+        if step.status != zlib.C_INFLATE_OK {
+            if step.status == zlib.C_INFLATE_UNSUPPORTED || step.status == zlib.C_INFLATE_LIMIT {
+                return Err(GzipFileError.Unsupported)
+            }
+            return Err(GzipFileError.Malformed)
+        }
+        if member_out.len() > remaining { return Err(GzipFileError.Unsupported) }
+        trailer: step.next_pos
+        if trailer + 8 > data.len() { return Err(GzipFileError.Malformed) }
+        if zlib.crc32(member_out) != read_u32le(data, trailer) { return Err(GzipFileError.Checksum) }
+        if ((member_out.len()) & 4294967295) != read_u32le(data, trailer + 4) {
+            return Err(GzipFileError.Checksum)
+        }
+        loop b in member_out { out.push(b) }
+        pos = trailer + 8
+    }
+    Ok(out)
+}
+
+/// An incremental RFC 1952 gzip decoder supporting single- and multi-member
+/// streams. `feed` appends compressed bytes in any chunking; `read_bytes(limit)`
+/// returns at most `limit` decoded bytes, and `[]` when more input is needed or
+/// every fed member is complete. After EOF, `finish` rejects truncated or empty
+/// streams as `GzipFileError.Malformed`.
+GzipDecoder: struct {
+    priv input: [U8],
+    priv consumed: Int,
+    // 0: member header, 1: deflate payload, 2: 8-byte CRC-32/ISIZE trailer.
+    priv phase: Int,
+    priv inflate: zlib.InflateStream,
+    priv crc: Int,
+    priv member_size: Int,
+    priv members: Int,
+    priv total_produced: Int,
+    priv output_limit: Int,
+
+    feed: fn(^self, bytes: [U8]) {
+        if self.consumed > 0 {
+            self.input = self.input[self.consumed..<self.input.len()].copy()
+            self.consumed = 0
+        }
+        loop byte in bytes { self.input.push(byte) }
+    }
+
+    read_bytes: fn(^self, limit: Int) -> [U8] GzipFileError! {
+        if limit <= 0 { return Ok([U8]{}) }
+        loop self.inflate.ready >= self.inflate.window.len() {
+            progressed: self.step(limit)!
+            if !progressed { return Ok([U8]{}) }
+        }
+        Ok(self.inflate.take_ready(limit))
+    }
+
+    finish: fn(self) GzipFileError! {
+        if self.phase != 0 || self.consumed < self.input.len() || self.members == 0 {
+            return Err(GzipFileError.Malformed)
+        }
+    }
+
+    priv step: fn(^self, target: Int) -> Bool GzipFileError! {
+        if self.phase == 0 {
+            available: self.input.len() - self.consumed
+            if available < 10 { return Ok(false) }
+            start: self.consumed
+            if self.input[start] != (U8{31}) || self.input[start + 1] != (U8{139}) || self.input[start + 2] != (U8{8}) {
+                return Err(GzipFileError.Malformed)
+            }
+            flags: u8_int(self.input[start + 3])
+            if (flags & 224) != 0 { return Err(GzipFileError.Malformed) }
+            ^i: start + 10
+            if (flags & 4) != 0 {
+                if i + 2 > self.input.len() { return Ok(false) }
+                xlen: (u8_int(self.input[i])) | (u8_int(self.input[i + 1]) << 8)
+                i += 2
+                if i + xlen > self.input.len() { return Ok(false) }
+                i += xlen
+            }
+            if (flags & 8) != 0 {
+                ^terminated: false
+                loop i < self.input.len() {
+                    if self.input[i] == (U8{0}) {
+                        i += 1
+                        terminated = true
+                        break
+                    }
+                    i += 1
+                }
+                if !terminated { return Ok(false) }
+            }
+            if (flags & 16) != 0 {
+                ^terminated: false
+                loop i < self.input.len() {
+                    if self.input[i] == (U8{0}) {
+                        i += 1
+                        terminated = true
+                        break
+                    }
+                    i += 1
+                }
+                if !terminated { return Ok(false) }
+            }
+            if (flags & 2) != 0 {
+                if i + 2 > self.input.len() { return Ok(false) }
+                header_crc: read_u16le(self.input, i)
+                if ((zlib.crc32(slice_u8(self.input, start, i))) & 65535) != header_crc {
+                    return Err(GzipFileError.Checksum)
+                }
+                i += 2
+            }
+            self.consumed = i
+            self.inflate = zlib.inflate_stream()
+            self.crc = zlib.C_MASK32
+            self.member_size = 0
+            self.phase = 1
+            return Ok(true)
+        }
+        if self.phase == 1 {
+            before: self.inflate.window.len()
+            ^pos: self.consumed
+            status: self.inflate.step(self.input, ^pos, target)
+            self.consumed = pos
+            after: self.inflate.window.len()
+            delta: after - before
+            if delta > 0 {
+                if self.output_limit >= 0 && delta > self.output_limit - self.total_produced {
+                    return Err(GzipFileError.Unsupported)
+                }
+                self.crc = zlib.crc32_update(self.crc, self.inflate.window, before, after)
+                self.member_size = (self.member_size + delta) & zlib.C_MASK32
+                self.total_produced += delta
+            }
+            if status == zlib.C_STREAM_DONE {
+                self.phase = 2
+                if self.input.len() - self.consumed >= 8 {
+                    self.check_trailer()!
+                }
+                return Ok(true)
+            }
+            if status == zlib.C_INFLATE_OK { return Ok(true) }
+            if status == zlib.C_STREAM_NEED_INPUT { return Ok(delta > 0) }
+            if status == zlib.C_INFLATE_UNSUPPORTED || status == zlib.C_INFLATE_LIMIT {
+                return Err(GzipFileError.Unsupported)
+            }
+            return Err(GzipFileError.Malformed)
+        }
+        if self.input.len() - self.consumed < 8 { return Ok(false) }
+        self.check_trailer()!
+        Ok(true)
+    }
+
+    priv check_trailer: fn(^self) GzipFileError! {
+        expected_crc: read_u32le(self.input, self.consumed)
+        expected_size: read_u32le(self.input, self.consumed + 4)
+        if (self.crc ~ zlib.C_MASK32) != expected_crc { return Err(GzipFileError.Checksum) }
+        if self.member_size != expected_size { return Err(GzipFileError.Checksum) }
+        self.consumed += 8
+        self.members += 1
+        self.phase = 0
+    }
+}
+
+priv bounded_decoder: fn(limit: Int) -> GzipDecoder {
+    GzipDecoder{
+        input: [U8]{},
+        consumed: 0,
+        phase: 0,
+        inflate: zlib.inflate_stream(),
+        crc: zlib.C_MASK32,
+        member_size: 0,
+        members: 0,
+        total_produced: 0,
+        output_limit: limit,
+    }
+}
+
+/// A fresh incremental RFC 1952 gzip decoder.
+decoder: fn() -> GzipDecoder {
+    bounded_decoder(-1)
+}
+
+priv gzip_io_error: fn(error: GzipFileError) -> IOError {
+    ctx: IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(error.detail())}
+    if error == {
+        .Unsupported -> IOError.Unsupported(ctx)
+        .Malformed | .Checksum -> IOError.InvalidInput(ctx)
+        .Read | .Write -> IOError.Other(ctx)
+    }
+}
+
+/// A streaming gzip `Reader` wrapping any byte `Reader`.
+GzipReader: struct<R: Reader> {
+    priv input: R,
+    priv decoder: GzipDecoder,
+    priv ended: Bool,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 { return Ok([U8]{}) }
+            loop {
+                out: self.decoder.read_bytes(limit) !! return Err(gzip_io_error(err))
+                if out.len() > 0 || self.ended { return Ok(out) }
+                chunk: self.input.read_bytes(C_READ_CHUNK)!
+                if chunk.len() == 0 {
+                    self.ended = true
+                    self.decoder.finish() !! return Err(gzip_io_error(err))
+                } else { self.decoder.feed(chunk) }
+            }
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
+        }
+    }
+}
+
+/// Decode RFC 1952 gzip members from any `Reader` as it is read.
+reader: fn<R: Reader>(input: ^^R) -> GzipReader<R> {
+    GzipReader<R>{input: input.move(), decoder: decoder(), ended: false}
+}
+
+is_gzip: fn(data: [U8]) -> Bool {
+    data.len() >= 3 && data[0] == (U8{31}) && data[1] == (U8{139}) && data[2] == (U8{8})
+}
+
+isize: fn(data: [U8]) -> Int {
+    if data.len() < 8 { return 0 }
+    ^n: 0
+    i: data.len() - 4
+    ^k: 0
+    loop k < 4 {
+        n = (n) | (u8_int(data[i + k]) << (k * 8))
+        k += 1
+    }
+    n
+}
+
+magic: fn() -> [U8] { [U8]{(U8{31}), (U8{139}), (U8{8})} }
+
+crc: fn(data: [U8]) -> Int { zlib.crc32(data) }
+
+compress_text: fn(text: String) -> [U8] GzipFileError! { compress(text.bytes())! }
+
+decompress_text: fn(data: [U8]) -> String GzipFileError! {
+    body: decompress(data)!
+    String.from_bytes(body) !! return Err(GzipFileError.Malformed)
+}
+
+peek_isize: fn(data: [U8]) -> Int { isize(data) }
+
+priv host_read_bytes: fn(path: String) -[FS]> [U8] GzipFileError! {
+    core.files.read_bytes(path) !! return Err(GzipFileError.Read)
+}
+
+priv host_write_bytes: fn(path: String, data: [U8]) -> Bool GzipFileError! {
+    core.files.write_bytes(path, data) !! return Err(GzipFileError.Write)
+    Ok(true)
+}
+
+compress_file: fn(src: String, dst: String) -> Bool GzipFileError! {
+    data: host_read_bytes(src)!
+    encoded: compress(data)!
+    host_write_bytes(dst, encoded)!
+}
+
+decompress_file: fn(src: String, dst: String) -> Bool GzipFileError! {
+    data: host_read_bytes(src)!
+    body: decompress(data)!
+    host_write_bytes(dst, body)!
+}
+
+priv slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in start..<end { out.push(data[i]) }
+    out
+}
+
+priv read_u16le: fn(data: [U8], i: Int) -> Int { (u8_int(data[i])) | (u8_int(data[i + 1]) << 8) }
+
+priv u8_int: fn(b: U8) -> Int { Int{b} }
+
+priv read_u32le: fn(data: [U8], i: Int) -> Int {
+    (((u8_int(data[i])) | (u8_int(data[i + 1]) << 8)) | (u8_int(data[i + 2]) << 16)) | (u8_int(data[i + 3]) << 24)
+}

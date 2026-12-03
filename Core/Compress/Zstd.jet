@@ -1,9 +1,8 @@
 use {
     core: core
-    core.files.[FileReader]
 }
 
-// core.archive.zstd — Zstandard frames (RFC 8878).
+// core.compress.zstd — Zstandard frames (RFC 8878).
 //
 // The encoder writes standards-valid single-segment frames. Each block is
 // compressed (Huffman or raw literals and hash-chain lazy matches with repeat
@@ -14,8 +13,8 @@ use {
 // literals, FSE-coded sequences, repeat offsets and repeated tables), skippable
 // frames, declared content sizes and content checksums. Dictionaries are
 // reported as unsupported. `decompress` decodes a whole buffer; `decoder()`
-// decodes incrementally from fed chunks, and `reader(file)` pulls a
-// `FileReader` through one.
+// decodes incrementally from fed chunks, and `reader(input)` pulls any `Reader`
+// through one with a configurable `max_window` (default 128 MiB).
 #Error
 ZstdFileError: enum {
     Read,
@@ -931,7 +930,7 @@ priv zml_code: fn(length: Int) -> Int {
 /// or a dictionary frame `ZstdFileError.Unsupported`.
 decompress: fn(data: [U8]) -> [U8] ZstdFileError! {
     if data.len() < 5 { return Err(ZstdFileError.Malformed) }
-    ^decoder: bounded_decoder(C_OUTPUT_MAX)
+    ^decoder: bounded_decoder(C_OUTPUT_MAX, C_WINDOW_MAX)
     decoder.feed(data)
     ^out: [U8]{}
     loop {
@@ -960,6 +959,7 @@ ZstdDecoder: struct {
     priv produced: Int,
     priv total_produced: Int,
     priv output_limit: Int,
+    priv max_window: Int,
     priv hash: ZHash,
 
     feed: fn(^self, bytes: [U8]) {
@@ -1008,7 +1008,7 @@ ZstdDecoder: struct {
                 return Ok(true)
             }
             if magic != C_MAGIC { return Err(ZstdFileError.Malformed) }
-            found: zframe_header(self.input, self.consumed + 4)!
+            found: zframe_header(self.input, self.consumed + 4, self.max_window, self.output_limit)!
             frame: found ?? return Ok(false)
             if self.output_limit >= 0 && frame.content >= 0 && frame.content > self.output_limit - self.total_produced {
                 return Err(ZstdFileError.Unsupported)
@@ -1055,39 +1055,57 @@ ZstdDecoder: struct {
     }
 }
 
-priv bounded_decoder: fn(limit: Int) -> ZstdDecoder {
-    ZstdDecoder{input: [U8]{}, consumed: 0, phase: 0, frame: ZFrame{size: 0, content: -1, window: 0, checksum: false}, state: zstate(), ready: 0, produced: 0, total_produced: 0, output_limit: limit, hash: zhash()}
+priv bounded_decoder: fn(limit: Int, max_window: Int) -> ZstdDecoder {
+    ZstdDecoder{input: [U8]{}, consumed: 0, phase: 0, frame: ZFrame{size: 0, content: -1, window: 0, checksum: false}, state: zstate(), ready: 0, produced: 0, total_produced: 0, output_limit: limit, max_window: max_window, hash: zhash()}
 }
 
-/// A fresh incremental decoder.
-decoder: fn() -> ZstdDecoder {
-    bounded_decoder(-1)
+/// A fresh incremental decoder. `max_window` caps the frame window size in
+/// bytes (default 128 MiB).
+decoder: fn(max_window: Int{C_WINDOW_MAX}) -> ZstdDecoder {
+    bounded_decoder(-1, max_window)
 }
 
-/// A `FileReader` decoded as Zstandard frames: `read_bytes(limit)` returns at
-/// most `limit` decoded bytes, and `[]` at the end of the file once every frame
-/// it held is complete. A failed file read is `ZstdFileError.Read`.
-ZstdReader: struct {
-    priv file: FileReader,
+priv zstd_io_error: fn(error: ZstdFileError) -> IOError {
+    ctx: IOContext{operation: .Codec, resource: None, os_code: None, cause: Val(error.detail())}
+    if error == {
+        .Unsupported -> IOError.Unsupported(ctx)
+        .Malformed | .Checksum -> IOError.InvalidInput(ctx)
+        .Read | .Write -> IOError.Other(ctx)
+    }
+}
+
+/// A streaming Zstandard `Reader` wrapping any byte `Reader`.
+ZstdReader: struct<R: Reader> {
+    priv input: R,
     priv decoder: ZstdDecoder,
     priv ended: Bool,
 
-    read_bytes: fn(^self, limit: Int) -[FS.Read]> [U8] ZstdFileError! {
-        loop {
-            out: self.decoder.read_bytes(limit)!
-            if out.len() > 0 || limit <= 0 || self.ended { return Ok(out) }
-            chunk: self.file.read_bytes(C_READ_CHUNK) !! return Err(ZstdFileError.Read)
-            if chunk.len() == 0 {
-                self.ended = true
-                self.decoder.finish()!
-            } else { self.decoder.feed(chunk) }
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 { return Ok([U8]{}) }
+            loop {
+                out: self.decoder.read_bytes(limit) !! return Err(zstd_io_error(err))
+                if out.len() > 0 || self.ended { return Ok(out) }
+                chunk: self.input.read_bytes(C_READ_CHUNK)!
+                if chunk.len() == 0 {
+                    self.ended = true
+                    self.decoder.finish() !! return Err(zstd_io_error(err))
+                } else { self.decoder.feed(chunk) }
+            }
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop byte in part { buffer.push(byte) }
+            Ok(part.len())
         }
     }
 }
 
-/// Decode the Zstandard frames of an open file as it is read.
-reader: fn(file: ^^FileReader) -> ZstdReader {
-    ZstdReader{file: file.move(), decoder: decoder(), ended: false}
+/// Decode Zstandard frames from any `Reader` as it is read.
+/// `max_window` caps the frame window size in bytes (default 128 MiB).
+reader: fn<R: Reader>(input: ^^R, max_window: Int{C_WINDOW_MAX}) -> ZstdReader<R> {
+    ZstdReader<R>{input: input.move(), decoder: bounded_decoder(-1, max_window), ended: false}
 }
 
 // ── Frames and blocks ──
@@ -1103,7 +1121,7 @@ priv ZFrame: struct {
 
 // The frame header after the magic number at `data[start..]`; `None` while
 // more bytes are needed.
-priv zframe_header: fn(data: [U8], start: Int) -> ZFrame? ZstdFileError! {
+priv zframe_header: fn(data: [U8], start: Int, max_window: Int, output_limit: Int) -> ZFrame? ZstdFileError! {
     if start >= data.len() { return Ok(None) }
     descriptor: u8_int(data[start])
     if descriptor & 8 != 0 { return Err(ZstdFileError.Malformed) }
@@ -1143,7 +1161,8 @@ priv zframe_header: fn(data: [U8], start: Int) -> ZFrame? ZstdFileError! {
         if content_bytes == 2 { content += 256 }
     }
     if single { window = content }
-    if window > C_WINDOW_MAX || content > C_OUTPUT_MAX { return Err(ZstdFileError.Unsupported) }
+    if max_window <= 0 || window > max_window { return Err(ZstdFileError.Unsupported) }
+    if output_limit >= 0 && content > output_limit { return Err(ZstdFileError.Unsupported) }
     Ok(Val(ZFrame{size: size, content: content, window: window, checksum: descriptor & 4 != 0}))
 }
 
