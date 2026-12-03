@@ -1158,3 +1158,52 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
     if contested { sema_ownership_mark_views_contested(^state, first) }
     recorded
 }
+
+// `name = value` stores the views `value` holds in `name` as a binding's
+// initializer does: `name` becomes a carrier of their owners, so moving or
+// changing an owner while `name` is still read is E0212, and returning `name`
+// is judged by those owners. The facts are read before the write releases
+// the value's own views (a local the value alone reads is dead at the
+// write), then recorded by sema_stmt_record_assignment_views.
+sema_stmt_assignment_view_facts: fn(type_delta: ^[InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, value: ExprNode, value_ty: TypeID, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext) -> [SemaCallReturnViewFact] {
+    ^facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, value, scopes, context)
+    copied: sema_stmt_copy_operand(tables, own, value)
+    if facts.len() == 0 || (may_hold_view && sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)) || copied != None {
+        loop fact in sema_stmt_local_view_facts_for_expr_typed(type_delta, type_table, ast_names, tables, ^own, copied ?? value, scopes, ^state, ^context, may_hold_view) {
+            facts.push(fact)
+        }
+    }
+    sema_stmt_view_facts_of_type(type_table, type_delta, facts, value_ty)
+}
+
+// The facts sit at `name`'s own depth, so a value stored inside an arm or a
+// recovery block stays a view after the block ends.
+sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id: SymbolID, facts: ^^[SemaCallReturnViewFact], scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext) {
+    // `name = name.part()` keeps no view of the value it replaces.
+    ^held: false
+    loop fact in facts {
+        loop place in fact.places {
+            if place.root_id != carrier_id { held = true }
+        }
+    }
+    if !held { return }
+    carrier_row: sema_ownership_declaration_index(state, carrier_id) ?? return
+    carrier_depth: state.declarations[carrier_row].scope_depth
+    key: sema_scope_resolve_key(scopes, name) ?? return
+    sema_stmt_store_local_view_provenance(key, facts, ^context)
+    ^owner_facts: [SemaOwnershipCallViewFact]{}
+    loop fact in facts.move() {
+        ^places: [SemaOwnershipPlace]{}
+        loop place in fact.places.move() {
+            if place.root_id != carrier_id { places.push(place) }
+        }
+        if places.len() > 0 {
+            owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access, places: places})
+        }
+    }
+    first: state.views.len()
+    ^_: sema_ownership_record_call_view_batch(^state, name, name_span, owner_facts, scopes)
+    loop index in first..<state.views.len() {
+        state.views[index].scope_depth = carrier_depth
+    }
+}

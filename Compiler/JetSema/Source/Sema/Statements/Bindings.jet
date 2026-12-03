@@ -1645,6 +1645,14 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         tree_op = Val(operator)
     }
     owes_nothing: op == None && sema_single_use_write_owes_nothing(program.registration_graph.interner.names, tables, check.tables_own, check.state, binding.symbol.id, expr)
+    // The views the value holds now live in `name`; they are read before the
+    // write releases the value's own views (sema_stmt_assignment_view_facts).
+    ^stored_views: [SemaCallReturnViewFact]{}
+    owned_copy: checked.kind == .MaterializeView(_)
+    if op == None && binding.symbol.kind == SymbolKind.Local && !owned_copy {
+        may_hold_view: sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, required)
+        stored_views = sema_stmt_assignment_view_facts(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, expr, required, may_hold_view, check.scopes, ^check.state, ^check.context)
+    }
     interned_name_1602_0: sema_intern_name(program, ^check.context, name)
     sema_ownership_release_value_only_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, LValue.Local{name: interned_name_1602_0, name_span: name_span})
     interned_name_1603_0: sema_intern_name(program, ^check.context, name)
@@ -1661,6 +1669,9 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 sema_ownership_check_unbacked_gaps(^check.state, check.scopes, ^check.diagnostics)
             }
             sema_ownership_attach_gap_holder(program.registration_graph.interner.names, check.context, tables, check.tables_own, ^check.state, expr, binding.symbol.id)
+            if stored_views.len() > 0 {
+                sema_stmt_record_assignment_views(name, name_span, binding.symbol.id, ^^stored_views, check.scopes, ^check.state, ^check.context)
+            }
         }
         sema_ownership_note_frozen_binding(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, binding.symbol.id, expr, check.scopes)
         if owes_nothing { sema_single_use_note_cleared(^check, binding.symbol) } else { sema_single_use_note_write(^type_delta, program, environment, ^check, binding.symbol) }
