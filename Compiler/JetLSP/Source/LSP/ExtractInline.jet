@@ -319,6 +319,9 @@ lsp_inline_check_intervening: fn(tree: BodyTree, names: [String], after: Int, be
 
 // Checked `Inline local` plan.
 lsp_inline_local_plan: fn(view: LSPView, offset: Int) -> LSPRefactorPlan {
+    if !lsp_checked_is_clean(view.checked) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "document has check errors"}
+    }
     index: view.checked.index ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked index"}
     module_path: view.module_path ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
     doc_idx: lsp_module_index(view.checked, module_path) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
@@ -440,6 +443,9 @@ lsp_inline_find_fn_by_def: fn(functions: [FnBody], def_name: String, def_span: S
 
 // Checked `Inline function` plan at a direct call site.
 lsp_inline_function_plan: fn(view: LSPView, offset: Int) -> LSPRefactorPlan {
+    if !lsp_checked_is_clean(view.checked) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "document has check errors"}
+    }
     index: view.checked.index ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked index"}
     module_path: view.module_path ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
     doc_idx: lsp_module_index(view.checked, module_path) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
@@ -722,11 +728,18 @@ lsp_refactor_receipt_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> S
                 }
             }
             staged_ok: staged_errors == 0
+            if !staged_ok {
+                refused_inv: lsp_refactor_invariants_json(Val("control_flow"))
+                return lsp_response(
+                    id,
+                    "{{\"kind\":\"jet.refactor-receipt/v1\",\"transform\":{foundation_json_quote(transform)},\"status\":\"refused\",\"uri\":{foundation_json_quote(uri)},\"version\":{view.doc.version},\"violated_invariant\":\"control_flow\",\"reason\":\"staged re-check reported errors\",\"before\":{foundation_json_quote(view.doc.text)},\"after\":null,\"edits\":[],\"invariants\":{refused_inv},\"staged_check\":{{\"ran\":true,\"ok\":false,\"error_count\":{staged_errors}}}}}",
+                )
+            }
             edits_json: lsp_text_edits_json(view.doc.text, edits)
             inv_json: lsp_refactor_invariants_json(None)
             return lsp_response(
                 id,
-                "{{\"kind\":\"jet.refactor-receipt/v1\",\"transform\":{foundation_json_quote(transform)},\"status\":\"ready\",\"title\":{foundation_json_quote(title)},\"code_action_kind\":{foundation_json_quote(kind)},\"uri\":{foundation_json_quote(uri)},\"version\":{view.doc.version},\"before\":{foundation_json_quote(view.doc.text)},\"after\":{foundation_json_quote(after)},\"edits\":{edits_json},\"invariants\":{inv_json},\"staged_check\":{{\"ran\":true,\"ok\":{staged_ok},\"error_count\":{staged_errors}}}}}",
+                "{{\"kind\":\"jet.refactor-receipt/v1\",\"transform\":{foundation_json_quote(transform)},\"status\":\"ready\",\"title\":{foundation_json_quote(title)},\"code_action_kind\":{foundation_json_quote(kind)},\"uri\":{foundation_json_quote(uri)},\"version\":{view.doc.version},\"before\":{foundation_json_quote(view.doc.text)},\"after\":{foundation_json_quote(after)},\"edits\":{edits_json},\"invariants\":{inv_json},\"staged_check\":{{\"ran\":true,\"ok\":true,\"error_count\":0}}}}",
             )
         }
     }
