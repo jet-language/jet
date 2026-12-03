@@ -632,3 +632,46 @@ text. For example, line 2873 and `Reference/core-library.md:378` carry them.
 (for example "`#Policy(gc)` has no runtime effect") rests on code reads and
 search results on `56bf8b0811d`. Each one needs the named run before any
 criterion is met.
+
+---
+
+## Addendum (2026-12-03): Strongest peers with primary sources & ratified decision status
+
+### A.1 Strongest existing peer solutions (verified primary sources)
+
+- **Rust — tighten-only lint/edition policies & explicit `lang` items vs traits:**
+  - *Lints & Editions:* [The rustc Book — Lints](https://doc.rust-lang.org/rustc/lints/index.html) and [The Rust Edition Guide](https://doc.rust-lang.org/edition-guide/). Rust's lint levels (`allow`/`warn`/`deny`/`forbid`) are strictly diagnostic/tighten-only — toggling a lint never alters runtime execution semantics. Semantic evolutions occur only at explicit edition boundaries with automated `cargo fix` migrations, never via scoped in-file override blocks that invert arithmetic or memory semantics.
+  - *Compiler magic boundary:* [The Rust Unstable Book — `lang_items`](https://doc.rust-lang.org/unstable-book/language-features/lang-items.html) and [Rustc Dev Guide — Lang Items](https://rustc-dev-guide.rust-lang.org/lang-items.html). `rustc` isolates compiler-known library hooks behind a small, closed, audited set of `#[lang = "..."]` items (e.g., `Drop`, `Copy`, `Add`, `Sized`), while ordinary standard-library types and traits carry zero compiler string-matching magic — directly validating Jet's `D-ROLE-FACTS1=A` closed kernel allow-list + declared role-trait boundary.
+- **Swift — structured macro roles vs underscored `@_...` compiler internals:**
+  - [The Swift Programming Language — Macros](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/macros/). Swift separates public, typed declaration/member roles (`@attached(member)`, `@attached(conformance)`, `@freestanding(expression)`) from compiler-internal underscored attributes (`@_...`), keeping user-facing declarations uniform (`struct` + conformances) instead of introducing bespoke AST item kinds per library role.
+- **Zig — `comptime` reflection without bespoke AST declaration forms:**
+  - [Zig Language Reference — `comptime`](https://ziglang.org/documentation/master/#comptime). Zig handles generic roles, interface checks, and compile-time generation through ordinary declarations and `comptime` queries (`@typeInfo`, `@hasDecl`) rather than parallel declaration-only AST variants (`MarkerDecl`, `EffectDecl`, `Tag`, `FactDecl`), proving that AST-follows-surface keeps compiler passes small and uniform.
+- **Go — concise normative specification & live grammar tables:**
+  - [The Go Programming Language Specification](https://go.dev/ref/spec). Go keeps its normative language spec short and durable by specifying core semantics and concise EBNF grammar rules while delegating command-line tooling, package management, and library API inventories to separate reference docs — the exact target model for trimming `Docs/Spec/spec.md` alongside a CI fenced-block parser guard.
+
+### A.2 Ratified decision status on `#7061` (as of 2026-12-03)
+
+Nine Tower decisions have been ratified against `#7061`, resolving §0 blockers B1, B3, B5, §1.6 Q2–Q3, and §2.3–§2.6:
+
+| Decision | Outcome | Binding ruling on `#7061` |
+|---|---|---|
+| `D-DYNDATA-ROLE1` | **A** | **Dispatch each capability separately:** use existing capability traits per declared operation; preserve explicit conversion and failure rules; do not add a blanket `DynamicData` role or grant `Dyn` navigation from codec membership (`#7061 c9`). |
+| `D-DOT-STATIC1` | **A** | **Any static method returning the slot's type:** in a value slot with one known owner (scalars included, unwrapping one `Option` level), leading-dot `.name(…)` resolves to any static method returning that owner type, removing the `.new`-only special case in `Expressions.jet:8102-8106` (`#7061 c10`). |
+| `D-COPIES-LINT1` | **A** *(superseded)* | Originally moved `#Policy(copies: .Explicit)` to a deny-able lint (2026-11-28). **Superseded** by `D-VERDICT-7061-1` / `D-VERDICT-7061-2` / `D-NO-HIDDEN-COPY1=A` below. |
+| `D-NEW-RETURN1` | **A** | **Delete E0181:** a static method named `new` is an ordinary static method with no special return-type rule; retire E0181, its registry row, and its tests. |
+| `D-OVERFLOW-BLOCK1` | **A** | **Per-operation gates only (resolves §1.6 Q2):** delete `#Overflow` blocks and the `PolicyKey.Arithmetic` Override row; `wrapping(…)`, `saturating(…)`, and `checked(…)` mark operations explicitly with checked migrations. |
+| `D-NO-HIDDEN-COPY1` | **A** (A′) | **Move, borrow, or a written `.copy()` (resolves §1.6 Q3 & supersedes `D-COPIES-LINT1`):** always-on rule with no policy key, lint, or switch; ordinary values carry no reference count and COW is deleted; unwritten copies remain only for zero-delta bitwise transfers (small scalars, pointers); arbitrary-precision `Int` counts shared limbs instead of deep-copying; `Shared<T>` keeps its counted handle (`#7061 c11`). |
+| `D-VERDICT-7061-1` | **Ratified** | Owner's stated 2026-11-30 rule ("No hidden deep copies"): compiler never duplicates backing data implicitly; supersedes `D-COPIES-LINT1`'s optional lint. |
+| `D-VERDICT-7061-2` | **Ratified** | Owner's verbatim 2026-11-30 record authorizing A′ (no hidden copies outside zero-delta small scalars/pointers; arbitrary-precision `Int` counts shared limbs; COW deleted; implemented by `#7061 c11`). |
+| `D-ROLE-FACTS1` | **A** | **22-type kernel guard & delete `Type(…)` magic (resolves §0 B5 & §2.6):** pins a deterministic build guard over the closed 22-type kernel allow-list + §2.1 audit names + suffix forms; retires remaining §2.1 non-kernel name checks via field-level `#Secret`, module identity, ratified `D-DECL-FACTS1` markers (`#Local`/`#MoveOnly`/`#SingleUse`), and Core traits (`D-ALLOC-TRAIT1=A`); deletes Core-only `Type(…)` constructor rewrites; tracks the 14 non-§2.1 names as a follow-up (`HTTPRequest` on `#7077`). |
+
+### A.3 Honest open-gate status for §1.6 Q1, Q4, and Q5
+
+Even with the nine ratified decisions above, **three §1.6 policy questions remain unballoted / open on Tower as of 2026-12-03** and must not be silently folded into `#7061 c2` without explicit owner ratification:
+
+1. **Q1 — `#Policy(gc)` / `gc: true` / `Mem.Gc` / E2111 / `jet gc report` / `JET_GC_TRACE`: OPEN (no superseding ballot).**
+   - No decision on `#7061` or in `tower decision list` retires the previously ratified scoped-GC opt-in decisions (§0 B2) or authorizes deleting the `jet gc report` CLI command and `JET_GC_TRACE` control. Executing the `ScopedGC` deletion slice in §1.4 remains owner-gated until Q1 is ratified.
+2. **Q4 — `failures: .Explicit` (`PolicyKey.Failures`): OPEN (unresolved cross-card collision with `#7047 c3`).**
+   - `D-FAIL-VISIBLE2=A` ratified explicit `?` propagation written by `jet fmt`, and `#7047 c3` retains failure-mark enforcement, while `#7061 c2` still lists deleting `residual failures:`. No `#7061` ballot resolves whether `failures:` is deleted (amending `#7047 c3`) or retained under the tighten-only law by allowing bare `?`/`!` everywhere. This remains owner-gated before deleting `PolicyKey.Failures`.
+3. **Q5 — `sentries: .Off`: OPEN (unballoted, outside `#7061 c2` text).**
+   - No Tower decision addresses whether `sentries: .Off` (which loosens runtime checking in sentry builds) falls under the tighten-only policy law or stays an explicit build/test control outside `#7061`. Until balloted, leave `sentries: .Off` untouched and document it as out of `#7061 c2` scope.

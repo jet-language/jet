@@ -65,3 +65,59 @@
 - Every retired `JetRuntime/Source/*.jet` file/export deleted and `Tests/Guards/runtime_leaf_exports.jet` + `core_builtins_door.jet` + `memory_kernel_single_home.jet` updated in the same batch.
 - Regenerate `Compiler/Prelude/{Intrinsics,Core,CoreTraits}.rows`.
 - Strict I9 parity (O0, O1, O2, comptime, web) + targeted close gate + Gauntlet peer-floor check (`Jet/peer < 1.00`, zero regressions) before closing.
+
+---
+
+## Addendum (2026-12-03): Complete 14-file LOC table, 6th blocker, primary sources & `D-MAGIC-W3-SEAMS1` alignment
+
+### A.1 Complete 14-file live `wc -l` LOC inventory (`Compiler/JetIR/Source/Build*.jet` on `dev`, 2026-12-03)
+
+Exact live `wc -l` counts across all 14 `Build*.jet` files targeted by `#7078` (total **20,344 LOC**, +30 LOC vs the 2026-12-02 snapshot):
+
+| # | File | Live LOC | Sub-Wave | Disposition under ratified `D-MAGIC-W3-SEAMS1=A` |
+|---:|---|---:|---|---|
+| 1 | `Compiler/JetIR/Source/BuildMaps.jet` | 2,985 | 3A | Delete; move `Map<K,V>` to generic `Core/` over `RawTableBuf` + `__hash_key<K>` |
+| 2 | `Compiler/JetIR/Source/BuildSets.jet` | 1,172 | 3A | Delete; move `Set<T>`/`Rank`/`Tally` to generic `Core/`, keeping 1-word enum-set bitset layout rule |
+| 3 | `Compiler/JetIR/Source/BuildPools.jet` | 1,449 | 3A | Delete; move `Slots<T>`/`ID<T>` to generic `Core/`, preserving `ir_pool_facts` ID width narrowing |
+| 4 | `Compiler/JetIR/Source/BuildPriorityQueues.jet` | 728 | 3A | Delete; move `PriorityQueue<T>`/`Queue<T>` to generic `Core/` over `[T]` + `[T].swap` |
+| 5 | `Compiler/JetIR/Source/BuildLazy.jet` | 2,795 | 3.0 → 3B | Split `BuildShared.jet` + `BuildRuntimeMeta.jet` in 3.0; retire `Iter<T>` lowering in 3B |
+| 6 | `Compiler/JetIR/Source/BuildChannels.jet` | 484 | 3B | Delete typed method/ctor lowering; move `Channel<T>` to `Core/Tasks/Channel.jet`, keep minimal `select`/sender-ledger hook |
+| 7 | `Compiler/JetIR/Source/BuildZip.jet` | 322 | 3B | Delete; move 2-arg `ZipIter`/`zip_pad`/`zip_short`/`unzip` to generic `Core/`, thin N-arg desugar |
+| 8 | `Compiler/JetIR/Source/BuildMemo.jet` | 247 | 3C | Keep thin function prologue/epilogue transform; extract backing LRU store to `Core/Collections/Cache.jet` |
+| 9 | `Compiler/JetIR/Source/BuildReactive.jet` | 322 | 3C | Delete; move `Signal`/`Derived`/`Computed`/`Effect` to generic `Core/Reactive/Reactive.jet` |
+| 10 | `Compiler/JetIR/Source/BuildEvents.jet` | 600 | 3C | Delete; move `Event`/`Hook`/`DecisionHook`/`AsyncEvent` to generic `Core/Event/Event.jet` |
+| 11 | `Compiler/JetIR/Source/BuildTransact.jet` | 993 | 3.0 → 3C | Split ~660 LOC core control-flow/unwind into retained `BuildScopes.jet` (3.0); move `#Transact` hook list to `Core/` (3C) |
+| 12 | `Compiler/JetIR/Source/BuildSentry.jet` | 574 | 3.0 (Retain) | **RETAIN in `Compiler/JetIR/`** — `#Unsafe` gate and `Core/Mem` raw-memory intrinsic lowering engine |
+| 13 | `Compiler/JetIR/Source/BuildGame.jet` | 39 | Handed off | **Hand off to `#7077` Wave 2C** per `D-MAGIC-W3-SEAMS1=A` |
+| 14 | `Compiler/JetIR/Source/BuildRoutes.jet` | 7,634 | 3A–3C | Retire container, iterator, channel, reactive, event, memo, and transact routing sections incrementally as each subsystem moves |
+| — | **Total (14 files)** | **20,344** | — | **12,710 LOC across the 13 non-`BuildRoutes` files + 7,634 LOC in `BuildRoutes.jet`** |
+
+### A.2 BLOCKER 6 — Cross-tier representation & closure-dispatch parity (`JetEval` + `JetWeb`)
+
+The 2026-12-02 review announced 6 concrete blockers in the header and §2 title, while §2 enumerated items 1–5 only. Live `dev` confirms the 6th architectural blocker:
+
+- **BLOCKER 6 — Cross-tier `JetEval` comptime transport and `JetWeb` wasm32 lowering parity for generic containers and closure-bearing hooks:**
+  1. **`JetEval` comptime container transport (`Compiler/JetEval/Source/IR/Values.jet:9,164,212-248,279-325`):** `jet_eval_ir_data` decodes host-memory containers directly from compiler-internal `jet_ir` layout helpers (`ir_map_shape` at `:303`, `ir_map_row_hashed` at `:319`, `ir_static_map_order` at `:320`, `ir_list_stride` at `:279,293`, and `ir_handle_row_is` at `:212,223,237`). Moving `Map<K,V>` and `Set<T>` into generic `Core/` structs backed by `RawTableBuf<Header, Elem>` changes their runtime memory representation; `JetEval/Source/IR/Values.jet` and `Compiler/JetIR/Source/BuildStatic.jet:259,781` must decode the new `RawTableBuf` layout in the same Sub-Wave 3A commit, or `#run` comptime maps/sets silently diverge from native tiers (violating I9).
+  2. **Closure-bearing hooks & `JetWeb` indirect-call parity (`Compiler/JetIR/Source/BuildRoutes.jet:2229-3126` `ir_call_callback`, `Compiler/JetWeb/Source/Web/Select.jet:70,99,453,1624`, `Compiler/JetWeb/Source/Web/Host.jet:2260-2269`):** Today, collection adapters (`map`/`filter`/`fold`), `#Memo` caches, `#Transact` commit/rollback hooks, `Reactive` (`Computed`/`Effect`), and `Event` listeners dispatch through compiler-generated `ir_call_callback` trampolines (`BuildRoutes.jet:2637`). Moving those containers and hook registries to generic `Core/` code converts callback dispatch into ordinary generic closure / `IROp.CallIndirect` calls across both x86-64 and wasm32 (`JetWeb/Source/Web/Select.jet:99` aggregate return handling, `:453` `.CallIndirect` lowering), and wasm32's single-threaded host (`Host.jet:2266` JSPI suspension, `:2269` `jet_rt_host_parallel: () => 0n`) must preserve identical `Channel`/`Transact`/`Reactive`/`Event` semantics without relying on native-only C runtime leaves. Sub-Waves 3A–3C therefore require explicit comptime + wasm32 (`JetWeb`) parity goldens on every moved type.
+
+### A.3 Primary peer documentation URLs (verified)
+
+- **Rust `alloc` / `core::ptr` / `hashbrown`:**
+  - [`core::ptr` — Rust Standard Library](https://doc.rust-lang.org/core/ptr/index.html) (`ptr::write`, `ptr::read`, `ptr::drop_in_place`, alignment and provenance primitives).
+  - [`alloc::vec::Vec`](https://doc.rust-lang.org/alloc/vec/struct.Vec.html) and [The Rustonomicon — `RawVec`](https://doc.rust-lang.org/nomicon/vec/vec-raw.html) (single raw buffer abstraction isolating unsafe allocation/deallocation from container logic).
+  - [`hashbrown` crate](https://docs.rs/hashbrown/latest/hashbrown/) (SwissTable open-addressing hash map/set implemented in pure generic library code over a single combined control-byte + slot allocation).
+- **Zig `std.ArrayList` / `std.HashMap` / `@alignOf`:**
+  - [Zig Language Reference — `@alignOf`](https://ziglang.org/documentation/master/#alignOf) and [Zig Standard Library — `std.array_list`](https://ziglang.org/documentation/master/std/#std.array_list) / [`std.hash_map`](https://ziglang.org/documentation/master/std/#std.hash_map) (100% generic stdlib containers over comptime layout intrinsics and explicit allocators with zero compiler lowering).
+- **Swift `ManagedBuffer` & stdlib containers:**
+  - [Apple Developer Documentation — `ManagedBuffer`](https://developer.apple.com/documentation/swift/managedbuffer) and [`isKnownUniquelyReferenced(_:)`](https://developer.apple.com/documentation/swift/isknownuniquelyreferenced(_:)) (single heap allocation packing a typed `Header` followed by inline `Element` storage).
+
+### A.4 Alignment with ratified `D-MAGIC-W3-SEAMS1=A` (supersedes draft `RawCowBuf` wording)
+
+`D-MAGIC-W3-SEAMS1` has been ratified with **Option A ("Internal buffer and hash helpers, keep fast layouts")**, locking all four seams and superseding the draft `RawCowBuf<H, E>` wording in §2 Blocker 2, §3 item 2, and §4 Sub-Wave 3.0:
+
+1. **Buffer primitive — `RawTableBuf<Header, Elem>` (replaces draft `RawCowBuf<H, E>`):**
+   - Because `#7061 c11` (`D-NO-HIDDEN-COPY1=A` / `D-VERDICT-7061-2`) deletes reference counting and copy-on-write on ordinary values in favor of explicit `.copy()`, the single-allocation `Core/Mem/Mem.jet` primitive is **`RawTableBuf<Header, Elem>`** (NOT a refcounted `RawCowBuf<H, E>`).
+   - `RawTableBuf<Header, Elem>` packs header, inline entries, and optional hash trailer into one heap block, bridging current `dev` cleanly to **unique-owner eager `.copy()`** inside one memory-kernel home when `#7061 c11` lands, while `Slots.copy()` mints a fresh lineage token.
+2. **Compiler boundaries:** Retain `BuildSentry.jet` and split `BuildScopes.jet` (out of `BuildTransact.jet`) in `Compiler/JetIR/`; hand `BuildGame.jet` to `#7077` Wave 2C; extract `#Transact` hook lists and `#Memo` LRU storage to `Core/`.
+3. **Key hashing & raw intrinsics:** Add the four private uninitialized-memory intrinsics (`__type_align<T>`, `__ptr_write_uninit<T>`, `__ptr_read_move<T>`, `__ptr_drop_in_place<T>`) plus internal `__hash_key<K>` inside `Core/Mem/Mem.jet` (keeping `Comparable`-only map/set bounds with no new public `Clone` or `Hashable` traits).
+4. **Fast layouts preserved:** Keep whole-program `ID<T>` width narrowing and lineage elision (`ir_pool_facts`, `D-POOL-CROSS-ID1=A`, `#7067`, `jet inspect decisions`) and 1-word `Set<E>` enum bitsets via thin layout rules while container logic lives in generic `Core/`.

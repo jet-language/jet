@@ -638,3 +638,63 @@ bodies, re-keying by module identity, and IR/asm proof harnesses.
   form (F1.6). `Ambient` (ballot 1) is itself a #7057 bundle.
 - **#7060**: no structural conflict. c4's probe must also carry zero `State.*`
   and `Context.Read` once ballots 2–3 land (F1.7).
+
+---
+
+## Addendum (2026-12-03): Strongest peers with primary sources & `#Task` marker family review
+
+### A.1 Strongest existing peer solutions (verified primary sources)
+
+- **Algebraic effects & capabilities:**
+  - **Koka:** [The Koka Programming Language — Effect Handlers](https://koka-lang.github.io/koka/doc/book.html#sec-handlers) and [`std/core/types`](https://koka-lang.github.io/koka/doc/std_core_types.html). Row-polymorphic effect types (`<read<h>, write<h>, alloc<h>>`, `exn`, `div`) with inferred rows and scoped handlers; demonstrates that effect rows stay ergonomic only when common implicit/total primitives are grouped cleanly (validating `D-AMBIENT-SET1=B` and `D-STATE-EFFECT1=A`).
+  - **OCaml 5:** [OCaml 5.3 Reference Manual — Effect Handlers](https://ocaml.org/manual/5.3/effects.html). Fast stack-switched untyped effect handlers (`Effect.Deep` / `Effect.Shallow`); strong runtime model, but untyped effects cannot enforce static ceilings, denials, or capability bounds.
+  - **Scala 3 Capture Checking (Caprese):** [Scala 3 Reference — Capture Checking](https://docs.scala-lang.org/scala3/reference/experimental/cc.html). Tracks captured capabilities in closure types (`A ->{cap} B`) so scoped capabilities cannot escape via returned closures or spawned tasks — the direct peer for Jet's `SemaSendCrossing`, `#Local` confinement, and `#Context` / `#Task(.Group)` lifetime laws.
+- **Structured concurrency & deadlines:**
+  - **Swift `TaskGroup`:** [Apple Developer Documentation — `TaskGroup`](https://developer.apple.com/documentation/swift/taskgroup) and [`withTaskGroup(of:returning:isolation:body:)`](https://developer.apple.com/documentation/swift/withtaskgroup(of:returning:isolation:body:)). Lexical task groups guarantee every child task settles before scope exit and propagate cancellation down the task tree. Note that Swift's standard library provides structured `TaskGroup` and `Clock.sleep(until:)` rather than a single built-in `withTimeout` free function (time-bounding a group requires racing a timeout child task inside the group).
+  - **Go `context.WithDeadline`:** [Go Standard Library — `context.WithDeadline`](https://pkg.go.dev/context#WithDeadline). Scoped deadline inheritance that only tightens (a child deadline never extends its parent) and cancels waits across call boundaries via a typed `DeadlineExceeded` error — the direct peer for Jet's nested `#Deadline` shortening law and recoverable wait limits (`D-WAIT-WITHIN1=B`).
+  - **Kotlin Coroutines:** [Kotlinx Coroutines — `coroutineScope`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/coroutine-scope.html) and [`withTimeout`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout.html) (alongside `withTimeoutOrNull`). Demonstrates both structured lexical scopes and the crucial distinction between throwing-on-timeout (`withTimeout`, like `#Deadline` E3003) and recoverable `None`-on-timeout (`withTimeoutOrNull`, matching Jet's `within:` parameter).
+- **Parallel iterators:**
+  - **Rust Rayon:** [`rayon::iter::ParallelIterator`](https://docs.rs/rayon/latest/rayon/iter/trait.ParallelIterator.html) and [`rayon::iter::IndexedParallelIterator`](https://docs.rs/rayon/latest/rayon/iter/trait.IndexedParallelIterator.html). Separates splittable, order-preserving indexed sources from sequential bridges (`par_bridge`), and splits parallel `fold(identity, fold_op)` + `reduce(identity, reduce_op)` because parallel reduction requires a per-chunk seed factory plus an associative merge (aligned with `D-PAR-FOLD1=A`).
+- **Interior mutability & thread confinement:**
+  - **Rust `Cell`, `RefCell`, `Mutex`:** [`std::cell::Cell`](https://doc.rust-lang.org/std/cell/struct.Cell.html), [`std::cell::RefCell`](https://doc.rust-lang.org/std/cell/struct.RefCell.html), and [`std::sync::Mutex`](https://doc.rust-lang.org/std/sync/struct.Mutex.html). Rust enforces thread confinement statically via `!Sync` (`Cell`/`RefCell`) with zero lock instructions (plain word borrow count on `RefCell`) and reserves OS/atomic locks for cross-thread `Mutex` — directly grounding Jet's `D-CELL-LOCAL1=A` (`Cell<T>` as the `#Local` confined instantiation of `Shared<T>` over `#7059 c3`'s single-thread exclusivity word).
+
+### A.2 Ratified `#7064` ballot summary (as of 2026-12-03)
+
+All §5 owner ballots have since been ratified on Tower: `D-AMBIENT-SET1=B`, `D-CELL-LOCAL1=A`, `D-EFFECT-PARAM1=A`, `D-FFI-EFFECT-NAME1=B`, `D-FX-EMPTY1=A`, `D-PAR-FOLD1=A`, `D-WAIT-WITHIN1=B`, `D-CONTEXT-READ2=A`, `D-EVENT-MODULE1=B`, `D-STATE-EFFECT1=A`, plus `D-TASKS-SPAWN1=A` (see §A.3 below).
+
+### A.3 Adversarial review & binding cutover list for `#7064 #4` (Unified `#Task` marker family)
+
+Criterion `#7064 #4` was added after the 2026-11-27 review: Stage 1 of the unified `#Task` marker family (`#Task`, `#Task(.All|.Race|.Any)`, `#Task(.Group, limit: n, stack: bytes)` + inner `#Task` spawn) is already parsed and formatted on `dev`, and Stage 2 migrates every `task.*` caller repo-wide to `#Task` and retires `task.all`, `task.race`, `task.any`, `task.group`, and the `task` keyword.
+
+#### Live `dev` grep inventory (`*.jet` and `*.case`, 2026-12-03)
+
+| Pattern | Live hits | Live files | Breakdown by top-level directory |
+|---|---:|---:|---|
+| `task\.all\b` | **143** | **79** | Compiler 45, Core 1, Docs 3, Examples 30, Tests 64 |
+| `task\.race\b` | **72** | **52** | Compiler 25, Docs 1, Examples 11, Tests 35 |
+| `task\.any\b` | **62** | **43** | Compiler 22, Docs 1, Examples 7, Tests 32 |
+| `task\.group\b` | **589** | **325** | Compiler 268, Core 10, Docs 1, Examples 34, Jetpack 2, Tests 266, Tools 8 |
+| **Combined `task\.(all\|race\|any\|group)\b`** | **866 hits** (816 lines) | — | **Compiler 332, Core 11, Docs 3, Examples 80, Jetpack 2, Tests 380, Tools 8** |
+| `task\.spawn\b` | **4** | **2** | Compiler 4 |
+| `task\.timeout\b` | **38** | **24** | Separate from `all/race/any/group` (see Attack 3 below) |
+| `#Task\b` (Stage 1 live on `dev`) | **94** | **14** | `Spellings.jet:155-162`, `Parser/{Expressions,Statements,Items,State}.jet`, `Formatter/{Expressions,Statements}.jet`, tests |
+
+#### Adversarial attacks on `#7064 #4`
+
+1. **Stage 1 surface vs `D-TASKS-SPAWN1=A` wording:** `D-TASKS-SPAWN1=A` originally proposed `#Tasks { ... }` + Prelude `tasks.all/race/any`, whereas Stage 1 landed `#Task` / `#Task(.All|.Race|.Any)` / `#Task(.Group)` + inner `#Task` on `dev` (`Compiler/JetFoundation/Data/Syntax/Spellings.jet:155-162`, `Compiler/JetParser/Source/Parser/Expressions.jet:2257-2305`, `Compiler/JetParser/Source/Parser/Statements.jet:945-994`). Stage 2 must follow the live `#Task` family specified in `#7064 #4` verbatim and must NOT reintroduce a second `#Tasks` / `tasks.*` spelling (I8).
+2. **Contextual ambiguity of bare `#Task` inside `#Task(.Group)`:** Inside a `#Task(.Group) { ... }` body or a function taking a `Group` parameter (`Parser/Items.jet:1499`, `Parser/State.jet:158-159`), bare `#Task { ... }`, `#Task value`, or `#Task ^^name { ... }` spawns a group child, whereas outside a group bare `#Task { ... }` runs `.All` concurrent branches. Therefore, nested `.All` fan-out *inside* a task group MUST be written explicitly as `#Task(.All) { ... }`. `Formatter/Expressions.jet:3396-3402` currently preserves `#Task(.All)` whenever `span.end - span.start > 5`, which keeps explicit `.All` intact; Stage 2 must add an idempotent formatter + execution golden for nested `#Task(.All)` inside `#Task(.Group)` so a migration or `jet fmt` never collapses `#Task(.All)` to bare `#Task` inside a group (which would silently change fan-out into a single spawned child!).
+3. **Retiring the `task` keyword collides with `task.timeout` (38 hits / 24 files):** `Core/Tasks/Tasks.jet:298` defines `timeout` and `AST/Expressions.jet:615,649` still treats `task.timeout(duration)` as part of the keyword-owned `task.*` family. Deleting the `task` keyword without migrating or re-homing `task.timeout` (under F3.1 / `D-WAIT-WITHIN1=B` or `core.tasks.timeout` as a normal module call) will break all 24 files or create a parse ambiguity whenever a user names a local variable `task`. Stage 2 must migrate all 38 `task.timeout` sites in the same cutover or verify `task.timeout` resolves strictly as an ordinary module call with zero keyword reservation.
+4. **Self-host bootstrap hazard in `Compiler/` (332 lines):** `Compiler/` itself uses `task.group`/`task.all`/`task.race`/`task.any` extensively — including `JetIR/Source/Build.jet:952,1203,1594,1793,4726,4760`, `JetDriver/Source/Driver/Pipeline.jet` (12 sites), `JetBackend/Source/Image/{Dwarf,Object,StaticLink}.jet` (18 sites), and `JetFoundation/Source/TaskGraph.jet`. Because Stage 1 `#Task` parsing is already on `dev`, Stage 2 MUST confirm the admitted bootstrap compiler parses all `#Task` forms before migrating `Compiler/` and before deleting the legacy `task.*` parser branches; otherwise self-host compilation fails to parse itself.
+5. **Hidden name/diagnostic residue across AST, Sema, and IR:** Deleting parser arms alone leaves stale spellings in:
+   - `Compiler/JetFoundation/Data/Syntax/Spellings.jet:16,141-153` (`TASK_ALL`/`TASK_RACE`/`TASK_ANY`/`TASK_GROUP`), `EffectsSurface.jet:86-113`, `MathLayout.jet:89`;
+   - `Compiler/JetFoundation/Source/AST/Expressions.jet:615-657` (`"task.all"`/`"task.race"`/`"task.any"` display strings) and `AST/Names.jet:453-455,1176-1178` (`NAME_TASK_ALL`/`RACE`/`ANY`);
+   - `Compiler/JetIR/Source/BuildExpr.jet:1509-1552` (IR diagnostic strings `"task.all"`/`"task.race"`/`"task.any"`);
+   - `Compiler/JetSema/Source/Sema/Ownership/TaskGroups.jet`, `Effects/Checks.jet`, `Expressions/Places.jet`, `JetCLI/Source/CLI/SyntaxDictionaryData.jet`, `JetDevServer/Source/Canvas/GraphProjection.jet`, and `Tests/Guards/CorpusAST/corpus_ast.jet`.
+
+#### Binding cutover list for `#7064 #4` (Stage 2)
+
+1. **Bootstrap verification:** Confirm the admitted bootstrap seed compiles `#Task`, `#Task(.All|.Race|.Any)`, `#Task(.Group, limit:, stack:)`, `g: #Task(.Group) { ... }`, and inner `#Task` spawns across O0/O1/O2.
+2. **Automated migration (`LANGUAGE_REWRITES` + `jet fix`):** Add a single deterministic rewrite rule migrating `task.all`, `task.race`, `task.any`, `task.group [g][(limit:, stack:)]`, and inner `task` spawns to `#Task(.All)` (explicit whenever inside a group, bare `#Task` allowed outside), `#Task(.Race)`, `#Task(.Any)`, `#Task(.Group, ...)` / `g: #Task(.Group, ...)`, and `#Task`. Run repo-wide over all 866 hits (`Compiler` 332, `Core` 11, `Docs` 3, `Examples` 80, `Jetpack` 2, `Tests` 380, `Tools` 8) plus `task.spawn` (4) and coordinate `task.timeout` (38).
+3. **Retire legacy syntax & `task` keyword:** Delete legacy `task.all`/`task.race`/`task.any`/`task.group` and bare `task` spawn parse paths in `JetParser/Source/Parser/{Expressions,Statements}.jet` and legacy formatter paths in `Formatter/{Expressions,Statements}.jet`; emit a registered teaching diagnostic with a Safe fix-it if legacy `task.all`/`task.race`/`task.any`/`task.group` is written; unreserve `task` as an ordinary identifier and prove `task: 42` compiles cleanly on O0/O1/O2.
+4. **Clean compiler/registry/doc/editor surfaces:** Update `Spellings.jet`, `EffectsSurface.jet`, `AST/Expressions.jet`, `AST/Names.jet`, `BuildExpr.jet`, `SyntaxDictionaryData.jet`, `Docs/Spec/spec.md`, `Docs/Spec/Reference/syntax-surface.jet`, `syntax-decisions.md`, and regenerate editor grammars (`jet self devtools grammars`).
+5. **Proof & close gate:** O0/O1/O2 goldens covering `#Task` (bare `.All`), `#Task(.All)` nested inside `#Task(.Group)`, `#Task(.Race)`, `#Task(.Any)`, bound & unbound `#Task(.Group, limit:, stack:)`, user identifier `task: Int`, formatter round-trip idempotence, UI snapshots for every new/reworded diagnostic (including `#Task(.Group)` in expression position, unknown `#Task(.Mode)`, and bare `#Task` spawn outside a group), zero remaining `task.(all|race|any|group)` outside retired-diagnostic UI fixtures, and the targeted close gate.
