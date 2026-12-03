@@ -7,8 +7,10 @@ use {
     jet_foundation.[
         BodyTree,
         FnBody,
+        NodeKind,
         Span,
         StmtKind,
+        TTryConvert,
         TextEdit,
         Interner,
         TYPE_ID_NEVER,
@@ -371,67 +373,184 @@ lsp_extract_reindent_body: fn(raw: String, strip_final_return: Bool{false}) -> S
     out.join("\n")
 }
 
-// Format a checked return type as a clean Jet function signature suffix
-// (omitting redundant `Never!` and using unit-fallible ` Err!` without `->`).
-lsp_extract_return_suffix: fn(interner: Interner, ret_ty: TypeID) -> String {
-    if type_view(interner, ret_ty) == .Result(ok, err) {
-        is_unit: ok == TYPE_ID_UNIT
-        is_never: err == TYPE_ID_NEVER
-        if is_never {
-            if is_unit { return "" }
-            return " -> {semindex_footprint_display_type(interner, ok)}"
+// Whether any statement in `stmts` contains a `Defer` or `DeferClose` whose
+// cleanup timing would change if moved into an extracted helper.
+lsp_extract_contains_defer: fn(tree: BodyTree, stmts: [Int]) -> Bool {
+    loop idx in stmts {
+        stmt: body_stmt(tree, idx)
+        if stmt == {
+            .Defer(_, _) | .DeferClose(_, _, _) -> return true
+            .If(_, then_body, else_body, _, _) -> {
+                if lsp_extract_contains_defer(tree, then_body) { return true }
+                if else_body == .Val(eb) && lsp_extract_contains_defer(tree, eb) { return true }
+            }
+            .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Region(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .ContractScope(_, body, _, _, _) | .TaskGroup(_, _, body, _) | .SentryPolicy(_, body, _) | .Impure(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) -> {
+                if lsp_extract_contains_defer(tree, body) { return true }
+            }
+            .Match(_, arms, _, _) -> {
+                loop arm in arms {
+                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                }
+            }
+            .EnumMatch(_, arms, else_body, _, _) -> {
+                loop arm in arms {
+                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                }
+                if else_body == .Val(eb) && lsp_extract_contains_defer(tree, eb) { return true }
+            }
+            .RangeSwitch(_, arms, else_body, _) -> {
+                loop arm in arms {
+                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                }
+                if lsp_extract_contains_defer(tree, else_body) { return true }
+            }
+            .MixedSwitch(_, _, arms, else_body, _) -> {
+                loop arm in arms {
+                    if lsp_extract_contains_defer(tree, arm.body) { return true }
+                }
+                if else_body == .Val(eb) && lsp_extract_contains_defer(tree, eb) { return true }
+            }
+            .Contract(_) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
         }
-        if is_unit { return " {semindex_footprint_display_type(interner, err)}!" }
-        return " -> {semindex_footprint_display_type(interner, ret_ty)}"
     }
-    if ret_ty == TYPE_ID_UNIT { return "" }
-    " -> {semindex_footprint_display_type(interner, ret_ty)}"
+    false
 }
 
-// `Extract function` code action (`refactor.extract`): turns the selected
-// checked block or statement range into a module-local function whose
-// parameters carry the exact inferred footprint (`x: T`, `x: ^T`, `x: ^^T`).
-lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeAction? {
-    if start >= end { return None }
-    module_path: view.module_path ?? return None
-    doc_idx: lsp_module_index(view.checked, module_path) ?? return None
+// Whether a checked `Try` / `TryWithContext` node actually propagates failure
+// rather than unwrapping an infallible `Result<T, Never>` rail.
+lsp_node_is_fallible_try: fn(kind: NodeKind) -> Bool {
+    if kind == .Try(_, conversion, failure) {
+        if conversion == TTryConvert.Never { return false }
+        return if failure == {
+            .Infallible -> false
+            .Result(_, err_ty) -> err_ty != TYPE_ID_NEVER
+            .Optional(_) | .Diverges(_) -> true
+        }
+    }
+    if kind == .TryWithContext(_, _, convert, _, _, _) {
+        return convert != TTryConvert.Never
+    }
+    false
+}
+
+// Whether any checked node inside `span` propagates failure (`!` / `Try`).
+lsp_extract_contains_try: fn(tree: BodyTree, span: Span) -> Bool {
+    loop node in tree.nodes {
+        if node.span.start < span.start || node.span.end > span.end { skip }
+        if lsp_node_is_fallible_try(node.kind) {
+            return true
+        }
+    }
+    false
+}
+
+// Format a checked return and effect signature suffix for an extracted helper.
+// Matches `semindex_signature_tail`: `Panic` and `Mem` are deny-only and never
+// shown in a positive `-[...]>` ceiling.
+lsp_extract_signature_suffix: fn(interner: Interner, ret_ty: TypeID, returns_value: Bool, propagates_failure: Bool, effects: [String]) -> String {
+    ^err_text: ""
+    ^ok_text: ""
+    if !type_is_none(ret_ty) {
+        if type_view(interner, ret_ty) == .Result(ok, err) {
+            if err != TYPE_ID_NEVER {
+                err_text = "{semindex_footprint_display_type(interner, err)}!"
+            }
+            if returns_value && ok != TYPE_ID_UNIT {
+                ok_text = semindex_footprint_display_type(interner, ok)
+            }
+        } else if returns_value && ret_ty != TYPE_ID_UNIT {
+            ok_text = semindex_footprint_display_type(interner, ret_ty)
+        }
+    }
+    ^tail: ""
+    if ok_text != "" && (propagates_failure || returns_value) && err_text != "" {
+        tail = "{ok_text} {err_text}"
+    } else if ok_text != "" {
+        tail = ok_text
+    } else if propagates_failure && err_text != "" {
+        tail = err_text
+    }
+    ^shown_effects: [String]{}
+    loop eff in effects {
+        is_deny_only: eff == "Panic" || eff == "Mem" || eff.starts_with("Panic.") || eff.starts_with("Mem.")
+        if !is_deny_only { shown_effects.push("{eff}") }
+    }
+    if shown_effects.len() > 0 {
+        row: "-[{shown_effects.join(", ")}]>"
+        if tail != "" { return " {row} {tail}" }
+        return " {row}"
+    }
+    if ok_text != "" { return " -> {tail}" }
+    if tail != "" { return " {tail}" }
+    ""
+}
+
+// Checked `Extract function` plan: verifies control flow, capture, ownership,
+// evaluation order, and effects/failure propagation, returning either ready
+// edits or a refusal with the exact violated invariant.
+lsp_extract_function_plan: fn(view: LSPView, start: Int, end: Int) -> LSPRefactorPlan {
+    if start >= end {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection is empty"}
+    }
+    module_path: view.module_path ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "document has no checked module"}
+    doc_idx: lsp_module_index(view.checked, module_path) ?? return LSPRefactorPlan.Refused{invariant: "capture", reason: "checked module not found"}
     doc_module: view.checked.modules[doc_idx]
     range: Span{start: start, end: end}
-    fn_idx: semindex_footprint_find_function(doc_module.functions, range) ?? return None
+    fn_idx: semindex_footprint_find_function(doc_module.functions, range) ?? return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection is not inside a checked function body"}
     fn_body: doc_module.functions[fn_idx]
     ^selected: [Int]{}
     semindex_footprint_select_stmts(fn_body.tree, fn_body.body, range, ^selected)
-    if selected.len() == 0 { return None }
-    if lsp_extract_has_escaping_loop_jump(fn_body.tree, selected) { return None }
+    if selected.len() == 0 {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection does not cover complete statements"}
+    }
+    if lsp_extract_has_escaping_loop_jump(fn_body.tree, selected) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a loop jump (break or continue) targeting an enclosing loop"}
+    }
+    if lsp_extract_contains_defer(fn_body.tree, selected) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a defer statement whose cleanup timing would change"}
+    }
     // Check return shape: either no `return` at all, or a single final `return <value>`.
     ^returns_value: false
     last_stmt: body_stmt(fn_body.tree, selected[selected.len() - 1])
     ^earlier: [Int]{}
     loop i in 0..<selected.len() - 1 { earlier.push(selected[i]) }
-    if lsp_extract_contains_return(fn_body.tree, earlier) { return None }
+    if lsp_extract_contains_return(fn_body.tree, earlier) {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains an early return before the end of the selected block"}
+    }
     if {
         last_stmt == .Return(val_opt, _) -> {
-            if val_opt == None || type_is_none(fn_body.ret) { return None }
+            if val_opt == None || type_is_none(fn_body.ret) {
+                return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection ends with a bare return that cannot be extracted"}
+            }
             returns_value = true
         }
-        lsp_extract_contains_return(fn_body.tree, [Int]{selected[selected.len() - 1]}) -> return None
+        lsp_extract_contains_return(fn_body.tree, [Int]{selected[selected.len() - 1]}) -> {
+            return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection contains a nested return statement"}
+        }
         else -> {}
     }
-    footprint: semindex_block_footprint(view.checked.interner, view.checked.modules, view.checked.index, module_path, range, name_ledger: view.checked.name_ledger) ?? return None
-    if lsp_extract_has_escaping_local(fn_body, selected, footprint.span.end) { return None }
+    footprint: semindex_block_footprint(view.checked.interner, view.checked.modules, view.checked.index, module_path, range, name_ledger: view.checked.name_ledger) ?? return LSPRefactorPlan.Refused{invariant: "ownership", reason: "could not compute checked block footprint"}
+    if lsp_extract_has_escaping_local(fn_body, selected, footprint.span.end) {
+        return LSPRefactorPlan.Refused{invariant: "capture", reason: "a local declared inside the selection is used after the selected block"}
+    }
     params: semindex_block_footprint_params(footprint)
-    // Skip extracting blocks that directly require `self` as a standalone param.
     loop param in params {
-        if param.name == "self" { return None }
+        if param.name == "self" {
+            return LSPRefactorPlan.Refused{invariant: "capture", reason: "selection captures receiver `self` directly"}
+        }
+        if type_is_none(param.ty) {
+            return LSPRefactorPlan.Refused{invariant: "ownership", reason: "captured local `{param.name}` has unresolved type"}
+        }
     }
     bytes: view.doc.text.bytes()
-    // Align replacement range to full selected lines covering `footprint.span`.
     first_line: lsp_footprint_line_bounds(bytes, footprint.span.start)
     last_line: lsp_footprint_line_bounds(bytes, if footprint.span.end > footprint.span.start { footprint.span.end - 1 } else { footprint.span.end })
     replace_span: Span{start: first_line.start, end: last_line.end}
     raw_block: foundation_byte_text(bytes, replace_span.start, replace_span.end)
-    if raw_block.trim() == "" { return None }
-    // Determine indentation of the first non-blank line in the selection.
+    if raw_block.trim() == "" {
+        return LSPRefactorPlan.Refused{invariant: "control_flow", reason: "selection is blank"}
+    }
+    propagates_failure: lsp_extract_contains_try(fn_body.tree, replace_span)
     ^base_indent: ""
     loop line in raw_block.split("\n").to_list() {
         if line.trim() != "" {
@@ -448,24 +567,29 @@ lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeA
         param_decls.push("{param.name}: {sigil}{ty_text}")
         call_args.push("{sigil}{param.name}")
     }
-    ^ret_suffix: ""
-    if returns_value {
-        if !type_is_none(fn_body.ret) {
-            ret_suffix = lsp_extract_return_suffix(view.checked.interner, fn_body.ret)
-        }
-    }
+    sig_suffix: lsp_extract_signature_suffix(view.checked.interner, fn_body.ret, returns_value, propagates_failure, footprint.effects)
     body_text: lsp_extract_reindent_body(raw_block, strip_final_return: returns_value)
-    helper_def: "{helper_name}: fn({param_decls.join(", ")}){ret_suffix} {{\n{body_text}\n}}\n\n"
+    helper_def: "{helper_name}: fn({param_decls.join(", ")}){sig_suffix} {{\n{body_text}\n}}\n\n"
     call_prefix: if returns_value { "return " } else { "" }
-    call_line: "{base_indent}{call_prefix}{helper_name}({call_args.join(", ")})"
+    call_bang: if propagates_failure { "!" } else { "" }
+    call_line: "{base_indent}{call_prefix}{helper_name}({call_args.join(", ")}){call_bang}"
     insert_at: lsp_extract_insert_offset(doc_module, semindex_footprint_function_span(fn_body))
     insert_edit: TextEdit{span: Span{start: insert_at, end: insert_at}, new_text: helper_def}
     replace_edit: TextEdit{span: replace_span, new_text: call_line}
     title: "Extract function ({semindex_block_footprint_summary(footprint)})"
-    Val(LSPCodeAction{
+    LSPRefactorPlan.Ready{
         title: title,
         kind: "refactor.extract",
-        preferred: false,
         edits: [TextEdit]{insert_edit, replace_edit},
-    })
+    }
+}
+
+// `Extract function` code action (`refactor.extract`): turns the selected
+// checked block or statement range into a module-local function whose
+// parameters carry the exact inferred footprint (`x: T`, `x: ^T`, `x: ^^T`).
+lsp_extract_function_action: fn(view: LSPView, start: Int, end: Int) -> LSPCodeAction? {
+    if lsp_extract_function_plan(view, start, end) == {
+        .Ready(title, kind, edits) -> Val(LSPCodeAction{title: title, kind: kind, preferred: false, edits: edits})
+        .Refused(_, _) -> None
+    }
 }

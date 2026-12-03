@@ -1,0 +1,119 @@
+# Checked extract and inline transforms (`refactor.extract`, `refactor.inline`)
+# and their before/after or refusal receipts (`jet.refactorReceipt`):
+# verifies evaluation order, capture, control flow, ownership, and effects
+# over the checked semantic index.
+env: NO_COLOR=1
+session lsp content-length: jet self lsp
+stderr: null
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+recv lsp until $.id = 1
+stdout: ~ "\"refactor.extract\"" # initialize advertises refactor.extract
+stdout: ~ "\"refactor.inline\"" # initialize advertises refactor.inline
+stdout: ~ "\"jet.refactorReceipt\"" # initialize advertises jet.refactorReceipt
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+
+# Open clean document covering safe and unsafe extract/inline scenarios.
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/refactors.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"use core.files\\n\\nadd_one: fn(n: Int) -> Int {\\n    n + 1\\n}\\n\\nrev_sub: fn(a: Int, b: Int) -> Int {\\n    b - a\\n}\\n\\nfact: fn(n: Int) -> Int {\\n    if n <= 1 { return 1 }\\n    n * fact(n - 1)\\n}\\n\\nmay_fail: fn(path: String) -[FS.Write]> IOError! {\\n    files.write(path, \\\"x\\\")!\\n}\\n\\nbump_val: fn(v: ^Int) -> Int {\\n    v += 1\\n    v\\n}\\n\\nextract_ok: fn(acc: ^Int, path: String) -[FS.Write]> IOError! {\\n    acc += 1\\n    files.write(path, \\\"ok\\\")!\\n}\\n\\nextract_bad: fn(limit: Int) -> Int {\\n    ^i: 0\\n    loop i < limit {\\n        if i == 2 { break }\\n        i += 1\\n    }\\n    temp: i + 1\\n    temp + 2\\n}\\n\\ninline_cases: fn(x: Int) -> Int {\\n    step: x + 1\\n    ^count: 10\\n    snap: count + 1\\n    count += 1\\n    a: add_one(step)\\n    c: rev_sub(bump_val(^count), bump_val(^count))\\n    d: fact(3)\\n    a + c + d + snap\\n}\\n\\neffect_local_bad: fn(path: String) -[FS.Write]> IOError! {\\n    may_fail(path)!\\n}\\n\"}}}"
+recv lsp until $.params.uri = "file://{work}/refactors.jet"
+json: stdout doc $.params.diagnostics[?severity=1] #= 0
+
+# 1. Extract function (ready receipt): preserves ^acc ownership, -[FS.Write]> effect, and IOError! failure propagation.
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"extract_function\",{\"start\":{\"line\":25,\"character\":4},\"end\":{\"line\":26,\"character\":28}}]}}"
+recv lsp until $.id = 2
+json: stdout doc $.result.kind = "jet.refactor-receipt/v1"
+json: stdout doc $.result.transform = "extract_function"
+json: stdout doc $.result.status = "ready"
+json: stdout doc $.result.invariants.evaluation_order = "preserved"
+json: stdout doc $.result.invariants.capture = "preserved"
+json: stdout doc $.result.invariants.control_flow = "preserved"
+json: stdout doc $.result.invariants.ownership = "preserved"
+json: stdout doc $.result.invariants.effects = "preserved"
+json: stdout doc $.result.staged_check.ok = true
+json: stdout doc $.result.staged_check.error_count = 0
+stdout: ~ "-[FS.Write]> IOError!" # extracted helper preserves effect row and failure contract
+stdout: ~ "_extracted(^acc, path)!" # replacement call carries ^ ownership mark and ! failure propagation
+
+# 2. Extract function (refusal receipt: control_flow — escaping break).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"extract_function\",{\"start\":{\"line\":32,\"character\":8},\"end\":{\"line\":33,\"character\":14}}]}}"
+recv lsp until $.id = 3
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "control_flow"
+json: stdout doc $.result.after = null
+
+# 3. Extract function (refusal receipt: capture — escaping local `temp`).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"extract_function\",{\"start\":{\"line\":35,\"character\":4},\"end\":{\"line\":35,\"character\":15}}]}}"
+recv lsp until $.id = 4
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "capture"
+
+# 4. Inline local (ready receipt + advertised refactor.inline code action): `step: x + 1`.
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/refactors.jet\"},\"range\":{\"start\":{\"line\":40,\"character\":4},\"end\":{\"line\":40,\"character\":8}},\"context\":{\"diagnostics\":[],\"only\":[\"refactor.inline\"]}}}"
+recv lsp until $.id = 5
+json: stdout doc $.result #= 1
+json: stdout doc $.result[0].kind = "refactor.inline"
+json: stdout doc $.result[0].title = "Inline local `step`"
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_local\",{\"line\":40,\"character\":5}]}}"
+recv lsp until $.id = 6
+json: stdout doc $.result.status = "ready"
+json: stdout doc $.result.staged_check.ok = true
+json: stdout doc $.result.staged_check.error_count = 0
+stdout: ~ "a: add_one((x + 1))" # inlined local preserves expression precedence
+
+# 5. Inline local (refusal receipt: ownership — mutable local `^count`).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_local\",{\"line\":41,\"character\":6}]}}"
+recv lsp until $.id = 7
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "ownership"
+
+# 6. Inline local (refusal receipt: evaluation_order — `snap` reads `count` which is mutated before use).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_local\",{\"line\":42,\"character\":5}]}}"
+recv lsp until $.id = 8
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "evaluation_order"
+
+# 7. Inline function (ready receipt + advertised refactor.inline code action): `add_one(step)`.
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/refactors.jet\"},\"range\":{\"start\":{\"line\":44,\"character\":7},\"end\":{\"line\":44,\"character\":14}},\"context\":{\"diagnostics\":[],\"only\":[\"refactor.inline\"]}}}"
+recv lsp until $.id = 9
+json: stdout doc $.result #= 1
+json: stdout doc $.result[0].kind = "refactor.inline"
+json: stdout doc $.result[0].title = "Inline function `add_one`"
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_function\",{\"line\":44,\"character\":8}]}}"
+recv lsp until $.id = 10
+json: stdout doc $.result.status = "ready"
+json: stdout doc $.result.staged_check.ok = true
+json: stdout doc $.result.staged_check.error_count = 0
+stdout: ~ "a: (step + 1)" # inlined function call substitutes parameter cleanly
+
+# 8. Inline function (refusal receipt: evaluation_order — `rev_sub` reverses side-effecting argument order).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_function\",{\"line\":45,\"character\":8}]}}"
+recv lsp until $.id = 11
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "evaluation_order"
+
+# 9. Inline function (refusal receipt: control_flow — recursive `fact(3)`).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_function\",{\"line\":46,\"character\":8}]}}"
+recv lsp until $.id = 12
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "control_flow"
+
+# 10. Inline function (refusal receipt: effects — fallible/effectful `may_fail(path)`).
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/refactors.jet\",\"inline_function\",{\"line\":51,\"character\":5}]}}"
+recv lsp until $.id = 13
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "effects"
+
+# 11. Inline function (refusal receipt: capture — `with_bonus` references `bonus` shadowed at call site).
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/shadow.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"bonus: fn() -> Int {\\n    5\\n}\\n\\nwith_bonus: fn(x: Int) -> Int {\\n    x + bonus()\\n}\\n\\ncall_shadow: fn() -> Int {\\n    bonus: 99\\n    with_bonus(bonus)\\n}\\n\"}}}"
+recv lsp until $.params.uri = "file://{work}/shadow.jet"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.refactorReceipt\",\"arguments\":[\"file://{work}/shadow.jet\",\"inline_function\",{\"line\":10,\"character\":6}]}}"
+recv lsp until $.id = 14
+json: stdout doc $.result.status = "refused"
+json: stdout doc $.result.violated_invariant = "capture"
+
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"shutdown\",\"params\":null}"
+recv lsp until $.id = 15
+close lsp
+exit: 0

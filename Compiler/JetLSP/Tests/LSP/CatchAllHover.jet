@@ -1,6 +1,25 @@
 // Hover on `#CatchAll` (and its `else` keyword) lists the unlisted closed-set
 // cases absorbed by the catch-all arm.
-use jet_lsp.[LSPServer, lsp_server]
+use {
+    jet_driver.[JetDriverSourceDocument, JetDriverToolStageItem]
+    jet_foundation.[
+        BodyParameter,
+        FnBody,
+        ModuleID,
+        NameVisibility,
+        Span,
+        TCatchAllFact,
+        TEffectFacts,
+        TEffectSpan,
+        TFailureCarrier,
+        TFuncKind,
+        TGenericParam,
+        TWebParamReconstruction,
+        TYPE_ID_UNIT,
+        body_tree_new,
+    ]
+    jet_lsp.[LSPChecked, LSPChecker, LSPServer, lsp_server]
+}
 
 LSP_TEST_CATCH_ALL_SOURCE: ```Status: enum {
     Draft,
@@ -18,8 +37,74 @@ bucket: fn(s: Status) -> String {
 }
 ```
 
+LSPCatchAllFixtureChecker: struct {
+    impl LSPChecker {
+        check: fn(self, entry: String, overlays: [JetDriverSourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> LSPChecked {
+            ^checked: LSPFixtureChecker{}.check(entry, overlays)
+            if checked.modules.len() > 0 {
+                src: checked.modules[0].source
+                marker_start: src.find("#CatchAll") ?? 0
+                else_start: src.find("else ->") ?? 0
+                fact: TCatchAllFact{
+                    arm_span: Span{start: else_start, end: else_start + 18},
+                    marker_span: Span{start: marker_start, end: marker_start + 9},
+                    subject: "Status",
+                    cases: [String]{".Review", ".Approved"},
+                }
+                checked.modules[0].functions.push(FnBody{
+                    name: "bucket",
+                    module_name: "main",
+                    module_identity: ModuleID{id: U32{0}},
+                    key: "main.bucket",
+                    source_file: "/w/main.jet",
+                    source_span: Span{start: 0, end: src.count_bytes()},
+                    failure_carrier: TFailureCarrier.Infallible,
+                    effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}},
+                    web_bucket: None,
+                    web_marker: None,
+                    visibility: NameVisibility.Public,
+                    foreign: None,
+                    params: [BodyParameter]{},
+                    web_param_reconstructions: [TWebParamReconstruction]{},
+                    ret: TYPE_ID_UNIT,
+                    return_view_provenance: None,
+                    generic_params: [TGenericParam]{},
+                    is_main: false,
+                    line: 8,
+                    synthetic: false,
+                    is_unsafe: false,
+                    unsafe_gate: None,
+                    is_pure: true,
+                    memo_bound: None,
+                    memo_unbounded: false,
+                    is_reactive: false,
+                    reactive_upgrades: [String]{},
+                    is_inline: false,
+                    is_inline_always: false,
+                    is_scalar: false,
+                    kernel_proof: None,
+                    uses_stack_sentry: false,
+                    body: [Int]{},
+                    kind: TFuncKind.TopLevel,
+                    catch_alls: [TCatchAllFact]{fact},
+                    tree: body_tree_new(),
+                })
+            }
+            checked
+        }
+
+        stage: fn(self, entry: String, overlays: ^^[JetDriverSourceDocument], stage: String, bodies: [Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI.Asm]> [[JetDriverToolStageItem]] {
+            LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+        }
+
+        sources: fn(self, root: String) -[FS]> [JetDriverSourceDocument] {
+            LSPFixtureChecker{}.sources(root)
+        }
+    }
+}
+
 #Test("hover on #CatchAll and its else keyword shows covered unlisted enum cases") {
-    ^server: lsp_server(LSPFixtureChecker{})
+    ^server: lsp_server(LSPCatchAllFixtureChecker{})
     lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_CATCH_ALL_SOURCE)
     // Line 11: `        #CatchAll else -> "workflow"`
     // Column 10 sits inside `#CatchAll`; column 19 sits inside `else`.

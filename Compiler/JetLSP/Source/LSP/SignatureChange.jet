@@ -1,0 +1,560 @@
+// Checked signature-change preview: resolves one declaration identity from the
+// semantic index, requires explicit user-supplied caller values for added
+// parameters (never guessing values by type alone), reads visibility strictly
+// from Sema facts (NameLedger / FnBody.visibility, never source text), finds
+// exact checked callers across open documents, blocks complete migration on
+// unresolved uses (higher-order references, check errors, generated sites,
+// spread/arity mismatches), stages edits in memory overlays (never on disk),
+// re-checks through the existing checker, and returns versioned edits.
+use {
+    core.encoding.[Dyn]
+    jet_driver.[JetDriverDocModule, JetDriverSourceDocument]
+    jet_foundation.[
+        NameVisibility,
+        Span,
+        TextEdit,
+        access_sigil,
+        foundation_byte_text,
+        foundation_json_integer,
+        foundation_json_quote,
+        name_ledger_declaration,
+        name_ledger_visible,
+        type_name,
+    ]
+    jet_lexer.[
+        TOKEN_COMMA,
+        TOKEN_DOT_DOT_DOT,
+        TOKEN_LBRACE,
+        TOKEN_LBRACKET,
+        TOKEN_LPAREN,
+        TOKEN_RBRACE,
+        TOKEN_RBRACKET,
+        TOKEN_RPAREN,
+        lex,
+    ]
+    jet_semindex.[SemCallable, SemDef]
+}
+
+LSP_SIGNATURE_CHANGE_USAGE: "jet.signatureChangePreview expects arguments [{{uri, position|symbol, parameters, documentVersions?}}]"
+
+LSPSigParamSpec: struct {
+    source_index: Int,
+    name: String,
+    ty: String,
+    access: String,
+    caller_value: String?,
+}
+
+LSPSigArgSpan: struct {
+    span: Span,
+    text: String,
+    has_spread: Bool,
+}
+
+LSPSigCallArgs: struct {
+    open_paren: Int,
+    close_paren: Int,
+    args: [LSPSigArgSpan],
+}
+
+LSPSigOccurrence: struct {
+    uri: String,
+    path: String,
+    source: String,
+    version: Int,
+    module_index: Int,
+    span: Span,
+    is_external: Bool,
+}
+
+// Apply non-overlapping byte-span edits to `source` in descending byte order.
+lsp_apply_byte_edits: fn(source: String, edits: [TextEdit]) -> String? {
+    if edits.len() == 0 { return Val("{source}") }
+    ^ordered: [TextEdit]{}
+    loop edit in edits {
+        ordered.push(TextEdit{span: edit.span, new_text: "{edit.new_text}"})
+    }
+    ordered.sort_by(fn(left: TextEdit, right: TextEdit) {
+        if right.span.start != left.span.start { return right.span.start <=> left.span.start }
+        right.span.end <=> left.span.end
+    })
+    ^out: "{source}"
+    loop edit in ordered {
+        bytes: out.bytes()
+        if edit.span.start < 0 || edit.span.end < edit.span.start || edit.span.end > bytes.len() {
+            return None
+        }
+        head: foundation_byte_text(bytes, 0, edit.span.start)
+        tail: foundation_byte_text(bytes, edit.span.end, bytes.len())
+        out = "{head}{edit.new_text}{tail}"
+    }
+    Val(out)
+}
+
+// Find the `(...)` parameter list span of a declaration starting at `decl_start`.
+lsp_sig_decl_param_span: fn(source: String, decl_start: Int) -> Span? {
+    lexed: lex(source.bytes())
+    ^open_offset: -1
+    ^depth: 0
+    loop token in lexed.tokens {
+        if token.span.start < decl_start { skip }
+        if open_offset < 0 {
+            if token.kind == TOKEN_LPAREN {
+                open_offset = token.span.start
+                depth = 1
+            }
+            skip
+        }
+        if token.kind == TOKEN_LPAREN { depth += 1 }
+        if token.kind == TOKEN_RPAREN {
+            depth -= 1
+            if depth == 0 {
+                return Val(Span{start: open_offset, end: token.span.end})
+            }
+        }
+    }
+    None
+}
+
+// Parse a direct call argument list starting immediately after `ref_end`.
+// Returns None when the occurrence is not followed by `(` (e.g. higher-order use).
+lsp_sig_parse_call_args: fn(source: String, ref_end: Int) -> LSPSigCallArgs? {
+    lexed: lex(source.bytes())
+    ^open_idx: -1
+    loop (idx, token) in lexed.tokens {
+        if token.span.start < ref_end { skip }
+        if token.kind == TOKEN_LPAREN {
+            open_idx = idx
+        }
+        break
+    }
+    if open_idx < 0 { return None }
+    bytes: source.bytes()
+    open_paren: lexed.tokens[open_idx].span.start
+    ^depth: 1
+    ^close_idx: -1
+    ^args: [LSPSigArgSpan]{}
+    ^arg_start: lexed.tokens[open_idx].span.end
+    ^arg_has_tokens: false
+    ^arg_has_spread: false
+    ^cursor: open_idx + 1
+    loop cursor < lexed.tokens.len() {
+        tok: lexed.tokens[cursor]
+        if tok.kind == TOKEN_LPAREN || tok.kind == TOKEN_LBRACKET || tok.kind == TOKEN_LBRACE {
+            if depth == 1 && !arg_has_tokens { arg_start = tok.span.start }
+            arg_has_tokens = true
+            depth += 1
+            cursor += 1
+            skip
+        }
+        if tok.kind == TOKEN_RPAREN || tok.kind == TOKEN_RBRACKET || tok.kind == TOKEN_RBRACE {
+            depth -= 1
+            if depth == 0 {
+                if tok.kind != TOKEN_RPAREN { return None }
+                if arg_has_tokens {
+                    arg_end: lexed.tokens[cursor - 1].span.end
+                    args.push(LSPSigArgSpan{
+                        span: Span{start: arg_start, end: arg_end},
+                        text: foundation_byte_text(bytes, arg_start, arg_end).trim(),
+                        has_spread: arg_has_spread,
+                    })
+                }
+                close_idx = cursor
+                break
+            }
+            cursor += 1
+            skip
+        }
+        if depth == 1 && tok.kind == TOKEN_COMMA {
+            arg_end: if arg_has_tokens { lexed.tokens[cursor - 1].span.end } else { tok.span.start }
+            args.push(LSPSigArgSpan{
+                span: Span{start: arg_start, end: arg_end},
+                text: foundation_byte_text(bytes, arg_start, arg_end).trim(),
+                has_spread: arg_has_spread,
+            })
+            arg_start = tok.span.end
+            arg_has_tokens = false
+            arg_has_spread = false
+            cursor += 1
+            skip
+        }
+        if depth == 1 {
+            if !arg_has_tokens { arg_start = tok.span.start }
+            arg_has_tokens = true
+            if tok.kind == TOKEN_DOT_DOT_DOT { arg_has_spread = true }
+        }
+        cursor += 1
+    }
+    if close_idx < 0 { return None }
+    Val(LSPSigCallArgs{
+        open_paren: open_paren,
+        close_paren: lexed.tokens[close_idx].span.end,
+        args: args,
+    })
+}
+
+// Read declaration visibility strictly from Sema facts (NameLedger first, then
+// checked FnBody.visibility). Never scans source text for `pub` or `priv`.
+lsp_sig_decl_visibility: fn(checked: LSPChecked, doc_module: JetDriverDocModule, def: SemDef) -> NameVisibility? {
+    if checked.name_ledger == .Val(ledger) {
+        if doc_module.name_module_index >= 0 && doc_module.name_module_index < ledger.facts.modules.len() {
+            if name_ledger_declaration(ledger, doc_module.name_module_index, def.name) == .Val(row) {
+                return Val(row.visibility)
+            }
+        }
+    }
+    loop func in doc_module.functions {
+        if func.name == def.name && lsp_span_holds(func.source_span, def.def_span.start) {
+            return if func.visibility == {
+                .Public -> Val(NameVisibility.Public)
+                .Package -> Val(NameVisibility.Package)
+                .Private -> Val(NameVisibility.Private)
+            }
+        }
+    }
+    None
+}
+
+lsp_sig_visibility_name: fn(vis: NameVisibility?) -> String {
+    v: vis ?? return "unavailable"
+    if v == {
+        .Public -> "public"
+        .Package -> "package"
+        .Private -> "private"
+    }
+}
+
+// Whether an occurrence in `caller_module_index` is visible from Sema's
+// visibility facts for a declaration in `decl_module_index`.
+lsp_sig_caller_visible: fn(checked: LSPChecked, decl_vis: NameVisibility?, decl_module_index: Int, caller_module_index: Int, decl_name: String) -> Bool {
+    if decl_module_index == caller_module_index && decl_module_index >= 0 { return true }
+    if decl_vis == Val(NameVisibility.Private) { return false }
+    if checked.name_ledger == .Val(ledger) {
+        if decl_module_index >= 0 && caller_module_index >= 0 {
+            return name_ledger_visible(ledger, caller_module_index, decl_module_index, decl_name)
+        }
+    }
+    decl_vis != Val(NameVisibility.Private)
+}
+
+// Collect all checked occurrences of `target` across the declaring view and
+// every other open document, filtering external callers by Sema visibility.
+lsp_sig_collect_occurrences: fn(server: LSPServer, view: LSPView, decl_module: JetDriverDocModule, def: SemDef, decl_vis: NameVisibility?, check_error_uris: ^[String]) -> [LSPSigOccurrence] {
+    target: LSPTarget{module_path: "{def.module_path}", span: def.def_span}
+    ^out: [LSPSigOccurrence]{}
+    ^seen: [String:Bool]{}
+    lsp_sig_collect_from_checked(server, view.checked, target, decl_module, def.name, decl_vis, ^seen, ^out)
+    if decl_module.physical_path == "" { return out }
+    ^uris: server.diagnostic_state.docs.keys().to_list()
+    uris.sort()
+    loop other_uri in uris {
+        if other_uri == view.uri { skip }
+        other_view: lsp_view_of(server, other_uri) ?? skip
+        ^matched_decl_path: String?{None}
+        loop mod_ref in other_view.checked.modules {
+            if lsp_source_paths_equal(mod_ref.physical_path, decl_module.physical_path) && lsp_checked_source_matches(mod_ref.source, decl_module.source) {
+                matched_decl_path = Val("{mod_ref.path}")
+                break
+            }
+        }
+        other_decl_path: matched_decl_path ?? skip
+        before: out.len()
+        lsp_sig_collect_from_checked(server, other_view.checked, LSPTarget{module_path: other_decl_path, span: target.span}, decl_module, def.name, decl_vis, ^seen, ^out)
+        if out.len() > before || !lsp_checked_is_clean(other_view.checked) {
+            if !lsp_checked_is_clean(other_view.checked) && !check_error_uris.contains(other_uri) {
+                check_error_uris.push("{other_uri}")
+            }
+        }
+    }
+    out
+}
+
+lsp_sig_collect_from_checked: fn(server: LSPServer, checked: LSPChecked, target: LSPTarget, decl_module: JetDriverDocModule, decl_name: String, decl_vis: NameVisibility?, seen: ^[String:Bool], out: ^[LSPSigOccurrence]) {
+    index: checked.index ?? return
+    decl_mod_idx: if lsp_module_index(checked, target.module_path) == .Val(slot) {
+        checked.modules[slot].name_module_index
+    } else {
+        decl_module.name_module_index
+    }
+    loop occ in lsp_occurrences(index, target, declaration: false) {
+        occ_mod_path: lsp_occurrence_module_path(index, target, occ)
+        mod_slot: lsp_module_index(checked, occ_mod_path) ?? skip
+        mod_ref: checked.modules[mod_slot]
+        if mod_ref.physical_path == "" || occ.span.end > mod_ref.source.count_bytes() { skip }
+        is_external: !lsp_source_paths_equal(mod_ref.physical_path, decl_module.physical_path)
+        if is_external && !lsp_sig_caller_visible(checked, decl_vis, decl_mod_idx, mod_ref.name_module_index, decl_name) {
+            skip
+        }
+        key: "{mod_ref.physical_path}:{occ.span.start}"
+        if seen.has_key(key) { skip }
+        seen[key] = true
+        ^uri: lsp_path_to_uri(mod_ref.physical_path)
+        ^version: 0
+        if lsp_open_doc_for_check_path(server, mod_ref.physical_path) == .Val(open_uri) {
+            if server.diagnostic_state.docs.get(open_uri) == .Val(open_doc) {
+                version = open_doc.version
+            }
+            uri = open_uri.move()
+        }
+        out.push(LSPSigOccurrence{
+            uri: uri,
+            path: "{mod_ref.physical_path}",
+            source: "{mod_ref.source}",
+            version: version,
+            module_index: mod_ref.name_module_index,
+            span: occ.span,
+            is_external: is_external,
+        })
+    }
+}
+
+lsp_sig_parse_params: fn(raw_params: [Dyn], callable: SemCallable, missing_values: ^[String]) -> [LSPSigParamSpec]? {
+    ^specs: [LSPSigParamSpec]{}
+    loop row in raw_params {
+        name: lsp_text_member(row, "name") ?? return None
+        if !lsp_valid_identifier(name) { return None }
+        source_index: if lsp_member(row, "sourceIndex") == .Val(sv) {
+            foundation_json_integer(sv) ?? -1
+        } else {
+            -1
+        }
+        ^ty_text: lsp_text_member(row, "type") ?? ""
+        ^access_text: lsp_text_member(row, "access") ?? ""
+        if source_index >= 0 {
+            if source_index >= callable.params.len() { return None }
+            existing: callable.params[source_index]
+            if ty_text == "" { ty_text = type_name(existing.ty) }
+            if access_text == "" { access_text = access_sigil(existing.access) }
+        } else {
+            if ty_text.trim() == "" { return None }
+        }
+        caller_value: lsp_text_member(row, "callerValue")
+        if source_index < 0 {
+            if caller_value == None || (caller_value ?? "").trim() == "" {
+                missing_values.push("{name}")
+            }
+        }
+        specs.push(LSPSigParamSpec{
+            source_index: source_index,
+            name: name,
+            ty: ty_text,
+            access: access_text,
+            caller_value: caller_value,
+        })
+    }
+    Val(specs)
+}
+
+lsp_sig_format_params: fn(specs: [LSPSigParamSpec]) -> String {
+    ^parts: [String]{}
+    loop spec in specs {
+        parts.push("{spec.name}: {spec.access}{spec.ty}")
+    }
+    "({parts.join(", ")})"
+}
+
+// `jet.signatureChangePreview` with arguments [spec_object]
+lsp_signature_change_preview_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
+    arguments: if (lsp_param(params, "arguments") ?? return lsp_error_response(id, -32602, LSP_SIGNATURE_CHANGE_USAGE)) == {
+        .Array(rows) -> rows
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
+            return lsp_error_response(id, -32602, LSP_SIGNATURE_CHANGE_USAGE)
+        }
+    }
+    if arguments.len() < 1 { return lsp_error_response(id, -32602, LSP_SIGNATURE_CHANGE_USAGE) }
+    spec: arguments[0]
+    uri: lsp_text_member(spec, "uri") ?? return lsp_error_response(id, -32602, LSP_SIGNATURE_CHANGE_USAGE)
+    // Reject stale client documentVersions before building any preview.
+    if lsp_member(spec, "documentVersions") == .Val(versions_obj) {
+        if versions_obj == .Object(entries) {
+            loop entry in entries {
+                expected_ver: foundation_json_integer(entry.value) ?? return lsp_error_response(id, -32602, "documentVersions values must be integers")
+                open_doc: server.diagnostic_state.docs.get(entry.key) ?? return lsp_error_response(id, -32801, "{entry.key} is no longer open")
+                if open_doc.version != expected_ver {
+                    return lsp_error_response(id, -32801, "{entry.key} changed from version {expected_ver} to {open_doc.version}; re-preview against current versions")
+                }
+            }
+        }
+    }
+    view: lsp_view_of(server, uri) ?? return lsp_error_response(id, -32602, "{uri} is not open")
+    index: view.checked.index ?? return lsp_error_response(id, -32603, "{uri} has no checked index")
+    selector: lsp_member(spec, "position") ?? (lsp_member(spec, "symbol") ?? return lsp_error_response(id, -32602, LSP_SIGNATURE_CHANGE_USAGE))
+    def_idx: lsp_callable_find_def_index(view, index, selector) ?? return lsp_error_response(id, -32602, "no checked callable matched the selected target")
+    def: index.definitions[def_idx].def
+    callable: if def.kind == {
+        .Function(c) -> c
+        .Module | .Struct(_, _) | .Enum(_, _) | .Trait | .Tag | .Type(_) | .Const | .EnumVariant(_) | .Field(_, _) | .Local(_, _) | .Param(_) -> {
+            return lsp_error_response(id, -32602, "target `{def.name}` is not a callable")
+        }
+    }
+    raw_params: lsp_member_rows(spec, "parameters")
+    ^missing_values: [String]{}
+    param_specs: lsp_sig_parse_params(raw_params, callable, ^missing_values) ?? return lsp_error_response(id, -32602, "malformed parameters specification")
+    decl_slot: lsp_module_index(view.checked, def.module_path) ?? return lsp_error_response(id, -32603, "declaring module not found")
+    decl_module: view.checked.modules[decl_slot]
+    decl_uri: if lsp_open_doc_for_check_path(server, decl_module.physical_path) == .Val(open_u) { open_u } else { lsp_path_to_uri(decl_module.physical_path) }
+    decl_version: if server.diagnostic_state.docs.get(decl_uri) == .Val(open_d) { open_d.version } else { view.doc.version }
+    decl_vis: lsp_sig_decl_visibility(view.checked, decl_module, def)
+    vis_name: lsp_sig_visibility_name(decl_vis)
+    old_sig: if lsp_symbol_for(view.checked.symbols, def) == .Val(sym) { "{sym.signature}" } else { "{def.qualified_name}" }
+    new_params_text: lsp_sig_format_params(param_specs)
+    decl_param_span: lsp_sig_decl_param_span(decl_module.source, def.def_span.start) ?? return lsp_error_response(id, -32603, "could not locate parameter list for `{def.name}`")
+    decl_old_params: foundation_byte_text(decl_module.source.bytes(), decl_param_span.start, decl_param_span.end)
+
+    ^unresolved_uses: [String]{}
+    ^blocked_reasons: [String]{}
+    ^needs_explicit: false
+    if missing_values.len() > 0 {
+        needs_explicit = true
+        loop missing_name in missing_values {
+            blocked_reasons.push("added parameter `{missing_name}` requires an explicit caller value; Jet does not guess values by type alone")
+        }
+    }
+    if view.checked.producer != None || decl_module.physical_path == "" {
+        unresolved_uses.push("{{\"kind\":\"generated_declaration\",\"uri\":{foundation_json_quote(decl_uri)},\"reason\":\"generated declarations cannot be automatically migrated\"}}")
+        blocked_reasons.push("declaration `{def.qualified_name}` is generated and cannot be automatically migrated")
+    }
+    ^check_error_uris: [String]{}
+    if !lsp_checked_is_clean(view.checked) {
+        check_error_uris.push("{view.uri}")
+    }
+    occurrences: lsp_sig_collect_occurrences(server, view, decl_module, def, decl_vis, ^check_error_uris)
+    loop err_uri in check_error_uris {
+        unresolved_uses.push("{{\"kind\":\"check_errors\",\"uri\":{foundation_json_quote(err_uri)},\"reason\":\"document has check errors that may hide callers\"}}")
+        blocked_reasons.push("document `{err_uri}` has check errors that may hide callers")
+    }
+
+    // Track edits and document versions across every participating URI.
+    ^edits_by_uri: [String:[TextEdit]]{}
+    ^source_by_uri: [String:String]{}
+    ^version_by_uri: [String:Int]{}
+    ^uri_order: [String]{}
+    edits_by_uri[decl_uri] = [TextEdit]{TextEdit{span: decl_param_span, new_text: "{new_params_text}"}}
+    source_by_uri[decl_uri] = "{decl_module.source}"
+    version_by_uri[decl_uri] = decl_version
+    uri_order.push("{decl_uri}")
+
+    ^caller_rows: [String]{}
+    ^external_caller_count: 0
+    loop occ in occurrences {
+        if !version_by_uri.has_key(occ.uri) {
+            version_by_uri[occ.uri] = occ.version
+            source_by_uri[occ.uri] = "{occ.source}"
+            edits_by_uri[occ.uri] = [TextEdit]{}
+            uri_order.push("{occ.uri}")
+        }
+        parsed_opt: lsp_sig_parse_call_args(occ.source, occ.span.end)
+        if parsed_opt == None {
+            range_json: lsp_range_json(lsp_byte_span_to_range(occ.source, occ.span))
+            snippet: foundation_byte_text(occ.source.bytes(), occ.span.start, occ.span.end)
+            unresolved_uses.push("{{\"kind\":\"higher_order_use\",\"uri\":{foundation_json_quote(occ.uri)},\"version\":{occ.version},\"range\":{range_json},\"text\":{foundation_json_quote(snippet)},\"reason\":\"non-call function reference blocks complete automatic migration\"}}")
+            blocked_reasons.push("unresolved non-call reference to `{def.name}` in {occ.uri}")
+            skip
+        }
+        parsed_call: parsed_opt
+        ^has_spread: false
+        loop arg in parsed_call.args {
+            if arg.has_spread { has_spread = true }
+        }
+        if has_spread {
+            call_span: Span{start: occ.span.start, end: parsed_call.close_paren}
+            range_json: lsp_range_json(lsp_byte_span_to_range(occ.source, call_span))
+            unresolved_uses.push("{{\"kind\":\"spread_argument\",\"uri\":{foundation_json_quote(occ.uri)},\"version\":{occ.version},\"range\":{range_json},\"reason\":\"call uses spread arguments\"}}")
+            blocked_reasons.push("spread argument call in {occ.uri}")
+            skip
+        }
+        ^new_args: [String]{}
+        ^arity_problem: false
+        loop spec_item in param_specs {
+            if spec_item.source_index >= 0 {
+                if spec_item.source_index >= parsed_call.args.len() {
+                    arity_problem = true
+                    break
+                }
+                new_args.push("{parsed_call.args[spec_item.source_index].text}")
+            } else {
+                val_text: (spec_item.caller_value ?? "").trim()
+                if val_text != "" { new_args.push(val_text) }
+            }
+        }
+        if arity_problem {
+            call_span: Span{start: occ.span.start, end: parsed_call.close_paren}
+            range_json: lsp_range_json(lsp_byte_span_to_range(occ.source, call_span))
+            unresolved_uses.push("{{\"kind\":\"arity_mismatch\",\"uri\":{foundation_json_quote(occ.uri)},\"version\":{occ.version},\"range\":{range_json},\"reason\":\"call argument count does not match existing parameter index\"}}")
+            blocked_reasons.push("call argument arity mismatch in {occ.uri}")
+            skip
+        }
+        args_span: Span{start: parsed_call.open_paren, end: parsed_call.close_paren}
+        new_args_text: "({new_args.join(", ")})"
+        call_span: Span{start: occ.span.start, end: parsed_call.close_paren}
+        old_call_text: foundation_byte_text(occ.source.bytes(), occ.span.start, parsed_call.close_paren)
+        callee_prefix: foundation_byte_text(occ.source.bytes(), occ.span.start, parsed_call.open_paren)
+        new_call_text: "{callee_prefix}{new_args_text}"
+        call_range_json: lsp_range_json(lsp_byte_span_to_range(occ.source, call_span))
+        if occ.is_external { external_caller_count += 1 }
+        caller_rows.push("{{\"uri\":{foundation_json_quote(occ.uri)},\"version\":{occ.version},\"external\":{occ.is_external},\"range\":{call_range_json},\"old_text\":{foundation_json_quote(old_call_text)},\"new_text\":{foundation_json_quote(new_call_text)}}}")
+        if !needs_explicit {
+            edits_by_uri[occ.uri].push(TextEdit{span: args_span, new_text: new_args_text})
+        }
+    }
+
+    // Check staged source in overlays (never on disk) when unblocked.
+    ^blocked: needs_explicit || unresolved_uses.len() > 0 || blocked_reasons.len() > 0
+    ^staged_ran: false
+    ^staged_ok: false
+    ^staged_error_count: 0
+    ^staged_diags_json: [String]{}
+    if !blocked {
+        staged_ran = true
+        ^staged_overlays: [JetDriverSourceDocument]{}
+        ^check_paths: [String]{}
+        loop base_overlay in server.overlays() {
+            overlay_uri: lsp_open_doc_for_check_path(server, base_overlay.path) ?? lsp_path_to_uri(base_overlay.path)
+            if edits_by_uri.has_key(overlay_uri) {
+                staged_text: lsp_apply_byte_edits(base_overlay.source, edits_by_uri[overlay_uri]) ?? "{base_overlay.source}"
+                staged_path: "{base_overlay.path}"
+                check_paths.push("{staged_path}")
+                staged_overlays.push(JetDriverSourceDocument{path: staged_path.move(), source: staged_text.move(), host: base_overlay.host})
+            } else {
+                staged_overlays.push(base_overlay)
+            }
+        }
+        loop check_path in check_paths {
+            rechecked: server.checker.check(check_path, staged_overlays)
+            loop diag in rechecked.diagnostics {
+                if !lsp_record_is_warning(lsp_diagnostic_record(diag), diag) {
+                    staged_error_count += 1
+                    staged_diags_json.push("{{\"code\":{foundation_json_quote(diag.code)},\"message\":{foundation_json_quote(diag.what)}}}")
+                }
+            }
+        }
+        staged_ok = staged_error_count == 0
+        if !staged_ok {
+            blocked = true
+            blocked_reasons.push("staged check reported {staged_error_count} error(s)")
+        }
+    }
+
+    // Build versioned documentVersions map and LSP documentChanges workspaceEdit.
+    uri_order.sort()
+    ^version_entries: [String]{}
+    ^doc_changes: [String]{}
+    loop u in uri_order {
+        ver: version_by_uri[u]
+        version_entries.push("{foundation_json_quote(u)}:{ver}")
+        if !blocked && edits_by_uri[u].len() > 0 {
+            text_edits: lsp_text_edits_json(source_by_uri[u], edits_by_uri[u])
+            doc_changes.push("{{\"textDocument\":{{\"uri\":{foundation_json_quote(u)},\"version\":{ver}}},\"edits\":{text_edits}}}")
+        }
+    }
+    complete_migration: !blocked && unresolved_uses.len() == 0
+    decl_range_json: lsp_range_json(lsp_byte_span_to_range(decl_module.source, def.def_span))
+    reasons_json: [loop r in blocked_reasons { foundation_json_quote(r) }].join(",")
+    workspace_edit_json: if blocked { "null" } else { "{{\"documentChanges\":[{doc_changes.join(",")}]}}" }
+    declaration_json: "{{\"name\":{foundation_json_quote(def.name)},\"qualified_name\":{foundation_json_quote(def.qualified_name)},\"semantic_identity\":{foundation_json_quote(def.identity)},\"visibility\":{foundation_json_quote(vis_name)},\"uri\":{foundation_json_quote(decl_uri)},\"version\":{decl_version},\"range\":{decl_range_json},\"old_signature\":{foundation_json_quote(old_sig)},\"old_params\":{foundation_json_quote(decl_old_params)},\"new_params\":{foundation_json_quote(new_params_text)}}}"
+    staged_json: "{{\"ran\":{staged_ran},\"ok\":{staged_ok},\"error_count\":{staged_error_count},\"diagnostics\":[{staged_diags_json.join(",")}]}}"
+    lsp_response(
+        id,
+        "{{\"kind\":\"jet.signature-change-preview/v1\",\"blocked\":{blocked},\"complete_migration\":{complete_migration},\"needs_explicit_caller_value\":{needs_explicit},\"blocked_reasons\":[{reasons_json}],\"declaration\":{declaration_json},\"document_versions\":{{{version_entries.join(",")}}},\"callers\":[{caller_rows.join(",")}],\"external_caller_count\":{external_caller_count},\"unresolved_uses\":[{unresolved_uses.join(",")}],\"staged_check\":{staged_json},\"workspace_edit\":{workspace_edit_json}}}",
+    )
+}
