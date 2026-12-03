@@ -575,9 +575,12 @@ SemaScopeLoopLabel: struct {
 // `last_reads` holds, at each queried name's id in `read_names`, the index of
 // the last statement that reads it (-1: none), filled on the first query so
 // later live-after queries are O(1) instead of rewalking the remaining
-// statements.
+// statements. `trailing` is the value a block hands back after its
+// statements (an `if` arm's, a recovery's), checked after them: a read in it
+// is a read at index `statements.len()`.
 SemaStatementTailBody: struct {
     statements: [StmtNode],
+    trailing: ExprNode?,
     read_names: NameTable,
     last_reads: [Int],
 }
@@ -595,12 +598,14 @@ sema_statement_tail_store_init: fn() -> SemaStatementTailStore {
     SemaStatementTailStore{bodies: [SemaStatementTailBody]{}}
 }
 
-sema_statement_tail_store_add_body: fn(store: ^SemaStatementTailStore, statements: [StmtNode]) -> Int {
+sema_statement_tail_store_add_body: fn(store: ^SemaStatementTailStore, statements: [StmtNode], trailing: ExprNode?) -> Int {
     body_id: store.bodies.len()
     // copy: the checker's statement lists are read parameters (the program
     // keeps them), and live-after queries outlive this frame's borrow of them.
-    // Row 0 is the empty spelling, which no statement reads.
-    store.bodies.push(SemaStatementTailBody{statements: statements.copy(), read_names: name_table_sized(SEMA_STATEMENT_TAIL_NAME_SLOTS), last_reads: [Int]{-1}})
+    // Row 0 is the empty spelling, which no statement reads. The trailing
+    // value is a node handle, kept by its id.
+    held_trailing: if trailing == .Val(node) { Val(ExprNode{id: node.id}) } else { ExprNode?{None} }
+    store.bodies.push(SemaStatementTailBody{statements: statements.copy(), trailing: held_trailing, read_names: name_table_sized(SEMA_STATEMENT_TAIL_NAME_SLOTS), last_reads: [Int]{-1}})
     body_id
 }
 
@@ -1026,6 +1031,10 @@ SemaCheckContext: struct {
     lambda_lending_views: Bool,
     lending_view_parameter_keys: [String],
     lambda_statement_tails: [SemaStatementTailFrame],
+    // The tail frame a `return` leaves through: frames from this index up are
+    // the bodies of the function or closure a `return` ends, so nothing they
+    // hold after a `return` runs (sema_ownership_name_live_after).
+    statement_return_floor: Int{0},
     call_facts: [SemaCallSiteFact],
     // In a marker's `check` rule (Func.marker_check), the name of its heard
     // call parameter, where `reject(finding, at: part)` ends the rule
@@ -2055,6 +2064,7 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         lambda_lending_views: source.lambda_lending_views,
         lending_view_parameter_keys: source.lending_view_parameter_keys.copy(),
         lambda_statement_tails: source.lambda_statement_tails.copy(),
+        statement_return_floor: source.statement_return_floor,
         call_facts: source.call_facts.copy(),
         module_writes: source.module_writes.copy(),
         module_reads: ([loop item in source.module_reads { TEffectSpan{name: item.name, span: item.span, held: item.held, storage: item.storage, non_sendable: item.non_sendable} }]),

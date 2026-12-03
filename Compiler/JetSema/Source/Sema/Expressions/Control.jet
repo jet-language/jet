@@ -2528,7 +2528,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
             // The block's own frame is rolled back after it, as its copy was.
             block_mark: sema_scope_mark(^check.scopes)
             sema_scope_enter(^check.scopes, ^check.state, "or.fallback@{block_span.start}")
-            checked_block: sema_check_statements(^type_delta, tables, body, outer_return_type, program, environment, ^check, outer_loop_depth)
+            checked_block: sema_check_statements_before(^type_delta, tables, body, tail, outer_return_type, program, environment, ^check, outer_loop_depth)
             if !checked_block.complete {
                 sema_scope_leave(^check.scopes, ^check.state)
                 return None
@@ -2944,6 +2944,10 @@ SemaConditionBinding: struct {
     // Borrowed payloads alias storage; only `^place` grants write access.
     window: Bool,
     sources: [ExprNode],
+    // The binding names the whole error value of its subject (`.Err(e)`):
+    // the subject's failure-rail views are its provenance
+    // (sema_expression_record_error_value_views).
+    error_value: Bool,
 }
 
 // A checked `if`/arm condition: the checked condition, its Bool value for
@@ -3286,7 +3290,8 @@ sema_expression_check_pattern_condition: fn(type_delta: ^[InternerDelta], tables
             if !window && !collection && !sema_expression_subject_moved(tables, check.tables_own, subject) {
                 sema_ownership_note_pattern_sources(^check.state, symbol, sources.copy())
             }
-            bindings.push(SemaConditionBinding{symbol: symbol, key: key, window: window, sources: sources})
+            error_value: if checked.pattern.shape == .Err(error_binding, _, error_inner, _) { error_binding == updated.name && error_inner == None } else { false }
+            bindings.push(SemaConditionBinding{symbol: symbol, key: key, window: window, sources: sources, error_value: error_value})
         }
         facts.push(updated)
     }
@@ -3304,7 +3309,7 @@ sema_expression_recovery_condition_bindings: fn(type_delta: [InternerDelta], fac
         key: symbol_key_text(SymbolKind.Local, local_module, owner, fact.name)
         id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: fact.name, module_identity: module_identity, owner: Val(owner), span: fact.span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, fact.ty)), visibility: 0}
-        SemaConditionBinding{symbol: symbol, key: key, window: window_names.contains(fact.name), sources: [ExprNode]{}}
+        SemaConditionBinding{symbol: symbol, key: key, window: window_names.contains(fact.name), sources: [ExprNode]{}, error_value: false}
     }]
     bindings
 }
@@ -3326,7 +3331,7 @@ sema_expression_unchecked_condition_bindings: fn(names: [BindName], bound: [Sema
         key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, context, name.name))
         id: sema_symbol_id_of(program, ^context, key)
         symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, context, name.name), module_identity: module_identity, owner: Val(owner), span: name.span, ty: None, visibility: 0}
-        SemaConditionBinding{symbol: symbol, key: key, window: false, sources: [ExprNode]{}}
+        SemaConditionBinding{symbol: symbol, key: key, window: false, sources: [ExprNode]{}, error_value: false}
     }]
     bindings
 }
@@ -3767,6 +3772,7 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
         // Also track the temporary `&&` bindings: later tests must resolve
         // their payload origin and reborrow ancestry, not a new local owner.
         ^_: sema_ownership_record_pattern_views(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, binding.symbol.name, binding.symbol.span, binding.sources, access)
+        if binding.error_value { sema_expression_record_error_value_views(^type_delta, tables, binding, program, ^check) }
         if track && extracted_view_mut {
             if binding.symbol.ty == .Val(bound_ty) {
                 loop source in binding.sources {
@@ -3779,6 +3785,33 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
             sema_single_use_note_binding(^type_delta, program, environment, ^check, binding.symbol)
         }
     }
+}
+
+// `.Err(e)` names its subject's whole error value, so `e` holds the views the
+// failure rail holds, slot for slot, as a recovery's `err` does
+// (sema_stmt_error_value_facts): `Err(e)` and `Err(Bad{v: e.v})` re-wrap
+// them. A hoisted match local stands for the subject it was bound from.
+sema_expression_record_error_value_views: fn(type_delta: ^[InternerDelta], tables: ASTTables, binding: SemaConditionBinding, program: SemaProgramTables, check: ^SemaBodyCheck) {
+    loop source in binding.sources {
+        subject: sema_expression_matched_subject(program.registration_graph.interner.names, tables, check.tables_own, check.state, source)
+        ^subject_facts: sema_stmt_call_return_views_for_expr(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes, check.context)
+        if subject_facts.len() == 0 {
+            subject_facts = sema_stmt_local_view_facts_for_expr(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, subject, check.scopes, ^check.state, ^check.context)
+        }
+        sema_stmt_store_local_view_provenance(binding.key, sema_stmt_error_value_facts(subject_facts), ^check.context)
+    }
+}
+
+// The subject a compiler-held match local (sema_copy_site_note_subject) was
+// bound from, through every hoisting; any other expression is its own.
+sema_expression_matched_subject: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, source: ExprNode) -> ExprNode {
+    if ast_over_expr_kind(tables, own, source) != .Ident { return ExprNode{id: source.id} }
+    name: ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, source).name)
+    subjects: state.pattern_sources.get(sema_copy_site_subject_key(name, ast_over_expr_span(tables, own, source))) ?? return ExprNode{id: source.id}
+    if subjects.len() != 1 { return ExprNode{id: source.id} }
+    // A subject that is the local itself (a name matched in place) ends the walk.
+    if ast_over_expr_kind(tables, own, subjects[0]) == .Ident && ast_over_name_text(ast_names, own, ast_over_expr_ident(tables, own, subjects[0]).name) == name { return ExprNode{id: source.id} }
+    sema_expression_matched_subject(ast_names, tables, own, state, subjects[0])
 }
 
 // Whether a payload bound from `sources` reads storage this scope does not
@@ -4084,7 +4117,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     then_mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "if.then@{span.start}")
     sema_expression_declare_condition_bindings(^type_delta, tables, condition_check.bindings, program, environment, ^check, true)
-    then_result: if caught == .Val(found) { sema_catch_all_err_check_body(^type_delta, tables, found, then_body, then_mark.return_type, program, environment, ^check, then_mark.loop_depth) } else { sema_check_statements(^type_delta, tables, then_body, then_mark.return_type, program, environment, ^check, then_mark.loop_depth) }
+    then_result: if caught == .Val(found) { sema_catch_all_err_check_body(^type_delta, tables, found, then_body, Val(then_value), then_mark.return_type, program, environment, ^check, then_mark.loop_depth) } else { sema_check_statements_before(^type_delta, tables, then_body, Val(then_value), then_mark.return_type, program, environment, ^check, then_mark.loop_depth) }
     if !then_result.complete {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, then_mark)
@@ -4148,7 +4181,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
 
     else_mark: sema_scope_mark(^check.scopes)
     sema_scope_enter(^check.scopes, ^check.state, "if.else@{span.start}")
-    else_result: sema_check_statements(^type_delta, tables, else_body, else_mark.return_type, program, environment, ^check, else_mark.loop_depth)
+    else_result: sema_check_statements_before(^type_delta, tables, else_body, Val(else_value), else_mark.return_type, program, environment, ^check, else_mark.loop_depth)
     if !else_result.complete {
         sema_scope_leave(^check.scopes, ^check.state)
         sema_scope_rollback(^check.scopes, else_mark)
@@ -4344,7 +4377,7 @@ sema_expression_type_table_param: fn(tables: ASTTables, condition: ExprNode, pro
 priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tables: ASTTables, arm_body: [StmtNode], arm_value: ExprNode, arm_span: Span, arm_return: TypeID, arm_expected: TypeID, fork: SemaOwnershipFork, mark: SemaScopeMark, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, reaching: ^[SemaOwnershipPath], arm_found: ^[SemaOwnershipShareSite], arm_bodies: ^[[TStmt]], arm_values: ^[TExpr]) -> Bool {
     branch_fork: sema_ownership_fork(^check.state)
     sema_scope_enter(^check.scopes, ^check.state, "if.arm@{arm_span.start}")
-    ^body: sema_check_statements(^type_delta, tables, arm_body, arm_return, program, environment, ^check, mark.loop_depth)
+    ^body: sema_check_statements_before(^type_delta, tables, arm_body, Val(arm_value), arm_return, program, environment, ^check, mark.loop_depth)
     ^value: TExpr?{None}
     if body.complete { value = sema_check_expression(^type_delta, tables, arm_value, arm_expected, program, environment, ^check) }
     sema_single_use_leave_scope(^check)

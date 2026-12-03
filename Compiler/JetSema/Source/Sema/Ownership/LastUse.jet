@@ -471,9 +471,14 @@ sema_ownership_last_use_statements: fn(type_table: Interner, type_delta: ^[Inter
 
 // Whether some enclosing tail frame reads `name` at or after its start. The
 // last reading statement of each body is computed once per name and reused,
-// instead of rewalking every remaining statement on each query.
+// instead of rewalking every remaining statement on each query. A `return`
+// leaves every body of its function or closure (statement_return_floor), so
+// what they read after it never runs; a closure's enclosing bodies still do.
 sema_ownership_name_live_after: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, name: String, check: ^SemaBodyCheck) -> Bool {
     ^frame_index: check.context.lambda_statement_tails.len() - 1
+    if frame_index >= 0 && sema_ownership_tail_at_return(tables, check, frame_index) {
+        frame_index = check.context.statement_return_floor - 1
+    }
     loop frame_index >= 0 {
         body_id: check.context.lambda_statement_tails[frame_index].body_id
         if sema_ownership_tail_last_read(type_table, ^type_delta, ast_names, tables, check.tables_own, ^check.tail_store, body_id, name) >= check.context.lambda_statement_tails[frame_index].start_index {
@@ -484,13 +489,27 @@ sema_ownership_name_live_after: fn(type_table: Interner, type_delta: ^[InternerD
     false
 }
 
+// Whether the statement a tail frame is checking is a `return`.
+sema_ownership_tail_at_return: fn(tables: ASTTables, check: SemaBodyCheck, frame_index: Int) -> Bool {
+    body_id: check.context.lambda_statement_tails[frame_index].body_id
+    at: check.context.lambda_statement_tails[frame_index].start_index - 1
+    if at < 0 || at >= check.tail_store.bodies[body_id].statements.len() { return false }
+    ast_over_stmt_kind(tables, check.tables_own, check.tail_store.bodies[body_id].statements[at]) == .Return
+}
+
 sema_ownership_tail_last_read: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, own: ASTTables, tail_store: ^SemaStatementTailStore, body_id: Int, name: String) -> Int {
     if name_find(tail_store.bodies[body_id].read_names, name) == .Val(known) {
         return tail_store.bodies[body_id].last_reads[name_index(known)]
     }
-    // The body is read in place: binding it would copy the whole body.
-    ^index: tail_store.bodies[body_id].statements.len() - 1
-    loop index >= 0 {
+    // The body is read in place: binding it would copy the whole body. The
+    // value the block hands back is read after its last statement.
+    ^index: tail_store.bodies[body_id].statements.len()
+    if tail_store.bodies[body_id].trailing == .Val(trailing) {
+        if !sema_ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, trailing, name) { index -= 1 }
+    } else {
+        index -= 1
+    }
+    loop index >= 0 && index < tail_store.bodies[body_id].statements.len() {
         if sema_ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, tail_store.bodies[body_id].statements[index], name) {
             break
         }

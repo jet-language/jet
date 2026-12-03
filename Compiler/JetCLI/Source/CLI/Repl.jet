@@ -1225,10 +1225,10 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
         .Failed(diagnostics, _) -> JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: diagnostics, report: ""}
         .Checked(binary, locals) -> {
             echo_ty: if echoed { jet_cli_repl_local_type(locals, echo_name) } else { Type?{None} }
+            // The echo's value line comes first (`values` index 0) and is
+            // reported apart: `shown` holds the binding lines after it.
+            echo_lines: if echoed && !echo_unshown { 1 } else { 0 }
             ^shown: [JetCLIReplReport]{}
-            if echoed && !echo_unshown {
-                shown.push(JetCLIReplReport{name: echo_name, ty: echo_ty, mutable: false})
-            }
             // Under `unshown` this turn's bindings keep their types and no
             // shown text; otherwise each one's value line follows the echo's.
             ^unshown_bindings: [JetCLIReplReport]{}
@@ -1247,13 +1247,13 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
                     session.statements.push(statement)
                     ^echo_shown: if echo_unshown { JET_CLI_REPL_UNSHOWN } else { "" }
                     loop value in values {
-                        if value.index < 0 || value.index >= shown.len() { skip }
-                        report: shown[value.index]
-                        if echoed && !echo_unshown && value.index == 0 {
+                        if echo_lines == 1 && value.index == 0 {
                             echo_shown = value.shown
                             skip
                         }
-                        jet_cli_repl_bind(^session, report, value.shown)
+                        at: value.index - echo_lines
+                        if at < 0 || at >= shown.len() { skip }
+                        jet_cli_repl_bind(^session, shown[at], value.shown)
                     }
                     loop report in unshown_bindings {
                         jet_cli_repl_bind(^session, report, JET_CLI_REPL_UNSHOWN)

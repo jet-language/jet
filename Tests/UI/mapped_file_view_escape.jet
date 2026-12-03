@@ -2,7 +2,8 @@
 // escape their owner's lifetime or outlive a move of the mapping, bare or
 // nested in a carrier (`Ok(Val(view))`, `View<U8>?{Val(view)}` held in a
 // local, a record field, a value-`if` arm), or carried on the failure rail
-// (`Err(Bad{v: view})`, a propagated failure, a caller's `.Err(e)` or `err`).
+// (`Err(Bad{v: view})`, a propagated failure, a caller's `.Err(e)` or `err`,
+// read after a move or re-wrapped as `Err(e)` / `Err(Bad{v: e.v})`).
 use files: core.files
 
 escape_mapped: fn(path: String) -> View<U8> {
@@ -119,6 +120,45 @@ failure_recovered_after_move: fn(path: String) {
         0
     }
     print(n)
+}
+
+failure_rewrapped: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> Ok(n)
+        .Err(e) -> Err(e)
+    }
+}
+
+failure_rebuilt: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> Ok(n)
+        .Err(e) -> Err(Bad{v: e.v})
+    }
+}
+
+failure_arm_returned: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> Ok(n)
+        .Err(e) -> { return Err(e) }
+    }
+}
+
+failure_recovered_value_after_move: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    x: failure_lent(m) !! {
+        sink(m.move())
+        Int{err.v[0]}
+    }
+    x
+}
+
+failure_recovered_returned: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    x: failure_lent(m) !! { return Err(Bad{v: err.v}) }
+    Ok(x)
 }
 
 run: fn() {
