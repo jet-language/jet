@@ -3956,8 +3956,14 @@ priv make_loader: fn<T>(kind: DataLoaderKind, locator: String, member: String, p
             return Err(data_error(DataErrorKind.InvalidArgument, "loader parameter is invalid", "data.loader"))
         }
     }
+    if trim(authority_name).len() == 0 {
+        return Err(data_loader_error(DataErrorKind.Bridge, "data.loader.authority", "loader authority does not cover this source"))
+    }
     if !valid_public_text(authority_name, false) || !valid_authority(authority_name) {
-        return Err(data_error(DataErrorKind.InvalidArgument, "loader authority is invalid", "data.loader"))
+        return Err(data_loader_error(DataErrorKind.InvalidArgument, "data.loader", "loader authority is invalid"))
+    }
+    if !authority_covers_source(kind, member, authority_name) {
+        return Err(data_loader_error(DataErrorKind.Bridge, "data.loader.authority", "loader authority does not cover this source"))
     }
     format: parse_format(format_name) ?? return Err(data_error(DataErrorKind.InvalidArgument, "unknown data format", "data.loader"))
     source: DataSourceIdentity{kind: kind, locator: public_locator(kind, locator), member: member, parameters: public_parameters(parameters)}
@@ -4001,11 +4007,13 @@ priv public_parameter: fn(value: String) -> String {
     if parts.len() < 2 { return "value-{sha256(normalized.bytes()).hex()}" }
     key: trim(parts[0])
     if key.len() == 0 { return "value-{sha256(normalized.bytes()).hex()}" }
-    parameter_value: parts[1]
+    ^value_parts: [String]{}
+    loop i in 1..<parts.len() { value_parts.push(parts[i]) }
+    parameter_value: trim(value_parts.join("="))
     upper_key: upper(key)
     upper_value: upper(parameter_value)
-    sensitive_key: upper_key.contains("PASSWORD") || upper_key.contains("PASSWD") || upper_key.contains("PWD") || upper_key.contains("SECRET") || upper_key.contains("TOKEN") || upper_key.contains("CREDENTIAL") || upper_key.contains("AUTH") || upper_key.contains("API_KEY") || upper_key.contains("APIKEY") || upper_key.contains("ACCESS_KEY") || upper_key.contains("ACCESS-TOKEN") || upper_key.contains("SIGNATURE") || upper_key.contains("COOKIE") || upper_key.contains("SESSION") || upper_key.contains("PRIVATE_KEY") || upper_key.contains("PRIVATE-KEY") || upper_key.contains("BEARER")
-    sensitive_value: upper_value.starts_with("BEARER ") || upper_value.starts_with("BASIC ") || upper_value.starts_with("-----BEGIN") || upper_value.starts_with("PASSWORD=") || upper_value.starts_with("SECRET=") || upper_value.starts_with("TOKEN=") || upper_value.starts_with("CREDENTIAL=") || upper_value.starts_with("AUTHORIZATION=")
+    sensitive_key: upper_key.contains("PASSWORD") || upper_key.contains("PASSWD") || upper_key.contains("PWD") || upper_key.contains("SECRET") || upper_key.contains("TOKEN") || upper_key.contains("CREDENTIAL") || upper_key.contains("AUTH") || upper_key.contains("API_KEY") || upper_key.contains("API-KEY") || upper_key.contains("APIKEY") || upper_key.contains("ACCESS_KEY") || upper_key.contains("ACCESS-KEY") || upper_key.contains("ACCESS-TOKEN") || upper_key.contains("SECRET-KEY") || upper_key.contains("AUTH-TOKEN") || upper_key.contains("SIGNATURE") || upper_key.contains("COOKIE") || upper_key.contains("SESSION") || upper_key.contains("PRIVATE_KEY") || upper_key.contains("PRIVATE-KEY") || upper_key.contains("BEARER")
+    sensitive_value: upper_value.starts_with("BEARER ") || upper_value.starts_with("BASIC ") || upper_value.starts_with("-----BEGIN") || upper_value.starts_with("PASSWORD=") || upper_value.starts_with("SECRET=") || upper_value.starts_with("TOKEN=") || upper_value.starts_with("CREDENTIAL=") || upper_value.starts_with("AUTHORIZATION=") || upper_value.starts_with("API_KEY=") || upper_value.starts_with("API-KEY=") || upper_value.starts_with("ACCESS_KEY=") || upper_value.starts_with("ACCESS-KEY=") || upper_value.starts_with("SECRET-KEY=") || upper_value.starts_with("AUTH-TOKEN=")
     if sensitive_key || sensitive_value { return "{key}=<redacted>" }
     normalized
 }
@@ -4026,8 +4034,11 @@ priv public_locator: fn(kind: DataLoaderKind, locator: String) -> String {
         loop i in 1..<path_parts.len() { base = "{base}/{path_parts[i]}" }
     }
     if query_parts.len() == 1 { return base }
+    ^raw_query_parts: [String]{}
+    loop i in 1..<query_parts.len() { raw_query_parts.push(query_parts[i]) }
+    raw_query: raw_query_parts.join("?")
     ^public_query: [String]{}
-    loop parameter in query_parts[1].split("&") { public_query.push(public_parameter(parameter)) }
+    loop parameter in raw_query.split("&") { public_query.push(public_parameter(parameter)) }
     "{base}?{public_query.join("&")}"
 }
 
@@ -4058,7 +4069,12 @@ priv valid_public_text: fn(text: String, allow_empty: Bool) -> Bool {
 
 priv valid_authority: fn(text: String) -> Bool {
     normalized: upper(text)
-    if normalized.starts_with("BEARER ") || normalized.starts_with("BASIC ") { return false }
+    if normalized.starts_with("BEARER ") || normalized.starts_with("BASIC ") || normalized.contains("BEARER ") || normalized.contains("BASIC ") || normalized.contains("-----BEGIN") {
+        return false
+    }
+    if normalized.contains("PASSWORD:") || normalized.contains("PASSWD:") || normalized.contains("SECRET:") || normalized.contains("TOKEN:") || normalized.contains("CREDENTIAL:") || normalized.contains("AUTHORIZATION:") || normalized.contains("API_KEY:") || normalized.contains("API-KEY:") || normalized.contains("ACCESS_KEY:") || normalized.contains("ACCESS-KEY:") || normalized.contains("SECRET-KEY:") || normalized.contains("AUTH-TOKEN:") || normalized.contains("PRIVATE_KEY:") || normalized.contains("PRIVATE-KEY:") {
+        return false
+    }
     if normalized.starts_with("PASSWORD=") || normalized.starts_with("SECRET=") || normalized.starts_with("TOKEN=") || normalized.starts_with("CREDENTIAL=") || normalized.starts_with("AUTHORIZATION=") {
         return false
     }
@@ -4066,6 +4082,36 @@ priv valid_authority: fn(text: String) -> Bool {
         if byte == (U8{61}) || byte == (U8{38}) { return false }
     }
     true
+}
+
+priv authority_covers_source: fn(kind: DataLoaderKind, member: String, scope: String) -> Bool {
+    normalized: upper(trim(scope))
+    if normalized.len() == 0 { return false }
+    if normalized == "NONE" || normalized == "DENY" || normalized == "DENIED" || normalized == "UNTRUSTED" || normalized == "FORBIDDEN" || normalized == "UNAUTHORIZED" || normalized == "PUBLIC" {
+        return false
+    }
+    if kind == DataLoaderKind.URL {
+        if normalized == "LOCAL" || normalized == "FS" || normalized == "FILE" || normalized == "DATABASE" || normalized == "DB" || normalized.starts_with("LOCAL:") || normalized.starts_with("FS:") || normalized.starts_with("FILE:") || normalized.starts_with("DATABASE:") || normalized.starts_with("DB:") {
+            return false
+        }
+        return true
+    }
+    if kind == DataLoaderKind.File {
+        if normalized == "NETWORK" || normalized == "HTTP" || normalized == "HTTPS" || normalized == "REMOTE" || normalized.starts_with("NETWORK:") || normalized.starts_with("HTTP:") || normalized.starts_with("HTTPS:") || normalized.starts_with("REMOTE:") {
+            return false
+        }
+        _: member.len()
+        return true
+    }
+    true
+}
+
+priv __authority_covers_source: fn(kind: DataLoaderKind, member: String, scope: String) -> Bool {
+    authority_covers_source(kind, member, scope)
+}
+
+priv __valid_loader_authority: fn(scope: String, revision: String) -> Bool {
+    valid_public_text(scope, false) && valid_public_text(revision, true) && valid_authority(scope) && valid_authority(revision)
 }
 
 priv parse_format: fn(name: String) -> DataFormat? {
@@ -4951,7 +4997,7 @@ priv data_loader_bounded_text: fn(value: String) -> String {
 // redacted whole.
 priv data_loader_status_text: fn(value: String) -> String {
     lowered: value.to_ascii_lower()
-    markers: [String]{"password=", "password:", "passwd=", "passwd:", "secret=", "secret:", "token=", "token:", "credential=", "credential:", "authorization=", "authorization:", "api_key=", "api_key:", "access_key=", "access_key:", "cookie=", "cookie:", "session=", "session:", "bearer ", "basic ", "-----begin"}
+    markers: [String]{"password=", "password:", "passwd=", "passwd:", "secret=", "secret:", "token=", "token:", "credential=", "credential:", "authorization=", "authorization:", "api_key=", "api_key:", "api-key=", "api-key:", "apikey=", "apikey:", "access_key=", "access_key:", "access-key=", "access-key:", "secret-key=", "secret-key:", "auth-token=", "auth-token:", "private_key=", "private_key:", "private-key=", "private-key:", "cookie=", "cookie:", "session=", "session:", "bearer ", "basic ", "-----begin"}
     loop marker in markers {
         if lowered.contains(marker) { return "<redacted>" }
     }
@@ -4959,7 +5005,7 @@ priv data_loader_status_text: fn(value: String) -> String {
 }
 
 priv data_loader_error: fn(kind: DataErrorKind, operation: String, reason: String) -> DataError {
-    data_error(kind, data_loader_bounded_text(reason), operation)
+    data_error(kind, data_loader_status_text(reason), operation)
 }
 
 priv data_loader_public_text_error: fn(label: String) -> DataError {
@@ -5002,6 +5048,9 @@ priv data_loader_validate: fn<T>(loader: DataLoader<T>) DataError! {
     if loader.source.kind != DataLoaderKind.File && loader.source.member.len() > 0 {
         return Err(data_loader_error(DataErrorKind.InvalidArgument, "data.loader", "only file loaders may carry an archive member identity"))
     }
+    if trim(loader.authority.scope).len() == 0 {
+        return Err(data_loader_error(DataErrorKind.Bridge, "data.loader.authority", "loader authority does not cover this source"))
+    }
     if !valid_public_text(loader.authority.scope, false) {
         return Err(data_loader_public_text_error("authority scope"))
     }
@@ -5010,6 +5059,9 @@ priv data_loader_validate: fn<T>(loader: DataLoader<T>) DataError! {
     }
     if !valid_authority(loader.authority.scope) || !valid_authority(loader.authority.revision) {
         return Err(data_loader_error(DataErrorKind.InvalidArgument, "data.loader", "authority identity cannot carry credential material"))
+    }
+    if !authority_covers_source(loader.source.kind, loader.source.member, loader.authority.scope) {
+        return Err(data_loader_error(DataErrorKind.Bridge, "data.loader.authority", "loader authority does not cover this source"))
     }
     Ok()
 }
@@ -5031,6 +5083,23 @@ priv __read_file: fn<T>(loader: ^DataLoader<T>, read: fn(String) -[FS.Read]> [U8
     if loader.offline && loader.last_good != None { return Ok() }
     bytes: read(loader.source.locator) !! return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.IO, "data.loader.file", "could not read `{loader.source.locator}`: {err}")))
     data_loader_check_payload(loader.limits, bytes.len(), "data.loader.file") !! return Err(data_loader_fail<T>(^loader, err))
+    bytes_len: bytes.len()
+    if loader.last_good == .Val(good) {
+        if good != bytes {
+            loader.status.freshness = DataFreshness.Stale
+            loader.status.invalidated_by = DataInvalidationCause.Input
+        } else if loader.status.freshness == DataFreshness.Error {
+            loader.status.freshness = DataFreshness.Pending
+        }
+    } else {
+        loader.status.freshness = DataFreshness.Pending
+        loader.status.invalidated_by = DataInvalidationCause.NoCause
+    }
+    loader.status.error = ""
+    loader.status.cleanup = if loader.last_good != None { "retained" } else { "none" }
+    loader.status.buffered_bytes = bytes_len
+    loader.status.backpressure = bytes_len > loader.limits.encoding.buffer_bytes
+    loader.status.last_good = loader.last_good != None
     loader.payload = Val(bytes)
     Ok()
 }

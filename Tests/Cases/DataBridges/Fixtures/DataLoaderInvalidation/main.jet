@@ -1,0 +1,130 @@
+package: {
+    name: "loader_invalidation"
+    authority: { allow: [FS.Read, FS.Write, IO] }
+}
+
+use {
+    data: core.data
+    core.data.[DataFreshness, DataInvalidationCause, snapshot]
+    api: core.data.loader
+    files: core.files
+    files_data: core.files.data
+}
+
+#[Codable, Equatable]
+Row: struct {
+    service: String,
+    count: Int,
+}
+
+run: fn() {
+    limits: data.DataLimits.safe()
+
+    // Reset fixture files on every run so O0/O1/O2 observe identical state.
+    files.write("target.csv", "service,count\napi,1\n") !! panic("write target")
+    files.write("unrelated.csv", "service,count\nother,9\n") !! panic("write unrelated")
+
+    // 1. Unchanged input + unrelated file / sibling loader change does NOT invalidate.
+    ^loader_a: data.file<[Row]>("target.csv", "csv", limits) !! panic("loader_a")
+    ^loader_b: data.file<[Row]>("unrelated.csv", "csv", limits) !! panic("loader_b")
+    files_data.read(^loader_a) !! panic("read a1")
+    snap_a1: snapshot<[Row]>(^loader_a) !! panic("snap a1")
+    files_data.read(^loader_b) !! panic("read b1")
+    snap_b1: snapshot<[Row]>(^loader_b) !! panic("snap b1")
+
+    assert(api.status(loader_a).freshness == DataFreshness.Fresh)
+    assert(api.status(loader_a).invalidated_by == DataInvalidationCause.NoCause)
+    assert(!api.needs_refresh(loader_a))
+
+    // Edit unrelated file and refresh sibling loader only.
+    files.write("unrelated.csv", "service,count\nother,99\n") !! panic("mutate unrelated")
+    files_data.read(^loader_b) !! panic("read b2")
+    assert(api.status(loader_b).freshness == DataFreshness.Stale)
+    assert(api.status(loader_b).invalidated_by == DataInvalidationCause.Input)
+    snap_b2: snapshot<[Row]>(^loader_b) !! panic("snap b2")
+    assert(!api.snapshot_reusable(snap_b1.identity, snap_b2.identity))
+
+    // Re-reading target.csv with unchanged bytes keeps loader_a fresh and reusable.
+    files_data.read(^loader_a) !! panic("reread a unchanged")
+    assert(api.status(loader_a).freshness == DataFreshness.Fresh)
+    assert(api.status(loader_a).invalidated_by == DataInvalidationCause.NoCause)
+    assert(!api.needs_refresh(loader_a))
+    snap_a2: snapshot<[Row]>(^loader_a) !! panic("snap a2")
+    assert(api.snapshot_reusable(snap_a1.identity, snap_a2.identity))
+    assert(snap_a1.identity.id == snap_a2.identity.id)
+    print("unrelated-unchanged: reusable=true needs_refresh=false")
+
+    // 2. Input file change invalidates loader_a without affecting sibling loader_b.
+    files.write("target.csv", "service,count\napi,2\n") !! panic("mutate target")
+    files_data.read(^loader_a) !! panic("read a changed")
+    st_a_changed: api.status(loader_a)
+    assert(st_a_changed.freshness == DataFreshness.Stale)
+    assert(st_a_changed.invalidated_by == DataInvalidationCause.Input)
+    assert(st_a_changed.buffered_bytes > 0)
+    assert(api.needs_refresh(loader_a))
+    assert(api.status(loader_b).freshness == DataFreshness.Fresh)
+    assert(!api.needs_refresh(loader_b))
+    snap_a3: snapshot<[Row]>(^loader_a) !! panic("snap a3")
+    assert(!api.snapshot_reusable(snap_a1.identity, snap_a3.identity))
+    assert(snap_a3.identity.content != snap_a1.identity.content)
+    assert(snap_a3.value[0].count == 2)
+    assert(api.status(loader_a).freshness == DataFreshness.Fresh)
+    assert(api.status(loader_a).invalidated_by == DataInvalidationCause.NoCause)
+    print("input-change: reusable=false cause=Input")
+
+    // 3. Archive member change (payload and member identity) invalidates.
+    payload_one: `[{"service":"api","count":1}]`
+    payload_two: `[{"service":"api","count":9}]`
+    ^arch_a: data.file_member<[Row]>("bundle.zip", "part-a.json", "json", limits) !! panic("arch_a")
+    api.bind_text(^arch_a, payload_one) !! panic("bind arch_a 1")
+    arch_snap1: snapshot<[Row]>(^arch_a) !! panic("snap arch_a 1")
+    api.bind_text(^arch_a, payload_two) !! panic("bind arch_a 2")
+    assert(api.status(arch_a).invalidated_by == DataInvalidationCause.ArchiveMember)
+    assert(api.needs_refresh(arch_a))
+    arch_snap2: snapshot<[Row]>(^arch_a) !! panic("snap arch_a 2")
+    assert(!api.snapshot_reusable(arch_snap1.identity, arch_snap2.identity))
+
+    ^arch_b: data.file_member<[Row]>("bundle.zip", "part-b.json", "json", limits) !! panic("arch_b")
+    api.bind_text(^arch_b, payload_one) !! panic("bind arch_b")
+    arch_snap_b: snapshot<[Row]>(^arch_b) !! panic("snap arch_b")
+    assert(arch_snap1.identity.source != arch_snap_b.identity.source)
+    assert(arch_snap1.identity.id != arch_snap_b.identity.id)
+    assert(!api.snapshot_reusable(arch_snap1.identity, arch_snap_b.identity))
+    print("archive-member-change: reusable=false cause=ArchiveMember")
+
+    // 4. Parameter change invalidates source and snapshot identity.
+    ^db_a: data.database<[Row]>("SELECT service, count FROM metrics WHERE env = ?", [String]{"env=staging"}, "local", limits) !! panic("db_a")
+    ^db_b: data.database<[Row]>("SELECT service, count FROM metrics WHERE env = ?", [String]{"env=prod"}, "local", limits) !! panic("db_b")
+    api.bind_text(^db_a, payload_one) !! panic("bind db_a")
+    api.bind_text(^db_b, payload_one) !! panic("bind db_b")
+    db_snap_a: snapshot<[Row]>(^db_a) !! panic("snap db_a")
+    db_snap_b: snapshot<[Row]>(^db_b) !! panic("snap db_b")
+    assert(db_snap_a.identity.source != db_snap_b.identity.source)
+    assert(db_snap_a.identity.id != db_snap_b.identity.id)
+    assert(!api.snapshot_reusable(db_snap_a.identity, db_snap_b.identity))
+    api.mark_stale(^db_a, DataInvalidationCause.Parameters)
+    assert(api.status(db_a).freshness == DataFreshness.Stale)
+    assert(api.status(db_a).invalidated_by == DataInvalidationCause.Parameters)
+    assert(api.needs_refresh(db_a))
+    print("parameter-change: reusable=false cause=Parameters")
+
+    // 5. Authority change (scope and revision) invalidates source and snapshot identity.
+    ^url_a: data.url<[Row]>("https://metrics.example.test/rows.json", "json", "network", limits) !! panic("url_a")
+    ^url_b: data.url<[Row]>("https://metrics.example.test/rows.json", "json", "remote.analytics", limits) !! panic("url_b")
+    api.bind_text(^url_a, payload_one) !! panic("bind url_a")
+    api.bind_text(^url_b, payload_one) !! panic("bind url_b")
+    url_snap_a: snapshot<[Row]>(^url_a) !! panic("snap url_a")
+    url_snap_b: snapshot<[Row]>(^url_b) !! panic("snap url_b")
+    assert(url_snap_a.identity.source != url_snap_b.identity.source)
+    assert(url_snap_a.identity.id != url_snap_b.identity.id)
+    assert(!api.snapshot_reusable(url_snap_a.identity, url_snap_b.identity))
+
+    url_a.authority.revision = "rev-2"
+    api.bind_text(^url_a, payload_one) !! panic("bind url_a rev2")
+    url_snap_a_rev2: snapshot<[Row]>(^url_a) !! panic("snap url_a rev2")
+    assert(url_snap_a.identity.source != url_snap_a_rev2.identity.source)
+    assert(url_snap_a.identity.id != url_snap_a_rev2.identity.id)
+    assert(!api.snapshot_reusable(url_snap_a.identity, url_snap_a_rev2.identity))
+    print("authority-change: reusable=false")
+    print("invalidation: ok")
+}

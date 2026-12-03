@@ -37,6 +37,15 @@ bind: fn<T>(loader: ^DataLoader<T>, payload: [U8]) DataError! {
             ),
         )
     }
+    if core.data.trim(loader.authority.scope).len() == 0 {
+        return Err(loader_error(DataErrorKind.Bridge, "loader authority does not cover this source", "data.loader.authority"))
+    }
+    if !core.data.__valid_loader_authority(loader.authority.scope, loader.authority.revision) {
+        return Err(loader_error(DataErrorKind.InvalidArgument, "authority identity cannot carry credential material", "data.loader"))
+    }
+    if !core.data.__authority_covers_source(loader.source.kind, loader.source.member, loader.authority.scope) {
+        return Err(loader_error(DataErrorKind.Bridge, "loader authority does not cover this source", "data.loader.authority"))
+    }
     bytes: payload.len()
     if bytes > loader.limits.encoding.max_item_bytes {
         return Err(loader_error(DataErrorKind.Limit, "payload exceeds max_item_bytes", "data.loader.bind"))
@@ -45,6 +54,13 @@ bind: fn<T>(loader: ^DataLoader<T>, payload: [U8]) DataError! {
         total: loader.limits.encoding.max_total_bytes ?? 0
         if bytes > total {
             return Err(loader_error(DataErrorKind.Limit, "payload exceeds max_total_bytes", "data.loader.bind"))
+        }
+    }
+    if loader.last_good == .Val(good) && good != payload {
+        loader.status.invalidated_by = if loader.source.kind == DataLoaderKind.File && loader.source.member.len() > 0 {
+            DataInvalidationCause.ArchiveMember
+        } else {
+            DataInvalidationCause.Input
         }
     }
     bound: copy_bytes(payload)
@@ -123,6 +139,58 @@ mark_stale: fn<T>(loader: ^DataLoader<T>, cause: DataInvalidationCause) {
     loader.status.last_good = loader.last_good != None
 }
 
+preview: fn<T: Decode>(loader: DataLoader<T>, limit: Int{5}) -> [T] DataError! {
+    if limit < 0 {
+        return Err(loader_error(DataErrorKind.InvalidArgument, "preview limit must be non-negative", "data.loader.preview"))
+    }
+    if loader.canceled {
+        return Err(loader_error(DataErrorKind.State, "loader was canceled", source_path<T>(loader)))
+    }
+    if !core.data.__authority_covers_source(loader.source.kind, loader.source.member, loader.authority.scope) {
+        return Err(loader_error(DataErrorKind.Bridge, "loader authority does not cover this source", "data.loader.authority"))
+    }
+    if loader.format == None {
+        return Err(loader_error(DataErrorKind.Bridge, "a loader made by `file_as` or `url_as` streams with `stream_as`", source_path<T>(loader)))
+    }
+    ^bytes_opt: loader.payload
+    if bytes_opt == None { bytes_opt = loader.last_good }
+    bytes: bytes_opt ?? return Err(loader_error(DataErrorKind.State, "loader has no bound payload", source_path<T>(loader)))
+    text: String.from_bytes(bytes) !! return Err(loader_error(DataErrorKind.Decode, "loader payload is not UTF-8", source_path<T>(loader)))
+    ^rows: [T]{}
+    if loader.format == Val(DataFormat.CSV) {
+        rows = core.data.csv<T>(text) !! return Err(loader_error(DataErrorKind.Decode, "CSV preview decode failed", source_path<T>(loader)))
+    } else if loader.format == Val(DataFormat.JSON) {
+        rows = core.data.json<T>(text) !! return Err(loader_error(DataErrorKind.Decode, "JSON preview decode failed", source_path<T>(loader)))
+    } else if loader.format == Val(DataFormat.JSONL) {
+        rows = decode_jsonl<T>(text) !! return Err(loader_error(DataErrorKind.Decode, "JSONL preview decode failed", source_path<T>(loader)))
+    } else {
+        return Err(loader_error(DataErrorKind.Bridge, "provider-backed preview is required for this format", source_path<T>(loader)))
+    }
+    if rows.len() > loader.limits.max_output_rows {
+        return Err(loader_error(DataErrorKind.Limit, "max_output_rows exceeded", "data.loader.preview"))
+    }
+    take: if limit < rows.len() { limit } else { rows.len() }
+    ^out: [T]{}
+    loop i in 0..<take { out.push(rows[i].copy()) }
+    Ok(out)
+}
+
+cleanup: fn<T>(loader: ^DataLoader<T>) -> DataLoaderStatus {
+    if loader.source.kind != DataLoaderKind.Value {
+        loader.payload = None
+        loader.last_good = None
+        if !loader.canceled {
+            loader.status.freshness = DataFreshness.Pending
+            loader.status.error = ""
+        }
+    }
+    loader.status.buffered_bytes = 0
+    loader.status.backpressure = false
+    loader.status.last_good = loader.last_good != None
+    loader.status.cleanup = "cleaned"
+    loader.status.copy()
+}
+
 stream: fn<T: Decode>(loader: DataLoader<T>) -> DataStream<T> DataError! {
     if loader.canceled {
         return Err(loader_error(DataErrorKind.State, "loader stream was canceled", source_path<T>(loader)))
@@ -184,9 +252,9 @@ stream_as: fn<T: Decode, F: Format>(loader: DataLoader<T>) -> DataStream<T> Data
 #Test("a loader over a Format streams the rows that format reads") {
     ^loader: core.data.url_as<Int, json.Codec>("https://example.test/rows", "network", DataLimits.safe()) !! panic("loader")
     assert(loader.format == None)
-    bind<Int>(loader, "[1, 2]".bytes()) !! panic("bind")
+    bind<Int>(^loader, "[1, 2]".bytes()) !! panic("bind")
     ^rows: stream_as<Int, json.Codec>(loader.copy()) !! panic("stream")
-    assert_eq(core.data.stream.collect<Int>(rows) !! panic("collect"), [Int]{1, 2})
+    assert_eq(core.data.stream.collect<Int>(^rows) !! panic("collect"), [Int]{1, 2})
     if stream_as<Int, cbor.Codec>(loader.copy()) == {
         .Ok(_) -> { panic("a JSON loader streamed through CBOR") }
         .Err(failure) -> {
@@ -197,6 +265,25 @@ stream_as: fn<T: Decode, F: Format>(loader: DataLoader<T>) -> DataStream<T> Data
         .Ok(_) -> { panic("a JSON-codec loader streamed as a Core data format") }
         .Err(failure) -> assert_eq(failure.kind, DataErrorKind.Bridge)
     }
+}
+
+#Test("preview and cleanup affect only their own loader invocation") {
+    ^first: core.data.url<Int>("https://example.test/a.json", "json", "network", DataLimits.safe()) !! panic("first")
+    ^second: core.data.url<Int>("https://example.test/b.json", "json", "network", DataLimits.safe()) !! panic("second")
+    bind_text<Int>(^first, "[1, 2, 3, 4, 5, 6]") !! panic("bind first")
+    bind_text<Int>(^second, "[10, 20, 30]") !! panic("bind second")
+    assert_eq(preview<Int>(first.copy()) !! panic("preview default"), [Int]{1, 2, 3, 4, 5})
+    assert_eq(preview<Int>(first.copy(), 2) !! panic("preview 2"), [Int]{1, 2})
+    cleaned: cleanup<Int>(^first)
+    assert_eq(cleaned.cleanup, "cleaned")
+    assert_eq(cleaned.buffered_bytes, 0)
+    assert(!cleaned.backpressure)
+    assert(!cleaned.last_good)
+    if preview<Int>(first, 2) == {
+        .Ok(_) -> panic("cleaned loader still previewed")
+        .Err(failure) -> assert_eq(failure.kind, DataErrorKind.State)
+    }
+    assert_eq(preview<Int>(second, 2) !! panic("second unaffected"), [Int]{10, 20})
 }
 
 priv accepts_payload: fn<T>(loader: DataLoader<T>) -> Bool {

@@ -1,0 +1,31 @@
+package: {
+    name: "loader_app_entry"
+    authority: { allow: [FS.Read, IO] }
+}
+
+use {
+    data: core.data
+    core.data.[snapshot]
+    api: core.data.loader
+    files_data: core.files.data
+}
+
+#[Codable, Equatable]
+Row: struct {
+    service: String,
+    count: Int,
+}
+
+run: fn() {
+    limits: data.DataLimits.safe()
+    ^file_loader: data.file<[Row]>("rows.csv", "csv", limits) !! panic("app file loader")
+    files_data.read(^file_loader) !! panic("app read")
+    file_snap: snapshot<[Row]>(^file_loader) !! panic("app file snap")
+    assert(api.status(file_loader).identity == file_snap.identity.id)
+
+    ^url_loader: data.url<[Row]>("https://metrics.example.test/rows.json", "json", "network", limits) !! panic("app url loader")
+    api.bind_text(^url_loader, `[{"service":"a","count":1},{"service":"b","count":2}]`) !! panic("app bind")
+    url_snap: snapshot<[Row]>(^url_loader) !! panic("app url snap")
+    assert(api.status(url_loader).identity == url_snap.identity.id)
+    print("shared-identity: id={url_snap.identity.id} source={url_snap.identity.source} content={url_snap.identity.content} schema={url_snap.identity.schema}")
+}

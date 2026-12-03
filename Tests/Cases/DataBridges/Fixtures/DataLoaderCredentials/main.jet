@@ -1,0 +1,213 @@
+package: {
+    name: "loader_credentials"
+    authority: { allow: [FS.Read, IO] }
+}
+
+use {
+    data: core.data
+    core.data.[DataErrorKind, snapshot]
+    api: core.data.loader
+    files_data: core.files.data
+}
+
+#[Codable, Equatable]
+Row: struct {
+    service: String,
+    count: Int,
+}
+
+assert_no_secrets: fn(text: String, secrets: [String]) {
+    loop secret in secrets {
+        if text.contains(secret) {
+            panic("secret leaked in public output")
+        }
+    }
+}
+
+run: fn() {
+    limits: data.DataLimits.safe()
+    secrets: [String]{
+        "alice",
+        "TOPSECRET_USERPASS",
+        "SK_SECRET_APIKEY",
+        "AK_SECRET_ACCESS",
+        "SEC_KEY_999",
+        "AUTH_TOK_777",
+        "TOK_123",
+        "NESTED_SECRET_EQ",
+        "FRAG_SECRET_999",
+        "SQL_RAW_SECRET",
+        "DB_API_SECRET",
+        "DB_SEC_KEY",
+        "DB_AUTH_TOK",
+        "DB_EQ_SECRET",
+        "raw_positional_secret",
+        "SECRET_BEARER_XYZ",
+        "SECRET_PASS_XYZ",
+        "SECRET_COLON_XYZ",
+        "REV_SECRET_999",
+        "FILE_SECRET_PASS",
+    }
+
+    // 1. URL userinfo, sensitive query params (including hyphenated and embedded '='), and fragment are redacted.
+    raw_url: "https://alice:TOPSECRET_USERPASS@api.example.test/v1/data?api-key=SK_SECRET_APIKEY&access-key=AK_SECRET_ACCESS&secret-key=SEC_KEY_999&auth-token=AUTH_TOK_777&token=TOK_123&note=password=NESTED_SECRET_EQ&region=us-east#FRAG_SECRET_999"
+    ^url_loader: data.url<[Row]>(raw_url, "json", "network", limits) !! panic("url_loader")
+    url_source: api.source_identity(url_loader)
+    assert(url_source.locator.contains("https://api.example.test/v1/data?"))
+    assert(url_source.locator.contains("api-key=<redacted>"))
+    assert(url_source.locator.contains("access-key=<redacted>"))
+    assert(url_source.locator.contains("secret-key=<redacted>"))
+    assert(url_source.locator.contains("auth-token=<redacted>"))
+    assert(url_source.locator.contains("token=<redacted>"))
+    assert(url_source.locator.contains("note=<redacted>"))
+    assert(url_source.locator.contains("region=us-east"))
+    assert_no_secrets(url_source.locator, secrets)
+
+    api.bind_text(^url_loader, `[{"service":"api","count":1}]`) !! panic("bind url")
+    url_snap: snapshot<[Row]>(^url_loader) !! panic("snap url")
+    assert_no_secrets(url_snap.provenance.source.locator, secrets)
+    assert_no_secrets(url_snap.identity.id, secrets)
+    assert_no_secrets(url_snap.identity.source, secrets)
+    assert_no_secrets(url_snap.status.error, secrets)
+    print("url-redaction: ok")
+
+    // 2. Database SQL locator and sensitive/positional parameters are redacted.
+    db_loader: data.database<[Row]>(
+        "SELECT * FROM secrets WHERE key = 'SQL_RAW_SECRET'",
+        [String]{
+            "api-key=DB_API_SECRET",
+            "secret-key=DB_SEC_KEY",
+            "auth-token=DB_AUTH_TOK",
+            "note=password=DB_EQ_SECRET",
+            "raw_positional_secret",
+            "region=eu",
+        },
+        "local",
+        limits,
+    ) !! panic("db_loader")
+    db_source: api.source_identity(db_loader)
+    assert(db_source.locator.starts_with("query-"))
+    assert_no_secrets(db_source.locator, secrets)
+    assert(db_source.parameters[0] == "api-key=<redacted>")
+    assert(db_source.parameters[1] == "secret-key=<redacted>")
+    assert(db_source.parameters[2] == "auth-token=<redacted>")
+    assert(db_source.parameters[3] == "note=<redacted>")
+    assert(db_source.parameters[4].starts_with("value-"))
+    assert(db_source.parameters[5] == "region=eu")
+    loop param in db_source.parameters { assert_no_secrets(param, secrets) }
+    print("db-redaction: ok")
+
+    // 3. Credential-bearing authority strings are refused with zero secret leakage.
+    bad_auths: [String]{
+        "Bearer SECRET_BEARER_XYZ",
+        "password=SECRET_PASS_XYZ",
+        "api-key:SECRET_COLON_XYZ",
+        "-----BEGIN PRIVATE KEY-----",
+    }
+    loop bad in bad_auths {
+        if data.url<[Row]>("https://api.example.test/rows.json", "json", bad, limits) == {
+            .Ok(_) -> panic("credential authority accepted")
+            .Err(err) -> {
+                assert(err.kind == DataErrorKind.InvalidArgument)
+                assert_no_secrets(err.reason, secrets)
+                assert_no_secrets("{err}", secrets)
+            }
+        }
+    }
+
+    // Credential-bearing revision on an existing loader is refused without clobbering last_good.
+    url_loader.authority.revision = "token:REV_SECRET_999"
+    if api.bind_text(^url_loader, `[{"service":"api","count":2}]`) == {
+        .Ok(_) -> panic("credential revision bind accepted")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.InvalidArgument)
+            assert_no_secrets(err.reason, secrets)
+        }
+    }
+    assert(url_loader.last_good != None)
+    if snapshot<[Row]>(^url_loader) == {
+        .Ok(_) -> panic("credential revision snapshot accepted")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.InvalidArgument)
+            assert_no_secrets(err.reason, secrets)
+            assert_no_secrets(api.status(url_loader).error, secrets)
+        }
+    }
+    assert(url_loader.last_good != None)
+    assert(api.status(url_loader).last_good)
+    url_loader.authority.revision = ""
+    print("authority-secret-refusal: ok")
+
+    // 4. Error reasons carrying credential markers are redacted.
+    ^missing_file: data.file<[Row]>("missing_password=FILE_SECRET_PASS.csv", "csv", limits) !! panic("missing_file")
+    if files_data.read(^missing_file) == {
+        .Ok(_) -> panic("missing file unexpectedly read")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.IO)
+            assert_no_secrets(err.reason, secrets)
+            assert_no_secrets(api.status(missing_file).error, secrets)
+        }
+    }
+    print("error-redaction: ok")
+
+    // 5. Uncovered / unauthorized authorities are refused with DataErrorKind.Bridge and operation data.loader.authority.
+    uncovered_url_scopes: [String]{"", "none", "deny", "denied", "untrusted", "forbidden", "unauthorized", "public", "local", "fs", "file", "database", "db"}
+    loop scope in uncovered_url_scopes {
+        if data.url<[Row]>("https://api.example.test/rows.json", "json", scope, limits) == {
+            .Ok(_) -> panic("uncovered url scope accepted: {scope}")
+            .Err(err) -> {
+                assert(err.kind == DataErrorKind.Bridge)
+                assert(err.operation == "data.loader.authority")
+            }
+        }
+    }
+    if data.database<[Row]>("SELECT 1", [String]{}, "forbidden", limits) == {
+        .Ok(_) -> panic("forbidden database scope accepted")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.Bridge)
+            assert(err.operation == "data.loader.authority")
+        }
+    }
+
+    // Mutating a snapshotted URL loader to an uncovered scope refuses bind AND snapshot without clobbering last_good.
+    url_loader.authority.scope = "local"
+    if api.bind_text(^url_loader, `[{"service":"api","count":99}]`) == {
+        .Ok(_) -> panic("uncovered bind accepted")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.Bridge)
+            assert(err.operation == "data.loader.authority")
+        }
+    }
+    assert(url_loader.last_good != None)
+    if snapshot<[Row]>(^url_loader) == {
+        .Ok(_) -> panic("uncovered snapshot accepted")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.Bridge)
+            assert(err.operation == "data.loader.authority")
+        }
+    }
+    assert(url_loader.last_good != None)
+    assert(api.status(url_loader).last_good)
+
+    // File / archive-member loaders reject network authority.
+    ^file_loader: data.file<[Row]>("rows.csv", "csv", limits) !! panic("file_loader")
+    file_loader.authority.scope = "network"
+    if snapshot<[Row]>(^file_loader) == {
+        .Ok(_) -> panic("file loader accepted network authority")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.Bridge)
+            assert(err.operation == "data.loader.authority")
+        }
+    }
+    ^member_loader: data.file_member<[Row]>("bundle.zip", "rows.json", "json", limits) !! panic("member_loader")
+    member_loader.authority.scope = "remote"
+    if api.bind_text(^member_loader, `[{"service":"api","count":1}]`) == {
+        .Ok(_) -> panic("file_member accepted remote authority")
+        .Err(err) -> {
+            assert(err.kind == DataErrorKind.Bridge)
+            assert(err.operation == "data.loader.authority")
+        }
+    }
+    print("authority-coverage-refusal: ok")
+    print("credentials: ok")
+}

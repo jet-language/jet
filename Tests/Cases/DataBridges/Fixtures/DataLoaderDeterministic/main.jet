@@ -1,0 +1,110 @@
+package: {
+    name: "loader_deterministic"
+    authority: { allow: [FS.Read, IO] }
+}
+
+use {
+    data: core.data
+    core.data.[DataSnapshot, snapshot]
+    api: core.data.loader
+    files_data: core.files.data
+}
+
+#[Codable, Equatable]
+Metric: struct {
+    service: String,
+    count: Int,
+    latency_ms: Float,
+}
+
+assert_same_snapshot: fn(label: String, s1: DataSnapshot<[Metric]>, s2: DataSnapshot<[Metric]>) {
+    assert(s1.content == s2.content)
+    assert(s1.identity.id == s2.identity.id)
+    assert(s1.identity.source == s2.identity.source)
+    assert(s1.identity.content == s2.identity.content)
+    assert(s1.identity.schema == s2.identity.schema)
+    assert(s1.identity.format == s2.identity.format)
+    assert(s1.provenance.source.kind == s2.provenance.source.kind)
+    assert(s1.provenance.source.locator == s2.provenance.source.locator)
+    assert(s1.provenance.source.member == s2.provenance.source.member)
+    assert(s1.provenance.source.parameters == s2.provenance.source.parameters)
+    assert(s1.provenance.format == s2.provenance.format)
+    assert(s1.provenance.authority.scope == s2.provenance.authority.scope)
+    assert(s1.provenance.authority.revision == s2.provenance.authority.revision)
+    assert(s1.schema.identity == s2.schema.identity)
+    assert(s1.schema.format == s2.schema.format)
+    assert(s1.schema.columns.len() == s2.schema.columns.len())
+    loop i in 0..<s1.schema.columns.len() {
+        assert(s1.schema.columns[i].id == s2.schema.columns[i].id)
+        assert(s1.schema.columns[i].name == s2.schema.columns[i].name)
+        assert(s1.schema.columns[i].type_name == s2.schema.columns[i].type_name)
+        assert(s1.schema.columns[i].nullable == s2.schema.columns[i].nullable)
+    }
+    assert(s1.value == s2.value)
+    assert(api.snapshot_reusable(s1.identity, s2.identity))
+    assert(s1.value.len() == 2)
+    assert(s1.value[0] == Metric{service: "api", count: 12, latency_ms: 1.5})
+    assert(s1.value[1] == Metric{service: "db", count: 7, latency_ms: 4.25})
+    canonical: String.from_bytes(s1.content) !! panic("canonical utf8")
+    assert(canonical == `[{"count":12,"latency_ms":1.5,"service":"api"},{"count":7,"latency_ms":4.25,"service":"db"}]`)
+    print("{label}: id={s1.identity.id} source={s1.identity.source} content={s1.identity.content} schema={s1.identity.schema} reusable=true")
+}
+
+run: fn() {
+    limits: data.DataLimits.safe()
+    json_payload: `[{"latency_ms":1.5,"service":"api","count":12},{"count":7,"latency_ms":4.25,"service":"db"}]`
+
+    ^csv_a: data.file<[Metric]>("rows.csv", "csv", limits) !! panic("csv_a")
+    files_data.read(^csv_a) !! panic("read csv_a")
+    csv_s1: snapshot<[Metric]>(^csv_a) !! panic("snap csv_a")
+    ^csv_b: data.file<[Metric]>("rows.csv", "csv", limits) !! panic("csv_b")
+    files_data.read(^csv_b) !! panic("read csv_b")
+    csv_s2: snapshot<[Metric]>(^csv_b) !! panic("snap csv_b")
+    assert_same_snapshot("file-csv", csv_s1, csv_s2)
+
+    ^json_a: data.file<[Metric]>("rows.json", "json", limits) !! panic("json_a")
+    files_data.read(^json_a) !! panic("read json_a")
+    json_s1: snapshot<[Metric]>(^json_a) !! panic("snap json_a")
+    files_data.read(^json_a) !! panic("reread json_a")
+    json_s2: snapshot<[Metric]>(^json_a) !! panic("resnap json_a")
+    assert_same_snapshot("file-json", json_s1, json_s2)
+
+    ^jsonl_a: data.file<[Metric]>("rows.jsonl", "jsonl", limits) !! panic("jsonl_a")
+    files_data.read(^jsonl_a) !! panic("read jsonl_a")
+    jsonl_s1: snapshot<[Metric]>(^jsonl_a) !! panic("snap jsonl_a")
+    ^jsonl_b: data.file<[Metric]>("rows.jsonl", "jsonl", limits) !! panic("jsonl_b")
+    files_data.read(^jsonl_b) !! panic("read jsonl_b")
+    jsonl_s2: snapshot<[Metric]>(^jsonl_b) !! panic("snap jsonl_b")
+    assert_same_snapshot("file-jsonl", jsonl_s1, jsonl_s2)
+
+    ^member_a: data.file_member<[Metric]>("bundle.zip", "metrics/rows.json", "json", limits) !! panic("member_a")
+    api.bind_text(^member_a, json_payload) !! panic("bind member_a")
+    member_s1: snapshot<[Metric]>(^member_a) !! panic("snap member_a")
+    ^member_b: data.file_member<[Metric]>("bundle.zip", "metrics/rows.json", "json", limits) !! panic("member_b")
+    api.bind_text(^member_b, json_payload) !! panic("bind member_b")
+    member_s2: snapshot<[Metric]>(^member_b) !! panic("snap member_b")
+    assert_same_snapshot("file-member", member_s1, member_s2)
+
+    ^url_a: data.url<[Metric]>("https://metrics.example.test/v1/rows.json", "json", "network", limits) !! panic("url_a")
+    api.bind_text(^url_a, json_payload) !! panic("bind url_a")
+    url_s1: snapshot<[Metric]>(^url_a) !! panic("snap url_a")
+    ^url_b: data.url<[Metric]>("https://metrics.example.test/v1/rows.json", "json", "network", limits) !! panic("url_b")
+    api.bind_text(^url_b, json_payload) !! panic("bind url_b")
+    url_s2: snapshot<[Metric]>(^url_b) !! panic("snap url_b")
+    assert_same_snapshot("url", url_s1, url_s2)
+
+    ^db_a: data.database<[Metric]>("SELECT service, count, latency_ms FROM metrics", [String]{"region=us"}, "local", limits) !! panic("db_a")
+    api.bind_text(^db_a, json_payload) !! panic("bind db_a")
+    db_s1: snapshot<[Metric]>(^db_a) !! panic("snap db_a")
+    ^db_b: data.database<[Metric]>("SELECT service, count, latency_ms FROM metrics", [String]{"region=us"}, "local", limits) !! panic("db_b")
+    api.bind_text(^db_b, json_payload) !! panic("bind db_b")
+    db_s2: snapshot<[Metric]>(^db_b) !! panic("snap db_b")
+    assert_same_snapshot("database", db_s1, db_s2)
+
+    rows: [Metric]{Metric{service: "api", count: 12, latency_ms: 1.5}, Metric{service: "db", count: 7, latency_ms: 4.25}}
+    ^val_a: data.value<[Metric]>(rows, limits) !! panic("val_a")
+    val_s1: snapshot<[Metric]>(^val_a) !! panic("snap val_a")
+    val_s2: snapshot<[Metric]>(^val_a) !! panic("resnap val_a")
+    assert_same_snapshot("value", val_s1, val_s2)
+    print("deterministic: ok")
+}
