@@ -237,7 +237,7 @@ fl_ends_line: fn(bytes: [U8], end: Int) -> Bool {
 }
 
 fl_canonical_tokens: fn(src: String, path: String) -> [FmtTok] {
-    tokens: fl_canonicalize_fn_type_names(fl_canonicalize_external_methods(fl_canonicalize_static_generic_calls(fl_expand_marker_groups(fl_canonicalize_file_prefix(fl_lex(src, path))))))
+    tokens: fl_canonicalize_fn_type_names(fl_canonicalize_static_generic_calls(fl_expand_marker_groups(fl_canonicalize_file_prefix(fl_lex(src, path)))))
     enum_commas: fl_enum_group_commas(tokens)
     field_commas: fl_declaration_field_commas(tokens)
     arm_commas: fl_table_arm_commas(tokens)
@@ -961,58 +961,6 @@ fl_canonicalize_static_generic_calls: fn(tokens: [FmtTok]) -> [FmtTok] {
                 loop generic in index + 1..<close + 1 { out.push(tokens[generic]) }
                 index = close + 3
                 skip
-            }
-        }
-        out.push(tokens[index])
-        index += 1
-    }
-    out
-}
-
-// External-method sugar `Type.method: fn(...) {...}` is the method inside
-// `impl Type { method: fn(...) {...} }`.
-fl_canonicalize_external_methods: fn(tokens: [FmtTok]) -> [FmtTok] {
-    ^out: [FmtTok]{}
-    ^index: 0
-    loop index < tokens.len() {
-        if tokens[index].kind == TOKEN_IDENT && fl_kind(tokens, index + 1) == TOKEN_DOT && fl_kind(tokens, index + 2) == TOKEN_IDENT && fl_kind(tokens, index + 3) == TOKEN_COLON && fl_kind(tokens, index + 4) == TOKEN_KW_FN {
-            ^body_open: -1
-            loop cursor in index + 4..<tokens.len() {
-                if tokens[cursor].kind == TOKEN_LBRACE {
-                    body_open = cursor
-                    break
-                }
-            }
-            if body_open >= 0 {
-                body_close: fl_matching(tokens, body_open, TOKEN_LBRACE, TOKEN_RBRACE)
-                if body_close >= 0 {
-                    out.push(fl_synthetic(TOKEN_KW_IMPL, "impl"))
-                    out.push(tokens[index])
-                    out.push(fl_synthetic(TOKEN_LBRACE, "{{"))
-                    loop body in index + 2..<body_close + 1 { out.push(tokens[body]) }
-                    out.push(fl_synthetic(TOKEN_RBRACE, "}}"))
-                    index = body_close + 1
-                    skip
-                }
-            } else {
-                ^method_end: -1
-                loop cursor in index + 4..<tokens.len() {
-                    if tokens[cursor].kind == TOKEN_SEMI || tokens[cursor].kind == TOKEN_EOF {
-                        method_end = cursor
-                        break
-                    }
-                }
-                // The one-line body (`Type -> value`) has no brace to anchor
-                // on; wrap that exact method span in the same impl shape.
-                if method_end >= 0 {
-                    out.push(fl_synthetic(TOKEN_KW_IMPL, "impl"))
-                    out.push(tokens[index])
-                    out.push(fl_synthetic(TOKEN_LBRACE, "{{"))
-                    loop body in index + 2..<method_end { out.push(tokens[body]) }
-                    out.push(fl_synthetic(TOKEN_RBRACE, "}}"))
-                    index = method_end
-                    skip
-                }
             }
         }
         out.push(tokens[index])
@@ -1982,6 +1930,7 @@ fl_ui_parse_invalid: fn() -> [String] {
         "Tests/UI/Effects/fx_cap_scope_argument_is_plain_text.jet",
         "Tests/UI/Generics/generic_call_diagnostics_cover_arity_and_bound_failures_4.jet",
         "Tests/UI/MarkerInbody/complex_value_needs_parentheses.jet",
+        "Tests/UI/MarkerInbody/false_optout_uses_bang.jet",
         "Tests/UI/MarkerInbody/false_without_signed_form.jet",
         "Tests/UI/MarkerInbody/mixing_above_and_inside.jet",
         "Tests/UI/MarkerInbody/wrong_site_block_line.jet",
@@ -2044,6 +1993,7 @@ fl_ui_parse_invalid: fn() -> [String] {
         "Tests/UI/enum_pattern_needs_dot_or.jet",
         "Tests/UI/enum_pattern_needs_dot_payload.jet",
         "Tests/UI/error_contract_union_needs_parens.jet",
+        "Tests/UI/external_method_refused.jet",
         "Tests/UI/fact_dollar_member_removed.jet",
         "Tests/UI/fact_plane_type_position.jet",
         "Tests/UI/fact_read_type_position.jet",

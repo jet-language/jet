@@ -1327,14 +1327,13 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     name: parser_expect_name(^state, "after `fn`")
     ^func_name: parser_value(state, name)
     ^func_name_span: name.span
-    ^external_type: NamedSpan?{None}
-    // `Type.method: fn(` attaches an external method.
     if parser_current_kind(^state) == TOKEN_DOT {
         parser_bump(^state)
-        method: parser_expect_name(^state, "after `.` in an external method name")
-        external_type = Val(NamedSpan{name: parser_intern(^state, func_name), span: name.span})
+        method: parser_expect_name(^state, "after `.` in a method name")
+        owner_name: func_name
         func_name = parser_value(state, method)
         func_name_span = method.span
+        parser_add_error_code(^state, "E0003", parser_cover(name.span, method.span), "`{owner_name}.{func_name}: fn` is not valid method syntax", "methods are declared inside the type's body or in an `impl {owner_name} {{ … }}` block", "write `impl {owner_name} {{ {func_name}: fn(...) {{ ... }} }}` or move `{func_name}` into `{owner_name}`'s body")
     }
     type_params: parser_parse_type_params(^state)
     // S83: one bare variant head, `Circle(r: Float)` or `Empty()`, in place
@@ -1465,7 +1464,6 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     func.is_pub = modifiers.is_pub
     func.is_package_pub = modifiers.is_package_pub
     func.is_comptime = modifiers.is_comptime
-    func.external_type = external_type
     func.type_params = type_params
     func.params = params
     func.return_type = return_type
@@ -3387,7 +3385,7 @@ parser_function_signature_only: fn(parsed: ParsedFunction, modifiers: ParsedItem
     if parsed.has_body || modifiers.markers.len() > 0 || modifiers.is_comptime { return false }
     // A head pattern stays allowed: `(Int)` reads as a unit variant head until
     // the reparse reads it as the parameter type it is.
-    parsed.value.type_params.len() == 0 && parsed.value.external_type == None
+    parsed.value.type_params.len() == 0
 }
 
 // `name: fn(…) -> R` without a body, from its moved `fn` keyword: the alias of

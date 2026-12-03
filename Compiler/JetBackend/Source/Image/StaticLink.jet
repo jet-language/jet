@@ -559,7 +559,7 @@ link_put64: fn(out: ^[U8], at: Int, value: Int) {
 
 link_align: fn(value: Int, align: Int) -> Int {
     if align <= 1 { return value }
-    (value + align - 1).div_euclid(align) * align
+    (value + align - 1).div_nonneg(align) * align
 }
 
 link_error: fn(c: ^LinkContext, message: String) { c.errors.push(message.copy()) }
@@ -572,7 +572,7 @@ link_obj_of: fn(c: LinkContext, s: Int) -> Int {
     ^low: 0
     ^high: c.obj_first_section.len() - 1
     loop low < high {
-        mid: (low + high + 1).div_euclid(2)
+        mid: (low + high + 1).div_nonneg(2)
         if c.obj_first_section[mid] <= s { low = mid } else { high = mid - 1 }
     }
     low
@@ -930,7 +930,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
         }
     }
     symtab_header: shoff + 64 * symtab
-    sym_count: if symtab < 0 { 0 } else { link_u64(c.bufs, b, symtab_header + 32).div_euclid(24) }
+    sym_count: if symtab < 0 { 0 } else { link_u64(c.bufs, b, symtab_header + 32).div_nonneg(24) }
     strtab_sec: if symtab < 0 { -1 } else { link_u32(c.bufs, b, symtab_header + 40) }
     first_global: if symtab < 0 { 0 } else { link_u32(c.bufs, b, symtab_header + 44) }
     first_symbol: if obj == 0 { 0 } else { c.obj_first_symbol[obj - 1] + c.obj_sym_count[obj - 1] }
@@ -978,7 +978,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
             c.name_comdat[signature] = true
             skip
         }
-        members: link_u64(c.bufs, b, h + 32).div_euclid(4)
+        members: link_u64(c.bufs, b, h + 32).div_nonneg(4)
         loop m in 1..<members {
             member: link_u32(c.bufs, gb, at + 4 * m)
             if member > 0 && member < count {
@@ -1038,7 +1038,7 @@ link_load_object: fn(c: ^LinkContext, b: Int, base: Int, size: Int, name: String
 // of `size` bytes at `at` in buffer `b`, of the object whose sections start
 // at id `first`, in c.zone_sites and c.zone_spans.
 link_zone_spans: fn(c: ^LinkContext, b: Int, at: Int, size: Int, first: Int) {
-    loop k in 0..<size.div_euclid(32) {
+    loop k in 0..<size.div_nonneg(32) {
         row: at + 32 * k
         s: first + link_u64(c.bufs, b, row)
         ^sites: c.zone_sites.get(s) ?? [Int]{}
@@ -1054,7 +1054,7 @@ link_zone_spans: fn(c: ^LinkContext, b: Int, at: Int, size: Int, first: Int) {
 link_rel_count: fn(c: LinkContext, obj: Int, s: Int) -> Int {
     r: link_rela_of(c, obj, s)
     if r < 0 { return 0 }
-    link_sec_size(c, obj, r).div_euclid(24)
+    link_sec_size(c, obj, r).div_nonneg(24)
 }
 
 // Absolute offset of the RELA table of `s` (0 when it has none).
@@ -1085,7 +1085,7 @@ link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) {
     count: link_rel_count(c, obj, s)
     table: link_rel_table(c, obj, s)
     if size > 4096 {
-        want: c.ep_sec.len() + size.div_euclid(24) + 16
+        want: c.ep_sec.len() + size.div_nonneg(24) + 16
         c.ep_sec.try_reserve(want) !! ()
         c.ep_obj.try_reserve(want) !! ()
         c.ep_start.try_reserve(want) !! ()
@@ -1153,7 +1153,7 @@ link_pull: fn(c: ^LinkContext, key: Int) {
         return
     }
     c.pulled.add(key, true).drop("checked absent above")
-    index: key.div_euclid(LINK_MEMBER_SCALE)
+    index: key.div_nonneg(LINK_MEMBER_SCALE)
     member: key % LINK_MEMBER_SCALE
     name: "{c.archives[index].path}({c.archives[index].names[member]})"
     b: c.archive_buffer[index]
@@ -1366,7 +1366,7 @@ link_synth_object: fn(s: LinkSynth) -> [U8] {
         loop index_of.len() <= id { index_of.push(0) }
         rel_ids.push(id)
         if index_of[id] > 0 { skip }
-        index_of[id] = symtab.len().div_euclid(24)
+        index_of[id] = symtab.len().div_nonneg(24)
         elf64_u32(^symtab, elf64_string(^strtab, name))
         symtab.push(U8{0x10})
         symtab.push(U8{0})
@@ -1914,7 +1914,7 @@ link_collect: fn(c: ^LinkContext, entries: [Int], linker_names: [String], kept: 
             c.rel_base.push(c.rel_slot.len())
             if r >= 0 {
                 rb: link_sec_buf(c, obj, r)
-                count: link_sec_size(c, obj, r).div_euclid(24)
+                count: link_sec_size(c, obj, r).div_nonneg(24)
                 if count > 256 { c.rel_slot.try_reserve(c.rel_slot.len() + count) !! () }
                 table: link_sec_offset(c, obj, r)
                 loop k in 0..<count {
@@ -2024,9 +2024,9 @@ link_heat_mark: fn(c: LinkContext, hot: ^[Bool], work: ^[Int], s: Int) {
 link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
     // The spans that start at or before `offset` are those before `low`.
     ^low: 0
-    ^high: spans.len().div_euclid(2)
+    ^high: spans.len().div_nonneg(2)
     loop low < high {
-        middle: (low + high).div_euclid(2)
+        middle: (low + high).div_nonneg(2)
         if spans[2 * middle] <= offset { low = middle + 1 } else { high = middle }
     }
     low > 0 && offset < spans[2 * low - 1]
@@ -2800,7 +2800,7 @@ link_emit_section: fn(c: LinkContext, errors: ^[String], out: ^[U8], row: Int) {
         return
     }
     rb: link_sec_buf(c, obj, r)
-    count: link_sec_size(c, obj, r).div_euclid(24)
+    count: link_sec_size(c, obj, r).div_nonneg(24)
     table: link_sec_offset(c, obj, r)
     address: c.live_addr[row]
     base: c.rel_base[row]
@@ -3263,7 +3263,7 @@ link_row_weight: fn(c: LinkContext, row: Int) -> Int {
     obj: link_obj_of(c, s)
     ^weight: 1 + (link_sec_size(c, obj, s) >> 6)
     r: link_rela_of(c, obj, s)
-    if r >= 0 { weight += link_sec_size(c, obj, r).div_euclid(24) }
+    if r >= 0 { weight += link_sec_size(c, obj, r).div_nonneg(24) }
     weight
 }
 
@@ -3294,7 +3294,7 @@ link_section_split: fn(c: LinkContext, row: Int, parts: Int) -> [LinkSectionSlic
     if size < 262144 { return [LinkSectionSlice]{} }
     r: link_rela_of(c, obj, s)
     if r < 0 { return [LinkSectionSlice]{} }
-    count: link_sec_size(c, obj, r).div_euclid(24)
+    count: link_sec_size(c, obj, r).div_nonneg(24)
     if count < 4096 { return [LinkSectionSlice]{} }
     rb: link_sec_buf(c, obj, r)
     table: link_sec_offset(c, obj, r)
@@ -3315,7 +3315,7 @@ link_section_split: fn(c: LinkContext, row: Int, parts: Int) -> [LinkSectionSlic
     ^byte_from: 0
     ^rel_from: 0
     loop p in 1..<parts {
-        target_k: (count * p).div_euclid(parts)
+        target_k: (count * p).div_nonneg(parts)
         if target_k <= rel_from { skip }
         ^k: target_k
         loop k < count {
@@ -3742,7 +3742,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
         if sym_workers > 1 {
             capped: if sym_workers > 8 { 8 } else { sym_workers }
             ^bounds: [Int]{}
-            loop p in 0..<(capped + 1) { bounds.push(1 + ((local_end - 1) * p).div_euclid(capped)) }
+            loop p in 0..<(capped + 1) { bounds.push(1 + ((local_end - 1) * p).div_nonneg(capped)) }
             parts: link_local_syms_parts(c, class_headers, obj, bounds, 0)
             loop part in parts.move() {
                 base: strtab.len()
@@ -3771,7 +3771,7 @@ link_write_sections: fn(c: ^LinkContext, out: ^[U8], l: LinkLayout, debug_value:
             link_image_symbol_from_buf(c.bufs, str_b, c.obj_strtab[obj] + name_offset, ^symtab, ^strtab, 0, info, header, link_sec_addr(c, s) + link_u64(c.bufs, sym_b, at + 8), link_u64(c.bufs, sym_b, at + 16))
         }
     }
-    first_global: symtab.len().div_euclid(24)
+    first_global: symtab.len().div_nonneg(24)
     loop g in 0..<c.g_name.len() {
         if c.g_kind[g] != LINK_G_FILE || c.g_alias[g] >= 0 { skip }
         s: c.g_section[g]
@@ -3927,7 +3927,7 @@ link_crc32: fn(bytes: [U8], threads: CompilerThreads) -> Int {
 // Where part `part` of `workers` equal consecutive ranges of `length`
 // bytes starts.
 link_crc32_bound: fn(length: Int, workers: Int, part: Int) -> Int {
-    (length * part).div_euclid(workers)
+    (length * part).div_nonneg(workers)
 }
 
 // The CRCs of parts `part..<workers` of `bytes`, in order: one task per part

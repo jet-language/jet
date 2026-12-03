@@ -207,6 +207,23 @@ stays quiet in `jet run`, `jet dev`, and `jet test`. `jet check` emits lint
 `--deny-warnings` refuses it in `check`, `build`, and `test`; shipped/release
 builds keep `E3405`; and `jet registry publish` refuses it even with `--force`.
 
+**D-EUCLID-NAMES1=C — `div_nonneg` and `rem_nonneg` division method names**
+*(ratified 2026-11-28, card #7065)*: Exact-`Int` Euclidean division and
+non-negative remainder are named `div_nonneg` and `rem_nonneg`, keeping exact
+Euclidean results unchanged across O0, O1, and O2 while keeping `/`, `/%`, `%`,
+and `%%` intact.
+
+**D-INBODY-OPTOUT1=B — Bare `#!X` opt-out lines inside bodies** *(ratified
+2026-11-28, card #7065)*: Opting out of an auto-derived trait inside a
+declaration body uses bare `#!Name` (matching `#!Name` above a declaration).
+`#Name: false` is rejected with `E0943` and a structured Safe fix edit rewriting
+it to `#!Name`.
+
+**D-FREE-METHOD-DROP1=A — Two method placement sites only** *(ratified
+2026-11-28, card #7065)*: Free top-level `Type.method: fn(...)` declarations are
+removed; methods live only inside the type body or inside `impl Type { … }`.
+Writing `Type.method: fn(...)` produces `E0003` pointing at the two valid sites.
+
 ## Enforcement
 
 `Tests/Guards/decisions.jet` keeps decision IDs out of Compiler, Core and

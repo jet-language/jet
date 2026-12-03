@@ -1153,8 +1153,7 @@ replacement are legal. The same write in a read method is E0205. Calling a
 write-receiver method needs a changeable receiver: on a `:` binding it is E0111,
 on a read parameter E0205, and the error quotes the method's signature line.
 Invoke an instance method as `circle.area()`, not `area(circle)`. Methods may
-live in the type, in `impl Type { … }`, or as a top-level external inherent
-method `Type.method: fn(self, …) { … }`; the type must be defined in the current
+live in the type or in `impl Type { … }`; the type must be defined in the current
 source module. Static methods omit `self`, as in `Circle.unit()`. A function
 outside a type body or `impl`, an inline module's included, can't take `self`
 (E0639): it has no receiver, so `self` would silently be an ordinary parameter.
@@ -1595,9 +1594,10 @@ effect row is `-[]>`. Compile-time demand uses the prefix `@`; `$` is not an
 alias (D-ONCE-AT1=D).
 
 A declaration may instead write its markers inside its body, one per line, as
-`#X: value`: anywhere directly in the body of a struct, enum, trait, impl,
-module, or function. `#X: true` applies `#X` with no arguments, `#X: false`
-is `#!X`, `#X: v` passes one name path, string, or number, and
+`#X: value` (or bare `#!X` to opt out): anywhere directly in the body of a
+struct, enum, trait, impl, module, or function. `#X: true` applies `#X` with no
+arguments, `#!X` opts out (`#X: false` is E0943 with a fix rewriting it to
+`#!X`), `#X: v` passes one name path, string, or number, and
 `#X: (args)` passes any other argument list; any other value is E0943, and a
 required Bool argument is written `#X: (true)` (E0943). The line is the same
 marker as `#X(args)` above the declaration, checked at the same site; type
@@ -4835,10 +4835,10 @@ declare reports **E0302** at the selector and lists `M`'s fields; a computed
 field, a chain (`.carrier.text`), a call (`.carrier()`) or an upper-case
 selector (`.Carrier`) names no field and reports **E0302** too. `M` must be a
 struct the call names, not a type parameter. Inside a loop with no binding a
-bare `.name` reads the loop's item first (`it.name`), so there a selector
-where a `FieldRef` is expected reports **E-SUBJECT-CALL**; name the loop's
-binding (`loop ship in ships`). Only the compiler builds a `FieldRef`: no
-text becomes one.
+bare `.name` reads the loop's item first, so there a selector where a
+`FieldRef` is expected reports **E-SUBJECT-CALL**; name the loop's binding
+(`loop ship in ships`). Only the compiler builds a `FieldRef`: no text becomes
+one.
 
 The prelude's `KeyPath<T, V>` extends this selector mechanism to full typed,
 composable, readable-and-writable field paths. Where a `KeyPath<T, V>` is
@@ -4848,7 +4848,7 @@ fields or enum shared fields (`.title`, `.address.city`, `.at`) is checked at
 compile time against `T`, preserving visibility and settling `V` as the leaf
 field's type; unknown fields (with typo suggestions), computed fields, calls,
 upper-case `.Case` selectors, and types with no stored fields report **E0302**,
-private fields outside their module report **E0605**, and bindingless-loop `it`
+private fields outside their module report **E0605**, and bindingless-loop item
 collisions report **E-SUBJECT-CALL**. A `KeyPath<T, V>` supports `.name()`,
 `.segments()`, `.get(root)`, `.set(^root, value)`, `.modify(^root, f)`,
 composition via `.then(next)`, `Equatable`, `Display`, and direct bracket

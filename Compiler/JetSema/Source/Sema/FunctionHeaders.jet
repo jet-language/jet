@@ -109,93 +109,9 @@ SemaFunctionHeaderMarkerGate: struct {
     span: Span,
 }
 
-sema_function_header_normalize_external_method: fn(function: Func) -> Item {
-    external: function.external_type ?? return Item.Func{value: function}
-    ^method: function
-    method.external_type = None
-    Item.Impl{
-        value: ImplDef{
-            span: method.span,
-            type_name: external.name,
-            type_span: external.span,
-            trait_name: name_empty(),
-            trait_span: None,
-            operator_rhs: None,
-            operator_marker: None,
-            methods: [Func]{method},
-            delegation_field: name_empty(),
-            assoc_type_impls: [NamedType]{},
-            constants: [ImplConstValue]{},
-            is_generated_serde: false,
-            os_target: name_empty(),
-        },
-    }
-}
-
-// `Type.method: fn(...)` registers as its one-method impl of `Type`; the
-// formatter keeps the written header, so the rewrite happens before any
-// registration. A second `Type.method: fn` of the same pair is E0105 in the
-// module namespace, as an external method is a module declaration. A header
-// whose bare type no declaration or import of the module can name stays a
-// function: its body is checked first, so the body's own name errors report
-// before the target, and a clean body reports the target, E0301
-// (sema_function_header_external_target).
-sema_function_header_normalize_external_methods: fn(ast_names: NameTable, program: ^Program, in_package: Bool, diagnostics: ^[Diagnostic]) {
-    ^external: false
-    loop item in program.items {
-        if item == .Func(function) && function.external_type != None { external = true }
-    }
-    if !external {
-        return
-    }
-    ^imported: false
-    loop import in program.imports {
-        if import.kind == .Unqualified(_, _, _, _, _) { imported = true }
-    }
-    ^declared_names: name_column_table()
-    ^declared_rows: name_column()
-    loop item in program.items {
-        if item == .Func(_) { skip }
-        name: sema_registration_root_name(ast_names, item)
-        if name != "" { name_column_set(^declared_names, ^declared_rows, name, 0) }
-    }
-    ^seen: SemaKeyRows{}
-    ^drop_indices: [Int]{}
-    loop index in 0..<program.items.len() {
-        if program.items[index] == .Func(function) && function.external_type == .Val(target) {
-            target_id: sema_key_text(^seen, ast_name_text(ast_names, target.name))
-            function_id: sema_key_text(^seen, ast_name_text(ast_names, function.name))
-            key: sema_key_pair(^seen, target_id, function_id)
-            if !sema_key_first(^seen, key) {
-                diagnostics.push(sema_defined_twice(ast_name_text(ast_names, function.name), "module declarations share one namespace", function.name_span))
-                drop_indices.push(index)
-                skip
-            }
-            if in_package || imported || ast_name_text(ast_names, target.name).contains(".") || name_column_get(declared_names, declared_rows, ast_name_text(ast_names, target.name)) != None {
-                program.items[index] = sema_function_header_normalize_external_method(function)
-            }
-        }
-    }
-    ^position: drop_indices.len()
-    loop position > 0 {
-        position -= 1
-        ^_: program.items.remove(drop_indices[position], .Slot)
-    }
-}
-
-// E0301 for an external method header left a function (its type named by
-// nothing the module declares or imports) whose body reported no error.
-sema_function_header_external_target: fn(ast_names: NameTable, function: Func, diagnostics: ^[Diagnostic], start: Int) {
-    target: function.external_type ?? return
-    if sema_has_error_since(diagnostics, start) {
-        return
-    }
-    diagnostics.push(sema_error("E0301", target.span, "the impl target `{ast_name_text(ast_names, target.name)}` is not a registered type", "an implementation needs one nominal declaration in the resolved module graph", "declare or import the target type before its impl"))
-}
-
 sema_function_header_check_root_params: fn(function: Func, is_method: Bool, diagnostics: ^[Diagnostic]) -> Bool {
     ^valid: true
-    if is_method || function.external_type != None {
+    if is_method {
         loop parameter_index in 0..<function.params.len() {
             if function.params[parameter_index].root {
                 diagnostics.push(sema_error("E0103", function.params[parameter_index].name_span, "`#Root` is only valid on a top-level function", "a method already owns its receiver after the dot; marking another receiver would make dispatch ambiguous", "remove `#Root`, or move the function to module scope"))
@@ -263,7 +179,7 @@ sema_public_api_lint_exempt: fn(environment: SemaScopeEnvironment, program: Sema
     module_index: sema_scope_caller_index(environment, graph) ?? return false
     ^has_tests: false
     loop item in graph.modules[module_index].program.items {
-        if item == .Func(function) && function.name == NAME_RUN && function.external_type == None { return true }
+        if item == .Func(function) && function.name == NAME_RUN { return true }
         if item == .Test(_) { has_tests = true }
     }
     has_tests && sema_source_names_test_file(graph.modules[module_index].source_file)

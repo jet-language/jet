@@ -17,7 +17,6 @@ use {
         diagnostic_from_registry,
         diagnostic_with_alternative_edit,
         diagnostic_with_edit,
-        owned_trait_auto_derive_marker,
         ASTTables,
         ExprNode,
         ast_over_expr_enum_lit,
@@ -27,15 +26,24 @@ use {
         NameTable,
     ]
     jet_lexer.[
+        TOKEN_BANG,
         TOKEN_COLON,
         TOKEN_DOT,
         TOKEN_EOF,
         TOKEN_FALSE,
         TOKEN_HASH,
         TOKEN_IDENT,
+        TOKEN_KW_ENUM,
+        TOKEN_KW_FN,
+        TOKEN_KW_IMPL,
+        TOKEN_KW_MODULE,
+        TOKEN_KW_PRIV,
+        TOKEN_KW_STRUCT,
+        TOKEN_KW_TRAIT,
         TOKEN_LBRACE,
         TOKEN_LBRACKET,
         TOKEN_LPAREN,
+        TOKEN_PREP,
         TOKEN_RBRACE,
         TOKEN_RBRACKET,
         TOKEN_RPAREN,
@@ -52,11 +60,22 @@ ParserMarkerSplice: struct {
     text: String,
 }
 
-// `#Name:` or `#lib.Name:` starts a marker line. Nothing else puts `:`
-// right after a marker name, so field, variant and statement markers and the
-// `#Name` value expression never read as one.
+// `#Name:`, `#lib.Name:`, or bare `#!Name` / `#!lib.Name` ending the line
+// starts a marker line. Nothing else puts `:` right after a marker name or a
+// bare `#!Name` alone on a body line.
 parser_inbody_marker_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_HASH || parser_kind_at(^state, 1) != TOKEN_IDENT {
+    if parser_current_kind(^state) != TOKEN_HASH {
+        return false
+    }
+    if parser_kind_at(^state, 1) == TOKEN_BANG && parser_kind_at(^state, 2) == TOKEN_IDENT {
+        ^offset: 3
+        loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
+            offset += 2
+        }
+        end_kind: parser_kind_at(^state, offset)
+        return end_kind == TOKEN_SEMI || end_kind == TOKEN_RBRACE || end_kind == TOKEN_EOF
+    }
+    if parser_kind_at(^state, 1) != TOKEN_IDENT {
         return false
     }
     ^offset: 2
@@ -66,17 +85,51 @@ parser_inbody_marker_ahead: fn(state: ^JetParserState) -> Bool {
     parser_kind_at(^state, offset) == TOKEN_COLON
 }
 
+// Inside a code module body, a `#!Name` line immediately above a nested item
+// declaration (`struct`, `enum`, `priv`, another `#…`) attaches to that item,
+// not the enclosing module.
+parser_inbody_code_module_marker_ahead: fn(state: ^JetParserState) -> Bool {
+    if !parser_inbody_marker_ahead(^state) {
+        return false
+    }
+    if parser_kind_at(^state, 1) != TOKEN_BANG {
+        return true
+    }
+    ^offset: 3
+    loop parser_kind_at(^state, offset) == TOKEN_DOT && parser_kind_at(^state, offset + 1) == TOKEN_IDENT {
+        offset += 2
+    }
+    loop parser_kind_at(^state, offset) == TOKEN_SEMI {
+        offset += 1
+    }
+    next: parser_kind_at(^state, offset)
+    !(next == TOKEN_KW_STRUCT || next == TOKEN_KW_ENUM || next == TOKEN_KW_TRAIT || next == TOKEN_KW_IMPL || next == TOKEN_KW_FN || next == TOKEN_KW_MODULE || next == TOKEN_KW_PRIV || next == TOKEN_HASH || next == TOKEN_PREP)
+}
+
 parser_inbody_line_ends: fn(state: ^JetParserState) -> Bool {
     kind: parser_current_kind(^state)
     kind == TOKEN_SEMI || kind == TOKEN_RBRACE || kind == TOKEN_EOF
 }
 
-// The token offset past the `#X: value` lines (and the line ends after
-// them) that start `offset` tokens ahead, so the value line before a body's
-// trailing marker lines is still its last line.
+// The token offset past the `#X: value` and `#!X` lines (and the line ends
+// after them) that start `offset` tokens ahead, so the value line before a
+// body's trailing marker lines is still its last line.
 parser_skip_inbody_marker_lines: fn(state: ^JetParserState, offset: Int) -> Int {
     ^at: offset
-    loop parser_kind_at(^state, at) == TOKEN_HASH && parser_kind_at(^state, at + 1) == TOKEN_IDENT {
+    loop parser_kind_at(^state, at) == TOKEN_HASH {
+        if parser_kind_at(^state, at + 1) == TOKEN_BANG && parser_kind_at(^state, at + 2) == TOKEN_IDENT {
+            ^name_end: at + 3
+            loop parser_kind_at(^state, name_end) == TOKEN_DOT && parser_kind_at(^state, name_end + 1) == TOKEN_IDENT {
+                name_end += 2
+            }
+            end_kind: parser_kind_at(^state, name_end)
+            if end_kind != TOKEN_SEMI && end_kind != TOKEN_RBRACE && end_kind != TOKEN_EOF { return at }
+            ^end: name_end
+            loop parser_kind_at(^state, end) == TOKEN_SEMI { end += 1 }
+            at = end
+            skip
+        }
+        if parser_kind_at(^state, at + 1) != TOKEN_IDENT { return at }
         ^name_end: at + 2
         loop parser_kind_at(^state, name_end) == TOKEN_DOT && parser_kind_at(^state, name_end + 1) == TOKEN_IDENT {
             name_end += 2
@@ -101,12 +154,19 @@ parser_skip_inbody_marker_lines: fn(state: ^JetParserState, offset: Int) -> Int 
     at
 }
 
-// One `#X: value` line. `true` applies the marker with its defaults,
-// `false` is the signed `#!X`, `(…)` holds the arguments exactly as `#X(…)`
+// One `#X: value` or bare `#!X` line. `true` applies the marker with its
+// defaults, bare `#!X` opts out, `(…)` holds the arguments exactly as `#X(…)`
 // does, and one name path, string or number is the one argument. None when
 // the value needs parentheses; that is reported with the edit adding them.
 parser_parse_inbody_marker: fn(state: ^JetParserState) -> Marker? {
     hash: parser_bump(^state)
+    if parser_current_kind(^state) == TOKEN_BANG {
+        bang: parser_bump(^state)
+        name: parser_expect_marker_path(^state, "after `#!` in a marker line")
+        parser_check_signed_marker(^state, bang.span.start, name)
+        marker_name: parser_value(state, name)
+        return Val(Marker{name: parser_intern(^state, marker_name), negated: true, name_span: name.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: parser_cover(hash.span, name.span), ct: None, inside: true, required: [Int]{}})
+    }
     name: parser_expect_marker_path(^state, "after `#` in a marker line")
     parser_expect(^state, TOKEN_COLON, "`:` after the marker name")
     marker_name: parser_value(state, name)
@@ -120,9 +180,8 @@ parser_parse_inbody_marker: fn(state: ^JetParserState) -> Marker? {
         value.kind == TOKEN_FALSE -> {
             parser_bump(^state)
             negated = true
-            if !owned_trait_auto_derive_marker(marker_name) {
-                parser_add_fatal_code(^state, "E0931", parser_cover(hash.span, value.span), "`#{marker_name}: false` is not a signed auto-derive trait", "`false` rejects compiler generation only for structurally auto-derived traits", "write `#{marker_name}: true`, or use `false` with an auto-derived trait")
-            }
+            line_span: parser_cover(hash.span, value.span)
+            parser_add_error_code_edit(^state, "E0943", line_span, "`#{marker_name}: false` is not how an in-body opt-out is written", "opt-out marker lines use bare `#!{marker_name}` inside a body too, so there is one opt-out spelling everywhere", "write `#!{marker_name}`", TextEdit{span: line_span, new_text: "#!{marker_name}"})
         }
         value.kind == TOKEN_LPAREN -> {
             parsed: parser_parse_marker_args(^state, marker_name)
@@ -178,7 +237,7 @@ parser_report_inbody_parentheses: fn(state: ^JetParserState, value_start: Int) {
     span: Span{start: value_start, end: end}
     written: parser_source_slice(state, value_start, end)
     what: "this marker line's value needs parentheses"
-    why: "a marker line's value is `true`, `false`, one name, string or number, or the arguments `#X(…)` would hold, in parentheses"
+    why: "a marker line's value is `true`, one name, string or number, or the arguments `#X(…)` would hold, in parentheses; opt-outs use bare `#!Name`"
     if written == "" {
         parser_add_error_code(^state, "E0943", span, what, why, "write the value in parentheses")
         return
