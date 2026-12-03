@@ -1182,13 +1182,19 @@ jet_driver_landing_rows: fn(modules: [SemaGraphModuleResult], values: [SemaCompt
 // landed before the whole-program half of the first finalization
 // (jet_driver_land_local_values): finalizes the program again with every
 // value applied, as a body pass's full recheck does, and puts the first rows
-// in which `landed`, that finalization's result, differs from it
-// (jet_driver_recheck_differences) in `problem`. The finalization starts
-// from `start`, the codec and derive demand the first one started from (the
-// item runs leave theirs pending, and the undo of the first one's generated
-// bodies takes it off the graph), and stands in the Core functions of
-// `stand_ins`, the seal the first one's stand-ins were read from (None: it
-// checked the Core bodies themselves), as the first one did. The
+// Result of verifying landed comptime values against a full recheck.
+JetDriverVerifiedValues: struct {
+    registration: SemaRegistrationGraph,
+    problem: String?,
+}
+
+// A full recheck of the program with the landed values applied, returning
+// any mismatch against `landed` (jet_driver_recheck_differences) in `problem`.
+// The finalization starts from `start`, the codec and derive demand the first
+// one started from (the item runs leave theirs pending, and the undo of the
+// first one's generated bodies takes it off the graph), and stands in the Core
+// functions of `stand_ins`, the seal the first one's stand-ins were read from
+// (None: it checked the Core bodies themselves), as the first one did. The
 // registration graph moves in without staged edits and comes back the same.
 jet_driver_verify_landed_values: fn(
     graph: ^^SemaRegistrationGraph,
@@ -1199,9 +1205,8 @@ jet_driver_verify_landed_values: fn(
     start: ^^SemaLocalSpliceDemand,
     stand_ins: ^^SemaCoreSeal?,
     request: JetDriverCompileRequest,
-    problem: ^String?,
     core_cache: ^SemaCoreBodiesCache,
-) -> SemaRegistrationGraph Err! {
+) -> JetDriverVerifiedValues Err! {
     ^registration: graph.move()
     held: sema_local_splice_demand_swap(^registration, start)
     registration.core_stand_ins = stand_ins.move()
@@ -1217,8 +1222,10 @@ jet_driver_verify_landed_values: fn(
     if full.result.core_stand_in_rerun != "" {
         differences.push("the full recheck's Core stand-ins would not do ({full.result.core_stand_in_rerun}) where the landed finalization's did")
     }
-    if differences.len() > 0 {
-        problem = Val("JET_RECHECK_VERIFY: the local values landed before the whole-program passes differ from the full recheck:\n{differences.join("\n")}")
+    problem: if differences.len() > 0 {
+        Val("JET_RECHECK_VERIFY: the local values landed before the whole-program passes differ from the full recheck:\n{differences.join("\n")}")
+    } else {
+        String?{None}
     }
-    registration
+    JetDriverVerifiedValues{registration: registration.move(), problem: problem}
 }

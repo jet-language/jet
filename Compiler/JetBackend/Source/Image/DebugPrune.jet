@@ -295,11 +295,18 @@ LinkUnitBases: struct {
 
 // The attributes of a DIE of abbreviation `entry` from `at`: the offset
 // after them, or -1 when the walk can't read one. The unit DIE's bases go
-// to `bases`. With `record` its ref4, stmt_list, base and list index
-// places join `plan`; `low_pc` is its DW_AT_low_pc address (an index into
-// `addr`, the linked `.debug_addr`, past `bases.addr`), or -1.
-link_info_attributes: fn(info: [U8], table: LinkAbbrevs, entry: Int, from: Int, unit: Int, addr: [U8], bases: ^LinkUnitBases, plan: ^LinkInfoPlan, record: Bool, low_pc: ^Int) -> Int {
+LinkInfoAttributes: struct {
+    next: Int,
+    low_pc: Int,
+}
+
+// Walks one DIE's attributes at `from`, recording the unit's table bases in
+// `bases`. With `record` its ref4, stmt_list, base and list index places join
+// `plan`; `low_pc` is its DW_AT_low_pc address (an index into `addr`, the
+// linked `.debug_addr`, past `bases.addr`), or -1.
+link_info_attributes: fn(info: [U8], table: LinkAbbrevs, entry: Int, from: Int, unit: Int, addr: [U8], bases: ^LinkUnitBases, plan: ^LinkInfoPlan, record: Bool) -> LinkInfoAttributes {
     ^at: from
+    ^low_pc: -1
     loop pair in table.starts[entry]..<table.starts[entry + 1] {
         attribute: table.attributes[pair]
         form: table.forms[pair]
@@ -338,9 +345,9 @@ link_info_attributes: fn(info: [U8], table: LinkAbbrevs, entry: Int, from: Int, 
             low_pc = if slot < 0 || bases.addr < 0 { -1 } else { link_debug_addr(addr, bases.addr + 8 * slot) }
         }
         at = link_debug_form_end(info, at, form)
-        if at < 0 || at > info.len() { return -1 }
+        if at < 0 || at > info.len() { return LinkInfoAttributes{next: -1, low_pc: low_pc} }
     }
-    at
+    LinkInfoAttributes{next: at, low_pc: low_pc}
 }
 
 // The bytes dropped before kept offset `at` (`sums[k]`: the bytes of the
@@ -403,9 +410,10 @@ link_info_plan: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_e
             }
             entry: table.entries.get(code) ?? return None
             candidate: drop_start < 0 && depth == 1 && table.tags[entry] == 0x2e
-            ^low_pc: -1
             body: pos
-            pos = link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, drop_start < 0 && !candidate, ^low_pc)
+            attrs: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, drop_start < 0 && !candidate)
+            pos = attrs.next
+            low_pc: attrs.low_pc
             if pos < 0 || pos > end { return None }
             if candidate {
                 if {
@@ -416,7 +424,7 @@ link_info_plan: fn(info: [U8], abbrev: [U8], addr: [U8], text_start: Int, text_e
                         }
                     }
                     else -> {
-                        ^_: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, true, ^low_pc)
+                        ^_: link_info_attributes(info, table, entry, body, unit, addr, ^bases, ^plan, true)
                     }
                 }
             }

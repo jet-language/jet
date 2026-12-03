@@ -258,8 +258,8 @@ ExecutableLeaseProtocol: struct {
                 // A rollback or interrupted upgrade may briefly have two
                 // receipts naming one snapshot; an in-order sweep must not let
                 // the first idle receipt delete bytes the other still holds.
-                self.recover_collect_live(records, ^protected, ^preserve_containers)!
-                self.recover_reclaim_records(records, ^protected, ^preserve_containers)!
+                if self.recover_collect_live(records, ^protected)! { preserve_containers = true }
+                if self.recover_reclaim_records(records, ^protected)! { preserve_containers = true }
             }
             .Err(error) -> {
                 if !store_io_is_not_found(error) { return Err(error) }
@@ -268,7 +268,8 @@ ExecutableLeaseProtocol: struct {
         self.recover_sweep_containers(protected, preserve_containers)!
     }
 
-    recover_collect_live: fn(self, records: String, protected: ^[String], preserve_containers: ^Bool) -[FS, Env]> IOError! {
+    recover_collect_live: fn(self, records: String, protected: ^[String]) -[FS, Env]> Bool IOError! {
+        ^preserve_containers: false
         entries: files.list_dir(records)!
         loop entry in entries {
             name: entry.name
@@ -312,9 +313,11 @@ ExecutableLeaseProtocol: struct {
             }
             if unknown_state { preserve_containers = true }
         }
+        Ok(preserve_containers)
     }
 
-    recover_reclaim_records: fn(self, records: String, protected: ^[String], preserve_containers: ^Bool) -[FS, Env]> IOError! {
+    recover_reclaim_records: fn(self, records: String, protected: ^[String]) -[FS, Env]> Bool IOError! {
+        ^preserve_containers: false
         entries: files.list_dir(records)!
         loop entry in entries {
             name: entry.name
@@ -402,6 +405,7 @@ ExecutableLeaseProtocol: struct {
                 store_lease_remove_owned_tree(record_dir).drop("an empty record is reclaimed on a later pass")
             }
         }
+        Ok(preserve_containers)
     }
 
     recover_sweep_containers: fn(self, protected: [String], preserve_containers: Bool) -[FS, Env, Rand]> Int IOError! {

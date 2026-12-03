@@ -963,11 +963,17 @@ jet_cli_picker_apply: fn(state: ^JetCLIPickerState, key: JetCLIPickerKey) -> Jet
     }
 }
 
-// The keys in `bytes`. A sequence or character cut off at the end is left
+// Decoded keys together with any incomplete trailing escape/UTF-8 bytes.
+JetCLIPickerKeys: struct {
+    keys: [JetCLIPickerKey],
+    rest: [U8],
+}
+
+// The keys in `bytes`. A sequence or character cut off at the end is returned
 // in `rest` for the next read.
-jet_cli_picker_keys: fn(bytes: [U8], rest: ^[U8]) -> [JetCLIPickerKey] {
+jet_cli_picker_keys: fn(bytes: [U8]) -> JetCLIPickerKeys {
     ^keys: [JetCLIPickerKey]{}
-    rest = [U8]{}
+    ^rest: [U8]{}
     ^at: 0
     loop at < bytes.len() {
         byte: Int{bytes[at]}
@@ -981,7 +987,7 @@ jet_cli_picker_keys: fn(bytes: [U8], rest: ^[U8]) -> [JetCLIPickerKey] {
                 }
                 if end >= bytes.len() {
                     loop index in at..<bytes.len() { rest.push(bytes[index]) }
-                    return keys
+                    return JetCLIPickerKeys{keys: keys.move(), rest: rest.move()}
                 }
                 keys.push(jet_cli_picker_sequence(follow, bytes, at + 2, end))
                 at = end + 1
@@ -1025,7 +1031,7 @@ jet_cli_picker_keys: fn(bytes: [U8], rest: ^[U8]) -> [JetCLIPickerKey] {
         }
         if at + size > bytes.len() {
             loop index in at..<bytes.len() { rest.push(bytes[index]) }
-            return keys
+            return JetCLIPickerKeys{keys: keys.move(), rest: rest.move()}
         }
         ^scalar: [U8]{}
         loop index in at..<(at + size) { scalar.push(bytes[index]) }
@@ -1034,7 +1040,7 @@ jet_cli_picker_keys: fn(bytes: [U8], rest: ^[U8]) -> [JetCLIPickerKey] {
         keys.push(if text != "" && (byte < 128 || byte >= 192) { JetCLIPickerKey.Text{text: text} } else { JetCLIPickerKey.Other })
         at += size
     }
-    keys
+    JetCLIPickerKeys{keys: keys, rest: rest}
 }
 
 // The key a CSI (`introducer` 91) or SS3 (79) sequence names: its parameter
@@ -1142,9 +1148,10 @@ jet_cli_picker: fn(color: Bool) -[IO, Time.Wait]> JetCLIPlan? {
         }
         // The cut-off bytes of the last read lead this one; `pending` is refilled below.
         ^bytes: pending.move()
-        pending = [U8]{}
         loop byte in input.bytes { bytes.push(byte) }
-        loop key in jet_cli_picker_keys(bytes, ^pending) {
+        decoded: jet_cli_picker_keys(bytes)
+        pending = decoded.rest
+        loop key in decoded.keys {
             action: jet_cli_picker_apply(^state, key)
             if action == {
                 .Continue -> {}

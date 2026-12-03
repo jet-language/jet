@@ -1040,10 +1040,7 @@ sema_comptime_precheck_wave: fn(type_delta: ^[InternerDelta], environment: ^Sema
         }
     } else {
         loop row in start..<end {
-            ^module_items: 0
-            if !sema_comptime_precheck_enter(^environment, program, module_identities[row], version, ^module_items, ^module_environments, ^module_slots) {
-                skip
-            }
+            module_items: sema_comptime_precheck_enter(^environment, program, module_identities[row], version, ^module_environments, ^module_slots) ?? skip
             if module_items > scope_items { scope_items = module_items }
             wave_module: firsts.len()
             firsts.push(positions.len())
@@ -1138,16 +1135,15 @@ sema_comptime_precheck_graph_counting: fn(program: SemaProgramTables) -> Bool {
 // environment holding that scope as its `module_scope`, where every thread
 // reads it in place through its own light copy
 // (sema_comptime_precheck_thread_scopes), joins `module_environments`, and
-// the scope's other prepared facts join `module_slots`. False when the module
+// the scope's other prepared facts join `module_slots`. None when the module
 // cannot be entered or its scope not applied (the run then checks its
-// sources at their turn). `scope_items` gets the module's item count.
-sema_comptime_precheck_enter: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, version: Int, scope_items: ^Int, module_environments: ^[SemaScopeEnvironment], module_slots: ^[SemaComptimeModuleScope]) -> Bool {
+// sources at their turn); otherwise Val of the module's item count.
+sema_comptime_precheck_enter: fn(environment: ^SemaScopeEnvironment, program: SemaProgramTables, module_identity: ModuleID, version: Int, module_environments: ^[SemaScopeEnvironment], module_slots: ^[SemaComptimeModuleScope]) -> Int? {
     entered: sema_comptime_enter_module(environment, program, module_identity, version, true, 0, true)
-    if !entered.kept { return false }
-    scope_items = entered.scope_items
+    if !entered.kept { return None }
     module_slots.push(compiler_threads_slot_taken(entered.slot.move()))
     module_environments.push(compiler_threads_slot_taken(entered.environment.move()))
-    true
+    Val(entered.scope_items)
 }
 
 // A precheck thread's own scopes: a light copy of the module's declaration

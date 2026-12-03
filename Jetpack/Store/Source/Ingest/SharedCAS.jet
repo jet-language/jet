@@ -82,7 +82,9 @@ store_share_tree_files_unlocked_with_report: fn(verification: StoreVerification,
     ^report: SharedCASReport{optimized_files: 0, optimized_bytes: 0}
     ^touched: false
     loop index in 0..<paths.len() {
-        store_share_file(paths[index], infos[index], digests[index], shared, ^used, ^report, ^touched)!
+        if store_share_file(paths[index], infos[index], digests[index], shared, ^used, ^report)! {
+            touched = true
+        }
     }
     // Linking a file into the pool leaves the object tree as it was. A swap
     // to an existing pool entry renames inside the tree, and a retried
@@ -112,7 +114,7 @@ store_collect_share_candidates: fn(path: String, paths: ^[String], infos: ^[file
     infos.push(info)
 }
 
-store_share_file: fn(path: String, info: files.Stat, digest_hex: String, shared: String, used: ^Set<String>, report: ^SharedCASReport, touched: ^Bool) -[FS, Env, Time]> StoreError! {
+store_share_file: fn(path: String, info: files.Stat, digest_hex: String, shared: String, used: ^Set<String>, report: ^SharedCASReport) -[FS, Env, Time]> Bool StoreError! {
     source_len: info.size
     mode: store_clear_write_bits(store_permission_identity(info))
     key: store_shared_cas_key(digest_hex, mode)
@@ -121,12 +123,13 @@ store_share_file: fn(path: String, info: files.Stat, digest_hex: String, shared:
     // sibling could be linked in-tree.
     if info.links > 1 {
         used.add(key)
-        return
+        return Ok(false)
     }
     if used.has(key) {
-        return
+        return Ok(false)
     }
     used.add(key.copy())
+    ^touched: false
     // The pool entry carries the key's mode, so a file still holding write
     // bits is sealed before it can become one.
     if store_permission_identity(info) != mode {
@@ -134,7 +137,7 @@ store_share_file: fn(path: String, info: files.Stat, digest_hex: String, shared:
         touched = true
     }
     ensured: store_ensure_shared_file(shared, key, path, info, mode)!
-    pooled: ensured ?? return
+    pooled: ensured ?? return Ok(touched)
     if !store_same_file_inode(path, pooled) {
         parent: files.dirname(path)
         parent_info: files.stat(parent)!
@@ -146,11 +149,12 @@ store_share_file: fn(path: String, info: files.Stat, digest_hex: String, shared:
             ()
         }
         if !replaced {
-            return
+            return Ok(touched)
         }
     }
     report.optimized_files += 1
     report.optimized_bytes += source_len
+    Ok(touched)
 }
 
 // The pool entry for `key`: an existing equal entry, or `source_path` itself

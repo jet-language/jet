@@ -710,10 +710,15 @@ sema_core_has_source_package: fn(module_name: String) -> Bool {
     module_name == "core.archive"
 }
 
-// The closure's runtime layer lands in `layer`, from the same classification:
+SemaCoreReachableClosure: struct {
+    used: [String],
+    layer: RuntimeLayer,
+}
+
+// The reachable closure and its runtime layer from the same classification:
 // the closure is closed under the dependency edges, so it classifies to the
 // rows its roots do.
-sema_expand_core_reachable_closure: fn(roots: [String], layer: ^RuntimeLayer) -> [String] {
+sema_expand_core_reachable_closure: fn(roots: [String]) -> SemaCoreReachableClosure {
     ^used: [String]{}
     loop root in roots { sema_core_string_add(^used, root) }
     ^direct: [String]{}
@@ -735,8 +740,8 @@ sema_expand_core_reachable_closure: fn(roots: [String], layer: ^RuntimeLayer) ->
     // Foundation owns dependency edges and keeps this expansion idempotent.
     rows: jet_ring_classify_prelude_closure(used)
     loop row in rows { sema_core_string_add(^used, row.key) }
-    layer = jet_ring_closure_rows_layer(rows)
-    used
+    layer: jet_ring_closure_rows_layer(rows)
+    SemaCoreReachableClosure{used: used, layer: layer}
 }
 
 sema_core_note_builtin_math_type: fn(name: String, registered: NameTable, used: ^[String], spans: ^[SemaCoreUsageSpan], span: Span?) {
@@ -2048,15 +2053,14 @@ sema_core_module_usage_assemble: fn(type_table: Interner, type_delta: ^[Interner
     sema_core_generated_direct_item_roots(registration_module.program.items, ^collected.used, ^collected.spans)
     sema_core_collected_append(^collected, items)
     sema_core_collect_stmts(type_table, ^type_delta, ast_names, registration_module.program.script_body, tables, context.imports, context.registered, ^collected.used, ^collected.spans, ^collected.callbacks)
-    ^layer: RuntimeLayer.Core
-    closure: sema_expand_core_reachable_closure(collected.used, ^layer)
+    expanded: sema_expand_core_reachable_closure(collected.used)
     SemaCoreModuleUsageResult{
         module_identity: registration_module.module_identity,
-        used_core: closure,
+        used_core: expanded.used,
         usage_spans: collected.spans.move(),
         ffi_callback_keys: collected.callbacks.move(),
-        closure: closure,
-        inferred_layer: layer,
+        closure: expanded.used,
+        inferred_layer: expanded.layer,
     }
 }
 

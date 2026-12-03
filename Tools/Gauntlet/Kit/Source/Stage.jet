@@ -241,7 +241,11 @@ stage_entry: fn(repo_dir: String, entry_dir: String, entry: Dyn, run_dir: String
     st: Staging{s: s, entry: entry.copy(), entry_dir: entry_dir.copy(), entry_stage: entry_stage.copy(), mode: mode.copy(), expected: expected, expected_path: expected_path, fixture_out: fixture_out, common_fixtures: common_fixtures, generated: generated, runs: runs, measure: options.measure.copy(), not_measured: not_measured}
     ^rows: Dyn.object()
     ^jet_reset: no_reset()
-    loop language in languages { rows[language] = stage_row(st, language, ^jet_reset)! }
+    loop language in languages {
+        staged_row: stage_row(st, language)!
+        rows[language] = staged_row.row
+        if staged_row.jet_reset == .Val(reset) { jet_reset = reset }
+    }
     tiers: jet_tiers(st, rows, jet_reset, options)!
     ^ready: true
     loop rule in tier_policy(mode) {
@@ -344,9 +348,15 @@ unavailable_tier: fn(rule: TierRule, reason: String) -> Dyn {
     out
 }
 
+// A staged language row together with any Jet batch-steps state reset.
+StagedRow: struct {
+    row: Dyn,
+    jet_reset: Reset?,
+}
+
 // The row of `language`: staged, built, verified and timed. A batch-steps
-// Jet row leaves its state reset in `jet_reset`.
-stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! {
+// Jet row returns its state reset alongside the row.
+stage_row: fn(st: Staging, language: String) -> StagedRow IOError! {
     base: base_language(language)
     source_dir: path_joined(st.entry_dir, language_source_dir(language))
     source_file: language_file(base)
@@ -374,11 +384,11 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
         provenance["authoring"] = Dyn.Null
         provenance["non_applicability"] = declared.copy()
         row["provenance"] = provenance
-        return Ok(row)
+        return Ok(StagedRow{row: row, jet_reset: None})
     }
-    if source_file == "" { return Ok(disqualified(row, "unsupported language")) }
+    if source_file == "" { return Ok(StagedRow{row: disqualified(row, "unsupported language"), jet_reset: None}) }
     if !files.exists(path_joined(source_dir, source_file)) {
-        return Ok(disqualified(row, "missing {language}/{source_file}"))
+        return Ok(StagedRow{row: disqualified(row, "missing {language}/{source_file}"), jet_reset: None})
     }
     source_tree_sha256: tree_sha256(source_dir)!
     if !measures(st, language) {
@@ -389,7 +399,7 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
         provenance["source_tree_sha256"] = Dyn.Text(source_tree_sha256.copy())
         provenance["base_language"] = Dyn.Text(base.copy())
         row["provenance"] = provenance
-        return Ok(row)
+        return Ok(StagedRow{row: row, jet_reset: None})
     }
     staged: path_joined(st.entry_stage, language)
     copy_path(source_dir, staged)!
@@ -416,7 +426,7 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
     peer: dyn_at(st.entry, "spec/peer")
     peer_script: js_text(dyn_at(peer, "script"))
     if truthy(Val(peer)) && !copy_relative_file(st.entry_dir, staged, peer_script)! {
-        return Ok(disqualified(row, "missing peer script {peer_script}"))
+        return Ok(StagedRow{row: disqualified(row, "missing peer script {peer_script}"), jet_reset: None})
     }
     if st.mode != "service" { files.copy(st.expected_path, files.join(staged, expected_name))! }
     web_mode: st.mode == "web" || st.mode == "web-app"
@@ -441,32 +451,40 @@ stage_row: fn(st: Staging, language: String, jet_reset: ^Reset) -> Dyn IOError! 
             row["missing_toolchain"] = Dyn.Bool(true)
             eprint("WARN {js_text(dyn_at(st.entry, "name"))}/{language}: {build.failure}; toolchain may be missing")
         }
-        return Ok(row)
+        return Ok(StagedRow{row: row, jet_reset: None})
     }
     artifact: build.artifact
+    ^jet_reset: Reset?{None}
     if st.mode == {
-        "batch-steps" -> stage_steps(st, language, staged, artifact, ^row, ^jet_reset)!
+        "batch-steps" -> { jet_reset = stage_steps(st, language, staged, artifact, ^row)! }
         "service" -> stage_service(st, language, staged, artifact, ^row)!
         "web" | "web-app" -> stage_web(st, language, staged, ^row)!
         else -> stage_batch(st, language, staged, artifact, fixture_reset, ^row)!
     }
-    Ok(row)
+    Ok(StagedRow{row: row, jet_reset: jet_reset})
 }
 
 // A batch-steps row: its steps verified in order from its state baseline,
-// then timed as one sequence.
-stage_steps: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn, jet_reset: ^Reset) IOError! {
+// then timed as one sequence. Returns the Jet state reset when `language` is "jet".
+stage_steps: fn(st: Staging, language: String, staged: String, artifact: String, row: ^Dyn) -> Reset? IOError! {
     commands: items_at(st.entry, "spec/steps").map(fn(step) { run_command(language, artifact, words_of(step)) })
     reset: make_state_reset(staged)!
-    if language == "jet" { jet_reset = reset.copy() }
+    jet_reset: if language == "jet" { Val(reset.copy()) } else { Reset?{None} }
     verification: verify_steps(st.s, staged, commands, st.expected, reset, st.s.timeout_ms)!
-    if verification != "" { return failed(^row, "byte_exact_stdout", verification) }
+    if verification != "" {
+        failed(^row, "byte_exact_stdout", verification)
+        return Ok(jet_reset)
+    }
     passed(^row, "byte_exact_stdout")
     row["command"] = Dyn.Array(commands.map(fn(command) { words(command) }))
     ^before: before_runs(reset)
     row["runtime"] = measure_steps(st.s, staged, commands, st.runs, ^before)!
-    if !is_true(row, "runtime/valid") { return invalid_runs(^row) }
+    if !is_true(row, "runtime/valid") {
+        invalid_runs(^row)
+        return Ok(jet_reset)
+    }
     put_run_metrics(^row, artifact)
+    Ok(jet_reset)
 }
 
 // A service row: its probe sequence verified and its startup, latencies and

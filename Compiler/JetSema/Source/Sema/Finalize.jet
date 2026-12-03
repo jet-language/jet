@@ -528,8 +528,7 @@ sema_finalize_pass_modules: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPas
         }
         ^weights: [Int]{}
         jobs: sema_check_parallel_jobs_traced(pass.program, module_index_value, comptime_rows, ^weights, phase, trace_sink)
-        ^core_held: false
-        scope_rows: sema_check_registered_module_scope_rows(pass.environment, pass.program, module_index_value, ^core_held)
+        scope_rows: sema_check_registered_module_scope_rows(pass.environment, pass.program, module_index_value).rows
         ^body_work: 0
         loop weight in weights { body_work += weight }
         ^workers: 1
@@ -883,12 +882,14 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     if trace_sink == .Val(sink) { sink.begin("sema.side", "", -1, -1) }
     ^effect_inputs: [SemaEffectModuleInput]{}
     ^effect_prepared: sema_effect_prepared_empty()
-    ^liveness: sema_finalize_side_liveness_empty()
     ^taint_prepared: [SemaTaintPrepared]{}
     ^typestate_found: [Diagnostic]{}
     ^core_modules: [SemaCoreModuleUsageResult]{}
-    ^field_caps: [U32:SemaEffectTypeCap]{}
-    final_graph = sema_finalize_side_checks(^type_delta, final_graph, modules, threads, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint_prepared, ^typestate_found, ^core_modules, ^field_caps)!
+    side_checked: sema_finalize_side_checks(^type_delta, final_graph, modules, threads, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint_prepared, ^typestate_found, ^core_modules)!
+    final_graph = side_checked.graph.move()
+    if side_checked.incomplete { complete = false }
+    liveness: side_checked.liveness.move()
+    field_caps: side_checked.type_caps.move()
     if trace_sink == .Val(sink) { sink.end("sema.side", liveness.facts.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.effects", "", -1, -1) }
     root_denials: sema_finalize_root_denials(sema_comptime_policy_for_package(stage.package_policies, final_graph.package_identity))
@@ -1225,7 +1226,9 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     ^names: sema_name_facts_empty()
     if {
         held.build_names -> {
-            final_graph = sema_name_build_facts_threads(final_graph, ^modules, structure_facts, threads, ^names)!
+            built_names: sema_name_build_facts_threads(final_graph, ^modules, structure_facts, threads)!
+            final_graph = built_names.graph.move()
+            names = built_names.names.move()
         }
         else -> names.structure_facts = structure_facts
     }
@@ -1712,7 +1715,19 @@ SemaFinalizeSideClaimed: struct {
 // (sema_core_collected_append) and assembles it. So the findings, the usage
 // sets, the first span of each usage and the callback keys read exactly as
 // one thread's walk of every module in order.
-sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads, diagnostics: ^[Diagnostic], complete: ^Bool, effect_inputs: ^[SemaEffectModuleInput], effect_prepared: ^SemaEffectPrepared, liveness: ^SemaLivenessResult, taint: ^[SemaTaintPrepared], typestate_found: ^[Diagnostic], cores: ^[SemaCoreModuleUsageResult], out_type_caps: ^[U32:SemaEffectTypeCap]) -> SemaRegistrationGraph Err! {
+SemaFinalizeSideChecksResult: struct {
+    graph: SemaRegistrationGraph,
+    incomplete: Bool,
+    liveness: SemaLivenessResult,
+    type_caps: [U32:SemaEffectTypeCap],
+}
+
+SemaFinalizeSideJoined: struct {
+    incomplete: Bool,
+    liveness: SemaLivenessResult,
+}
+
+sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistrationGraph, modules: [SemaGraphModuleResult], threads: CompilerThreads, diagnostics: ^[Diagnostic], effect_inputs: ^[SemaEffectModuleInput], effect_prepared: ^SemaEffectPrepared, taint: ^[SemaTaintPrepared], typestate_found: ^[Diagnostic], cores: ^[SemaCoreModuleUsageResult]) -> SemaFinalizeSideChecksResult Err! {
     ^owned: graph.move()
     table: sema_state_table_of(owned)
     type_caps: sema_effect_type_caps(owned.modules)
@@ -1752,7 +1767,7 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
         // One effect part: every module.
         whole: [Int]{0, modules.len()}
         sides: [loop job in 0..<sema_finalize_side_jobs(1) { sema_finalize_side_run(^type_delta, job, owned, modules, type_caps, library, threads, whole)! }]
-        sema_finalize_side_join(sides, 1, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint)
+        joined: sema_finalize_side_join(sides, 1, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint)
         loop module_row in modules {
             if module_row.functions.len() == 0 { skip }
             typestate_found.extend(sema_typestate_check_module(^type_delta, owned, table, module_row))
@@ -1763,8 +1778,7 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
             sema_core_collect_item_range(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index].program.tables, owned.modules[module_index].program.items, 0, owned.modules[module_index].program.items.len(), context, ^collected)
             cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index].program.tables, owned.modules[module_index], context, modules[module_index].exact_int_reachable, collected))
         }
-        out_type_caps = type_caps.move()
-        return owned
+        return SemaFinalizeSideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), type_caps: type_caps.move()}
     }
     ^count: workers * SEMA_CORE_JOBS_PER_THREAD
     if count > weights.len() { count = weights.len() }
@@ -1778,8 +1792,8 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
     ^core_rows: [loop job in 0..<inputs.jobs.len() { SemaFinalizeCoreCollected{job: job, collected: sema_core_collected_empty(), assembled: None, context: None} }]
     queue: SemaFinalizeCoreQueue{next: 0}
     sema_finalize_side_claimers(^type_delta, owned, modules, inputs, queue, 0, workers, ^sides, ^found, ^core_rows)!
-    out_type_caps = inputs.type_caps.move()
-    sema_finalize_side_join(sides, parts, ^diagnostics, ^complete, ^effect_inputs, ^effect_prepared, ^liveness, ^taint)
+    out_type_caps: inputs.type_caps.move()
+    joined: sema_finalize_side_join(sides, parts, ^diagnostics, ^effect_inputs, ^effect_prepared, ^taint)
     found.reverse()
     loop found.len() > 0 {
         module_found: found.pop() ?? break
@@ -1810,7 +1824,7 @@ sema_finalize_side_checks: fn(type_delta: ^[InternerDelta], graph: ^^SemaRegistr
             cores.push(sema_core_module_usage_assemble(owned.interner, ^type_delta, owned.interner.names, owned.modules[module_index_value].program.tables, owned.modules[module_index_value], module_context, modules[module_index_value].exact_int_reachable, collected))
         }
     }
-    owned
+    SemaFinalizeSideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), type_caps: out_type_caps.move()}
 }
 
 // One side check over the graph and the checked modules; `effect_bounds`
@@ -1868,18 +1882,21 @@ sema_finalize_core_job: fn(type_delta: ^[InternerDelta], graph: SemaRegistration
 }
 
 // Joins the side checks, with `parts` effect parts, in job order.
-sema_finalize_side_join: fn(sides: ^^[SemaFinalizeSide], parts: Int, diagnostics: ^[Diagnostic], complete: ^Bool, effect_inputs: ^[SemaEffectModuleInput], effect_prepared: ^SemaEffectPrepared, liveness: ^SemaLivenessResult, taint: ^[SemaTaintPrepared]) {
+sema_finalize_side_join: fn(sides: ^^[SemaFinalizeSide], parts: Int, diagnostics: ^[Diagnostic], effect_inputs: ^[SemaEffectModuleInput], effect_prepared: ^SemaEffectPrepared, taint: ^[SemaTaintPrepared]) -> SemaFinalizeSideJoined {
     ^owned: sides.move()
     owned.reverse()
+    ^incomplete: false
+    ^liveness: sema_finalize_side_liveness_empty()
     loop owned.len() > 0 {
         side: owned.pop() ?? break
-        if side.found { complete = false }
+        if side.found { incomplete = true }
         diagnostics.extend(side.diagnostics.move())
         sema_effect_prepared_join(^effect_prepared, side.effect_prepared.move(), effect_inputs.len())
         effect_inputs.extend(side.effect_inputs.move())
         if side.job == sema_finalize_side_liveness(parts) { liveness = side.liveness.move() }
         taint.extend(side.taint.move())
     }
+    SemaFinalizeSideJoined{incomplete: incomplete, liveness: liveness.move()}
 }
 
 // Runs side-check threads `from..<workers`, one task each, and moves every

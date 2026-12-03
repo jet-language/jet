@@ -63,15 +63,14 @@ jet_cli_session_reader: fn(fd: Int) -> JetSessionReader {
     JetSessionReader{fd: fd, pending: [U8]{}, offset: 0, eof: false}
 }
 
-// Fill the reader's internal buffer with one read(2) call. Returns true if
-// bytes were added, false on EOF or read error (returned via `error`).
-jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool {
-    if reader.eof { return false }
+// Fill the reader's internal buffer with one read(2) call. Returns Ok(true) if
+// bytes were added, Ok(false) on EOF, or Err on read error.
+jet_cli_session_fill: fn(reader: ^JetSessionReader) -> Bool Err! {
+    if reader.eof { return Ok(false) }
     buf: os_map(JET_SESSION_READ_BUF, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) {
-        error = "failed to allocate session read buffer"
         reader.eof = true
-        return false
+        return Err("failed to allocate session read buffer")
     }
     ^got: -OS_EINTR
     loop got == -OS_EINTR {
@@ -79,14 +78,13 @@ jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool {
     }
     if got < 0 {
         ^_: os_unmap(buf, JET_SESSION_READ_BUF)
-        error = "session read failed (errno {-got})"
         reader.eof = true
-        return false
+        return Err("session read failed (errno {-got})")
     }
     if got == 0 {
         ^_: os_unmap(buf, JET_SESSION_READ_BUF)
         reader.eof = true
-        return false
+        return Ok(false)
     }
     if {
         reader.offset >= reader.pending.len() -> {
@@ -106,7 +104,7 @@ jet_cli_session_fill: fn(reader: ^JetSessionReader, error: ^String) -> Bool {
         }
     }
     ^_: os_unmap(buf, JET_SESSION_READ_BUF)
-    true
+    Ok(true)
 }
 
 // Read the next newline-delimited line from `reader`, enforcing `max_bytes`.
@@ -140,9 +138,8 @@ jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESS
                 else -> { line.push(byte) }
             }
         }
-        ^read_err: ""
-        if !jet_cli_session_fill(^reader, ^read_err) {
-            if read_err != "" { return JetSessionLine.ReadError{message: read_err} }
+        filled: jet_cli_session_fill(^reader) !! return JetSessionLine.ReadError{message: err.message}
+        if !filled {
             if total_bytes == 0 { return JetSessionLine.EOF }
             if oversized { return JetSessionLine.TooLong{bytes: total_bytes} }
             ^end: line.len()

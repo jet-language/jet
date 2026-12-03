@@ -148,10 +148,7 @@ sema_expr_core_module_receiver_path: fn(ast_names: NameTable, tables: ASTTables,
 
 sema_expr_try_core_module_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     before: check.diagnostics.len()
-    ^unbuilt: SemaCoreUnbuiltCall?{None}
-    checked: sema_expr_core_module_method_checked(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check, ^unbuilt)
-    if checked.handled { sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics) }
-    checked
+    sema_expr_core_module_method_checked(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check, before)
 }
 
 // The `core.mem` operations an audited `#Unsafe` region gates. Outside one
@@ -160,7 +157,7 @@ sema_expr_try_core_module_method: fn(type_delta: ^[InternerDelta], tables: ASTTa
 // so the call reports once. A directly imported `copy(…)` stays E3103.
 SEMA_CORE_MEM_AUDITED: #run { [String]{"volatile_read", "volatile_write", "copy", "fill", "list_append", "list_copy", "alloc_raw", "free_raw", "mapped", "unmapping", "window"} }
 
-sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaMethodSpecialCheck {
+sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, before: Int) -> SemaMethodSpecialCheck {
     path: sema_expr_core_module_receiver_path(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     alias: path.alias
     alias_span: path.alias_span
@@ -180,7 +177,13 @@ sema_expr_core_module_method_checked: fn(type_delta: ^[InternerDelta], tables: A
     if sema_call_core_math_exact_crossing(^type_delta, tables, module_name, method, args, program, environment, ^check) == .Val(crossed) {
         return sema_expr_try_core_module_method(^type_delta, tables, receiver, method, method_span, type_args, crossed, expected, program, environment, ^check)
     }
-    sema_call_core_unbuilt_note(module_name, method, method_span, program, environment, check, ^unbuilt)
+    unbuilt: sema_call_core_unbuilt_note(module_name, method, method_span, program, environment, check)
+    checked: sema_expr_core_module_method_dispatch(^type_delta, tables, receiver, method, method_span, type_args, args, expected, alias, alias_span, module_name, nested, program, environment, ^check)
+    if checked.handled { sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics) }
+    checked
+}
+
+priv sema_expr_core_module_method_dispatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, type_args: [TypeID], args: [CallArg], expected: TypeID, alias: String, alias_span: Span, module_name: String, nested: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     guard: sema_call_try_scope_guard(^type_delta, tables, module_name, method, alias, alias_span, args, method_span, expected, program, environment, ^check)
     if guard.handled { return SemaMethodSpecialCheck{handled: true, value: guard.value} }
     ui: sema_call_try_ui_core_call(^type_delta, tables, module_name, method, alias, alias_span, args, type_args, method_span, expected, program, environment, ^check)

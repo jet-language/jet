@@ -1206,8 +1206,9 @@ sema_check_body_stream_scan_range: fn(environment: SemaScopeEnvironment, program
         module_jobs: sema_check_module_jobs(program, module_index_value, args.comptime_rows, ^weights)
         ^method_bytes: 0
         wave_methods: if kind != SemaWaveKind.Modules { sema_check_registered_wave_method_jobs(^type_delta, environment, program, module_index_value, ^method_bytes) } else { 0 }
-        ^core_held: false
-        module_rows: sema_check_registered_module_scope_rows(environment, program, module_index_value, ^core_held)
+        scope_rows: sema_check_registered_module_scope_rows(environment, program, module_index_value)
+        module_rows: scope_rows.rows
+        core_held: scope_rows.core_held
         ^top_work: 0
         loop weight in weights { top_work += weight }
         module_work: top_work + if kind == SemaWaveKind.Core { method_bytes } else { wave_methods * method_job_bytes }
@@ -1586,10 +1587,16 @@ sema_check_stream_module_prep: fn(type_delta: ^[InternerDelta], environment: Sem
     prep
 }
 
-sema_check_registered_module_scope_rows: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int, core_held: ^Bool) -> Int {
+SemaModuleScopeRows: struct {
+    rows: Int,
+    core_held: Bool,
+}
+
+sema_check_registered_module_scope_rows: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, module_index_value: Int) -> SemaModuleScopeRows {
     graph: program.registration_graph
-    core_held = sema_core_bodies_held(graph, graph.modules[module_index_value])
-    sema_check_module_scope_rows(graph, module_index_value)
+    core_held: sema_core_bodies_held(graph, graph.modules[module_index_value])
+    rows: sema_check_module_scope_rows(graph, module_index_value)
+    SemaModuleScopeRows{rows: rows, core_held: core_held}
 }
 
 sema_check_prepare_module: fn(type_delta: ^[InternerDelta], pass: ^SemaCheckPass, host_hooks: SemaHostServices, module_index_value: Int, values: [SemaComptimeItemValue], comptime_functions: [SemaComptimeFunctionResult], comptime_rows: SemaComptimeFunctionRows, jobs: ^^[SemaBodyJob], weights: [Int], workers: Int, counter_phase: String, trace_sink: CompilerTraceSink?) -> SemaPreparedBodies Err! {

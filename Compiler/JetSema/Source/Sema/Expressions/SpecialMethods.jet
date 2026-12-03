@@ -64,8 +64,13 @@ sema_expr_unit_rounding_mode: fn(ast_names: NameTable, tables: ASTTables, own: A
     None
 }
 
-sema_expr_check_unit_conversion_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: ExprNode, method: String, rounded: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, rounded_allowed: ^Bool) -> TExpr? {
-    rounded_allowed = !rounded
+SemaUnitConversionSource: struct {
+    expr: TExpr?,
+    rounded_allowed: Bool,
+}
+
+sema_expr_check_unit_conversion_source: fn(type_delta: ^[InternerDelta], tables: ASTTables, argument: ExprNode, method: String, rounded: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaUnitConversionSource {
+    ^rounded_allowed: !rounded
     if rounded {
         gate: sema_call_method_gate(method) ?? SemaKnowledgeGate.RoundedConversion
         gate_scope: sema_call_enter_gate(^check.scopes, gate)
@@ -74,12 +79,12 @@ sema_expr_check_unit_conversion_source: fn(type_delta: ^[InternerDelta], tables:
         checked: sema_check_expression(^type_delta, tables, argument, type_none(), program, environment, ^check)
         check.scopes.ownership_call_depth -= 1
         sema_call_leave_gate(^check.scopes, gate_scope)
-        return checked
+        return SemaUnitConversionSource{expr: checked.move(), rounded_allowed: rounded_allowed}
     }
     check.scopes.ownership_call_depth += 1
     checked: sema_check_expression(^type_delta, tables, argument, type_none(), program, environment, ^check)
     check.scopes.ownership_call_depth -= 1
-    checked
+    SemaUnitConversionSource{expr: checked, rounded_allowed: rounded_allowed}
 }
 
 sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
@@ -117,15 +122,14 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
     ^probe_diagnostics: [Diagnostic]{}
     // The probe shares the enclosing statement-tail store: the liveness
     // frames in `context` index it.
-    ^probe_rounded_allowed: false
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
-    probe_source: sema_expr_check_unit_conversion_source(^type_delta, tables, args[0].expr, method, rounded, program, environment, ^check, ^probe_rounded_allowed)
+    probe_checked: sema_expr_check_unit_conversion_source(^type_delta, tables, args[0].expr, method, rounded, program, environment, ^check)
     sema_body_check_swap_diagnostics(^check, ^probe_diagnostics)
     sema_ownership_fork_rollback(^check.state, probe_fork)
     sema_ownership_fork_close(^check.state, probe_fork)
     sema_check_context_rollback(^check.context, ^^probe_context_mark)
     sema_scope_rollback(^check.scopes, probe_scope_mark)
-    source_probe: probe_source ?? return SemaMethodSpecialCheck{handled: false, value: None}
+    source_probe: probe_checked.expr ?? return SemaMethodSpecialCheck{handled: false, value: None}
     source_fact: sema_expr_unit_fact(type_delta, source_probe.ty, environment, program) ?? return SemaMethodSpecialCheck{handled: false, value: None}
     expected_method: sema_expr_unit_conversion_method(source_fact)
     if !rounded && method != expected_method {
@@ -136,7 +140,7 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     measured_crossing: sema_expr_unit_is_measured(source_fact) || sema_expr_unit_is_measured(destination_fact)
-    if rounded && !probe_rounded_allowed {
+    if rounded && !probe_checked.rounded_allowed {
         return SemaMethodSpecialCheck{handled: false, value: None}
     }
     if !rounded && measured_crossing { return SemaMethodSpecialCheck{handled: false, value: None} }
@@ -148,9 +152,9 @@ sema_expr_try_explicit_unit_method: fn(type_delta: ^[InternerDelta], tables: AST
     if args.len() > 0 { conversion_end = args[args.len() - 1].span.end }
     conversion_span: Span{start: ast_over_expr_source_start(tables, check.tables_own, receiver), end: conversion_end}
 
-    ^rounded_allowed: false
-    source_value: sema_expr_check_unit_conversion_source(^type_delta, tables, args[0].expr, method, rounded, program, environment, ^check, ^rounded_allowed) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    if rounded && !rounded_allowed { return SemaMethodSpecialCheck{handled: true, value: None} }
+    source_checked: sema_expr_check_unit_conversion_source(^type_delta, tables, args[0].expr, method, rounded, program, environment, ^check)
+    source_value: source_checked.expr ?? return SemaMethodSpecialCheck{handled: true, value: None}
+    if rounded && !source_checked.rounded_allowed { return SemaMethodSpecialCheck{handled: true, value: None} }
     if !sema_expr_unit_conversion_value_is_finite(source_fact, destination_fact) {
         check.diagnostics.push(sema_error("E0127", conversion_span, "this unit conversion overflows its runtime representation", "the declared exact scale or offset is outside Float's finite range", "choose units with a finite conversion boundary"))
         return SemaMethodSpecialCheck{handled: true, value: None}

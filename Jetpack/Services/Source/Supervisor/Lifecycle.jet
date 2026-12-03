@@ -402,7 +402,9 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
                 .Ok(found) -> if found == .Val(facts) && facts.phase == ServicePhase.Ready { "post-ready-crash" } else { "restart" }
                 .Err(_) -> "restart"
             }
-            if !services_restart_generation(host, project_dir, ^env, plan, recovery, watched, ^started, ^stamps, "service restart did not produce a running process") {
+            if services_restart_generation(host, project_dir, ^env, plan, recovery, watched, ^started, "service restart did not produce a running process") == .Val(fresh) {
+                stamps = fresh
+            } else {
                 return
             }
             skip
@@ -436,7 +438,9 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
                 started.child.wait().drop("the replaced child is reaped")
                 restarts += 1
                 time.sleep(time.duration_ms(services_restart_delay(budget.backoff_ms, budget.exponential, restarts)))
-                if !services_restart_generation(host, project_dir, ^env, plan, "watch-restart", watched, ^started, ^stamps, "service watch restart did not produce a running process") {
+                if services_restart_generation(host, project_dir, ^env, plan, "watch-restart", watched, ^started, "service watch restart did not produce a running process") == .Val(fresh) {
+                    stamps = fresh
+                } else {
                     return
                 }
                 skip
@@ -446,28 +450,27 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
     }
 }
 
-// Start the next generation in place of `started`; false after a terminal
-// outcome was handed to `services_finish_supervisor`.
-services_restart_generation: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, recovery: String, watched: [String], started: ^StartedService, stamps: ^[String], missing: String) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> Bool {
+// Start the next generation in place of `started`, returning its fresh watch
+// stamps; None after a terminal outcome was handed to `services_finish_supervisor`.
+services_restart_generation: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, recovery: String, watched: [String], started: ^StartedService, missing: String) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [String]? {
     if services_start_one_with_recovery(host, project_dir, ^env, plan, recovery) == {
         .Ok(found) -> {
             if found == .Val(next_generation) {
                 started = next_generation
                 if services_watch_stamps(project_dir, watched) == {
-                    .Ok(fresh) -> { stamps = fresh }
+                    .Ok(fresh) -> return Val(fresh)
                     .Err(error) -> {
                         services_finish_supervisor(host, project_dir, plan, started, Val(error.message))
-                        return false
+                        return None
                     }
                 }
-                return true
             }
             services_finish_supervisor(host, project_dir, plan, started, Val(missing))
-            false
+            None
         }
         .Err(error) -> {
             services_finish_supervisor(host, project_dir, plan, started, Val(error.message))
-            false
+            None
         }
     }
 }

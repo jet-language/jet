@@ -3421,18 +3421,22 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
         graph.impl_traits_indexed -> {
             if sema_registration_impl_trait_name_slot(graph, bound_name) == .Val(found) {
                 loop impl_row in graph.impl_trait_name_buckets[found] {
-                    if sema_type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, bound_name, ^unresolved_impl) {
-                        return Val(true)
+                    matched: sema_type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[impl_row.module_index].impls[impl_row.row], nominal, bound_name) ?? {
+                        unresolved_impl = true
+                        skip
                     }
+                    if matched { return Val(true) }
                 }
             }
         }
         else -> {
             loop module_index in 0..<graph.modules.len() {
                 loop impl_index in 0..<graph.modules[module_index].impls.len() {
-                    if sema_type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal, bound_name, ^unresolved_impl) {
-                        return Val(true)
+                    matched: sema_type_builtin_bound_impl_matches(^type_delta, graph, graph.modules[module_index].impls[impl_index], nominal, bound_name) ?? {
+                        unresolved_impl = true
+                        skip
                     }
+                    if matched { return Val(true) }
                 }
             }
         }
@@ -3472,15 +3476,12 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
     Val(false)
 }
 
-// Whether impl `implementation` declares `bound_name` for `nominal`; an impl
-// declaring it whose target does not resolve sets `unresolved`.
-sema_type_builtin_bound_impl_matches: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, nominal: SemaRegistrationNominal, bound_name: String, unresolved: ^Bool) -> Bool {
-    if implementation.trait_name != (Val(bound_name)) { return false }
-    target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, implementation, nominal) ?? {
-        unresolved = true
-        return false
-    }
-    target_matches
+// Whether impl `implementation` declares `bound_name` for `nominal`; None when
+// an impl declaring it has an unresolved target.
+sema_type_builtin_bound_impl_matches: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, implementation: SemaRegistrationImpl, nominal: SemaRegistrationNominal, bound_name: String) -> Bool? {
+    if implementation.trait_name != (Val(bound_name)) { return Val(false) }
+    target_matches: sema_type_graph_impl_matches_nominal(^type_delta, graph, implementation, nominal) ?? return None
+    Val(target_matches)
 }
 
 // A trait block or derive named `bound_name`, read in place: collecting the

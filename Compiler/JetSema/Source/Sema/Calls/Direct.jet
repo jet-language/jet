@@ -1423,13 +1423,10 @@ sema_call_try_scope_guard: fn(type_delta: ^[InternerDelta], tables: ASTTables, m
 
 sema_call_try_core_direct_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     before: check.diagnostics.len()
-    ^unbuilt: SemaCoreUnbuiltCall?{None}
-    checked: sema_call_core_direct_checked(^type_delta, tables, call, expected, program, environment, ^check, ^unbuilt)
-    if checked.handled { sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics) }
-    checked
+    sema_call_core_direct_checked(^type_delta, tables, call, expected, program, environment, ^check, before)
 }
 
-sema_call_core_direct_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, unbuilt: ^SemaCoreUnbuiltCall?) -> SemaDirectSpecialCheck {
+sema_call_core_direct_checked: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, before: Int) -> SemaDirectSpecialCheck {
     ^alias: call.name
     ^member: ""
     if sema_name_text(program, check.context, call.name).contains(".") {
@@ -1452,7 +1449,13 @@ sema_call_core_direct_checked: fn(type_delta: ^[InternerDelta], tables: ASTTable
     if sema_call_core_math_exact_crossing(^type_delta, tables, module_name, member, call.args, program, environment, ^check) == .Val(crossed) {
         return sema_call_try_core_direct_call(^type_delta, tables, Call{name: call.name, name_span: call.name_span, type_args: call.type_args, args: crossed}, expected, program, environment, ^check)
     }
-    sema_call_core_unbuilt_note(module_name, member, call.name_span, program, environment, check, ^unbuilt)
+    unbuilt: sema_call_core_unbuilt_note(module_name, member, call.name_span, program, environment, check)
+    checked: sema_call_core_direct_dispatch(^type_delta, tables, call, alias, module_name, member, expected, program, environment, ^check)
+    if checked.handled { sema_call_core_unbuilt_settle(unbuilt, before, ^check.diagnostics) }
+    checked
+}
+
+priv sema_call_core_direct_dispatch: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, alias: Name, module_name: String, member: String, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     guard: sema_call_try_scope_guard(^type_delta, tables, module_name, member, sema_name_text(program, check.context, alias), call.name_span, call.args, call.name_span, expected, program, environment, ^check)
     if guard.handled { return guard }
     type_args_id: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]

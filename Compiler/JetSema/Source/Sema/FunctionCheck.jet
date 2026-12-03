@@ -202,8 +202,14 @@ sema_function_returns_value: fn(type_table: Interner, type_delta: [InternerDelta
     true
 }
 
-sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
+SemaGenericParamsResult: struct {
+    params: [TGenericParam],
+    complete: Bool,
+}
+
+sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph: SemaRegistrationGraph, module_identity: ModuleID, diagnostics: ^[Diagnostic]) -> SemaGenericParamsResult {
     ^params: [TGenericParam]{}
+    ^complete: true
     ^index: 0
     loop index < func.type_params.len() {
         parameter: func.type_params[index]
@@ -244,7 +250,7 @@ sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph
         params.push(TGenericParam{name: sema_graph_name_text(graph, parameter.name), bounds: bounds, number: parameter.prep != None, poisoned: poisoned})
         index += 1
     }
-    return params
+    return SemaGenericParamsResult{params: params, complete: complete}
 }
 
 // E0904 at a written generic bound that names nothing
@@ -326,16 +332,17 @@ sema_function_normalize_owner_type: fn(type_delta: ^[InternerDelta], graph: Sema
     }
 }
 
-sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner_type: TypeID, caller_module_identity: ModuleID, diagnostics: ^[Diagnostic], complete: ^Bool) -> [TGenericParam] {
+sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, owner_type: TypeID, caller_module_identity: ModuleID, diagnostics: ^[Diagnostic]) -> SemaGenericParamsResult {
+    ^complete: true
     normalized_owner_type: sema_function_normalize_owner_type(^type_delta, graph, owner_type, caller_module_identity)
     nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, normalized_owner_type, caller_module_identity) ?? {
         if types_view(graph.interner, type_delta, normalized_owner_type) == .Apply(_, _) { complete = false }
         // A structural impl's methods (`impl [T#N].Trait`) see its head's
         // parameters; a fixed array's length is a number parameter.
-        names: type_structural_head_names(types_syntax(graph.interner, type_delta, normalized_owner_type)) ?? return [TGenericParam]{}
+        names: type_structural_head_names(types_syntax(graph.interner, type_delta, normalized_owner_type)) ?? return SemaGenericParamsResult{params: [TGenericParam]{}, complete: complete}
         ^fixed: false
         if types_view(graph.interner, type_delta, normalized_owner_type) == .FixedList(_, _) { fixed = true }
-        return [loop (index, name) in names { TGenericParam{name: name, bounds: [SymbolID]{}, number: fixed && index == 1} }]
+        return SemaGenericParamsResult{params: [loop (index, name) in names { TGenericParam{name: name, bounds: [SymbolID]{}, number: fixed && index == 1} }], complete: complete}
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     owner_args: if types_view(graph.interner, type_delta, normalized_owner_type) == {
@@ -344,11 +351,11 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
     }
     if nominal.generic_params.len() != owner_args.len() {
         if nominal.generic_params.len() > 0 || owner_args.len() > 0 { complete = false }
-        return [TGenericParam]{}
+        return SemaGenericParamsResult{params: [TGenericParam]{}, complete: complete}
     }
     owner_module_index: sema_registration_module_index(graph, nominal.symbol.module_identity) ?? {
         if nominal.generic_params.len() > 0 { complete = false }
-        return [TGenericParam]{}
+        return SemaGenericParamsResult{params: [TGenericParam]{}, complete: complete}
     }
     owner_module: graph.modules[owner_module_index]
     ^params: [TGenericParam]{}
@@ -380,7 +387,7 @@ sema_function_owner_generic_params: fn(type_delta: ^[InternerDelta], graph: Sema
         params.push(TGenericParam{name: parameter.name, bounds: bounds, number: parameter.number})
         index += 1
     }
-    return params
+    return SemaGenericParamsResult{params: params, complete: complete}
 }
 
 sema_function_explicit_receiver: fn(function_kind: TFuncKind, parameter_index: Int, parameter: Param) -> Bool {
@@ -480,11 +487,10 @@ SemaFunctionCheckGenerics: struct {
 
 sema_function_check_generics: fn(type_delta: ^[InternerDelta], func: Func, environment: SemaScopeEnvironment, program: SemaProgramTables) -> SemaFunctionCheckGenerics {
     ^diagnostics: [Diagnostic]{}
-    ^complete: true
     enclosing_names: [loop param in environment.generic_params { param.name }]
-    own: sema_function_generic_params(^type_delta, func, program.registration_graph, environment.module_identity, ^diagnostics, ^complete)
-    merged: sema_function_merge_generic_params(environment.generic_params, own)
-    SemaFunctionCheckGenerics{own: own, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: complete}
+    own_result: sema_function_generic_params(^type_delta, func, program.registration_graph, environment.module_identity, ^diagnostics)
+    merged: sema_function_merge_generic_params(environment.generic_params, own_result.params)
+    SemaFunctionCheckGenerics{own: own_result.params, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
 }
 
 // The checks of one function (sema_function_check): again while share sites
@@ -1252,7 +1258,9 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     }
     ^return_view_provenance: ViewProvenanceMap?{None}
     if stand_in == None {
-        return_view_provenance = sema_function_return_view_provenance(func, check.context.return_view_provenance, ^check.diagnostics, ^complete)
+        provenance_result: sema_function_return_view_provenance(func, check.context.return_view_provenance, ^check.diagnostics)
+        return_view_provenance = provenance_result.provenance
+        if !provenance_result.complete { complete = false }
     }
     // The pass reports nothing further and checks no more code: the findings
     // and the scope table go back to the caller.
