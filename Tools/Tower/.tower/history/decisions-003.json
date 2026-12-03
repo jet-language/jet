@@ -96939,6 +96939,694 @@
       "outcome": "A",
       "ratifiedAt": "2026-11-28",
       "retiredAt": "2026-12-02T22:53:01.143Z"
+    },
+    {
+      "id": "D-LOOP-SELECTOR-MARK1",
+      "cardId": "c0o31o03",
+      "group": "language",
+      "title": "A failing loop is written `loop!`; a format selector is a call, so `!`, `!(…)` and `!!` follow it like any call",
+      "situation": "Two forms still mark a failure with `?`, which card #7047 reserves for a missing value. A loop whose next step can fail becomes `loop!`; ratified decisions fix that. The open part is the format selector, the `:Hex(4)` in `\"{gauge:Hex(4)}\"`. It calls `gauge.hex(4)`, which can fail for some types. The old ballot offered a selector-only `!` slot, or retiring failing selectors. Neither let a selector recover from its failure. We now recommend treating the selector as the call it is: `!`, `!(context)` and `!!` follow it exactly as they follow `gauge.hex(4)`.",
+      "gist": "Should a format selector take every failure form a call takes, or only a mark, or be retired when it can fail?",
+      "lesson": "A format selector such as `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls a method, here `gauge.hex(4)`. That method can fail for some types. A failing call is passed up with `!`, passed up with a note with `!(text)`, or recovered with `!! fallback`. `?` is only for a missing value. Whichever option wins, a loop whose next step can fail is written `loop! row in batch`.",
+      "explainer": "A format selector is the part after `:` inside a string's braces. It picks a text style and calls that style's method on the value: `{gauge:Hex(4)}` calls `gauge.hex(4)`. A type gets a style by implementing its trait, and that implementation may fail. A loop's next step can fail when its source reads a file or parses each item. A negated loop condition is the other loop that starts with `!`: `loop !done { … }` repeats while `done` is false.",
+      "story": "Priya maintains a meter library. Her `Gauge` type formats itself in hex, and that can fail. Callers write `\"{gauge:Hex(4)}\"` and are told to mark the failure.\n\nUnder A they write `{gauge:Hex(4)!}` to pass it up, or `{gauge:Hex(4) !! \"----\"}` to show dashes instead. Those are the same forms `gauge.hex(4)` takes. Under B they can pass it up but must rewrite to `{gauge.hex(4) !! \"----\"}` to recover. Under C every failing selector becomes a method call. Built-in numbers keep `{255:Hex(4)}` with no mark in every option.",
+      "inWild": "Rust keeps format specs, but LowerHex::fmt may return an error only when its destination does. It is not a general user-domain formatting failure (https://doc.rust-lang.org/std/fmt/trait.LowerHex.html). Python calls __format__ and exceptions can be caught around the f-string. Swift SE-0298 places try in the loop header. These are comparisons, not identical failure contracts.",
+      "detail": "Verified baseline: $JET_SCRATCH_ROOT/tmp/orch/land-batch1/C/jet, a0.0.46-dev, sha256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443. Toolchain root: <dev-worktree>. All source paths below are relative to that root, not the main checkout. Independent run logs and copied probes: $TMPDIR/solrev/loop/.\n\nRatified constraints read: D-ITERATOR-FAIL1=A propagates next failure at the header; D-FAIL-VISIBLE2=A requires visibility; D-FORMAT-TRAIT1=A preserves ordinary style traits returning String, permitting failure. D-FAIL-INFER-MARK1=A requires whitespace-independent signature semantics. Card #7047 reserves ? for Optional. Current Tower ballot remains open with no recorded owner questions.\n\nToday's behavior, independently executed: cur.jet runs the loop? and selector ? forms, printing 3 -1, hex<00ff> hex<00ff>, and failed: Negative(-1). p1 rejects an unmarked failing selector; p2 rejects selector !!; p3 permits a concrete Never! style unmarked. p9 executes ordinary method-call !, !(text), and !!\n\ninside a hole, printing a handled failure and ----. l2_loopbang rejects loop!; l3_bare requires loop?; w1_while_not runs negated conditions; w2_in_expr rejects in as an expression operator. e1_wrong_rail rejects ? on a failing call. These are baseline facts, not proposed syntax support.\n\nGeneric failure checking is defective today: p4 accepts a Never! generic body; p6 and p7 fault with SIGILL through a failing generic selector and method call; p8 silently propagates. A must fix ordinary generic trait-call checking, not merely selectors. This is not proof that stronger generic bounds or per-instantiation checking are impossible. A uses the broad bound's declared contract, as ordinary modular checking should.\n\nA's proposed mechanism: preserve the resolved style-trait identity, argument defaults, validation, and evaluation order; create an ordinary checked call expression, then feed its failure suffix through the ordinary Try/OrFallback path. Do not replace trait dispatch with unqualified method-name lookup. Runtime fallback and context expressions remain lazy under the ordinary failure laws. Preserve the original source expression for debug labels, evaluate receiver and each computed selector argument exactly once, and keep computed arguments inside the call so a failed argument skips the style call. Preserve String cleanup on early exit.\n\nCutover: AST/Expressions.jet:54-55 has Try/OrFallback; :335 has StrSelector.failure_mark to remove. Parser/Expressions.jet:1543-1574 reads selectors and the old mark. Sema/FailureMarks.jet:244-262 contains the selector-only checker to delete after all selector calls use ordinary checking. Formatter/Expressions.jet:3294-3320 prints the old selector mark; it must retain selector source form while formatting ordinary suffix nodes.\n\nParser/Statements.jet:1613-1617 and Parser/ExpressionForms/Loops.jet:368-398 read loop marks; Formatter/Statements.jet:1330 and Formatter/Expressions.jet:2193 print them. Update loop diagnostics, syntax registry, spec, migrations and snapshots together. Existing parser and formatter code is evidence of edit sites, not proof of future lowering correctness.\n\nLoop grammar proposal: after loop, ! is the header failure mark only before a source head (binding, tuple or pattern followed by in); otherwise it remains condition negation. Value loops also include bindingless source forms. Reject a mark on a sourceless loop. One mark covers the header's implicit next calls; source construction remains a separate call.\n\nKeep labels before loop and stride after the source. Format loop! x in xs versus loop !done, without whitespace-dependent parsing. loop! and selector suffixes are NEW grammatical uses of registered tokens; this ballot must ratify and register them. I8 justification: they replace loop?/selector ? and collapse selector-only failure semantics into ordinary call semantics.\n\nAcceptance: exercise all header shapes, bindingless/multiple-clause loops, labels, stride, negation, nested interpolation, debug labels, computed arguments, generic style bounds, late-hole early exit cleanup, and lazy context/fallback evaluation. Run feature goldens across applicable I9 tiers before claiming implementation. The separate ice_errconv.jet probe exits 101 on an error-conversion defect; this ballot does not claim to solve it. No migration counts or cross-tier success are asserted.",
+      "options": [
+        {
+          "key": "A",
+          "name": "A selector is a call",
+          "detail": "A failing selector takes the same forms as a failing call: `{gauge:Hex(4)!}` passes the failure up, `{gauge:Hex(4)!(\"gauge\")}` adds a note, and `{gauge:Hex(4) !! \"----\"}` shows dashes instead. A selector that cannot fail takes nothing. A loop whose next step can fail is written `loop! row in batch`.",
+          "technical": "Proposed new grammatical uses of existing ! and !!. Preserve the style-trait identity and existing selector validation/defaults; create a checked call and ordinary Try/OrFallback nodes. Remove StrSelector.failure_mark and the selector-only failure checker. Fix ordinary generic trait-call checking, including method syntax. Preserve receiver/argument order, lazy fallback/context and early-exit cleanup. See detail for source sites and acceptance.",
+          "code": "// proposed syntax\nshow: fn(gauge: Gauge) -> String Err! {\n    Ok(\"{gauge:Hex(4)!} {gauge:Bin !! \"--\"}\")\n}\nloop! row in batch -> total += row\nloop !done { step() }       // unchanged: a negated condition"
+        },
+        {
+          "key": "B",
+          "name": "A mark slot only",
+          "detail": "The old recommendation. A failing selector is written `{gauge:Hex(4)!}`, but it cannot recover or add a note. To show dashes instead, the writer rewrites it as `{gauge.hex(4) !! \"----\"}`. The loop is written `loop! row in batch`, as in A.",
+          "technical": "Proposed edits. The selector parser takes `!` in place of `?` after the selector and its arguments (Parser/Expressions.jet:1569-1574), and the formatter prints it (Formatter/Expressions.jet:3298, 3320). The selector checker stays as a separate path. The generic check is fixed as in A.",
+          "code": "// proposed syntax\nshow: fn(gauge: Gauge) -> String Err! {\n    Ok(\"{gauge:Hex(4)!} {gauge.bin() !! \"--\"}\")\n}\nloop! row in batch -> total += row"
+        },
+        {
+          "key": "C",
+          "name": "Retire failing selectors",
+          "detail": "A selector whose method can fail is refused, and the writer uses the method call: `{gauge.hex(4)!}`. A selector that cannot fail stays. Generic code bounded by a style trait cannot use selectors, because the trait permits failure. The loop is written `loop! row in batch`.",
+          "technical": "Proposed selector retirement when its contract permits failure. Remove the selector mark slot and check generic contracts soundly. A method-form migration is tooling, not elimination of the user's loss of selector syntax. This option also needs explicit owner approval to narrow the selector support ratified by D-FORMAT-TRAIT1.",
+          "code": "// proposed syntax\nshow: fn(gauge: Gauge) -> String Err! {\n    Ok(\"{gauge.hex(4)!} {gauge.bin() !! \"--\"}\")\n}\nlabel: \"{255:Hex(4)}\"     // cannot fail: selector stays\nloop! row in batch -> total += row"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "LowerHex returns fmt::Result for destination failures, not arbitrary domain failures. Source checked: https://doc.rust-lang.org/std/fmt/trait.LowerHex.html. No Rust execution claimed in this pass.",
+          "code": "for line in reader.lines() {\n    let line = line?;\n}\nwrite!(f, \"{:x}\", v)?;"
+        },
+        {
+          "lang": "Python",
+          "note": "Python's __format__ returns text; an f-string can raise and be caught outside the expression. This comparison is not evidence of local per-hole recovery in Python.",
+          "code": "try:\n    label = f\"{gauge:x}\"\nexcept ValueError:\n    label = \"----\""
+        },
+        {
+          "lang": "Swift",
+          "note": "A failing loop is marked at its head (SE-0298). Source only; no Swift compiler was run.",
+          "code": "for try await line in url.lines {\n    print(line)\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A selector already is a call, so A gives it every failure form a call has, and drops the selector-only mark path. One spelling per style serves every type, generic code included, and a failing style can recover in place.",
+        "gains": [
+          "A failing selector can pass up, add a note, or recover, with the call forms.",
+          "One spelling per style for every type, generic code included.",
+          "No selector-only mark rule: sema checks the selector as a call.",
+          "Fix ordinary generic style-call failure checking as part of the cutover."
+        ],
+        "losses": [
+          {
+            "loss": "Generic code bounded by a style trait marks every selector `!`.",
+            "mitigation": "IMPOSSIBLE under the unchanged broad contract: a T: HexFormat may be instantiated by a failing implementation. Accepting its unhandled failure inside Never! is unsound (p6/p7). Stronger no-failure bounds would be a separate contract, not evidence that this broad bound cannot fail."
+          },
+          {
+            "loss": "`loop! row in batch` starts like `loop !done`.",
+            "mitigation": "OWNER CHOICE: reuse the registered failure token at the loop head, or introduce a visually distinct header marker with new syntax and migration cost. Head lookahead keeps the proposed grammar unambiguous; visual resemblance remains."
+          },
+          {
+            "loss": "`loop! line in open(path)!.lines()` carries two marks.",
+            "mitigation": "IMPOSSIBLE while retaining per-call visibility: opening can fail before any iteration, and next can fail after earlier items ran. Hiding either exit violates D-FAIL-VISIBLE2. Diagnostics and automatic edits do not remove the two failure points."
+          },
+          {
+            "loss": "The hole grammar grows, and old failure ? spellings must migrate.",
+            "mitigation": "OWNER CHOICE: preserve selector sugar with ordinary recovery/context suffixes versus B's narrower grammar or C's method-only failures. The new uses need ratification; automatic migration does not erase compatibility cost."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps a selector-only mark path and still forces a rewrite to a method call whenever the writer wants to recover."
+          },
+          {
+            "key": "C",
+            "reason": "C gives a style two spellings chosen by the type, and shuts generic code out of selectors entirely."
+          }
+        ],
+        "tradeoff": "A grows the hole grammar by the call's failure forms, and in return a selector never has to be rewritten."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired false impossibility proofs, incomplete B and C dispositions, unflagged grammar costs, a misused generic crash, a misleading Rust analogy and stale receipts."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should a format selector take every failure form a call takes, or only a mark, or be retired?",
+        "lesson": "A selector like `:Hex(4)` in `\"{gauge:Hex(4)}\"` calls `gauge.hex(4)`, which can fail for some types. A failing call takes `!` to pass it up or `!! fallback` to recover; `?` means missing. Whichever wins, a loop whose next step can fail becomes `loop! row in batch`.",
+        "trio": {
+          "current": {
+            "note": "Complete current program, compiled and run as $TMPDIR/solrev/loop/cur.jet: 3 -1; hex<00ff> hex<00ff>; failed: Negative(-1).",
+            "code": "#Error\nParseError: enum { Negative(Int) }\ncheck: fn(level: Int) -> Int ParseError! {\n    if level < 0 -> return Err(ParseError.Negative(level))\n    Ok(level)\n}\nBatchIter: struct {\n    items: [Int],\n    cursor: Int,\n    impl Iterator {\n        Item: Int,\n        Error: ParseError,\n        next: fn(^self) -> Int? ParseError! {\n            if self.cursor >= self.items.len() -> return Ok(None)\n            raw: self.items[self.cursor]\n            self.cursor += 1\n            Ok(Val(check(raw)!))\n        }\n    }\n}\nBatch: struct {\n    items: [Int],\n    impl Iterable {\n        Iter: BatchIter,\n        iter: fn(^^self) -> BatchIter Never! { BatchIter{items: self.items, cursor: 0} }\n    }\n}\nGauge: struct {\n    level: Int,\n    impl HexFormat {\n        hex: fn(self, digits: Int) -> String {\n            n: check(self.level)!\n            \"hex<{n:Hex(digits)}>\"\n        }\n    }\n}\nsum_rows: fn(batch: Batch) -> Int ParseError! {\n    ^total: 0\n    loop? row in batch { total += row }\n    Ok(total)\n}\nshow: fn(gauge: Gauge) -> String {\n    \"{gauge:Hex(4)?} {gauge.hex(4) !! \"----\"}\"\n}\nrun: fn() {\n    print(\"{sum_rows(Batch{items: [Int]{1, 2}}) !! -1} {sum_rows(Batch{items: [Int]{1, -2}}) !! -1}\")\n    print(show(Gauge{level: 255}) !! \"failed: {err}\")\n    print(show(Gauge{level: -1}) !! \"failed: {err}\")\n}"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "LowerHex errors follow destination failure; they are not arbitrary formatting-domain errors. Source checked; not executed in this pass.",
+            "code": "// {:x} calls LowerHex::fmt, which can fail\nwrite!(f, \"{:x}\", v)?;"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "A selector is a call",
+            "gist": "A failing selector takes `!`, `!(note)` or `!! fallback`, like any call.",
+            "gains": [
+              "Recover a selector in place.",
+              "One spelling per style, generic code included."
+            ],
+            "losses": [
+              "Generic style code marks every selector."
+            ],
+            "proposed": {
+              "code": "// Before\n\"{gauge:Hex(4)?} {gauge.hex(4) !! \"----\"}\"\n// After\n\"{gauge:Hex(4)!} {gauge:Hex(4) !! \"----\"}\"\nloop! row in batch { total += row }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "A mark slot only",
+            "gist": "A failing selector takes `!`; to recover, rewrite it as a call.",
+            "gains": [
+              "Smallest grammar change."
+            ],
+            "losses": [
+              "Recovering forces a rewrite.",
+              "A selector-only mark rule stays."
+            ],
+            "proposed": {
+              "code": "// Before\n\"{gauge:Hex(4)?}\"\n// After\n\"{gauge:Hex(4)!} {gauge.hex(4) !! \"----\"}\""
+            }
+          },
+          {
+            "key": "C",
+            "name": "Retire failing selectors",
+            "gist": "A selector that can fail is refused; write the method call.",
+            "gains": [
+              "No mark inside a selector."
+            ],
+            "losses": [
+              "A style's spelling depends on the type.",
+              "Generic code loses selectors."
+            ],
+            "proposed": {
+              "code": "// Before\n\"{gauge:Hex(4)?}\"\n// After\n\"{gauge.hex(4)!}\"\n\"{255:Hex(4)}\"      // cannot fail: stays"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A selector is a call, so it gets every failure form a call has. One spelling per style serves every type, and recovery needs no rewrite.",
+          "gains": [
+            "Selectors recover in place.",
+            "One spelling per style."
+          ],
+          "losses": [
+            {
+              "loss": "Generic style code marks every selector.",
+              "mitigation": "IMPOSSIBLE under the unchanged broad bound: inside Never!, a T whose impl fails is unsound. A narrower bound is a different contract."
+            },
+            {
+              "loss": "`loop! row in` starts like `loop !done`.",
+              "mitigation": "OWNER CHOICE: familiar ! with contextual head parsing versus a new, visually distinct header token. The resemblance remains; it is not an impossibility theorem."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B forces a rewrite to recover."
+            },
+            {
+              "key": "C",
+              "reason": "C splits spellings and shuts out generic code."
+            }
+          ],
+          "tradeoff": "The hole grammar grows by the call's failure forms; selectors never need a rewrite."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolReview7047",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T19:13:11.469Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-29",
+      "retiredAt": "2026-12-03T01:41:32.339Z"
+    },
+    {
+      "id": "D-RECOVER-UNIT1",
+      "cardId": "c0o31o03",
+      "group": "language",
+      "title": "A `!!` or `??` recovery follows the `if` rule: its block must match the call's type only where the value is used",
+      "situation": "When a call can fail, `!!` handles the failure on the spot, and the block after it sees the failure as `err`. Today that block is refused when it ends with `print(…)` or an assignment, even when nothing uses the result. Programmers coming from Go hit this with their first logging handler. The old ballot fixed calls that return nothing, but still made `write(bytes) !! { print(…) }` invent a byte count nobody reads. We now recommend the rule `if` already follows: both sides must agree only where the value is used.",
+      "gist": "Must a `!!` block produce the call's value even when nothing uses that value?",
+      "lesson": "`!!` recovers a failure, and the block after it sees the failure as `err`. An `if` used as a statement may have arms of different types; an `if` whose value is used may not. A recovery is the same kind of branch: the success side gives the call's value, the block gives the other side. Whichever option wins, `print` and your own functions are treated alike.",
+      "explainer": "A call that returns nothing has the result type `Unit`, whose one value is written `()`. A block that ends in a statement, such as `count += 1`, gives `()`. A value is used when it is named, passed, returned, or ends a block whose value is used. `??` does the same job as `!!` for a missing value.",
+      "story": "Sam ports a Go service. Go's `if err := save(path); err != nil { log.Print(err) }` becomes `save(path) !! { print(\"save failed: {err}\") }`. Jet refuses it today: \"`print` doesn't hand back a value\". The same happens with `write(bytes) !! { print(…) }`, though nobody reads the byte count.\n\nUnder B both blocks run, exactly as an `if` used as a statement does. When Sam writes `n: parse(text) !! { … }`, the value is used, so the block must end with a number, `return` or `skip`.",
+      "inWild": "Go's if handler is a statement and may discard a write count (https://go.dev/ref/spec#If_statements). Rust offers both a statement if-let and a value-producing unwrap_or_else whose closure returns T (https://doc.rust-lang.org/std/result/enum.Result.html#method.unwrap_or_else). These show both expression-stable and statement-oriented designs; they do not settle Jet's choice.",
+      "detail": "Independent baseline: $JET_SCRATCH_ROOT/tmp/orch/land-batch1/C/jet (a0.0.46-dev, SHA-256 d6f2ff788ffd0c434f3b433d1df4151956cb83f9e490dceae66d3f9a71328443), JET_TOOLCHAIN_ROOT=<dev-worktree>. Source paths below are relative to that root. Copied probes and logs: $TMPDIR/solrev/recover/.\n\nRan r1 and q1: assignment-ending and builtin Unit-ending blocks are refused (MissingBlockValue / ValuelessCallUsedAsValue). r3 refuses a Unit-ending ?? block. q9 refuses {}; q2 runs explicit () and bare Unit fallbacks; q6 runs a user Unit-ending block; q9a runs !! (). b1 runs mixed-type statement if arms, b2 and r5 reject the corresponding used/inferred-task values. q7/q8 check reports ValueThrownAway. mixed_recovery prints absent=7 failed=7 present=3: today's !! wrongly handles absence too; card #7047's split remains binding.\n\nSource checked: Sema/Expressions/Control.jet:1925-1935 contains the builtin-name helper, :2003-2072 checks fallback block tails, and :2042-2045 rejects builtin Unit tails. Sema/Statements.jet:163 is its other call site; :124-139 tracks used tails and :1224-1225 dispatches statement if. The old draft's Control line citations were stale.\n\nB's proposed mechanism: pass the existing used/discarded demand through parentheses, nested branches and fallback chains. In discarded demand, check both success and fallback routes as statement arms; in used demand, use the ordinary expected-type/assignability rule and retain the success payload type. Apply this to bare fallback expressions as well as blocks: braces must not choose typing semantics. Inferred task/lambda/function tails are used where their enclosing result is used; an explicit Unit body is not an inferred value tail.\n\nAll options remove the builtin-name exception. B permits empty or statement-ending handlers by ordinary Unit/block typing; no fabricated byte count is introduced in discarded demand. Use the existing ownership fork/join, region cleanup, effect accounting, and exits. A dropped owned success value still runs its destructor exactly once; no added copy, allocation or callback. A statement branch needs no result merge, but that is proposed lowering, not an all-tier result observed today. Keep normal ValueThrownAway obligations; do not use statement demand to suppress pure-value or resource-use checks.\n\nFailure is still explicit at !!, but explicit spelling does not prove intent: an accidentally empty handler can swallow an important failure. Allowing this uniformly versus requiring an extra discard acknowledgement is OWNER CHOICE. A used Int result cannot be supplied by Unit under the unchanged Int contract; allowing an inferred union or Optional would change the result/API, not fill the missing Int.\n\nMixed T? E!: !! handles only Err and leaves Ok(None) intact. A used handler owes T?, a discarded one owes no result. ?? must handle only absence. Test this with both new block rules; the existing rail defect is not solved merely by changing block typing.\n\nI7: no new token; !!/?? and blocks are registered. B is a semantic extension needing this ballot's approval. I8: one contextual branch-demand law for if, decision tables and both recovery forms, including expression fallbacks. The concrete cutover touches Control.jet, Statements.jet, generated hot-text registrations, specs, diagnostic snapshots and the affected golden. Preserve D-FAIL-INFER-MARK1's inferred-tail rule and #7047's two-rail law.\n\nAcceptance: Unit and valued subjects, success and failure, ?? absence, empty/assignment/builtin/user tails, bare and braced fallback parity, parentheses, nested chains, used arguments/bindings/returns, inferred task/lambda tails, divergences and permitted loop exits, moved resources and destructor counts. Prove applicable I9 tiers after implementation. Live Tower ballot read: open, no recorded owner questions.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Always match the call's type",
+          "detail": "The old recommendation. A recovery block is typed like a function body and must always give the call's success type, used or not. For a call that returns nothing, any ending fits, including `{}`. A call with a value needs a value or an exit, even when nothing reads it.",
+          "technical": "Proposed: always type recovery against the success payload under ordinary assignability. Remove the builtin helper at Control.jet:1925-1935 and both call sites (Control.jet:2042; Statements.jet:163). Empty/statement-ending blocks give Unit. Remaining unused-value synthesis is a real loss; diagnostics do not eliminate it.",
+          "code": "// proposed: accepted\nsave(path) !! { print(\"save failed: {err}\") }\n// proposed: still refused, though the count is unused\nwrite(bytes) !! { print(\"write failed: {err}\") }"
+        },
+        {
+          "key": "B",
+          "name": "A recovery is a branch, like `if`",
+          "detail": "A recovery follows the `if` rule. Used as a statement, its block may end any way, as an `if` arm may. Where its value is used, the block must give the call's type or leave. Every block in the story runs.",
+          "technical": "Proposed: generalize existing branch demand, not a braced-block special case. Statements.jet:1224-1225 provides the statement-if route; propagate discarded/used demand through parentheses, nested recoveries and bare expression fallbacks. Use ordinary payload assignability in used demand; preserve ownership joins, cleanup, effects and ValueThrownAway. Remove the builtin helper and both call sites. See detail for acceptance and current source lines.",
+          "code": "// proposed: all accepted as statements\nsave(path) !! { failures += 1 }\nwrite(bytes) !! { print(\"write failed: {err}\") }\ncache.remove(key) ?? { print(\"absent\") }\n// proposed: value used, so the block owes an Int\nn: parse(text) !! { print(\"bad input\") }   // error"
+        },
+        {
+          "key": "C",
+          "name": "Must end in an expression",
+          "detail": "Every recovery block ends with an expression or an exit. Builtin and user calls that return nothing both count. A block ending in an assignment, or an empty one, needs a `()` line. A call with a value owes a value as in A.",
+          "technical": "Proposed: remove the builtin helper, but retain the explicit-expression/exit requirement for fallback blocks. Assignments and empty blocks therefore require a Unit tail. This is a genuine owner choice for explicit expression boundaries, not a cost eliminated by a Safe fix-it.",
+          "code": "// proposed\nsave(path) !! { print(\"save failed: {err}\") }   // accepted\nsave(path) !! {\n    failures += 1\n    ()                    // needed after an assignment\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Source checked: Go if is a statement with an optional initializer; its handler need not return the write count. No Go execution claimed in this pass. https://go.dev/ref/spec#If_statements",
+          "code": "if _, err := w.Write(buf); err != nil {\n    log.Print(err)\n}"
+        },
+        {
+          "lang": "Rust",
+          "note": "Source checked: unwrap_or_else takes FnOnce(E) -> T. Statement if-let is an alternative, not evidence that Rust's recovery expression is context-sensitive. No Rust execution claimed in this pass.",
+          "code": "if let Err(e) = file.write(&buf) {\n    eprintln!(\"{e}\");\n}\nlet n = parse(text).unwrap_or_else(|_| 0);"
+        },
+        {
+          "lang": "Zig",
+          "note": "Source comparison only: catch is an expression yielding the success value or the fallback, which may be noreturn. This pass does not claim an executed Zig diagnostic. https://ziglang.org/documentation/master/#catch",
+          "code": "const n = parse(text) catch 0;"
+        }
+      ],
+      "rec": "B",
+      "recommendation": {
+        "why": "A recovery is a branch, and Jet already has one rule for branches: the sides must agree only where the value is used. B applies that rule, so every logging handler in the story runs, and a used value still has exactly one type.",
+        "gains": [
+          "Any ending works for a recovery used as a statement, valued calls included.",
+          "One branch rule for `if`, decision tables, `!!` and `??`.",
+          "Builtins and your own functions are treated alike; the name list goes.",
+          "No fabricated result is needed in discarded demand; used results retain their payload contract."
+        ],
+        "losses": [
+          {
+            "loss": "`save(path) !! {}` drops a failure in four characters.",
+            "mitigation": "OWNER CHOICE: uniform empty/Unit branches and concise explicit recovery versus an additional acknowledgement before discarding failures. An explicit !! is visible but can still be written accidentally; I8 does not prove mistakes impossible."
+          },
+          {
+            "loss": "Moving a recovery onto a used line can make its block owe a value.",
+            "mitigation": "IMPOSSIBLE under the unchanged Int contract: on failure, print yields Unit, not the Int that later arithmetic requires. Inferring a union or Optional changes the contract. This rule must follow used demand through parentheses and inferred tails."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "A",
+            "reason": "A makes a recovery stricter than `if`: an unused byte count must still be invented."
+          },
+          {
+            "key": "C",
+            "reason": "C keeps a `()` line after a final assignment, which no `if` arm needs, and keeps A's invented values."
+          }
+        ],
+        "tradeoff": "A used value still has one type, so whether a recovery is used decides what its block owes, exactly as for `if`."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolRework. SolRework repaired the empty-handler impossibility claim into an owner choice, completed A and C dispositions, extended B to bare fallbacks and nested demand, and refreshed stale receipts."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Must a `!!` block produce the call's value even when nothing uses that value?",
+        "lesson": "`!!` recovers a failure; the block after it sees it as `err`. An `if` used as a statement may have arms of different types, but not when its value is used. A recovery is the same kind of branch. Whichever wins, `print` and your own functions are treated alike.",
+        "trio": {
+          "current": {
+            "note": "Complete accepted current program, run as q2_forms.jet. It prints five lines; the explicit () tail is today's workaround for a builtin logging block.",
+            "code": "#Error\nSaveError: enum { Denied }\nsave: fn(path: String) SaveError! {\n    if path == \"\" -> return Err(SaveError.Denied)\n}\nparse: fn(text: String) -> Int SaveError! {\n    if text == \"\" -> return Err(SaveError.Denied)\n    Ok(1)\n}\nrun: fn() {\n    save(\"\") !! print(\"bare form: save failed\")\n    save(\"\") !! {\n        print(\"unit literal form: save failed\")\n        ()\n    }\n    n: parse(\"\") !! {\n        print(\"value form: parse failed\")\n        0\n    }\n    print(\"n={n}\")\n    if n == 0 {\n        print(\"if block with unit tail\")\n    }\n}"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "The handler is a statement; the unused count is dropped.",
+            "code": "if _, err := w.Write(buf); err != nil {\n    log.Print(err)\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Always match the call's type",
+            "gist": "Every block gives the call's type, even when unused.",
+            "gains": [
+              "A logging block works on calls that return nothing."
+            ],
+            "losses": [
+              "An unused count must still be invented."
+            ],
+            "proposed": {
+              "code": "save(path) !! { print(\"failed\") }    // ok\nwrite(bytes) !! { print(\"failed\") }  // error"
+            }
+          },
+          {
+            "key": "B",
+            "name": "A recovery is a branch, like `if`",
+            "gist": "The block matches the call's type only where the value is used.",
+            "gains": [
+              "Every logging block runs.",
+              "One branch rule, shared with `if`."
+            ],
+            "losses": [
+              "`!! {}` drops a failure on purpose."
+            ],
+            "proposed": {
+              "code": "save(path) !! { failures += 1 }\nwrite(bytes) !! { print(\"failed\") }\nn: parse(text) !! { print(\"x\") }    // error: owes Int"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Must end in an expression",
+            "gist": "Every block ends with an expression or an exit.",
+            "gains": [
+              "`print` endings work."
+            ],
+            "losses": [
+              "A `()` line after assignments.",
+              "An unused count must still be invented."
+            ],
+            "proposed": {
+              "code": "save(path) !! {\n    failures += 1\n    ()\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "B",
+          "why": "Jet already checks `if` this way: the sides agree only where the value is used. Recovery is a branch, so it follows the same rule.",
+          "gains": [
+            "Every logging block runs.",
+            "One rule for all branches."
+          ],
+          "losses": [
+            {
+              "loss": "`!! {}` drops a failure on purpose.",
+              "mitigation": "OWNER CHOICE: ordinary empty branches and concise recovery versus an extra discard acknowledgement. Visible !! does not rule out accidental swallowing."
+            },
+            {
+              "loss": "A used recovery's block owes a value.",
+              "mitigation": "IMPOSSIBLE under the unchanged Int contract: Unit cannot supply the Int later arithmetic requires. Union inference changes that contract rather than satisfying it."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "A",
+              "reason": "A invents values nobody reads."
+            },
+            {
+              "key": "C",
+              "reason": "C adds `()` lines and invents values."
+            }
+          ],
+          "tradeoff": "Whether a recovery is used decides what its block owes, as for `if`."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolReview7047",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T19:13:13.246Z",
+      "outcome": "B",
+      "comment": "Must have some kind of lint for this as an opt in check by default. that way it is an explicit drop but if more strictness is required, this can become a warning/error notifying the user to provide info",
+      "ratifiedAt": "2026-11-29",
+      "retiredAt": "2026-12-03T01:41:32.339Z"
+    },
+    {
+      "id": "D-FAIL-MARK-WORDS1",
+      "cardId": "c0o31o03",
+      "group": "failure marks",
+      "title": "Reword the failure-mark criterion to match the ratified formatter rule",
+      "situation": "Card #7047 c3 asks for `jet fmt --explicit-failures`. The owner's ratified failure-mark rule removed that flag: the mark is always required, and plain `jet fmt` writes it. The batch18 compiler refuses the flag, and `jet fmt` and `jet fix` insert the missing `!`. Every other part of c3 stays as written.",
+      "gist": "Should the failure-mark criterion name plain jet fmt, as the ratified rule does?",
+      "lesson": "A criterion should describe the owner's ratified rule. Rewording it does not prove the work; the evidence still has to show every clause.",
+      "explainer": "A names the current commands directly. B replaces the formatter clause with a reference to the ratified rule. C preserves the original wording, including its obsolete flag. None changes compiler policy.",
+      "story": "Ana forgets a `!` on a call that can fail. `jet check` names the call and the fix; `jet fmt` adds the mark; `jet fmt --check` in CI reports it without writing. No flag is needed.",
+      "inWild": "This is a criterion edit. The controlling evidence is the ratified failure-mark decision and the batch18 probes, not other languages.",
+      "detail": "REWORD ONLY, #7047 c3. D-FAIL-VISIBLE2=A removed --explicit-failures; the later owner-approved #7047 changes the failure mark from ? to !. Neither choice is reopened. The criterion edit changes the formatter command names, not failure-mark enforcement or the scope of the inherited fixes.\n\nExact replacement c3 text:\nFailure-mark enforcement checks ! on every propagating fallible call, plain jet fmt emits the required marks, and jet fmt --check checks them without writing (superseding #7034's ? spelling), preserving all #7034 n3/n4/n5 fixes (lambdas, typed lists, loop headers, CLI entry wrapper).\n\nThe preserved references include mark placement after typed-list and lambda arguments; review/diff failure points inside lambdas and loop headers; pull-request annotations; and the generated CLI entry-wrapper exemption. The parenthetical is not an exhaustive replacement for #7034 n3/n4/n5. Every original clause still needs evidence. Approval is not an implementation-complete finding or an all-profile certification.\n\nExecuted on batch18 D, SHA256 002adb4c50ddefd37006b845a895b3393fe1985931b5fc2a012c30f0736f2130: the retired flag gives Jet.UnknownFlag, exit 2. The unmarked parse(s) gives Jet.FailureMarkRequired, exit 1. fmt --check --diff reports the missing !, exits 1 and leaves the source unchanged. Plain fmt and fix each write parse(s)!, exit 0, and their outputs pass check. A subsequent fmt --check exits 0. Sources and receipt are in probes3/fail-mark-words/.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Name plain jet fmt, as ratified",
+          "detail": "Approve the replacement text. It keeps every requirement of c3 except the retired flag name, which the ratified failure-mark rule removed.",
+          "technical": "Use the replacement c3 text in detail. D-FAIL-VISIBLE2=A stays controlling; the flag stays retired.",
+          "code": "Criterion edit, not Jet source:\njet fmt writes the missing `!`;\njet fmt --check reports it;\nno --explicit-failures flag"
+        },
+        {
+          "key": "B",
+          "name": "Refer to the ratified formatter rule",
+          "detail": "Replace the formatter clause with a reference to the ratified rule instead of naming its commands. Keep c3's current failure-mark spelling and every inherited fix. This avoids repeating command details but makes readers open the decision.",
+          "technical": "Reference D-FAIL-VISIBLE2=A only for the formatter rule; retain #7047's later ! spelling and all #7034 n3/n4/n5 obligations. The removed flag stays removed. No alias, compiler change or reopened decision.",
+          "code": "Criterion edit, not Jet source:\nformatting follows the ratified rule;\nretain ! and all inherited fixes."
+        },
+        {
+          "key": "C",
+          "name": "Keep the old words",
+          "detail": "Leave c3's original wording verbatim while the later ratified rules still govern implementation. This preserves the owner's original text but leaves an obsolete command in the acceptance wording.",
+          "technical": "No compiler or policy change. The ratified removal still controls; keeping stale wording does not authorize restoring the flag.",
+          "code": "Criterion unchanged:\njet fmt --explicit-failures"
+        }
+      ],
+      "comparisons": [],
+      "rec": "A",
+      "recommendation": {
+        "why": "A matches the card to the ratified rule and the current compiler, keeps every other clause, and adds no syntax or flag.",
+        "gains": [
+          "The card names the command people actually run.",
+          "No alias flag and no reopened decision.",
+          "Every other c3 clause still has to be proven."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B is shorter and preserves the same policy, but readers must open the decision to learn which commands satisfy the criterion."
+          },
+          {
+            "key": "C",
+            "reason": "C preserves the original wording but leaves the retired flag in the acceptance text."
+          }
+        ],
+        "tradeoff": "Existing failure-mark and formatter behavior stays fixed under all three options. A corrects the criterion only; it does not claim the underlying rules have no costs or that every implementation clause is complete.",
+        "rec": "A"
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolZero. I verified the ratified flag removal, reproduced UnknownFlag and fmt/fix insertion on batch18, and checked every inherited criterion clause; the final text changes wording only and does not certify completion."
+      },
+      "checkInstructions": "Read D-FAIL-VISIBLE2 with Tower's read-only decision show command and compare #7047 c3 with all of #7034 n3/n4/n5, including review/diff and pull-request annotations. Read FormatMarks.jet:203-254 and FailureMarks.jet:180-225 in the dev worktree.\n\nWith batch18 D and the supplied Jet environment, run the commands recorded in probes3/fail-mark-words/receipt.out on fresh copies of input.jet. Check the retired flag, sema refusal, fmt --check non-writing diff, plain fmt, fix, and clean follow-up checks. Run node probes2/check.mjs D-FAIL-MARK-WORDS1.json. Do not treat criterion approval or the posting check as proof that every inherited fix is complete.",
+      "surface": {
+        "gist": "Should the failure-mark criterion name plain jet fmt, as the ratified rule does?",
+        "lesson": "The ratified rule says plain jet fmt writes failure marks. The card should say the same.",
+        "trio": {
+          "current": {
+            "note": "The card still names a flag the ratified rule removed.",
+            "code": "Existing criterion text, not Jet source:\n\"jet fmt --explicit-failures emit and check !\""
+          },
+          "wild": {
+            "lang": "Ratified owner rule",
+            "note": "The ratified failure-mark rule.",
+            "code": "Acceptance summary, not Jet source:\njet fmt writes the missing `!`;\njet fmt --check reports it."
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Name plain jet fmt, as ratified",
+            "gist": "Approve the replacement text.",
+            "gains": [
+              "Matches the ratified rule.",
+              "Keeps every other clause.",
+              "No alias."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "Criterion edit, not Jet source:\njet fmt writes the missing `!`;\njet fmt --check reports it;\nno --explicit-failures flag"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Refer to the ratified formatter rule",
+            "gist": "Reference the formatter rule while retaining every inherited obligation.",
+            "gains": [
+              "Less command detail is repeated on the card."
+            ],
+            "losses": [
+              "Readers must open the decision to learn the formatter commands."
+            ],
+            "proposed": {
+              "code": "Criterion edit, not Jet source:\nformatting follows the ratified rule;\nretain ! and all inherited fixes."
+            }
+          },
+          {
+            "key": "C",
+            "name": "Keep the old words",
+            "gist": "Leave c3 as written.",
+            "gains": [
+              "No change at all."
+            ],
+            "losses": [
+              "The acceptance wording still names a retired flag."
+            ],
+            "proposed": {
+              "code": "Criterion unchanged:\njet fmt --explicit-failures"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A matches the card to the ratified rule and the current compiler, keeps every other clause, and adds no syntax or flag.",
+          "gains": [
+            "The card names the command people actually run.",
+            "No alias flag and no reopened decision."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B is shorter but makes readers open the decision to learn the formatter commands."
+            },
+            {
+              "key": "C",
+              "reason": "C leaves the retired flag in the acceptance wording."
+            }
+          ],
+          "tradeoff": "The existing policy stays fixed under every option. A corrects wording only and does not certify that every inherited implementation clause is complete."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolZero",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-29T23:58:23.323Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-30",
+      "retiredAt": "2026-12-03T01:41:32.339Z"
+    },
+    {
+      "id": "D-CORE-ROOT-USE1",
+      "cardId": "c07z82uc",
+      "group": "language",
+      "title": "Import Core's root explicitly",
+      "situation": "A short module import can collide with a common parameter name, such as text. Jet already lets a file import Core's root and call a module through its full path. The owner considers that enough: there should be no implicit core binding. We recommend keeping the explicit import and ordinary shadow checks instead of adding a special always-visible root.",
+      "gist": "Should qualified Core calls require use core or get an implicit root?",
+      "lesson": "An import binds a module name in a file. A short text import can clash with a text parameter. Importing core instead allows core.text.trim(text) without that clash. This already works. The owner picked the explicit root; this does not remove Jet's existing built-in names.",
+      "explainer": "",
+      "story": "Ana names a String parameter text. Importing Core's root lets her call the text module without renaming that parameter.",
+      "inWild": "import os\nprint(os.path.basename(\"/tmp/hi\"))",
+      "detail": "Owner scope: `use core` plus `core.text.trim(...)` is sufficient; do not add an implicit core root. This confirms an existing path, not new syntax. It does not promise that every language-provided name requires an import.\n\nRegistry: `Compiler/JetFoundation/Data/Syntax/Spellings.jet`, the use row, registers local import bindings. `Docs/Spec/spec.md:653-660` describes the root import, qualified text call, and L0538 for a colliding short module name. Source evidence is `Compiler/JetSema/Source/Sema/Diagnostics.jet:466-501`, `sema_core_path_unimported`, which already emits E0107 with a `use core` or alias fix. The draft incorrectly listed that hint as missing implementation work.\n\nExecuted on the available a0.0.46-dev seed: the current snippet compiled and ran, printing hi. Replacing `use core` with `use core.text` and calling `text.trim()` still ran, but `jet check` exited 1 with Jet.NameSilentlyWins for the parameter. The check/run distinction matters: this is a tidy check error, not a failure of every command. The missing-root probe checks that a qualified call without the import is rejected.\n\n`Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet:7698` registers built-in as well as imported-name shadowing. That disproves an absolute claim that Jet has no implicit names. This ballot is only about the Core module root.\n\nResearch: https://docs.python.org/3/reference/import.html explains that imports bind names locally. The executed Python example prints hi. It illustrates explicit qualification, not Jet's stricter shadow policy. An implicit root can use ordinary lexical shadowing; it does not inherently require banning user names or bypassing shadow checks.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Explicit Core root",
+          "detail": "Keep the existing explicit root import and existing short imports. Users choose a full path or a short alias according to local names. The root itself receives the same shadow checks as other import bindings. Do not add an implicit core binding or exemptions from those checks.",
+          "technical": "Keep missing-root and shadowing examples in import docs. Preserve existing E0107 advice instead of implementing a duplicate diagnostic. Check grouped imports, explicit aliases, unused root imports, a local named core, and nested scopes. Do not claim direct short imports are banned: they remain valid when names do not collide.",
+          "code": "use core\nclean: fn(text: String) -> String { core.text.trim(text) }\nrun: fn() { print(clean(\" hi \")) }"
+        },
+        {
+          "key": "B",
+          "name": "Implicit Core root",
+          "detail": "Bind core in every file without an import. Keep ordinary lexical and tidy-shadow rules rather than inventing a collision exemption. The advantage is smaller examples and less repeated setup. The cost is a distinct module-root visibility rule, which needs an explicit one-mechanism-rule exception.",
+          "technical": "Specify where the binding enters scope and how local or imported core names interact with it. Do not assume implicit visibility requires silent shadowing. Update import resolution, hover, completion, unused-import handling, and beginner examples if this alternative is accepted.",
+          "code": "// Proposed implicit root; not current Jet.\nclean: fn(text: String) -> String { core.text.trim(text) }\nrun: fn() { print(clean(\" hi \")) }"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "Explicit imports bind names; this does not imply Jet's shadow policy.",
+          "code": "import os\nprint(os.path.basename(\"/tmp/hi\"))"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "The existing root import solves the collision without another name-visibility mechanism.",
+        "gains": [
+          "Qualified access uses the normal import rule."
+        ],
+        "losses": [
+          {
+            "loss": "One import line is required.",
+            "mitigation": "The missing-import diagnostic points to use core or a short alias."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Saving one line does not justify a special module-root visibility rule."
+          }
+        ],
+        "tradeoff": "Keep the import line instead of a hidden binding."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should qualified Core calls require use core or get an implicit root?",
+        "lesson": "An import binds a module name in a file. A short text import can clash with a text parameter. Importing core instead allows core.text.trim(text) without that clash. This already works. The owner picked the explicit root; this does not remove Jet's existing built-in names.",
+        "trio": {
+          "current": {
+            "note": "This compiles and runs today on the baseline, printing hi.",
+            "code": "use core\nclean: fn(text: String) -> String { core.text.trim(text) }\nrun: fn() { print(clean(\" hi \")) }"
+          },
+          "wild": {
+            "lang": "Python",
+            "note": "An explicit import binds a root used for qualified access.",
+            "code": "import os\nprint(os.path.basename(\"/tmp/hi\"))"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Explicit Core root",
+            "gist": "Keep use core for qualified Core calls.",
+            "gains": [
+              "No hidden module-root binding.",
+              "Keeps ordinary shadow checks."
+            ],
+            "losses": [
+              "Qualified Core calls need an import line."
+            ],
+            "proposed": {
+              "code": "use core\nclean: fn(text: String) -> String { core.text.trim(text) }\nrun: fn() { print(clean(\" hi \")) }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Implicit Core root",
+            "gist": "Make core available without an import.",
+            "gains": [
+              "Qualified Core calls need no import line."
+            ],
+            "losses": [
+              "One module root has a special visibility rule."
+            ],
+            "proposed": {
+              "code": "// Proposed implicit root; not current Jet.\nclean: fn(text: String) -> String { core.text.trim(text) }\nrun: fn() { print(clean(\" hi \")) }"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "The existing root import solves the collision without another name-visibility mechanism.",
+          "gains": [
+            "Qualified access uses the normal import rule."
+          ],
+          "losses": [
+            {
+              "loss": "One import line is required.",
+              "mitigation": "The missing-import diagnostic points to use core or a short alias."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Saving one line does not justify a special module-root visibility rule."
+            }
+          ],
+          "tradeoff": "Keep the import line instead of a hidden binding."
+        }
+      },
+      "reports": [
+        {
+          "title": "Jet authoring friction survey",
+          "path": "Docs/Research/jet-authoring-friction-2026-11-27.md",
+          "note": "Item G42, the request for direct qualified module access."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T01:57:56.563Z",
+      "outcome": "A",
+      "comment": "Explicit core root import; matches the owner's recorded pick on this ballot. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-03T01:41:32.339Z"
     }
   ]
 }
