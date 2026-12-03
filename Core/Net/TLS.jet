@@ -442,17 +442,40 @@ sni: fn(stream: TLSStream) -[Net]> String {
     peer.verified_server_name
 }
 
-// TLSStream deliberately does not expose a transport socket address. Keeping
-// a source-level port field would be an invalid nominal identity for the native
-// provider, so report the missing capability instead of fabricating a value.
+// The remote TCP port of a live TLS stream, parsed from its underlying
+// transport peer address (`host:port` or `[ipv6]:port`).
 peer_port: fn(stream: TLSStream) -[Net]> Int IOError! {
-    Err(tls_error("peer_port", "", "TLS provider does not expose the peer port"))
+    state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
+    guard: state.guard_edit()
+    if guard.value.closed { return Err(io_error(.Read, "TLS stream is closed")) }
+    address: guard.value.tcp.peer_addr() !! return Err(net_to_io(err))
+    port: parse_peer_port(address) ?? return Err(tls_error("peer_port", address, "invalid peer socket address"))
+    Ok(port)
 }
 
-// A TLS stream deliberately cannot be downgraded: doing so would make the
-// caller believe plaintext bytes are protected by the old connection state.
-unwrap: fn(stream: TLSStream) -[Net]> TCPStream IOError! {
-    Err(tls_error("unwrap", "", "TLS stream cannot be downgraded"))
+priv parse_peer_port: fn(address: String) -> Int? {
+    raw: address.bytes()
+    ^colon: -1
+    ^i: raw.len() - 1
+    loop i >= 0 {
+        if raw[i] == (U8{58}) {
+            colon = i
+            break
+        }
+        i -= 1
+    }
+    if colon < 0 || colon + 1 >= raw.len() { return None }
+    ^port: 0
+    ^j: colon + 1
+    loop j < raw.len() {
+        b: Int{raw[j]}
+        if b < 48 || b > 57 { return None }
+        port = port * 10 + (b - 48)
+        if port > 65535 { return None }
+        j += 1
+    }
+    if port <= 0 { return None }
+    Val(port)
 }
 
 version_name: fn(v: TLSVersion) -> String {
@@ -554,30 +577,19 @@ has_alpn: fn(cfg: ClientConfig, proto: String) -> Bool {
 }
 
 priv tls_error: fn(operation: String, address: String, message: String) -> IOError {
-    is_unsupported: operation == "peer_port" || operation == "unwrap"
     if operation == "read" || operation == "read_text" {
-        context: IOContext{operation: .Read, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())}
-        if is_unsupported { return IOError.Other(context) }
-        return IOError.InvalidInput(context)
+        return IOError.InvalidInput(IOContext{operation: .Read, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())})
     }
     if operation == "write" || operation == "write_all" || operation == "write_text" {
-        context: IOContext{operation: .Write, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())}
-        if is_unsupported { return IOError.Other(context) }
-        return IOError.InvalidInput(context)
+        return IOError.InvalidInput(IOContext{operation: .Write, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())})
     }
     if operation == "close" {
-        context: IOContext{operation: .Close, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())}
-        if is_unsupported { return IOError.Other(context) }
-        return IOError.InvalidInput(context)
+        return IOError.InvalidInput(IOContext{operation: .Close, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())})
     }
     if operation == "connect" || operation == "client" || operation == "connect_host" {
-        context: IOContext{operation: .Connect, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())}
-        if is_unsupported { return IOError.Other(context) }
-        return IOError.InvalidInput(context)
+        return IOError.InvalidInput(IOContext{operation: .Connect, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())})
     }
-    context: IOContext{operation: .Resolve, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())}
-    if is_unsupported { return IOError.Other(context) }
-    IOError.InvalidInput(context)
+    IOError.InvalidInput(IOContext{operation: .Resolve, resource: Val(address.copy()), os_code: None, cause: Val(message.copy())})
 }
 
 priv valid_host: fn(host: String) -> Bool {

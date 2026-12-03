@@ -273,6 +273,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[K:V]` | `all(fn(key, value) { Bool })` | borrows | Decide | true | current |
 | `[K:V]` | `fold(seed, fn(acc, key, value) { acc })` | borrows | Fold | the seed | current |
 | `[K:V]` | `clear()` | exclusive, in place | Mutate | Unit | current |
+| `[K:V]` | `swap(key, key)` | exclusive, in place | Mutate | Unit | current |
 | `View<T>` | `map(fn(item) { T })` | borrows | Visit | empty list | current |
 | `View<T>` | `fold(seed, fn(acc, item) { acc })` | borrows | Fold | the seed | current |
 | `[T]` | `push(item)` | exclusive, in place | Mutate | Unit | current |
@@ -283,6 +284,7 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]` | `remove(item, [RemoveBy])` | exclusive, in place | Mutate | None | current |
 | `[T]` | `pop()` | exclusive, in place | Mutate | None | current |
 | `[T]` | `reverse()` | exclusive, in place | Mutate | Unit | current |
+| `[T]` | `swap(Int, Int)` | exclusive, in place | Mutate | Unit | current |
 | `[T]` | `fill(Range, item)` | exclusive, in place | Mutate | Unit | current |
 | `[T]` | `fill_repeat(Range, [item])` | exclusive, in place | Mutate | Unit | current |
 | `[T]` | `clear()` | exclusive, in place | Mutate | Unit | current |
@@ -648,21 +650,24 @@ sync settings, and incomplete crash schedules.
 
 - `tree.worker(name, handler, capacity:)` registers a worker whose handler
   `fn(Q) -> R Err!` (or infallible `fn(Q)` / `fn(Q) -> R`) runs once per
-  message in send order on its own task and returns `Endpoint<Q, R>`.
+  message in send order on its own task and returns `Endpoint<Q, R> ServiceError!`.
 - `tree.stateful_worker(name, handler, state:, capacity:)` keeps a `^S` first
-  parameter across messages and restarts from `state:` if the worker fails.
+  parameter across messages, restarts from `state:` if the worker fails, and
+  returns `Endpoint<Q, R> ServiceError!`.
 - `tree.batched_worker(name, handler, batch:, wait:, capacity:)` gathers up to
   `batch` waiting messages (waiting at most `wait`) and passes `[Q]` to the
-  handler, returning `Endpoint<Q, ()>`.
+  handler, returning `Endpoint<Q, ()> ServiceError!`.
 - `endpoint.send(message)` accepts only the worker's message type `Q`
   (`Jet.ValueTypeMismatch` / `E0112` otherwise; an enum handler that omits a
-  case fails with `Jet.NonExhaustiveDispatch` / `E0307`) and refuses endpoints
-  whose handler returns a non-`()` reply, guiding callers to `endpoint.call`.
+  case fails with `Jet.NonExhaustiveDispatch` / `E0307`), refuses endpoints
+  whose handler returns a non-`()` reply, guiding callers to `endpoint.call`,
+  and returns `Refused<Q>!`.
 - `endpoint.call(message)` waits for the handler's reply and returns
-  `R ServiceError!`; if the worker fails mid-message, `call` returns
-  `ServiceError.Ambiguous`.
+  `R Refused<Q>!`; if the worker fails mid-message, `call` returns a `Refused`
+  whose `reason` is `ServiceError.Ambiguous`.
 - For `Q: [Encode, Decode]`, `endpoint.send_durable(message, key:)` queues
-  durable at-least-once deliveries under an idempotency key.
+  durable at-least-once deliveries under an idempotency key and returns
+  `Delivery ServiceError!`.
 
 ### Examples in the repository
 

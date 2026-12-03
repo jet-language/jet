@@ -96,7 +96,7 @@ use {
 // "JTCI" in little-endian byte order.
 JET_DRIVER_CORE_INTERFACE_MAGIC: 0x4943544A
 
-JET_DRIVER_CORE_INTERFACE_VERSION: 7
+JET_DRIVER_CORE_INTERFACE_VERSION: 8
 
 JET_DRIVER_NAME_CHECK: #run { name_find(name_table_compilation(), "check") ?? name_empty() }
 
@@ -164,10 +164,10 @@ JetDriverCoreReadyPart: struct {
     size: Int,
 }
 
-// A unit's directory entry: its block starts at byte `at` and is `size`
-// bytes long.
+// A unit's directory entry, keyed by its module path: its block starts at
+// byte `at` and is `size` bytes long.
 JetDriverCoreInterfaceEntry: struct {
-    path: String,
+    module_name: String,
     at: Int,
     size: Int,
 }
@@ -988,7 +988,6 @@ jet_driver_core_interface_put_words: fn(out: ^[U8], words: JetDriverUnitWords) {
 // One unit's block.
 jet_driver_core_interface_unit_bytes: fn(unit: JetDriverCoreInterfaceUnit) -> [U8] {
     ^out: [U8]{}
-    jet_driver_core_interface_put_string(^out, unit.path)
     jet_driver_core_interface_put_string(^out, unit.module_name)
     jet_driver_core_interface_put(^out, unit.text_bytes)
     jet_driver_core_interface_put(^out, Int{unit.text_hash & U64{4294967295}})
@@ -1065,7 +1064,7 @@ jet_driver_core_interface_bytes: fn(units: [JetDriverCoreInterfaceUnit]) -> [U8]
     ^header: 16
     loop unit in units {
         blocks.push(jet_driver_core_interface_unit_bytes(unit))
-        header += 12 + unit.path.bytes().len()
+        header += 12 + unit.module_name.bytes().len()
     }
     ^out: [U8]{}
     jet_driver_core_interface_put(^out, JET_DRIVER_CORE_INTERFACE_MAGIC)
@@ -1074,7 +1073,7 @@ jet_driver_core_interface_bytes: fn(units: [JetDriverCoreInterfaceUnit]) -> [U8]
     jet_driver_core_interface_put(^out, header)
     ^at: header
     loop (index, unit) in units {
-        jet_driver_core_interface_put_string(^out, unit.path)
+        jet_driver_core_interface_put_string(^out, unit.module_name)
         jet_driver_core_interface_put(^out, at)
         jet_driver_core_interface_put(^out, blocks[index].len())
         at += blocks[index].len() + unit.fragments.len()
@@ -1172,11 +1171,11 @@ jet_driver_core_interface_entries: fn(bytes: [U8]) -> [JetDriverCoreInterfaceEnt
     cursor.end = header
     ^entries: [JetDriverCoreInterfaceEntry]{}
     loop _ in 0..<count {
-        path: jet_driver_core_interface_string(bytes, ^cursor)
+        module_name: jet_driver_core_interface_string(bytes, ^cursor)
         at: jet_driver_core_interface_u32(bytes, ^cursor)
         size: jet_driver_core_interface_u32(bytes, ^cursor)
         if at < header { cursor.failed = true }
-        entries.push(JetDriverCoreInterfaceEntry{path: path, at: at, size: size})
+        entries.push(JetDriverCoreInterfaceEntry{module_name: module_name, at: at, size: size})
     }
     if cursor.failed || cursor.at != header { return None }
     Val(entries)
@@ -1201,10 +1200,18 @@ jet_driver_core_interface_index: fn(on: Bool) -> JetDriverCoreInterfaceIndex {
     JetDriverCoreInterfaceIndex{on: on, read: false, entries: [JetDriverCoreInterfaceEntry]{}}
 }
 
-// The block of the Core unit at `path`, the request's core_sources row
-// `at`, in the interface `reader` reads, reading the header first when
-// `index` hasn't; empty when the entry at `at` is not that unit's.
-jet_driver_core_interface_block: fn(reader: JetDriverCoreInterfaceReader, index: ^JetDriverCoreInterfaceIndex, at: Int, path: String) -> [U8] {
+jet_driver_core_interface_entry_slot: fn(entries: [JetDriverCoreInterfaceEntry], at: Int, module_name: String) -> Int {
+    if at >= 0 && at < entries.len() && entries[at].module_name == module_name { return at }
+    loop (slot, entry) in entries {
+        if entry.module_name == module_name { return slot }
+    }
+    -1
+}
+
+// The block of the Core unit `module_name`, expected near `at` in the
+// interface `reader` reads, reading the header first when `index` hasn't;
+// empty when no directory entry names `module_name`.
+jet_driver_core_interface_block: fn(reader: JetDriverCoreInterfaceReader, index: ^JetDriverCoreInterfaceIndex, at: Int, module_name: String) -> [U8] {
     if !index.read {
         index.read = true
         head: reader.read(0, 16) ?? return [U8]{}
@@ -1214,16 +1221,17 @@ jet_driver_core_interface_block: fn(reader: JetDriverCoreInterfaceReader, index:
         directory: reader.read(0, header) ?? return [U8]{}
         index.entries = jet_driver_core_interface_entries(directory) ?? return [U8]{}
     }
-    if at < 0 || at >= index.entries.len() || index.entries[at].path != path { return [U8]{} }
-    reader.read(index.entries[at].at, index.entries[at].size) ?? [U8]{}
+    slot: jet_driver_core_interface_entry_slot(index.entries, at, module_name)
+    if slot < 0 { return [U8]{} }
+    reader.read(index.entries[slot].at, index.entries[slot].size) ?? [U8]{}
 }
 
-// Where the ready parses of the unit at the request's core_sources row `at`
-// start in the interface: right after its block
-// (jet_driver_core_interface_block, which read the entries).
-jet_driver_core_interface_fragments_at: fn(index: JetDriverCoreInterfaceIndex, at: Int) -> Int {
-    if at < 0 || at >= index.entries.len() { return 0 }
-    index.entries[at].at + index.entries[at].size
+// Where the ready parses of the unit `module_name` start in the interface:
+// right after its block (jet_driver_core_interface_block, which read the entries).
+jet_driver_core_interface_fragments_at: fn(index: JetDriverCoreInterfaceIndex, at: Int, module_name: String) -> Int {
+    slot: jet_driver_core_interface_entry_slot(index.entries, at, module_name)
+    if slot < 0 { return 0 }
+    index.entries[slot].at + index.entries[slot].size
 }
 
 // The rows a unit with no interface takes: they match no text.
@@ -1317,7 +1325,6 @@ jet_driver_core_interface_read_words: fn(bytes: [U8], cursor: ^JetDriverCoreInte
 jet_driver_core_interface_unit: fn(bytes: [U8], entry: JetDriverCoreInterfaceEntry) -> JetDriverCoreInterfaceUnit? {
     if entry.at < 0 || entry.size < 0 || entry.at + entry.size > bytes.len() { return None }
     ^cursor: JetDriverCoreInterfaceCursor{at: entry.at, end: entry.at + entry.size, failed: false}
-    path: jet_driver_core_interface_string(bytes, ^cursor)
     module_name: jet_driver_core_interface_string(bytes, ^cursor)
     text_bytes: jet_driver_core_interface_u32(bytes, ^cursor)
     low: jet_driver_core_interface_u32(bytes, ^cursor)
@@ -1340,9 +1347,9 @@ jet_driver_core_interface_unit: fn(bytes: [U8], entry: JetDriverCoreInterfaceEnt
     used_import_names: jet_driver_core_interface_strings(bytes, ^cursor)
     mentions: jet_driver_core_interface_read_mentions(bytes, ^cursor)
     strings: jet_driver_core_interface_strings(bytes, ^cursor)
-    if cursor.failed || cursor.at != cursor.end || path != entry.path { return None }
+    if cursor.failed || cursor.at != cursor.end || module_name != entry.module_name { return None }
     Val(JetDriverCoreInterfaceUnit{
-        path: path,
+        path: "",
         module_name: module_name,
         text_bytes: text_bytes,
         text_hash: (U64{high} << 32) | U64{low},
@@ -1409,11 +1416,11 @@ jet_driver_core_interface_no_mentions: fn(cursor: ^JetDriverCoreInterfaceCursor)
     None
 }
 
-// The unit of `block`, the block of the unit at `path` a load read alone
+// The unit of `block`, the block of the unit `module_name` a load read alone
 // (jet_driver_core_interface_block), whose ready parses start at byte
 // `fragments_at` of the interface file.
-jet_driver_core_interface_block_unit: fn(block: [U8], path: String, fragments_at: Int) -> JetDriverCoreInterfaceUnit? {
-    ^unit: jet_driver_core_interface_unit(block, JetDriverCoreInterfaceEntry{path: path, at: 0, size: block.len()}) ?? return None
+jet_driver_core_interface_block_unit: fn(block: [U8], module_name: String, fragments_at: Int) -> JetDriverCoreInterfaceUnit? {
+    ^unit: jet_driver_core_interface_unit(block, JetDriverCoreInterfaceEntry{module_name: module_name, at: 0, size: block.len()}) ?? return None
     unit.fragments_at = fragments_at
     Val(unit)
 }
