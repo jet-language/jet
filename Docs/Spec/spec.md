@@ -2549,10 +2549,12 @@ it to write or take access from body usage. The public surface is:
 | Source type | Access | Call site |
 | --- | --- | --- |
 | `T` | read; the callee cannot mutate the caller's value | plain |
-| `^T` | exclusive write/edit access | plain; needs a changeable binding |
-| `^^T` | take; ownership moves to the callee | plain; the name is gone after the call |
+| `^T` | exclusive write/edit access | `^place` on named arguments; plain on receivers |
+| `^^T` | take; ownership moves to the callee | plain on last use, or optional `^^name` on whole non-copy names |
 
-Calls carry no marks (D-CALLSITE-MARK2=A): the signature decides. For
+Named arguments passed to a `^T` write parameter carry `^` at the call site,
+receivers stay plain, and whole non-copy names passed to a `^^T` take parameter
+may write `^^name` (`D-CALLSITE-MARK3=A`; see [Call-site write and take marks](#call-site-write-and-take-marks)). For
 non-scalar values, a read call borrows the existing value without an
 allocation. A body write through an unmarked parameter, or passing it to a
 write or take position, is a hard error at the definition or call site; add
@@ -2704,8 +2706,10 @@ the last one shares the value instead of moving it: the source stays usable and
 each holder has its own value, so a write through one never shows in the other.
 A use in `return`, or in a loop's `break` value, is the last use for the loops
 it leaves. Values that cannot be copied (resources, one-pass iterators, consume
-duties, tasks) keep E0121 on the later use. A call is always written plain: its
-signature's `^` or `^^` decides whether it writes or takes. Under
+duties, tasks) keep E0121 on the later use. Named arguments to `^T` write
+parameters carry `^` at the call site while receivers stay plain, and whole
+non-copy names passed to `^^T` take parameters may write `^^name`
+(`D-CALLSITE-MARK3=A`). Under
 `#Policy(copies: .Explicit)`, every implicit copy that `jet audit copies`
 reports is a diagnostic with a Safe `.copy()` edit, and an unmarked move that a
 later use reaches stays E0121.
@@ -2792,8 +2796,8 @@ and ranges lower through a safe structural split; known fields are disjoint;
 dynamic projections conservatively overlap. Jet's sema validates these facts.
 A call or temporary is not a place: bind it first (E0213).
 Method calls do not extend a place, so `values[0..1].sort()` calls `sort` on
-the maximal range, which `sort`'s `^self` makes a write window
-(D-SHAPE-PLACE1=A, D-CALLSITE-MARK2=A).
+the maximal range, which `sort`'s `^self` makes a write window while keeping the
+receiver unmarked (`D-SHAPE-PLACE1=A`, `D-CALLSITE-MARK3=A`).
 
 Sema keeps one provenance and alias graph for every borrowed window, regardless
 of whether the runtime representation is a string slice, `View<T>`, arena
@@ -5164,8 +5168,8 @@ original freeze location; a control-flow merge preserves the proof only when
 every reaching path carries a frozen value.
 
 `task ^^name { ... }` consumes `name` into the child. Using `name` after child
-creation is the ordinary **E0121** use-after-move. This capture mark is one of
-the three marks written outside a signature (D-CALLSITE-MARK2=A).
+creation is the ordinary **E0121** use-after-move (`D-CALLSITE-MARK3=A` also
+uses `^` for write arguments and optional `^^name` for whole-name takes).
 `Shared` and `Cell` retain their synchronized and local-only semantics.
 
 The example and golden output are `Examples/Concurrency/FreezeCapture.jet`

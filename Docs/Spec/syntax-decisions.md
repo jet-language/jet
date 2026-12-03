@@ -247,6 +247,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-CACHE-CONTROL1` | A | `c038vt4s` |
 | `D-CACHE-CONTROL2` | A | `c0x9nq8j` |
 | `D-CALLSITE-MARK2` | A | `c0ofw8u4` |
+| `D-CALLSITE-MARK3` | A | `c0hnoa1d` |
 | `D-CAP-RECEIVER1` | D | `c0meo2tr` |
 | `D-CASE-LAW1` | A | `c0itvqcw` |
 | `D-CASE-LAW3` | C | `c0itvqcw` |
