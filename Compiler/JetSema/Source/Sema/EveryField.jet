@@ -96,6 +96,7 @@ sema_every_field_check_function: fn(tables: ASTTables, func: Func, flat: FnBody,
         nominal: graph.modules[target.module_index].nominals[target.nominal_row]
         ^missed: [String]{}
         loop field in nominal.fields {
+            if sema_serde_items_is_wire_field(field.symbol.name) { skip }
             if field.computed { skip }
             if name_find(target.skipped, field.symbol.name) != None { skip }
             if name_find(read, field.symbol.name) == None { missed.push("`{field.symbol.name}`") }
@@ -564,6 +565,34 @@ sema_every_field_note_guard_path: fn(path: [TFieldRef], target: SemaEveryFieldTa
     }
 }
 
+sema_every_field_cell_guard_inner: fn(type_table: Interner, type_delta: [InternerDelta], subject_ty: TypeID) -> TypeID {
+    st: TypeID{id: subject_ty.id}
+    if type_is_none(st) { return type_none() }
+    if types_view(type_table, type_delta, st) == .Tagged(_, inner) { return sema_every_field_cell_guard_inner(type_table, type_delta, inner) }
+    if types_view(type_table, type_delta, st) == .Apply(name, args) && args.len() == 1 {
+        if name == "CellReadGuard" || name == "CellEditGuard" || name.ends_with(".CellReadGuard") || name.ends_with(".CellEditGuard") {
+            return args[0]
+        }
+    }
+    type_none()
+}
+
+sema_every_field_note_cell_guard_paths: fn(type_delta: ^[InternerDelta], receiver_ty: TypeID, paths: [[String]], target: SemaEveryFieldTarget, read: ^NameTable, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) {
+    resolved_recv: sema_every_field_unwrap_tag(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, receiver_ty, environment.module_identity, generic_params))
+    inner: sema_every_field_cell_guard_inner(program.registration_graph.interner, type_delta, resolved_recv)
+    if type_is_none(inner) { return }
+    loop path in paths {
+        ^current: inner
+        loop field_name in path {
+            if type_is_none(current) { break }
+            if sema_every_field_type_matches(^type_delta, current, target, environment, program, generic_params) {
+                ^_: name_intern(^read, field_name)
+            }
+            current = sema_every_field_struct_field_type(^type_delta, current, field_name, environment, program, generic_params)
+        }
+    }
+}
+
 sema_every_field_field_node_matches: fn(receiver: Int, field: TFieldRef, tree: BodyTree, target: SemaEveryFieldTarget, environment: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam], type_delta: ^[InternerDelta]) -> Bool {
     if target.type_args != None {
         recv_ty: sema_every_field_node_type(program.registration_graph.interner, type_delta, tree, receiver)
@@ -639,6 +668,12 @@ sema_every_field_collect_reads: fn(tree: BodyTree, written: [Int:Bool], target: 
         if kind == .SharedGuardSplit(_, first, second, _) {
             sema_every_field_note_guard_path(first, target, ^read)
             sema_every_field_note_guard_path(second, target, ^read)
+        }
+        if kind == .HostCall(call) && call == .CellGuardProject(receiver, paths, _, _, _) {
+            recv_ty: sema_every_field_node_type(interner, type_delta, tree, receiver)
+            if !type_is_none(recv_ty) {
+                sema_every_field_note_cell_guard_paths(^type_delta, recv_ty, paths, target, ^read, environment, program, generic_params)
+            }
         }
     }
     read

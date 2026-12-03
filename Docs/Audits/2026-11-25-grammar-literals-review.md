@@ -172,7 +172,10 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
   `Core/Text/Syntax/HTML.jet` (`HTML`), `Core/DB/Syntax/SQL.jet` (`SQL`),
   `Core/Net/Syntax/URL.jet` (`URL`), `Core/Time/Syntax/RFC3339.jet`
   (`DateTime`), `Core/Files/Syntax/Path.jet` (`Path`), and
-  `Core/Regex/Syntax/Regex.jet` (`Regex`).
+  `Core/Regex/Syntax/Regex.jet` (`Regex`). The only remaining `impl T.DSL`
+  checked literal heads in `Core/` are the three numeric hypercomplex types
+  `Complex`, `Complex32`, and `Quaternion` (`Core/Math/Math.jet:10203-10290`,
+  backed by `Core/Math/DSL.jet:85-236`), kept hand-written as recorded below.
 - **SQL engine parser:** `Core/DB/Engine/Parse.jet` (`Step: Grammar{…}` with
   zero-copy `SQLSink` driving `SQLBuilder` / `ast.AST`; Lemon LALR tables in
   `ParseTables.jet` and the hand-written lexer in `Tokenize.jet` deleted).
@@ -187,6 +190,7 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
 
 | File(s) | Reason kept hand-written |
 |---|---|
+| `Core/Math/Math.jet:10203-10290`, `Core/Math/DSL.jet:85-236` (`Complex`, `Complex32`, `Quaternion`) | Numeric hypercomplex component accumulation (`a + bi + cj + dk`) with IEEE-754 float parsing, arbitrary term order/sign folding, and zero-alloc compile-time numeric evaluation where a generic grammar AST adds overhead without structural ambiguity |
 | `Core/Encoding/YAML.jet` | Indentation- and context-sensitive block/flow layout outside context-free grammars |
 | `Core/Encoding/Stream.jet` | Incremental resumable pull/push codec over chunked `Reader`/`Writer` streams |
 | `Core/Encoding/CSV.jet` (custom delimiter path) | Runtime-selected delimiter, quote, and header policy; default RFC 4180 comma CSV runs on `Core/Encoding/Syntax/CSV.jet` |
