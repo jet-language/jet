@@ -1,0 +1,297 @@
+// Build receipts (stored under `.jet/build/receipts/<id>.json`, never under
+// `.jet/receipts`) and `jet build --verify <ID>`, which resolves indexed
+// inputs, rebuilds natively, and checks native byte identity with explicit
+// matched, mismatch, and error outcomes.
+use {
+    cli_files: core.files
+    cli_sys: core.sys
+    verify_crypto: core.crypto
+    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR, JetDriverAuthorizedSourceSnapshot, JetDriverRecordLink, JetDriverRunReceiptInput, JetDriverVerbOutput]
+    jet_foundation.[BuildOptions, BuildSettingOverride, foundation_json_quote]
+    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
+}
+
+JetCLIBuildReceipt: struct {
+    entry: String,
+    inputs: [JetDriverRunReceiptInput],
+    output_path: String,
+    output_sha256: String,
+    output_size: Int,
+    profile: String,
+    settings: [BuildSettingOverride],
+    target_inputs_sha256: String,
+    target_triple: String,
+    tool_version: String,
+}
+
+jet_cli_build_rel_path: fn(root: String, absolute: String) -> String {
+    prefix: if root.ends_with("/") { "{root}" } else { "{root}/" }
+    if absolute.starts_with(prefix) { return absolute.removeprefix(prefix) }
+    jet_cli_file_name(absolute)
+}
+
+// Persist an immutable build receipt under `.jet/build/receipts/<id>.json` and
+// register it in `.jet/records/index.jsonl` as a protected `receipt` record.
+// Keeps `.jet/receipts` untouched.
+jet_cli_build_receipt_record: fn(file: String, output_path: String, options: BuildOptions, snapshot: JetDriverAuthorizedSourceSnapshot) -[FS, Env, Time]> {
+    output_bytes: cli_files.read_bytes(output_path) !! return
+    output_sha256: verify_crypto.sha256(output_bytes).hex()
+    output_size: output_bytes.len()
+    entry_abs: cli_files.realpath(file) !! return
+    output_abs: cli_files.realpath(output_path) !! output_path
+    ^inputs: [JetDriverRunReceiptInput]{}
+    loop root in snapshot.roots {
+        loop src in root.files {
+            observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: "{src.path}", digest: ""}) !! skip
+            inputs.push(observed)
+        }
+    }
+    if inputs.len() == 0 {
+        observed: jet_cli_receipt_observe_input(JetDriverRunReceiptInput{path: "{entry_abs}", digest: ""}) !! return
+        inputs.push(observed)
+    }
+    ^cache: WorkspaceDeclarationCache.new()
+    canonical: jet_cli_receipt_target_identity(^cache, entry_abs, inputs, rooted: true) !! return
+    root: "{canonical.authority_root}"
+    entry_rel: jet_cli_build_rel_path(root, entry_abs)
+    output_rel: jet_cli_build_rel_path(root, output_abs)
+    ^settings_sorted: [BuildSettingOverride]{}
+    loop setting in options.settings {
+        settings_sorted.push(BuildSettingOverride{name: "{setting.name}", value: "{setting.value}"})
+    }
+    settings_sorted.sort_by(fn(left: BuildSettingOverride, right: BuildSettingOverride) { left.name <=> right.name })
+    inputs_json: "[{([loop member in canonical.members { "{{\"path\":{foundation_json_quote(member.path)},\"sha256\":{foundation_json_quote(member.digest)}}}" }]).join(",")}]"
+    settings_json: "[{([loop setting in settings_sorted { "{{\"name\":{foundation_json_quote(setting.name)},\"value\":{foundation_json_quote(setting.value)}}}" }]).join(",")}]"
+    triple: jet_cli_prove_triple()
+    body: "{{\"entry\":{foundation_json_quote(entry_rel)},\"inputs\":{inputs_json},\"output_path\":{foundation_json_quote(output_rel)},\"output_sha256\":{foundation_json_quote(output_sha256)},\"output_size\":{output_size},\"profile\":{foundation_json_quote(options.profile)},\"schema\":\"jet.build.receipt\",\"settings\":{settings_json},\"target_inputs_sha256\":{foundation_json_quote(canonical.input_sha256)},\"target_triple\":{foundation_json_quote(triple)},\"tool_version\":{foundation_json_quote(JET_VERSION)},\"version\":1}}\n"
+    bytes: body.bytes()
+    artifact_id: verify_crypto.sha256(bytes).hex()
+    held: JetCLIRootedDirectory.open_cache(root, [String]{".jet", "build", "receipts"}, true) !! return
+    _: held.publish_immutable("{artifact_id}.json", bytes, Val(0o600), 268435456) !! return
+    ^index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return
+    record_id: JetCLIRecordIdentity{target_inputs_sha256: "{canonical.input_sha256}", tool_version: JET_VERSION, engine: "jet-build-v1"}
+    relative: ".jet/build/receipts/{artifact_id}.json"
+    row: jet_cli_comparison_index_entry(index, record_id, "receipt", artifact_id, relative, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, true) !! return
+    jet_cli_record_index_publish_and_store(^index, root, row) !! return
+}
+
+jet_cli_build_verify_render: fn(artifact_id: String, outcome: String, reason: String, entry: String, output_path: String, expected_sha256: String, actual_sha256: String, output_size: Int, json: Bool) -> JetDriverVerbOutput {
+    matched: outcome == "matched"
+    exit_code: if matched { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
+    if json {
+        status: jet_cli_status_render(
+            "build.verify",
+            matched,
+            [JetCLIStatusField]{
+                jet_cli_status_field("actual_sha256", jet_cli_status_text("{actual_sha256}")),
+                jet_cli_status_field("artifact_id", jet_cli_status_text("{artifact_id}")),
+                jet_cli_status_field("entry", jet_cli_status_text("{entry}")),
+                jet_cli_status_field("expected_sha256", jet_cli_status_text("{expected_sha256}")),
+                jet_cli_status_field("native_byte_identity", JetCLIStatusValue.Bool{value: matched}),
+                jet_cli_status_field("outcome", jet_cli_status_text("{outcome}")),
+                jet_cli_status_field("output_path", jet_cli_status_text("{output_path}")),
+                jet_cli_status_field("output_size", JetCLIStatusValue.Integer{value: output_size}),
+                jet_cli_status_field("reason", jet_cli_status_text("{reason}")),
+            },
+        )
+        return JetDriverVerbOutput{stdout: "{status}\n", stderr: "", exit_code: exit_code}
+    }
+    if matched {
+        return JetDriverVerbOutput{
+            stdout: "BUILD VERIFY  matched {artifact_id}\n  entry: {entry}\n  output: {output_path}\n  sha256: {actual_sha256} ({output_size} bytes)\n",
+            stderr: "",
+            exit_code: exit_code,
+        }
+    }
+    if outcome == "mismatch" {
+        return JetDriverVerbOutput{
+            stdout: "BUILD VERIFY  mismatch {artifact_id}\n  reason: {reason}\n  expected_sha256: {expected_sha256}\n  actual_sha256: {actual_sha256}\n",
+            stderr: "",
+            exit_code: exit_code,
+        }
+    }
+    JetDriverVerbOutput{
+        stdout: "BUILD VERIFY  error {artifact_id}\n  reason: {reason}\n",
+        stderr: "",
+        exit_code: exit_code,
+    }
+}
+
+jet_cli_build_receipt_read_rooted: fn(root: String, relative: String) -[FS, Time.Wait]> [U8] JetCLIReadError! {
+    ^parts: [String]{}
+    loop part in relative.split("/") {
+        if part == "" || part == "." { skip }
+        if part == ".." { return Err(jet_cli_read_error("build receipt path escapes project root")) }
+        parts.push(part)
+    }
+    if parts.len() < 2 { return Err(jet_cli_read_error("build receipt path is invalid")) }
+    name: parts.pop() ?? return Err(jet_cli_read_error("build receipt path has no file name"))
+    present: JetCLIRootedDirectory.present(root, parts) !! return Err(err)
+    if !present { return Err(jet_cli_read_error("build receipt directory does not exist")) }
+    held: JetCLIRootedDirectory.open_cache(root, parts, false) !! return Err(err)
+    if held.read(name, 268435456) == {
+        .Val(bytes) -> Ok(bytes)
+        .None -> Err(jet_cli_read_error("build receipt file `{relative}` does not exist"))
+        .Err(error) -> Err(error)
+    }
+}
+
+jet_cli_build_receipt_parse: fn(bytes: [U8]) -> JetCLIBuildReceipt JetCLIReadError! {
+    text: String.from_bytes(bytes) !! return Err(jet_cli_read_error("build receipt is not valid UTF-8"))
+    tree: jet_cli_status_tree_parse(text) !! return Err(jet_cli_read_error("build receipt is not valid JSON"))
+    value: jet_cli_status_from_tree(tree)!
+    schema: jet_cli_record_string(value, "schema")!
+    if schema != "jet.build.receipt" {
+        return Err(jet_cli_read_error("unexpected build receipt schema `{schema}`"))
+    }
+    version: jet_cli_record_integer(value, "version")!
+    if version != 1 {
+        return Err(jet_cli_read_error("unsupported build receipt version {version}"))
+    }
+    entry: jet_cli_record_string(value, "entry")!
+    output_path: jet_cli_record_string(value, "output_path")!
+    output_sha256: jet_cli_record_string(value, "output_sha256")!
+    output_size: jet_cli_record_integer(value, "output_size")!
+    profile: jet_cli_status_string(jet_cli_status_get(value, "profile")) ?? ""
+    target_inputs_sha256: jet_cli_record_string(value, "target_inputs_sha256")!
+    target_triple: jet_cli_record_string(value, "target_triple")!
+    tool_version: jet_cli_record_string(value, "tool_version")!
+    raw_inputs: jet_cli_status_list(jet_cli_status_get(value, "inputs")) ?? return Err(jet_cli_read_error("build receipt `inputs` must be an array"))
+    ^inputs: [JetDriverRunReceiptInput]{}
+    loop item in raw_inputs {
+        path: jet_cli_record_string(item, "path")!
+        digest: jet_cli_record_string(item, "sha256")!
+        inputs.push(JetDriverRunReceiptInput{path: path, digest: digest})
+    }
+    raw_settings: jet_cli_status_list(jet_cli_status_get(value, "settings")) ?? [JetCLIStatusValue]{}
+    ^settings: [BuildSettingOverride]{}
+    loop item in raw_settings {
+        name: jet_cli_record_string(item, "name")!
+        val: jet_cli_record_string(item, "value")!
+        settings.push(BuildSettingOverride{name: name, value: val})
+    }
+    Ok(
+        JetCLIBuildReceipt{
+            entry: entry,
+            inputs: inputs,
+            output_path: output_path,
+            output_sha256: output_sha256,
+            output_size: output_size,
+            profile: profile,
+            settings: settings,
+            target_inputs_sha256: target_inputs_sha256,
+            target_triple: target_triple,
+            tool_version: tool_version,
+        },
+    )
+}
+
+jet_cli_build_verify_safe_rel: fn(path: String) -> Bool {
+    if path == "" || path.starts_with("/") || path.contains("\\") { return false }
+    loop part in path.split("/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+// `jet build --verify <ID>`: resolve the indexed build receipt and inputs,
+// rebuild natively into a scratch location, and verify exact byte identity.
+jet_cli_build_verify_run: fn(artifact_id: String, root_hint: String, color: Bool, json: Bool, threads: Int?, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput Err! {
+    start: if root_hint == "" { cli_sys.current_dir() !! "." } else { "{root_hint}" }
+    ^cache: WorkspaceDeclarationCache.new()
+    real_start: cli_files.realpath(start) !! start
+    root: jet_cli_selected_project_root(^cache, real_start) !! real_start
+    index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return jet_cli_build_verify_render(artifact_id, "error", "could not load record index: {err.message}", "", "", "", "", 0, json)
+    entry: jet_cli_record_index_find(index, "receipt", artifact_id, false) ?? return jet_cli_build_verify_render(artifact_id, "error", "build receipt `{artifact_id}` is not indexed", "", "", "", "", 0, json)
+    if entry.identity.engine != "jet-build-v1" {
+        return jet_cli_build_verify_render(artifact_id, "error", "indexed receipt `{artifact_id}` is not a native build receipt", "", "", "", "", 0, json)
+    }
+    receipt_bytes: jet_cli_build_receipt_read_rooted(root, entry.path) !! return jet_cli_build_verify_render(artifact_id, "error", err.message, "", "", "", "", 0, json)
+    actual_receipt_id: verify_crypto.sha256(receipt_bytes).hex()
+    if actual_receipt_id != entry.artifact_id {
+        return jet_cli_build_verify_render(artifact_id, "error", "build receipt content digest does not match indexed id", "", "", "", "", 0, json)
+    }
+    receipt: jet_cli_build_receipt_parse(receipt_bytes) !! return jet_cli_build_verify_render(artifact_id, "error", err.message, "", "", "", "", 0, json)
+    if receipt.target_triple == "" || receipt.tool_version == "" {
+        return jet_cli_build_verify_render(artifact_id, "error", "build receipt is missing target triple or tool version", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    }
+    if receipt.target_inputs_sha256 != entry.identity.target_inputs_sha256 {
+        return jet_cli_build_verify_render(artifact_id, "error", "build receipt target identity disagrees with record index", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    }
+    if !jet_cli_build_verify_safe_rel(receipt.entry) || !jet_cli_build_verify_safe_rel(receipt.output_path) {
+        return jet_cli_build_verify_render(artifact_id, "error", "build receipt contains an unsafe project path", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    }
+    ^input_drift: ""
+    loop input in receipt.inputs {
+        if !jet_cli_build_verify_safe_rel(input.path) {
+            return jet_cli_build_verify_render(artifact_id, "error", "indexed input path `{input.path}` is unsafe", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+        }
+        full: jet_cli_entry_join(root, input.path)
+        info: cli_files.stat(full) !! return jet_cli_build_verify_render(artifact_id, "error", "indexed input `{input.path}` is missing", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+        if info.is_symlink || !info.is_file {
+            return jet_cli_build_verify_render(artifact_id, "error", "indexed input `{input.path}` is not a regular file", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+        }
+        raw: cli_files.read_bytes(full) !! return jet_cli_build_verify_render(artifact_id, "error", "could not read indexed input `{input.path}`", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+        if verify_crypto.sha256(raw).hex() != input.digest && input_drift == "" {
+            input_drift = "{input.path}"
+        }
+    }
+    entry_abs: jet_cli_entry_join(root, receipt.entry)
+    entry_info: cli_files.stat(entry_abs) !! return jet_cli_build_verify_render(artifact_id, "error", "indexed entry `{receipt.entry}` is missing", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    if entry_info.is_symlink || !entry_info.is_file {
+        return jet_cli_build_verify_render(artifact_id, "error", "indexed entry `{receipt.entry}` is not a regular file", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    }
+    entry_source: cli_files.read(entry_abs) !! return jet_cli_build_verify_render(artifact_id, "error", "could not read indexed entry `{receipt.entry}`", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    ^synth_argv: [String]{"build"}
+    if receipt.profile != "" {
+        synth_argv.push("--profile")
+        synth_argv.push("{receipt.profile}")
+    }
+    loop setting in receipt.settings {
+        synth_argv.push("--set")
+        synth_argv.push("{setting.name}={setting.value}")
+    }
+    options: if jet_cli_build_options(synth_argv, "build", entry_abs, entry_source, color, true) == {
+        .Refused(_) -> return jet_cli_build_verify_render(artifact_id, "error", "could not reconstruct recorded build options", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+        .Selected(selected, _) -> selected
+    }
+    compiled: jet_cli_compile_executable_file(entry_abs, None, color, threads, options, trace_sink)!
+    if compiled.move() == {
+        .Refused(_) -> return jet_cli_build_verify_render(artifact_id, "error", "rebuild failed during compilation", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+        .Checked(result, inputs_opt, snapshot) -> {
+            if jet_cli_errors(result.diagnostics).len() > 0 || result.internal_problem != None || !result.complete {
+                return jet_cli_build_verify_render(artifact_id, "error", "rebuild failed with compiler errors", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+            }
+            checked: inputs_opt.move() ?? return jet_cli_build_verify_render(artifact_id, "error", "rebuild produced no checked functions", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+            expected_bin: jet_cli_entry_join(root, receipt.output_path)
+            built: jet_cli_build_native(entry_abs, "build", options, result, checked, snapshot, expected_bin, None, color, jet_cli_build_digests(snapshot, options))
+            if built.move() == {
+                .Failed(_) -> return jet_cli_build_verify_render(artifact_id, "error", "rebuild failed during native linking", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+                .Image(executable, _) -> {
+                    scratch: cli_files.temp_dir("jet-build-verify") !! return jet_cli_build_verify_render(artifact_id, "error", "could not create verification scratch directory", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+                    temp_bin: cli_files.join(scratch.path, "rebuilt")
+                    if jet_cli_native_write(temp_bin, executable) == .Val(failure) {
+                        return jet_cli_build_verify_render(artifact_id, "error", "could not write rebuilt native binary: {failure}", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+                    }
+                    rebuilt_bytes: cli_files.read_bytes(temp_bin) !! return jet_cli_build_verify_render(artifact_id, "error", "could not read rebuilt native binary", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+                    rebuilt_sha256: verify_crypto.sha256(rebuilt_bytes).hex()
+                    rebuilt_size: rebuilt_bytes.len()
+                    if rebuilt_sha256 != receipt.output_sha256 || rebuilt_size != receipt.output_size {
+                        return jet_cli_build_verify_render(artifact_id, "mismatch", "rebuilt native output differs from recorded receipt", receipt.entry, receipt.output_path, receipt.output_sha256, rebuilt_sha256, rebuilt_size, json)
+                    }
+                    if cli_files.exists(expected_bin) {
+                        disk_bytes: cli_files.read_bytes(expected_bin) !! return jet_cli_build_verify_render(artifact_id, "error", "could not read output artifact `{receipt.output_path}`", receipt.entry, receipt.output_path, receipt.output_sha256, rebuilt_sha256, rebuilt_size, json)
+                        if disk_bytes != rebuilt_bytes {
+                            disk_sha256: verify_crypto.sha256(disk_bytes).hex()
+                            return jet_cli_build_verify_render(artifact_id, "mismatch", "existing output artifact `{receipt.output_path}` differs from rebuilt native output", receipt.entry, receipt.output_path, receipt.output_sha256, disk_sha256, disk_bytes.len(), json)
+                        }
+                    }
+                    if input_drift != "" {
+                        return jet_cli_build_verify_render(artifact_id, "mismatch", "indexed input `{input_drift}` changed since build receipt was recorded", receipt.entry, receipt.output_path, receipt.output_sha256, rebuilt_sha256, rebuilt_size, json)
+                    }
+                    return jet_cli_build_verify_render(artifact_id, "matched", "rebuilt native output is byte-identical to recorded receipt", receipt.entry, receipt.output_path, receipt.output_sha256, rebuilt_sha256, rebuilt_size, json)
+                }
+            }
+        }
+    }
+}

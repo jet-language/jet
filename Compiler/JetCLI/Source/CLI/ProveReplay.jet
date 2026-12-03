@@ -1100,17 +1100,22 @@ jet_cli_replay_put_le: fn(out: ^[U8], value: Int, width: Int) {
     }
 }
 
-// Writes this run's capture and returns where the record index keeps it.
-// The bytes pass the reader before any is published. The default name is
-// `.jet/replays/<entry>-<id[0..12]>`; an explicit path is an export, with
-// the indexed copy at `.jet/replays/<id>`.
-jet_cli_replay_capture_write: fn(identity: JetCLIProveIdentity, request: JetCLIProveCapture, run: JetCLIReplayRun, journal: JetCLIReplayJournal, status: Int) -> String JetCLIProveRefusal! {
+JetCLIReplayWritten: struct {
+    path: String,
+    artifact_id: String,
+}
+
+// Writes this run's capture and returns where the record index keeps it and
+// its verified content id. The bytes pass the reader before any is published.
+// The default name is `.jet/replays/<entry>-<id[0..12]>`; an explicit path is
+// an export, with the indexed copy at `.jet/replays/<id>`.
+jet_cli_replay_capture_write: fn(identity: JetCLIProveIdentity, request: JetCLIProveCapture, run: JetCLIReplayRun, journal: JetCLIReplayJournal, status: Int) -> JetCLIReplayWritten JetCLIProveRefusal! {
     root: identity.authority_root
     reads: jet_cli_replay_journal_reads(journal, run) !! return Err(err)
     salt: replay_random.token_urlsafe(32) !! return Err(jet_cli_replay_unfinalized("the OS gave no randomness for the privacy salt"))
     bytes: jet_cli_replay_encode(run, reads, salt, status, [U8]{}, [String]{})
     verified: jet_cli_replay_verify(bytes) !! return Err(jet_cli_replay_capture_fault(err))
-    id: verified.artifact_id
+    id: "{verified.artifact_id}"
     entry: jet_cli_replay_field_value(run.identity, "entry")
     name: if request.path == None { "{jet_cli_replay_entry_stem(entry)}-{id.slice(0, 12)}.jetproof-replay" } else { "{id}.jetproof-replay" }
     jet_cli_replay_publish(root, [String]{".jet", "replays"}, name, bytes)!
@@ -1120,11 +1125,12 @@ jet_cli_replay_capture_write: fn(identity: JetCLIProveIdentity, request: JetCLIP
         jet_cli_replay_publish(root, folders, parts[parts.len() - 1], bytes)!
     }
     indexed: ".jet/replays/{name}"
-    ^index: jet_cli_record_index_load(root) !! return Err(jet_cli_replay_unfinalized(err.message))
+    ^index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return Err(jet_cli_replay_unfinalized(err.message))
     record: JetCLIRecordIdentity{target_inputs_sha256: identity.input_sha256, tool_version: JET_VERSION, engine: "jet-prove-v1"}
-    row: jet_cli_comparison_index_entry(index, record, "replay", id, indexed, bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false) !! return Err(jet_cli_replay_unfinalized(err.message))
-    jet_cli_record_index_publish_and_store(^index, root, row) !! return Err(jet_cli_replay_unfinalized(err.message))
-    Ok(indexed)
+    capture_mode: if run.sensitive { "sensitive" } else { "safe" }
+    row: jet_cli_comparison_index_entry(index, record, "replay", "{id}", "{indexed}", bytes.len(), [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false, capture: capture_mode) !! return Err(jet_cli_replay_unfinalized(err.message))
+    jet_cli_record_index_publish_and_store(^index, root, row, authenticated: run.sensitive) !! return Err(jet_cli_replay_unfinalized(err.message))
+    Ok(JetCLIReplayWritten{path: indexed.move(), artifact_id: id.move()})
 }
 
 // `jet test --record NAME`: the safe, Time-only capture of one run, published
@@ -1251,19 +1257,19 @@ jet_cli_replay_record_index_failed: fn(why: String) -> JetCLIProveRefusal {
 // The journal files of a sensitive run in `folder`: a capture's empty
 // journal, or a replay's records with no trace yet.
 jet_cli_replay_journal_open: fn(run: JetCLIReplayRun, folder: String) -> JetCLIReplayJournal JetCLIProveRefusal! {
-    ^records: [U8]{}
     if {
-        run.replayed == .Val(artifact) -> {
-            loop read in artifact.reads {
-                records.push(checked(U8{read.kind}) ?? panic("journal kind"))
-                jet_cli_replay_put_le(^records, read.request, 8)
-                jet_cli_replay_put_le(^records, read.result, 8)
-                records.extend(read.bytes)
-            }
-        }
-        else -> {
-            return Ok(JetCLIReplayJournal{capture: jet_cli_rooted_join(folder, "journal.bin"), records: "", trace: ""})
-        }
+        run.replayed == .Val(artifact) -> jet_cli_replay_journal_open_artifact(artifact, folder)
+        else -> Ok(JetCLIReplayJournal{capture: jet_cli_rooted_join(folder, "journal.bin"), records: "", trace: ""})
+    }
+}
+
+jet_cli_replay_journal_open_artifact: fn(artifact: JetCLIReplayArtifact, folder: String) -> JetCLIReplayJournal JetCLIProveRefusal! {
+    ^records: [U8]{}
+    loop read in artifact.reads {
+        records.push(checked(U8{read.kind}) ?? panic("journal kind"))
+        jet_cli_replay_put_le(^records, read.request, 8)
+        jet_cli_replay_put_le(^records, read.result, 8)
+        records.extend(read.bytes)
     }
     path: jet_cli_rooted_join(folder, "records.bin")
     cli_files.write_bytes(path, records) !! return Err(jet_cli_prove_evidence_refusal("couldn't write the replay records: {jet_cli_io_error_text(err)}"))
@@ -1577,7 +1583,7 @@ jet_cli_replay_unmodeled: fn(operation: String, why: String, fix: String) -> Jet
 // identity (E3621), before any value could be injected; the target preflight
 // runs first when there is no artifact to read.
 jet_cli_replay_input: fn(root: String, raw: String, sites: [JetCLIReplaySite], expected: [CanonicalJSONField], rand_site_id: String, io_site_id: String, net_site_id: String) -> JetCLIReplayArtifact JetCLIProveRefusal! {
-    index: jet_cli_record_index_load(root) !! return Err(jet_cli_replay_refusal("E2105", "could not load the replay record index", err.message, "repair or remove the project's `.jet/records` index, then run the command again"))
+    index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return Err(jet_cli_replay_refusal("E2105", "could not load the replay record index", err.message, "repair or remove the project's `.jet/records` index, then run the command again"))
     found: jet_cli_record_index_find(index, "replay", raw, true)
     if found == None {
         if jet_cli_replay_input_problem(raw) == .Val(problem) {
@@ -1592,6 +1598,14 @@ jet_cli_replay_input: fn(root: String, raw: String, sites: [JetCLIReplaySite], e
         }
     }
     artifact: jet_cli_replay_verify_file(root, relative, raw) !! return Err(jet_cli_replay_fault_refusal(err))
+    if found == .Val(entry) {
+        if artifact.artifact_id != entry.artifact_id {
+            return Err(jet_cli_replay_refusal("E3622", "replay artifact is corrupt", "indexed replay `{raw}` does not match its authenticated artifact identity", "recapture the target and keep the complete `.jetproof-replay` artifact"))
+        }
+        if artifact.sensitive != (entry.capture == "sensitive") {
+            return Err(jet_cli_replay_refusal("E3622", "replay artifact is corrupt", "indexed replay `{raw}` capture mode disagrees with its authenticated artifact", "recapture the target and keep the complete `.jetproof-replay` artifact"))
+        }
+    }
     if jet_cli_replay_identity_change(artifact.identity, expected) == .Val(key) {
         return Err(jet_cli_replay_refusal("E3621", "replay semantic identity does not match", "the recorded `{key}` differs from the current target's", "replay the exact recorded revision, or recapture this one"))
     }

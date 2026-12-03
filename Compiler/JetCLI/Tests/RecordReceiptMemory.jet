@@ -71,4 +71,20 @@ record_receipt_memory_require: fn(ok: Bool, name: String) {
     invalid_parent: receipt.copy()
     rejected: jet_cli_receipt_merge_sections(invalid_parent, claim, [JetCLIReceiptSectionRecord]{wrong}) == .Err(_)
     record_receipt_memory_require(rejected, "section parent authentication is mandatory")
+    // Authenticated admission of sensitive records: unauthenticated update refuses,
+    // authenticated update admits, and unauthenticated query hides the sensitive row
+    // and strips links pointing to it.
+    sensitive_id: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    sensitive_entry: JetCLIRecordIndexEntry{identity: identity, kind: "replay", artifact_id: sensitive_id, path: ".jet/replays/{sensitive_id}.jetproof-replay", recorded_sequence: U64{3}, size: U64{10}, capture: "sensitive", saved: false, consumed: [JetDriverRecordLink]{}, produced: [JetDriverRecordLink]{}}
+    unauth_rejected: jet_cli_record_index_update(^index, sensitive_entry) == .Err(_)
+    record_receipt_memory_require(unauth_rejected, "sensitive record admission requires authentication")
+    jet_cli_record_index_update(^index, sensitive_entry, authenticated: true) !! panic("authenticated sensitive admission")
+    linked_proof: JetCLIRecordIndexEntry{identity: identity, kind: "proof", artifact_id: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", path: ".jet/proofs/file/main/dddddddddddddddd.jetproof", recorded_sequence: U64{4}, size: U64{10}, capture: "safe", saved: true, consumed: [JetDriverRecordLink]{JetDriverRecordLink{kind: "replay", artifact_id: sensitive_id}}, produced: [JetDriverRecordLink]{}}
+    jet_cli_record_index_update(^index, linked_proof) !! panic("insert proof linked to sensitive replay")
+    record_receipt_memory_require(jet_cli_record_index_find(index, "replay", sensitive_id, false) == None, "unauthenticated query hides sensitive record")
+    record_receipt_memory_require(jet_cli_record_index_find(index, "replay", sensitive_id, true) != None, "authenticated query exposes sensitive record")
+    redacted_proof: jet_cli_record_index_find(index, "proof", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", false) ?? panic("unauthenticated proof visible")
+    record_receipt_memory_require(redacted_proof.consumed.len() == 0, "unauthenticated query strips links to sensitive records")
+    auth_proof: jet_cli_record_index_find(index, "proof", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", true) ?? panic("authenticated proof visible")
+    record_receipt_memory_require(auth_proof.consumed.len() == 1, "authenticated query preserves links to sensitive records")
 }

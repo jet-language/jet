@@ -2799,6 +2799,7 @@ jet_cli_build_result: fn(file: String, name: String, source: String, color: Bool
                             return stopped
                         }
                     }
+                    jet_cli_build_receipt_record(file, path, options, snapshot)
                     if sbom { built = jet_cli_build_sbom(file, effective_name, source, path, color, quiet) }
                 }
             }
@@ -3114,7 +3115,7 @@ jet_cli_perf_samples_image: fn(executable: X64Executable) {
 // (jet_cli_launch). `json` is `jet run --json`'s.
 JetCLIRunStep: enum {
     Output(output: JetDriverVerbOutput),
-    Launch(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool),
+    Launch(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool, authorized_files: [String], dev_mode: Bool, dev_no_capture: Bool),
 }
 
 // Finish `step` on this thread: run its program (jet_cli_launch) with the
@@ -3122,20 +3123,44 @@ JetCLIRunStep: enum {
 // `--json` JET_RUN_JSON (an unhandled failure reports as one `jet.err/v1`
 // line, JetRuntime JourneyTLS.jet), and under `--observe` publish its run
 // (jet_cli_observe_env), else return its output. A `--record` run records
-// its replay (jet_cli_run_recorded). The receipt's walk reuses
+// its replay (jet_cli_run_recorded). A `jet dev --no-watch` run performs
+// default safe clock capture unless opted out. The receipt's walk reuses
 // `discovery`, the command's discovery cache.
 jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCache, finish: Bool{true}) -> JetDriverVerbOutput {
     ^result: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if step.move() == {
         .Output(output) -> { result = output }
-        .Launch(executable, file, binary, program_args, options, invocation, read_scope, verbose, color, json) -> {
+        .Launch(executable, file, binary, program_args, options, invocation, read_scope, verbose, color, json, authorized_files, dev_mode, dev_no_capture) -> {
             ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
             jet_cli_discovery_counters(discovery)
             if json { vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"}) }
             if options.observe {
                 loop field in jet_cli_observe_env(file) { vars.push(field) }
             }
-            output: if options.record != "" { jet_cli_run_recorded(executable, file, program_args, options, invocation, read_scope, ^^vars, color) } else { jet_cli_launch(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color) }
+            if dev_mode { vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"}) }
+            ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            if {
+                options.record != "" -> {
+                    output = jet_cli_run_recorded(executable, file, program_args, options, invocation, read_scope, ^^vars, color)
+                }
+                dev_mode -> {
+                    dev_cap: jet_cli_dev_capture_begin(file, authorized_files, options, dev_no_capture)
+                    if {
+                        dev_cap.active -> {
+                            vars.push(JetCLIEnvVar{name: JET_CLI_REPLAY_TIME_ENV, value: "{dev_cap.time_ms}"})
+                            output = jet_cli_launch_child_wait(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color)
+                            jet_cli_dev_capture_finish(^^dev_cap, output.exit_code)
+                        }
+                        else -> {
+                            jet_cli_dev_capture_record_skip(dev_cap)
+                            output = jet_cli_launch(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color)
+                        }
+                    }
+                }
+                else -> {
+                    output = jet_cli_launch(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color)
+                }
+            }
             if {
                 finish -> { jet_cli_finish(output) }
                 else -> { result = output }
@@ -3143,6 +3168,40 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
         }
     }
     result
+}
+
+// Run a linked executable in a child process and wait for its exit so post-run
+// persistence (such as `jet dev --no-watch` safe capture) always executes.
+jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
+    launch: jet_cli_launch_plan(file, program_args, options, invocation, read_scope, vars)
+    jet_cli_perf_samples_image(executable)
+    loaded: x64_executable_load(executable)
+    ^reason: loaded.failure
+    if reason == "" {
+        spawned: x64_image_spawn(loaded, launch, [Int]{})
+        x64_image_unload(loaded)
+        if spawned.failure == "" {
+            jet_cli_perf_map(executable, spawned.pid)
+            status: x64_process_wait_foreground(spawned.pid)
+            if status < 0 {
+                return jet_cli_launch_failed("couldn't wait for the program (errno {-status})", color)
+            }
+            return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: x64_process_mirror(status)}
+        }
+        reason = spawned.failure
+    }
+    if verbose { cli_term.eprint("jet dev: running {binary} from a file: {reason}") }
+    if jet_cli_build_dir(jet_cli_parent(binary) ?? ".", color) == .Val(refused) { return refused }
+    if jet_cli_native_write(binary, executable) == .Val(failure) {
+        return jet_cli_native_report(file, "run", failure, color)
+    }
+    ^argv: [String]{binary}
+    loop argument in program_args { argv.push("{argument}") }
+    ^spec: cli_process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
+    loop field in vars { spec = spec.env("{field.name}", "{field.value}") }
+    ran: spec.run() !! return jet_cli_launch_failed("couldn't start `{binary}`: {jet_cli_io_error_text(err)}", color)
+    exit_code: if ran.signal == .Val(sig) { 128 + sig } else { ran.code }
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: exit_code}
 }
 
 // Under `--phase-counters`, the command's discovery work as
@@ -3383,16 +3442,22 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
 
 // `jet run <file>`: build it (jet_cli_run_build), then hand its program to
 // the main thread (jet_cli_run_step).
-jet_cli_run_result: fn(file: String, source: String, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, program_args: [String], invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetCLIRunStep {
+jet_cli_run_result: fn(file: String, source: String, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, program_args: [String], invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, dev_mode: Bool{false}, dev_no_capture: Bool{false}) -> JetCLIRunStep {
     read_scope: jet_cli_run_read_scope(jet_cli_policy_authority([String]{}, result.authority_policy), invocation)
+    ^authorized_files: [String]{}
+    if dev_mode {
+        loop root in snapshot.roots {
+            loop src in root.files { authorized_files.push("{src.path}") }
+        }
+    }
     built: jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot)
     if built.move() == {
         .Failed(failure) -> JetCLIRunStep.Output{output: failure}
-        .Image(executable, path) -> JetCLIRunStep.Launch{executable: executable.move(), file: file, binary: path, program_args: program_args, options: options, invocation: invocation, read_scope: read_scope, verbose: verbose, color: color, json: json}
+        .Image(executable, path) -> JetCLIRunStep.Launch{executable: executable.move(), file: file, binary: path, program_args: program_args, options: options, invocation: invocation, read_scope: read_scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture}
     }
 }
 
-jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?, finish: Bool{true}) -> JetCLIRunStep Err! {
+jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?, finish: Bool{true}, dev_mode: Bool{false}, dev_no_capture: Bool{false}) -> JetCLIRunStep Err! {
     // A loose script's first run fetches and locks its inline dependencies.
     if jet_cli_script_dependency_fetch(file, source, color, json) == .Val(refused) {
         return JetCLIRunStep.Output{output: refused}
@@ -3402,7 +3467,7 @@ jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Boo
     if compiled.move() == {
         .Refused(refusal) -> { step = JetCLIRunStep.Output{output: refusal} }
         .Checked(result, inputs, snapshot) -> {
-            step = jet_cli_run_settled(jet_cli_run_result(file, source, color, options, verbose, json, program_args, invocation, result, inputs, snapshot), finish)
+            step = jet_cli_run_settled(jet_cli_run_result(file, source, color, options, verbose, json, program_args, invocation, result, inputs, snapshot, dev_mode: dev_mode, dev_no_capture: dev_no_capture), finish)
         }
     }
     step
@@ -5226,9 +5291,9 @@ jet_cli_allow_same_user_attach: fn() {
 // program that must keep Yama's default ptrace restriction).
 jet_cli_plan_allows_attach: fn(plan: JetCLIPlan) -> Bool {
     if plan == {
-        .Run(_, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Output(_, _, _, _) -> false
+        .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Output(_, _, _, _) -> false
         .NativeSource(_, _, run, _, _) -> !run
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _) | .Budget(_, _, _, _) -> true
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> true
     }
 }
 
@@ -5288,10 +5353,10 @@ jet_cli_compile_on_worker: fn(plan: ^^JetCLIPlan, discovery: ^WorkspaceDeclarati
 // stops at the step the main thread finishes; every other verb at its output.
 jet_cli_execute_compiling: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?, finish: Bool{true}) -> JetCLIRunStep Err! {
     jet_cli_trace_adopt(trace_sink)
-    if plan == .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry) {
+    if plan == .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry, dev_mode, dev_no_capture) {
         if !watch {
             if finish { jet_cli_write_notice(notice) }
-            return jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish)!
+            return jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish, dev_mode: dev_mode, dev_no_capture: dev_no_capture)!
         }
     }
     JetCLIRunStep.Output{output: jet_cli_execute(plan, trace_sink, finish)!}
@@ -5312,8 +5377,8 @@ jet_cli_write_output: fn(output: JetDriverVerbOutput) {
 // The plans whose compile the `--trace` control traces.
 jet_cli_plan_compiles: fn(plan: JetCLIPlan) -> Bool {
     if plan == {
-        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Test(_, _, _, _, _, _) | .Doc(_, _, _, _, _) | .Emit(_) | .InspectB(.Env(_, _, _, _, _, .Val(_))) -> true
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .LockedBuild(_, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .Jobs(_, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(.Engine(_, _, _)) | .InspectB(.Env(_, _, _, _, _, .None)) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _) | .Budget(_, _, _, _) -> false
+        .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .Build(_, _, _, _, _, _, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Test(_, _, _, _, _, _) | .Doc(_, _, _, _, _) | .Emit(_) | .InspectB(.Env(_, _, _, _, _, .Val(_))) -> true
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .LockedBuild(_, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .Jobs(_, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(.Engine(_, _, _)) | .InspectB(.Env(_, _, _, _, _, .None)) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> false
     }
 }
 
@@ -5338,7 +5403,7 @@ jet_cli_locked_plan: fn(plan: ^^JetCLIPlan) -> JetCLIPlan {
             locked.locked = true
             return JetCLIPlan.Build{file: file.move(), source: source.move(), color: color, options: locked, threads: threads, invocation: invocation.move(), notice: notice.move(), json: json, sbom: sbom, quiet: quiet, verbose: verbose}
         }
-        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
+        .Done(_) | .Refused(_, _, _, _) | .Diagnostics(_, _, _, _, _) | .Check(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .CheckWorkspace(_, _, _, _, _, _, _, _, _, _, _) | .CheckPrelude(_, _, _, _, _, _) | .CheckCore(_, _, _, _, _, _) | .BuildVerify(_, _, _, _, _) | .LockedBuild(_, _) | .BuildPackage(_, _, _, _, _, _, _, _) | .Run(_, _, _, _, _, _, _, _, _, _, _, _, _, _) | .RunRemote(_, _, _, _, _, _, _, _) | .NativeSource(_, _, _, _, _) | .DevWeb(_, _, _, _, _, _, _, _) | .DevCanvas(_, _, _, _, _, _) | .Jobs(_, _, _, _) | .Test(_, _, _, _, _, _) | .TestWorkspace(_, _, _, _, _, _, _, _) | .TestProfile(_, _, _, _, _, _) | .New(_, _, _, _, _, _) | .NewApp(_) | .Doc(_, _, _, _, _) | .Emit(_) | .Eval(_, _, _, _, _) | .Fill(_, _, _) | .Structural(_, _, _) | .Review(_, _, _) | .Keygen(_, _, _) | .KeyBackup(_, _, _) | .Publish(_, _, _, _) | .Yank(_, _, _) | .Lint(_, _, _, _, _, _, _) | .Fmt(_) | .FmtLang(_, _) | .Fix(_, _, _, _, _, _, _, _, _) | .Inspect(_) | .InspectB(_) | .ForeignBind(_, _, _) | .Perf(_, _) | .Semindex(_, _, _) | .Find(_, _, _, _) | .Remote(_, _, _) | .Comparison(_, _, _) | .Try(_, _, _) | .Maintenance(_, _, _, _) | .Completion(_, _, _) | .Schema(_, _, _, _, _) | .Codemod(_, _, _, _, _) | .PolicyExplain(_, _, _, _, _, _) | .DiagnosticTypeExplain(_, _, _, _) | .BuildFactExplain(_, _, _, _, _, _, _) | .Gates(_, _, _, _, _) | .Output(_, _, _, _) | .Doctor(_, _, _, _) | .UpdateJet(_, _, _, _, _) | .AuditCopies(_, _, _, _, _) | .AuditForeign(_, _, _, _, _) | .CompilerService(_) | .Repl(_, _, _, _) | .LSP | .Session(_, _, _) | .ReplChild(_) | .EvalExpression(_, _, _) | .Prove(_, _, _, _, _, _, _, _) | .Budget(_, _, _, _) -> {}
     }
     plan
 }
@@ -5387,6 +5452,9 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
                 }
             }
         }
+        .BuildVerify(artifact_id, root, color, json, threads) -> {
+            output = jet_cli_build_verify_run(artifact_id, root, color, json, threads, trace_sink)!
+        }
         .BuildPackage(file, color, options, build_args, threads, invocation, notice, locked) -> {
             if finish { jet_cli_write_notice(notice) }
             check: locked ?? [String]{}
@@ -5396,10 +5464,10 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
             output = built
         }
         .LockedBuild(check, build) -> { output = jet_cli_locked_build_host(check, build)! }
-        .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry) -> {
+        .Run(file, source, color, options, verbose, json, threads, program_args, invocation, notice, watch, entry, dev_mode, dev_no_capture) -> {
             if finish { jet_cli_write_notice(notice) }
             ^discovery: WorkspaceDeclarationCache.new()
-            output = if watch { jet_cli_dev_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink)! } else { jet_cli_run_step(jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish)!, ^discovery, finish) }
+            output = if watch { jet_cli_dev_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink, dev_no_capture: dev_no_capture)! } else { jet_cli_run_step(jet_cli_compile_run(file, entry, source, color, options, verbose, json, threads, program_args, invocation, trace_sink, finish, dev_mode: dev_mode, dev_no_capture: dev_no_capture)!, ^discovery, finish) }
         }
         .NativeSource(file, level, run, program_args, color) -> {
             output = jet_cli_native_source(file, level, run, program_args, color)
@@ -5529,8 +5597,8 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
         .EvalExpression(source, color, json) -> {
             output = jet_cli_eval_expression(source, color, json)!
         }
-        .Prove(target, lenses, capture, replay, color, json) -> {
-            output = jet_cli_prove_run(target, lenses, capture, replay, color, json)
+        .Prove(target, lenses, capture, replay, save, unsave, color, json) -> {
+            output = jet_cli_prove_run(target, lenses, capture, replay, save, unsave, color, json)
         }
         .RunRemote(target, jet_argv, args, passthrough, color, quiet, verbose, threads) -> {
             output = jet_cli_remote_run_host(target, jet_argv, args, passthrough, color, quiet, verbose, threads)!
@@ -5783,7 +5851,7 @@ jet_cli_dev_config: fn(file: String, source: String, color: Bool, threads: Int?)
     }
 }
 
-jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput Err! {
+jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?, dev_no_capture: Bool{false}) -> JetDriverVerbOutput Err! {
     root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? (jet_cli_parent(file) ?? ".")
     ^hot_noted: false
     ^first: true
@@ -5819,7 +5887,18 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
                 read = result.comptime_inputs.copy()
                 read_scope: jet_cli_run_read_scope(jet_cli_policy_authority([String]{}, result.authority_policy), invocation)
                 if configured {
-                    child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot), file, program_args, config.port, options, invocation, read_scope, verbose, color, json)
+                    ^authorized_files: [String]{}
+                    loop snap_root in snapshot.roots {
+                        loop src in snap_root.files { authorized_files.push("{src.path}") }
+                    }
+                    dev_cap: jet_cli_dev_capture_begin(file, authorized_files, options, dev_no_capture)
+                    replay_time_ms: if dev_cap.active { Int?{Val(dev_cap.time_ms)} } else { Int?{None} }
+                    built: jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot)
+                    child = jet_cli_dev_start(built, file, program_args, config.port, options, invocation, read_scope, verbose, color, json, replay_time_ms: replay_time_ms)
+                    if {
+                        dev_cap.active -> { jet_cli_dev_capture_finish(^^dev_cap, 0) }
+                        else -> { jet_cli_dev_capture_record_skip(dev_cap) }
+                    }
                 }
             }
         }
@@ -5868,13 +5947,13 @@ JetCLIDevChild: enum {
 
 // Start `jet dev`'s program from its build `built` (a failed build prints
 // its report; jet_cli_dev_launch runs a built one).
-jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool) -> JetCLIDevChild {
+jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
     if built == {
         .Failed(output) -> {
             cli_term.eprint(output.stderr)
             JetCLIDevChild.Idle
         }
-        .Image(executable, binary) -> jet_cli_dev_launch(executable, binary, file, program_args, port, options, invocation, read_scope, verbose, color, json)
+        .Image(executable, binary) -> jet_cli_dev_launch(executable, binary, file, program_args, port, options, invocation, read_scope, verbose, color, json, replay_time_ms: replay_time_ms)
     }
 }
 
@@ -5884,11 +5963,14 @@ jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], 
 // JET_DEV=1 (a web app then picks a free port and reloads its pages,
 // Core/Web/Web.jet __app_listen), under `--json` JET_RUN_JSON, and `port`,
 // the dev server's (JET_DEV_PORT).
-jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool) -> JetCLIDevChild {
+jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
     ^discovery: WorkspaceDeclarationCache.new()
     ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
     vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"})
     if json { vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"}) }
+    if replay_time_ms == .Val(ms) {
+        vars.push(JetCLIEnvVar{name: JET_CLI_REPLAY_TIME_ENV, value: "{ms}"})
+    }
     if port == .Val(number) {
         vars.push(JetCLIEnvVar{name: ENV_JET_DEV_PORT, value: "{number}"})
         cli_term.eprint("jet dev: dev server port {number} ({ENV_JET_DEV_PORT})")

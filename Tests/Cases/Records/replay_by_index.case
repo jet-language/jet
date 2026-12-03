@@ -1,0 +1,72 @@
+# `jet prove` replay resolves indexed IDs and file paths, runs saved claims
+# first, handles stale saves cleanly without crashing, deduplicates replays,
+# and supports `--save` / `--unsave`.
+write: package.jet = "name: \"replay_index\"\nversion: \"0.1.0\"\n"
+write: clock.jet = "use time: core.time\n\n#Test(\"clock\") {\n    _t: time.now()\n}\n"
+
+# Capture replay 1 to an export path and replay 2 to the default indexed path.
+step cap1: jet prove clock.jet --capture-to exports/first.jetproof-replay
+exit: 0
+file: exports/first.jetproof-replay is-file
+capture: id1 = text file.split("\"artifact_id\":\"", 1).split("\"", 0) exports/first.jetproof-replay
+
+step cap2: jet prove clock.jet --capture-replay
+exit: 0
+capture: path2 = text stdout.after_first("REPLAY   captured ").line(0).trim
+capture: id2 = text file.split("\"artifact_id\":\"", 1).split("\"", 0) {cap:path2}
+
+# Replay resolves both indexed IDs and export paths.
+step replay_by_id: jet prove clock.jet --replay {cap:id1}
+exit: 0
+stdout: ~ "REPLAY   reproduced {cap:id1}" # verify indexed id replay
+
+step replay_by_path: jet prove clock.jet --replay exports/first.jetproof-replay
+exit: 0
+stdout: ~ "REPLAY   reproduced {cap:id1}" # verify export path replay
+
+# Save replay 1 from its export path -> publishes immutable `.jet/records/saved/<id1>`.
+step save_first: jet prove clock.jet --save exports/first.jetproof-replay
+exit: 0
+stdout: ~ "REPLAY   saved {cap:id1}" # verify save output
+file: .jet/records/saved/{cap:id1} is-file
+file: .jet/records/index.jsonl ~ "\"path\":\".jet/records/saved/{cap:id1}\"" # verify saved path in index
+file: .jet/records/index.jsonl ~ "\"saved\":true" # verify saved flag in index
+
+# Saved claims run FIRST before any explicit replay.
+step saved_first: jet prove clock.jet --replay {cap:id2}
+exit: 0
+stdout: ~ "REPLAY   reproduced saved {cap:id1} · parity: not available\nREPLAY   reproduced {cap:id2} · parity: not available" # verify saved claim runs before explicit replay
+
+# Deduplication: replaying the saved claim by ID or by saved path runs it only once.
+step dedup_by_id: jet prove clock.jet --replay {cap:id1}
+exit: 0
+stdout: ~ "REPLAY   reproduced saved {cap:id1}" # verify saved claim ran once
+stdout: ~ "REPLAY   deduplicated {cap:id1}" # verify explicit id deduplicated
+
+step dedup_by_saved_path: jet prove clock.jet --replay .jet/records/saved/{cap:id1}
+exit: 0
+stdout: ~ "REPLAY   reproduced saved {cap:id1}" # verify saved claim ran once
+stdout: ~ "REPLAY   deduplicated {cap:id1}" # verify explicit saved path deduplicated
+
+# Stale save handling: modifying source makes the saved claim stale without crashing.
+write: clock.jet = "use time: core.time\n\n#Test(\"clock\") {\n    _t: time.now()\n    _x: 1\n}\n"
+step stale_save_human: jet prove clock.jet
+exit: 0
+stdout: ~ "REPLAY   stale saved {cap:id1}" # verify stale save notice
+stdout: ~ "RESULT   pass_incomplete" # verify pass_incomplete result
+
+step stale_save_json: jet prove clock.jet --json
+exit: 0
+json: stdout doc $.proof.result = "pass_incomplete"
+stdout: ~ "\"reason\":\"stale_saved_replay\"" # verify stale_saved_replay evidence row
+
+# Unsave removes `.jet/records/saved/<id1>` and restores clean passing proof.
+step unsave_first: jet prove clock.jet --unsave {cap:id1}
+exit: 0
+stdout: ~ "REPLAY   unsaved {cap:id1}" # verify unsave output
+file: .jet/records/saved/{cap:id1} absent
+
+step after_unsave: jet prove clock.jet
+exit: 0
+stdout: ~ "RESULT   pass\n" # verify clean pass after unsave
+stdout: !~ "stale saved" # verify stale notice gone

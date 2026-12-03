@@ -1,0 +1,214 @@
+// Saved replay claims (`jet prove TARGET --save` / `--unsave`) and ordered
+// saved-claim discovery for `jet prove`.
+use {
+    cli_files: core.files
+    jet_driver.[JET_DRIVER_EXIT_OK, JetDriverRecordLink, JetDriverVerbOutput]
+    jet_foundation.[CanonicalJSONField]
+}
+
+JetCLIProveStaleSave: struct {
+    artifact_id: String,
+    reason: String,
+}
+
+JetCLIProveSavedSet: struct {
+    current: [JetCLIReplayArtifact],
+    stale: [JetCLIProveStaleSave],
+}
+
+// Resolve an indexed replay id or project-relative artifact path for `--save`.
+// An explicit export path is verified first, then matched against its indexed
+// canonical copy so mutating an export cannot replace indexed evidence.
+jet_cli_prove_save_run: fn(target: JetCLIProveTarget, raw: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
+    members: jet_cli_prove_members(target) !! return jet_cli_prove_refused(err, color, json)
+    groups: jet_cli_prove_groups(members, color, json) !! return err.output
+    identity: jet_cli_prove_identity(target, members, groups) !! return jet_cli_prove_refused(err, color, json)
+    root: identity.authority_root
+    sites: jet_cli_replay_sites(members)
+    site_id: jet_cli_replay_site_id(identity, members, sites)
+    expected: jet_cli_replay_target_identity(identity, members, site_id)
+    ^index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return jet_cli_prove_refused(jet_cli_replay_refusal("E2105", "could not load the replay record index", err.message, "repair or remove the project's `.jet/records` index, then run the command again"), color, json)
+    found_by_id: jet_cli_record_index_find(index, "replay", raw, true)
+    ^entry_opt: found_by_id
+    ^verified_opt: JetCLIReplayArtifact?{None}
+    if {
+        entry_opt == .Val(indexed_entry) -> {
+            artifact: jet_cli_replay_verify_file(root, indexed_entry.path, raw) !! return jet_cli_prove_refused(jet_cli_replay_fault_refusal(err), color, json)
+            if artifact.artifact_id != indexed_entry.artifact_id {
+                return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact is corrupt", "indexed replay `{raw}` does not match its authenticated artifact identity", "recapture the target and save the new replay"), color, json)
+            }
+            if artifact.sensitive != (indexed_entry.capture == "sensitive") {
+                return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact is corrupt", "indexed replay `{raw}` capture mode disagrees with its authenticated artifact", "recapture the target and save the new replay"), color, json)
+            }
+            verified_opt = Val(artifact)
+        }
+        else -> {
+            if jet_cli_replay_input_problem(raw) == .Val(problem) {
+                return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact path is invalid", problem, "use an indexed replay id or a canonical `.jetproof-replay` path"), color, json)
+            }
+            exported: jet_cli_replay_verify_file(root, raw, raw) !! return jet_cli_prove_refused(jet_cli_replay_fault_refusal(err), color, json)
+            indexed_for_export: jet_cli_record_index_find(index, "replay", exported.artifact_id, true) ?? return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact is not indexed", "replay `{exported.artifact_id}` has no entry in `.jet/records/index.jsonl`", "capture the replay for this project before saving it"), color, json)
+            canonical: jet_cli_replay_verify_file(root, indexed_for_export.path, indexed_for_export.artifact_id) !! return jet_cli_prove_refused(jet_cli_replay_fault_refusal(err), color, json)
+            if canonical.artifact_id != exported.artifact_id || canonical.sensitive != (indexed_for_export.capture == "sensitive") {
+                return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact is corrupt", "indexed replay `{exported.artifact_id}` does not match the verified export", "recapture the target and save the new replay"), color, json)
+            }
+            entry_opt = Val(indexed_for_export)
+            verified_opt = Val(canonical)
+        }
+    }
+    entry: entry_opt ?? return jet_cli_ice("save resolved no replay index entry")
+    artifact: verified_opt ?? return jet_cli_ice("save verified no replay artifact")
+    if jet_cli_replay_identity_change(artifact.identity, expected) == .Val(key) {
+        return jet_cli_prove_refused(jet_cli_replay_refusal("E3621", "replay semantic identity does not match", "the recorded `{key}` differs from the current target's", "recapture the current target before saving"), color, json)
+    }
+    source_full: jet_cli_entry_join(root, entry.path)
+    bytes: cli_files.read_bytes(source_full) !! return jet_cli_prove_refused(jet_cli_replay_unfinalized("could not read replay `{entry.path}`: {jet_cli_io_error_text(err)}"), color, json)
+    jet_cli_replay_publish(root, [String]{".jet", "records", "saved"}, artifact.artifact_id, bytes) !! return jet_cli_prove_refused(err, color, json)
+    saved_path: ".jet/records/saved/{artifact.artifact_id}"
+    save_size: checked(U64{bytes.len()}) ?? return jet_cli_prove_refused(jet_cli_replay_unfinalized("replay byte size is invalid"), color, json)
+    record_id: JetCLIRecordIdentity{target_inputs_sha256: "{entry.identity.target_inputs_sha256}", tool_version: "{entry.identity.tool_version}", engine: "{entry.identity.engine}"}
+    _: jet_cli_record_index_save_replay_and_store(^index, root, artifact.artifact_id, record_id, saved_path, save_size) !! return jet_cli_prove_refused(jet_cli_replay_unfinalized(err.message), color, json)
+    if json {
+        status: jet_cli_status_render(
+            "prove",
+            true,
+            [JetCLIStatusField]{
+                jet_cli_status_field("action", jet_cli_status_text("save")),
+                jet_cli_status_field("artifact_id", jet_cli_status_text("{artifact.artifact_id}")),
+                jet_cli_status_field("path", jet_cli_status_text("{saved_path}")),
+                jet_cli_status_field("saved", JetCLIStatusValue.Bool{value: true}),
+            },
+        )
+        return JetDriverVerbOutput{stdout: "{status}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    JetDriverVerbOutput{stdout: "REPLAY   saved {artifact.artifact_id} ({saved_path})\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+// Unsave a saved replay claim by id or path, restoring its disposable path in
+// `.jet/replays/<id>.jetproof-replay` before removing `.jet/records/saved/<id>`.
+jet_cli_prove_unsave_run: fn(target: JetCLIProveTarget, raw: String, color: Bool, json: Bool) -> JetDriverVerbOutput {
+    members: jet_cli_prove_members(target) !! return jet_cli_prove_refused(err, color, json)
+    groups: jet_cli_prove_groups(members, color, json) !! return err.output
+    identity: jet_cli_prove_identity(target, members, groups) !! return jet_cli_prove_refused(err, color, json)
+    root: identity.authority_root
+    ^index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return jet_cli_prove_refused(jet_cli_replay_refusal("E2105", "could not load the replay record index", err.message, "repair or remove the project's `.jet/records` index, then run the command again"), color, json)
+    ^entry_opt: jet_cli_record_index_find(index, "replay", raw, true)
+    if entry_opt == None {
+        if jet_cli_replay_input_problem(raw) == .Val(problem) {
+            return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact is not indexed", problem, "pass an indexed replay id or `.jetproof-replay` path"), color, json)
+        }
+        verified: jet_cli_replay_verify_file(root, raw, raw) !! return jet_cli_prove_refused(jet_cli_replay_fault_refusal(err), color, json)
+        entry_opt = jet_cli_record_index_find(index, "replay", verified.artifact_id, true)
+    }
+    entry: entry_opt ?? return jet_cli_prove_refused(jet_cli_replay_refusal("E3622", "replay artifact is not indexed", "replay `{raw}` has no entry in `.jet/records/index.jsonl`", "pass an indexed replay id to `--unsave`"), color, json)
+    artifact_id: "{entry.artifact_id}"
+    ^restored_path: "{entry.path}"
+    ^restored_size: entry.size
+    was_saved_file: entry.path.starts_with(".jet/records/saved/")
+    if was_saved_file {
+        disposable_name: "{artifact_id}.jetproof-replay"
+        restored_path = ".jet/replays/{disposable_name}"
+        saved_full: jet_cli_entry_join(root, entry.path)
+        if cli_files.exists(saved_full) {
+            bytes: cli_files.read_bytes(saved_full) !! return jet_cli_prove_refused(jet_cli_replay_unfinalized("could not read saved replay `{entry.path}`: {jet_cli_io_error_text(err)}"), color, json)
+            jet_cli_replay_publish(root, [String]{".jet", "replays"}, disposable_name, bytes) !! return jet_cli_prove_refused(err, color, json)
+            restored_size = checked(U64{bytes.len()}) ?? restored_size
+        }
+    }
+    _: jet_cli_record_index_unsave_replay_and_store(^index, root, artifact_id, "{restored_path}", restored_size) !! return jet_cli_prove_refused(jet_cli_replay_unfinalized(err.message), color, json)
+    if was_saved_file {
+        jet_cli_prove_remove_saved_file(root, artifact_id)
+    }
+    if json {
+        status: jet_cli_status_render(
+            "prove",
+            true,
+            [JetCLIStatusField]{
+                jet_cli_status_field("action", jet_cli_status_text("unsave")),
+                jet_cli_status_field("artifact_id", jet_cli_status_text("{artifact_id}")),
+                jet_cli_status_field("path", jet_cli_status_text("{restored_path}")),
+                jet_cli_status_field("saved", JetCLIStatusValue.Bool{value: false}),
+            },
+        )
+        return JetDriverVerbOutput{stdout: "{status}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    }
+    JetDriverVerbOutput{stdout: "REPLAY   unsaved {artifact_id}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+// Discover saved replay claims under `.jet/records/saved/` for this target,
+// ordered deterministically by recorded sequence then artifact id. Claims
+// whose source/build identity drifted or whose saved file is missing or
+// corrupt are returned in `stale` rather than crashing `jet prove`.
+jet_cli_prove_saved_claims: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMember], expected: [CanonicalJSONField]) -> JetCLIProveSavedSet {
+    root: identity.authority_root
+    index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return JetCLIProveSavedSet{current: [JetCLIReplayArtifact]{}, stale: [JetCLIProveStaleSave]{}}
+    ^saved_entries: [JetCLIRecordIndexEntry]{}
+    loop entry in index.entries {
+        if entry.kind == "replay" && entry.saved && entry.path.starts_with(".jet/records/saved/") {
+            saved_entries.push(entry)
+        }
+    }
+    saved_entries.sort_by(fn(left: JetCLIRecordIndexEntry, right: JetCLIRecordIndexEntry) {
+        if left.recorded_sequence != right.recorded_sequence {
+            return left.recorded_sequence <=> right.recorded_sequence
+        }
+        left.artifact_id <=> right.artifact_id
+    })
+    entry_rel: jet_cli_replay_entry(root, members)
+    ^current: [JetCLIReplayArtifact]{}
+    ^stale: [JetCLIProveStaleSave]{}
+    ^seen_ids: [String]{}
+    loop entry in saved_entries {
+        if seen_ids.contains(entry.artifact_id) { skip }
+        verified: jet_cli_replay_verify_file(root, entry.path, entry.artifact_id) !! {
+            if entry.identity.target_inputs_sha256 == identity.input_sha256 {
+                seen_ids.push("{entry.artifact_id}")
+                stale.push(JetCLIProveStaleSave{artifact_id: "{entry.artifact_id}", reason: "saved replay file is missing or corrupt"})
+            }
+            skip
+        }
+        if verified.artifact_id != entry.artifact_id || verified.sensitive != (entry.capture == "sensitive") {
+            if entry.identity.target_inputs_sha256 == identity.input_sha256 {
+                seen_ids.push("{entry.artifact_id}")
+                stale.push(JetCLIProveStaleSave{artifact_id: "{entry.artifact_id}", reason: "saved replay failed authentication"})
+            }
+            skip
+        }
+        recorded_entry: jet_cli_replay_field_value(verified.identity, "entry")
+        if recorded_entry != entry_rel { skip }
+        seen_ids.push("{entry.artifact_id}")
+        if jet_cli_replay_identity_change(verified.identity, expected) == .Val(changed_key) {
+            stale.push(JetCLIProveStaleSave{artifact_id: "{entry.artifact_id}", reason: "recorded `{changed_key}` changed"})
+            skip
+        }
+        current.push(verified)
+    }
+    JetCLIProveSavedSet{current: current, stale: stale}
+}
+
+// Deduplicate record links by (kind, artifact_id) preserving first order.
+jet_cli_prove_dedup_links: fn(links: [JetDriverRecordLink]) -> [JetDriverRecordLink] {
+    ^unique: [JetDriverRecordLink]{}
+    ^seen: [String]{}
+    loop link in links {
+        key: "{link.kind}/{link.artifact_id}"
+        if seen.contains(key) { skip }
+        seen.push(key)
+        unique.push(JetDriverRecordLink{kind: "{link.kind}", artifact_id: "{link.artifact_id}"})
+    }
+    unique
+}
+
+// Check whether a replay artifact id exists in the project's record index.
+jet_cli_prove_replay_is_indexed: fn(root: String, artifact_id: String) -> Bool {
+    index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return false
+    jet_cli_record_index_find(index, "replay", artifact_id, true) != None
+}
+
+jet_cli_prove_remove_saved_file: fn(root: String, artifact_id: String) -[FS]> {
+    present: JetCLIRootedDirectory.present(root, [String]{".jet", "records", "saved"}) !! return
+    if !present { return }
+    held: JetCLIRootedDirectory.open_cache(root, [String]{".jet", "records", "saved"}, false) !! return
+    _: held.remove(artifact_id) !! false
+}
+
