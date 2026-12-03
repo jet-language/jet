@@ -326,6 +326,407 @@
       "outcome": "A",
       "ratifiedAt": "2026-11-29",
       "retiredAt": "2026-12-03T01:41:32.339Z"
+    },
+    {
+      "id": "D-GROUP-JUMP1",
+      "cardId": "c0aularf",
+      "group": "concurrency",
+      "title": "Leaving a task group follows the group's own cleanup outcome: a failed exit cancels unfinished children, an ordinary exit waits, and a named group can cancel all its children",
+      "situation": "A task group owns the child tasks started in its body and waits for them at its closing brace. When `break`, `skip`, `return`, or error propagation leaves the body early, the language must say what happens to children that are still running. Today they are waited for, not stopped. The composition-laws audit asks for a defined rule and recommends cancelling them first. We recommend cancel, then join, then jump.",
+      "gist": "When code leaves a task group early, should unfinished children be cancelled on failure only, on every early exit, or never?",
+      "lesson": "A task group waits at its closing brace for every task it started. Code can also leave the group early with `return`, `break` or a failure. Jet's cleanup already sorts every exit of a scope into ok or failed. Using that same split for groups means a failure cancels the group's work, while an ordinary exit waits for it unless asked to cancel.",
+      "explainer": "`g: #Task(.Group) { … }` opens a group named `g`; `#Task value` inside it starts a child. `#Defer(when: .Ok)` cleanup runs when its scope is left by fallthrough, `return`, `break` or `skip`; `#Defer(when: .Err)` runs when it is left by a failure or a stop. Cancelling a task stops it at its next wait point or check and runs its cleanup.",
+      "story": "Eva's group uploads two files, then checks a manifest with `check(m)!`. Today, if the check fails, the error waits for both uploads to finish. Under A the failure cancels the unfinished uploads, their cleanup runs, and then the error reaches her caller.\n\nIn another group she returns early once a cached answer turns up. Under A the `return` still waits for the running search. To stop every child first, she names the group and calls `g.cancel()`.",
+      "inWild": "Trio and Python's TaskGroup wait for children on a normal or early exit and cancel them when the body raises.\nSwift's throwing task group cancels its children when the body throws.\nRust's tokio JoinSet aborts every remaining task when it is dropped, whatever the exit.",
+      "detail": "Receipts. On the dev compiler jet a0.0.46-dev (sha256 68ae0126b192), the reviewer ran a `task.group` whose child sleeps 10 ms and then prints. An early `return` and a propagated `Err(\"bad\")` both print the child's line first. Today neither exit cancels. Cancelling on failure is proposed, not observed.\n\nToday's lowering. The group's closing brace calls the runtime close, and an early exit drops the group handle, which joins (Compiler/JetIR/Source/BuildExpr.jet:1384-1424). The close cancels children only when the opener itself is cancelled or past its deadline (Compiler/JetRuntime/Source/TaskGroup.jet:244-257). The spec says the group joins every child (Docs/Spec/spec.md:5453-5456).\n\nThe ratified spelling. `#Task(.Group) { … }` and a child started with `#Task value` inside it are the ratified forms (spec.md:5486-5494). Dev still rejects a bare child `#Task` statement as InvalidStatement, so the examples need that migration.\n\nThe rule Jet already has. The ratified cleanup-order ruling gives each scope one outcome, fixed when it is left. A block is left ok by fallthrough, `return`, `break` or `skip`. It is left failed by a failure raised or propagated out of it, or by a stop: panic, trap, cancel or deadline.\n\nA, per scope. A group reads its own block's outcome, not an enclosing scope's. A failure caught inside the group, or kept as a value and returned, is an ok exit. A labelled `break` crossing several groups leaves each ok. A group inside a `#Transact` left by `return` waits, even though the transaction rolls back.\n\nA, failed exits. Leaving failed, the group requests cancel of every unfinished child, then joins them. A failure crossing nested groups cancels the inner group's children first, then the outer's. A stop already cancels children for cancel and deadline; A extends that to panics, traps and raised failures.\n\nA, the cost of a cancel. Cancellation is cooperative. A child stops at its next wait point or check, which every loop iteration and call has (spec.md:4976-4978). A child inside `#Shield`, or inside a long native call, finishes that first. So a failure waits for each child to reach its next check, not for its whole work.\n\nA, cancelling on purpose. A named group gets a proposed `g.cancel()`, which requests cancel of every unfinished child, including children helpers added through `add_work(g, …)` (spec.md:5457-5462). The supervised group in Core already has this method (Core/Tasks/Tasks.jet:384). A single child's handle keeps `.cancel()`.\n\nA, the cutover. The IR passes the exit kind to the close: failure edges call it with a cancel request, ok edges as today. The runtime ORs that request into its existing cancel_children decision. Goldens on O0, O1 and O2 use a sleeping child: a raised failure, a caught failure, an early `return`, a labelled `break` across two groups, `g.cancel()` and `#Shield`.\n\nB cancels on every early exit, as the audit suggested and as tokio's JoinSet does on drop. An early `return` then throws away started work without a written cancel, and groups get a rule cleanup does not use. C keeps today's behavior: a failure waits for all remaining work before anyone hears about it.\n\nSources. Trio nurseries: https://trio.readthedocs.io/en/stable/reference-core.html#nurseries-and-spawning. Python TaskGroup: https://docs.python.org/3/library/asyncio-task.html#task-groups. tokio JoinSet: https://docs.rs/tokio/latest/tokio/task/struct.JoinSet.html.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Failure cancels; ordinary exits wait",
+          "detail": "Leaving a group by a failure or a stop cancels its unfinished children, joins them, then continues. Leaving by fallthrough, `return`, `break` or `skip` waits without cancelling. The group reads its own exit outcome, as cleanup does. A named group's proposed `g.cancel()` cancels every child on purpose.",
+          "technical": "Pass the exit kind from the IR's group close and drop to the runtime close, ORed into cancel_children. Add `Group.cancel()`. Spec text in the group section and composition-laws G8.2; goldens for each outcome on O0, O1 and O2.",
+          "code": "g: #Task(.Group) {\n    a: #Task upload(x)\n    check(m)!                     // failure: cancels a, joins, then fails\n    if cached == .Val(hit) -> return hit   // waits for a\n    if stale -> { g.cancel(); return 0 }   // proposed: cancels all\n}"
+        },
+        {
+          "key": "B",
+          "name": "Every early exit cancels",
+          "detail": "Any jump out of the group body, including `return`, `break` and `skip`, requests cancel of unfinished children, joins them, then jumps. Only the closing brace waits without cancelling.",
+          "technical": "Request cancel before the join on every exit edge except fallthrough.",
+          "code": "#Task(.Group) {\n    a: #Task upload(x)\n    if cached == .Val(hit) -> return hit   // cancels a\n}"
+        },
+        {
+          "key": "C",
+          "name": "Always wait",
+          "detail": "Every exit waits for all children without cancelling, as today. Only a cancel or deadline of the opening task cancels them.",
+          "technical": "No lowering change; spec text and goldens only.",
+          "code": "#Task(.Group) {\n    a: #Task upload(x)\n    check(m)!             // waits for a, then fails\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "TaskGroup waits on a normal exit and cancels the rest when the body raises. https://docs.python.org/3/library/asyncio-task.html#task-groups",
+          "code": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(upload(x))\n    check(m)   # raises: upload is cancelled"
+        },
+        {
+          "lang": "Rust",
+          "note": "Dropping a JoinSet aborts every remaining task. https://docs.rs/tokio/latest/tokio/task/struct.JoinSet.html",
+          "code": "let mut set = JoinSet::new();\nset.spawn(upload(x));\nif let Some(hit) = cached { return hit; }   // aborts upload"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A gives groups the same ok-or-failed exit rule cleanup already uses. A failure cancels doomed work, an ordinary exit never loses started work, and cancelling everything on purpose is one call.",
+        "gains": [
+          "One exit rule for cleanup and groups.",
+          "A failure waits only for children to reach their next check."
+        ],
+        "losses": [
+          {
+            "loss": "An early `return` still waits for running children.",
+            "mitigation": "Name the group and call `g.cancel()` before returning; it reaches every child, helpers' too."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B discards started work on an ordinary `return` without a written cancel, and adds a second exit rule."
+          },
+          {
+            "key": "C",
+            "reason": "C makes a failure wait for all remaining work before anyone hears of it."
+          }
+        ],
+        "tradeoff": "Stopping work on an ordinary exit is written, never implied."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "When code leaves a task group early, should unfinished children be cancelled on failure only, on every early exit, or never?",
+        "lesson": "A task group waits at its closing brace for every task it started. Cleanup already sorts every exit into ok or failed. Using the same split, a failure cancels the group's work and an ordinary exit waits for it.",
+        "trio": {
+          "current": {
+            "note": "Today every exit waits, even a failure.",
+            "code": "#Task(.Group) {\n    a: #Task upload(x)\n    check(m)!     // waits for a, then fails\n}"
+          },
+          "wild": {
+            "lang": "Python",
+            "note": "TaskGroup cancels the rest when the body raises.",
+            "code": "async with asyncio.TaskGroup() as tg:\n    tg.create_task(upload(x))\n    check(m)   # cancels upload"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Failure cancels",
+            "gist": "Failed exits cancel; ordinary exits wait or call `g.cancel()`.",
+            "gains": [
+              "Same rule as cleanup.",
+              "Failures surface sooner."
+            ],
+            "losses": [
+              "Early return waits unless cancelled."
+            ],
+            "proposed": {
+              "code": "g: #Task(.Group) {\n    a: #Task upload(x)\n    check(m)!     // cancels a, then fails\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Every early exit cancels",
+            "gist": "`return` and `break` cancel too.",
+            "gains": [
+              "Early exits stop work."
+            ],
+            "losses": [
+              "Discards work without a written cancel."
+            ],
+            "proposed": {
+              "code": "if cached == .Val(hit) -> return hit   // cancels a"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Always wait",
+            "gist": "Every exit waits, as today.",
+            "gains": [
+              "No change."
+            ],
+            "losses": [
+              "Failures wait for doomed work."
+            ],
+            "proposed": {
+              "code": "check(m)!     // waits for a, then fails"
+            }
+          }
+        ],
+        "recommendation": {
+          "why": "A gives groups cleanup's ok-or-failed exit rule: failures cancel doomed work, ordinary exits keep started work.",
+          "gains": [
+            "One exit rule for cleanup and groups."
+          ],
+          "losses": [
+            {
+              "loss": "An early `return` still waits for running children.",
+              "mitigation": "Call `g.cancel()` first; it reaches every child."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B discards work on a plain `return`."
+            },
+            {
+              "key": "C",
+              "reason": "C makes failures wait for doomed work."
+            }
+          ],
+          "tradeoff": "Stopping work on an ordinary exit is written, never implied.",
+          "rec": "A"
+        }
+      },
+      "reports": [
+        {
+          "title": "Composition laws audit",
+          "path": "Docs/Spec/composition-laws.md",
+          "note": "Law 8, gap G8.2."
+        },
+        {
+          "title": "Unified defer marker review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 5, the outcome law per scope."
+        }
+      ],
+      "draftedBy": "Slot4Laws7049",
+      "reviewedBy": "Orchestrator",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T05:01:39.223Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-03T12:49:08.202Z"
+    },
+    {
+      "id": "D-ARM-ARROW1",
+      "cardId": "c0aularf",
+      "group": "syntax",
+      "title": "Choose the arm spelling after control heads switch to braces",
+      "situation": "An arm table chooses the first matching case and runs its body, written today as `case -> value`. The approved move to braced control bodies leaves readers unsure whether those table arrows disappear too. This vote chooses the arm spelling and explains how tables stay distinct from conditions written as blocks. We recommend keeping arm arrows, while requiring parser changes and tests before the wider cutover can close.",
+      "gist": "Should arm tables keep arrows when control heads switch to braces?",
+      "lesson": "Heads will use braced bodies. Tables choose the first matching arm, which can produce a value or perform an action. This vote sets their spelling. Every option still owes the wider control-body cutover; keeping arrows alone does not make block conditions work.",
+      "explainer": "",
+      "story": "Mia converts a one-line conditional to a braced body, then meets an arm table. She needs one rule for its cases and final `else`, including payload patterns.",
+      "inWild": "// https://doc.rust-lang.org/reference/expressions/match-expr.html\nfn main() {\nlet (a, b, n) = (10, 3, -4);\nlet m = if a > b { a } else { b };\nlet sign = match n { n if n > 0 => \"positive\", _ => \"other\" };\nprintln!(\"{m} {sign}\"); }",
+      "detail": "Authority: Docs/Spec/composition-laws.md:29-33 requires braced control bodies. G1.1 at lines 48-55 leaves arm arrows open; G1.2 at lines 56-60 requires tables and block conditions to be distinguished. The verdict at lines 306-308 requires this ballot before build. Card #7049 criterion 2 remains open and requires a whole-repository migration without legacy shims.\n\nDocs/Spec/spec.md:814-823 makes ordered arm tables the preferred multi-branch form and keeps chains legal. It cites D-IF1, D-IF2, D-IF3, D-IFGUARD1=A, and D-IFDIST1=A. Their Tower records were read in this pass. C explicitly replaces the subjectless-table part of that contract; it is not routine cleanup. Compiler/JetParser/Source/Parser/State.jet:1115-1125 emits L0507, Jet.BranchArmTable. The dev probe produced a warning, not a compilation failure.\n\nCompiler/JetFoundation/Data/Syntax/Spellings.jet:82 defines records and value-body braces, including an arm's arrow. Line 83 registers yielding-loop arrows. Lines 18 and 20 also register computed-field and state-transition arrows. Thus neither B nor D makes `->` exclusive to signatures. Function signatures, computed fields, and state transitions are outside this vote.\n\nCompiler/JetParser/Source/Parser/ExpressionForms/DecisionTables.jet:205-207 treats immediate `if {` as a table candidate. Its lines 75-128 scan arrows to classify statement arms, not to distinguish tables from block conditions. A therefore does not settle G1.2 merely by preserving arrows.\n\nUnder A, B, and D, a complete nonempty arm sequence identifies a table; otherwise the braces are a condition expression followed by its body. Grouping the condition remains available when both complete readings fit. Recognition must parse whole arms, including nested syntax, rather than search for any arrow.\n\nCompiler/JetParser/Source/Parser/Patterns.jet:727-767 uses token lookahead for named payload braces, not spacing. The dev probe accepted `.Rect {h, w} -> w * h` and `.Circle {r} -> r`, printing 6 and 3. Braced arm results can also be records: `{x: 1, y: 2}` produced fields 1 and 2. This requires a boundary rule under B, but does not prove that every complete B table is irreducibly ambiguous.\n\nAll proposed snippets show target syntax, not present acceptance. Run the same workload before and after migration; each must print `10 other`. Keep first-match order, subject evaluation, pattern binding, coverage, and result typing unchanged. Cover subjectless, subject, distributed-comparison, hole, type, and statement tables; nested tables; record results; named payloads; markers; and final `else`. C changes only which surface expresses subjectless choices.\n\nEvery choice requires the control-head rewrite and block-condition tests before #7049 criterion 2 closes. B, C, and D also require their arm or table rewrite in that same cutover, not an unspecified follow-up. Register breaking rewrites in Spellings.jet LANGUAGE_REWRITES:115-127; no control-head rewrite row exists there yet. Update parser, formatter, migrations, registry text, spec, diagnostics, snapshots, Compiler, Core, Examples, and Tests together. Remove obsolete acceptance instead of keeping aliases.\n\nExecutable evidence used `J=$JET_SCRATCH_ROOT/tmp/orch/dev-7059c/jet`, reporting `a0.0.46-dev`. JET_TOOLCHAIN_ROOT selected the reviewed worktree. Snippets were piped to `timeout 60s $J run - --no-prepare`; warning probes added `--verbose`. The current surface printed `10 other`.\n\nArrow tables and grouped block conditions with arrow heads ran. Ungrouped block conditions and proposed braced value heads failed with Jet.InvalidStatement. Brace arms failed at `{`; `=>` arms failed at `=`. These are current failures, not objections to implementing the proposed designs.\n\nRust source: https://doc.rust-lang.org/reference/expressions/match-expr.html. The shown workload compiled with rustc 1.99.0 (b940084d7), using stdin, then ran and printed `10 other`. Swift was removed because this pass did not execute its example.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Arms keep `->`",
+          "detail": "Control heads and their outer `else` use braces. Every table keeps `head -> body` and `else -> body`, including statement arms and subject, comparison, hole, and type tables. Bodies may be single statements or braced values or code. No table spelling changes.",
+          "technical": "Parser work is required: `if { ... }` is a table only when its contents form complete nonempty arms. Otherwise parse a block condition and require its braced body. Grouping selects a condition when needed. Test a condition block containing a function signature, nested tables, empty blocks, and statement arms. An arrow-presence scan is insufficient. This is proposed G1.2 behavior, not today's parser.",
+          "code": "m: if a > b { a } else { b }\nsign: if { n > 0 -> \"positive\", else -> \"other\" }\narea: if shape == { .Rect{h, w} -> h * w, .Circle{r} -> r }\n// A block condition must also parse after cutover:\nx: if { ready() } { 1 } else { 0 }"
+        },
+        {
+          "key": "B",
+          "name": "Arms use braces too",
+          "detail": "Every arm uses `head { body }`, including `else { body }`. The body keeps existing arm-value rules, including record results. Adjacent arms require a comma or line break. Payload patterns remain available, but share their braces with body syntax. This removes arm arrows, not every non-signature arrow.",
+          "technical": "Require a complete head and braced body per arm. The final top-level brace group before the arm separator is the body; earlier groups belong to its head. Thus `.Circle{r} { r }` binds a payload, while `.Empty { fallback }` has no payload binding. Whitespace never selects the meaning. Apply complete-arm recognition for block conditions; grouping forces a condition if both readings fit. Rewrite every arm and remove legacy arm-arrow acceptance.",
+          "code": "m: if a > b { a } else { b }\nsign: if { n > 0 { \"positive\" }, else { \"other\" } }\narea: if shape == { .Rect{h, w} { h * w }, .Circle{r} { r } }\n// Record result, not payload binding:\npair: if flag == { true {x: 1, y: 2}, else {x: 0, y: 0} }"
+        },
+        {
+          "key": "C",
+          "name": "Remove subjectless tables",
+          "detail": "Subject, comparison, hole, and type tables keep arrows, including table `else`. Subjectless choices use braced `if` chains. An immediate brace after `if` starts a condition block, never a subjectless table. This explicitly reverses the approved subjectless-table teaching rule, while preserving first-match behavior.",
+          "technical": "Rewrite every subjectless table to a chain, preserving order, scope, jumps, and result types. Update Docs/Spec/spec.md:814-823 and parser_prefer_arm_table so the fixer does not recreate the retired form. Amend the subjectless surface from D-IFGUARD1 and the ordered-table teaching contract; keep existing coverage laws. Reject the old subjectless spelling in the same cutover.",
+          "code": "m: if a > b { a } else { b }\nsign: if n > 0 { \"positive\" } else { \"other\" }\narea: if shape == { .Rect{h, w} -> h * w, .Circle{r} -> r }\nx: if { ready() } { 1 } else { 0 }"
+        },
+        {
+          "key": "D",
+          "name": "Give arms `=>`",
+          "detail": "Replace `->` with `=>` in every arm, including table `else`, with no change to table meaning. Function, computed-field, and state-transition arrows stay unchanged. A distinct arm sigil preserves payload boundaries but adds a spelling to learn and migrates every table.",
+          "technical": "This is new syntax: Compiler/JetLexer/Source/Lexer/Scan.jet:1166-1175 reads `=` separately; it has no `=>` token. Register and implement `=>`; apply complete-arm recognition for G1.2. Under I8's one-in, one-out rule, retire `->` from arms in the same cutover; never accept both. The new glyph still enlarges the alphabet because other uses retain `->`. Cover every table family and update rewrite rows, diagnostics, examples, and formatting.",
+          "code": "m: if a > b { a } else { b }\nsign: if { n > 0 => \"positive\", else => \"other\" }\narea: if shape == { .Rect{h, w} => h * w, .Circle{r} => r }\nx: if { ready() } { 1 } else { 0 }"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust uses braced control bodies and `=>` match arms. Source: https://doc.rust-lang.org/reference/expressions/match-expr.html.",
+          "code": "let m = if a > b { a } else { b };\nlet sign = match n { n if n > 0 => \"positive\", _ => \"other\" };"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A preserves readable arm boundaries without another sigil. It needs a real parser fix, not an arrow scan.",
+        "gains": [
+          "Preserves tables and payload patterns without an arm rewrite."
+        ],
+        "losses": [
+          {
+            "loss": "The arrow keeps several roles.",
+            "mitigation": "`fn(...) -> T` names a type; `case -> value` names an arm result."
+          },
+          {
+            "loss": "Block conditions still need parser work.",
+            "mitigation": "Recognize complete arms; test block conditions, nested tables, function signatures, and formatting."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B unifies body braces but makes payload, record, and body boundaries harder to read."
+          },
+          {
+            "key": "C",
+            "reason": "C removes one ambiguity but replaces approved ordered-table guidance with chains."
+          },
+          {
+            "key": "D",
+            "reason": "D distinguishes arms, but adds a sigil without changing branch meaning."
+          }
+        ],
+        "tradeoff": "Keep arm arrows; do not mistake that choice for finished parsing."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: OpenAI GPT.\nFresh agent: SolArmArrow.\nChecked source and executable probes; repaired arrow-role counts, parser claims, ambiguity framing, citations, examples, and mitigations. Added distinct-arrow option D with replacement-only cutover; retained recommendation A and exposed its parser work."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should arm tables keep arrows when control heads switch to braces?",
+        "lesson": "Heads will use braced bodies. Tables choose the first matching arm, which can produce a value or perform an action. This vote sets their spelling. Every option still owes the wider control-body cutover; keeping arrows alone does not make block conditions work.",
+        "trio": {
+          "current": {
+            "note": "Current dev: heads and arms use arrows; this prints `10 other`.",
+            "code": "a: 10\nb: 3\nn: -4\nm: if a > b -> a else -> b\nsign: if { n > 0 -> \"positive\", else -> \"other\" }\nprint(\"{m} {sign}\")"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust separates braced heads from arrow arms; this prints `10 other`.",
+            "code": "// https://doc.rust-lang.org/reference/expressions/match-expr.html\nfn main() {\nlet (a, b, n) = (10, 3, -4);\nlet m = if a > b { a } else { b };\nlet sign = match n { n if n > 0 => \"positive\", _ => \"other\" };\nprintln!(\"{m} {sign}\"); }"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Arms keep `->`",
+            "gist": "Keep arrows in every table, including its final `else`.",
+            "gains": [
+              "Preserves existing arm spelling.",
+              "Keeps a visible boundary after payload patterns."
+            ],
+            "losses": [
+              "The arrow keeps several roles.",
+              "Block conditions still need parser changes and boundary tests."
+            ],
+            "proposed": {
+              "code": "a: 10\nb: 3\nn: -4\nm: if a > b { a } else { b }\nsign: if { n > 0 -> \"positive\", else -> \"other\" }\nprint(\"{m} {sign}\")"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Arms use braces too",
+            "gist": "Write `case { value }` and `else { value }`.",
+            "gains": [
+              "Heads and arms share braced bodies.",
+              "Removes arm arrows."
+            ],
+            "losses": [
+              "Braces mark payloads, records, and bodies.",
+              "Every arm changes; adjacent arms need separators."
+            ],
+            "proposed": {
+              "code": "a: 10\nb: 3\nn: -4\nm: if a > b { a } else { b }\nsign: if { n > 0 { \"positive\" }, else { \"other\" } }\nprint(\"{m} {sign}\")"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Remove subjectless tables",
+            "gist": "Keep subject-table arrows; use chains for conditions without a shared subject.",
+            "gains": [
+              "A leading brace can only start a condition block."
+            ],
+            "losses": [
+              "Reverses the approved teaching form.",
+              "Every subjectless table becomes a chain."
+            ],
+            "proposed": {
+              "code": "a: 10\nb: 3\nn: -4\nm: if a > b { a } else { b }\nsign: if n > 0 { \"positive\" } else { \"other\" }\nprint(\"{m} {sign}\")"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Give arms `=>`",
+            "gist": "Replace every arm arrow, including table `else`, with `=>`.",
+            "gains": [
+              "Distinguishes arms from every other arrow role.",
+              "Keeps the boundary after payload patterns."
+            ],
+            "losses": [
+              "Adds a new sigil to learn.",
+              "Every arm changes; old arm arrows must disappear."
+            ],
+            "proposed": {
+              "code": "a: 10\nb: 3\nn: -4\nm: if a > b { a } else { b }\nsign: if { n > 0 => \"positive\", else => \"other\" }\nprint(\"{m} {sign}\")"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A preserves readable arm boundaries without another sigil. It needs a real parser fix, not an arrow scan.",
+          "gains": [
+            "Preserves tables and payload patterns without an arm rewrite."
+          ],
+          "losses": [
+            {
+              "loss": "The arrow keeps several roles.",
+              "mitigation": "`fn(...) -> T` names a type; `case -> value` names an arm result."
+            },
+            {
+              "loss": "Block conditions still need parser work.",
+              "mitigation": "Recognize complete arms; test block conditions, nested tables, function signatures, and formatting."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B unifies body braces but makes payload, record, and body boundaries harder to read."
+            },
+            {
+              "key": "C",
+              "reason": "C removes one ambiguity but replaces approved ordered-table guidance with chains."
+            },
+            {
+              "key": "D",
+              "reason": "D distinguishes arms, but adds a sigil without changing branch meaning."
+            }
+          ],
+          "tradeoff": "Keep arm arrows; do not mistake that choice for finished parsing."
+        }
+      },
+      "reports": [
+        {
+          "title": "Composition laws audit",
+          "path": "Docs/Spec/composition-laws.md",
+          "note": "Law 1, gaps G1.1 and G1.2."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolArmArrow",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T10:33:56.746Z",
+      "outcome": "A",
+      "comment": "Owner then approved the A5-2 proposal: arms keep ->, plain if inside the arm, no arm-guard syntax. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-03T12:49:08.202Z"
     }
   ]
 }
