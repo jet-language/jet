@@ -145,3 +145,50 @@ switch_open_both: fn(h: ^Holder, k: Int, nums: [Int], idx: Int) {
     }
     assert_eq(h.token.name, "sw_orig")
 }
+
+CountedToken: struct {
+    name: String,
+    impl Close { close: fn(^^self) { ^_: self.name.len() } }
+}
+
+CountedHolder: struct { token: CountedToken }
+
+else_return_clobber: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: Int) {
+    ^held: CountedToken{name: "init-{0}"}
+    if flag {
+        held = h.token.move()
+    } else {
+        a: h.token.move()
+        h.token = a.move()
+        return
+    }
+    _: nums[idx]
+    h.token = held.move()
+}
+
+post_if_refill_then_stop: fn(h: ^CountedHolder, flag: Bool, nums: [Int], idx: Int) {
+    held: h.token.move()
+    if flag {
+        h.token = CountedToken{name: "refill_then-{1}"}
+    } else {
+        h.token = CountedToken{name: "refill_else-{2}"}
+    }
+    _: nums[idx]
+    assert_eq(held.name.len() > 0, true)
+}
+
+#Test("returning else arm does not clobber then-arm gap holder on post-if stop") {
+    ^h: CountedHolder{token: CountedToken{name: "dyn_1b-{5}"}}
+    .expect_fail {
+        else_return_clobber(^h, true, [10], 5)
+    }
+    assert_eq(h.token.name, "dyn_1b-5")
+}
+
+#Test("both arms refilling gap keep gap cleared on post-if stop") {
+    ^h: CountedHolder{token: CountedToken{name: "dyn_orig-{9}"}}
+    .expect_fail {
+        post_if_refill_then_stop(^h, true, [10], 5)
+    }
+    assert_eq(h.token.name, "refill_then-1")
+}
