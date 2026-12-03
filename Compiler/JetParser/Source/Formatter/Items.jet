@@ -50,7 +50,6 @@ use {
         ParamZone,
         PerfLit,
         PolicyDeclaration,
-        ProtocolDecl,
         RuleSite,
         SerdeWireShape,
         Span,
@@ -547,7 +546,7 @@ jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, items: [
                     }
                 }
             }
-            .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None
@@ -785,15 +784,6 @@ jfmt_fmt_item: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, item: Item) {
             jfmt_newline(^f)
             jfmt_skip_verbatim_comments(^f, ec.body_span.end)
         }
-        // A migration block keeps its authored layout.
-        .Migration(m) -> {
-            text: jfmt_src_text(f, m.span.start, m.span.end)
-            jfmt_write(^f, text)
-            jfmt_newline(^f)
-            jfmt_skip_verbatim_comments(^f, m.span.end)
-        }
-        // Protocol declarations have typed message fields.
-        .ProtocolDecl(p) -> { jfmt_fmt_protocol_decl(^f, p) }
         // Root declaration loops use the same typed body
         // formatter as marker templates.
         .TemplateLoop(loop_item) -> { jfmt_fmt_item_template_loop(tables, own, ^f, loop_item) }
@@ -849,49 +839,6 @@ jfmt_fmt_fact_decl: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, declaratio
         jfmt_end_block(^f)
     }
     f.indent -= 1
-    jfmt_end_block(^f)
-}
-
-jfmt_fmt_protocol_decl: fn(f: ^JetFmt, protocol: ProtocolDecl) {
-    if protocol.span.start < f.src_bytes.len() && f.src_bytes[protocol.span.start] == 35 {
-        jfmt_write_verbatim(^f, protocol.span.start, protocol.span.end, false)
-        return
-    }
-    jfmt_write(^f, "protocol ")
-    jfmt_write(^f, jfmt_name(f, protocol.name))
-    jfmt_write(^f, " {{")
-    jfmt_newline(^f)
-    f.indent += 1
-    loop index in 0..<protocol.messages.len() {
-        message: protocol.messages[index]
-        if index > 0 { jfmt_newline(^f) }
-        jfmt_emit_leading(^f, message.span.start)
-        sender: if message.direction == {
-            .ClientToServer -> "client"
-            .ServerToClient -> "server"
-        }
-        jfmt_write(^f, sender)
-        jfmt_write(^f, ": ")
-        jfmt_write(^f, jfmt_name(f, message.name))
-        jfmt_write(^f, "(")
-        source: jfmt_source_list_span_after(f, message.name_span.end, JFMT_DELIM_PAREN)
-        source_spans: jfmt_item_spans_for(f, source)
-        multiline: jfmt_comma_begin(^f, message.fields.len(), source)
-        loop field_index in 0..<message.fields.len() {
-            field: message.fields[field_index]
-            field_span: jfmt_span_at(source_spans, field_index, message.span)
-            jfmt_comma_before(^f, field_index, multiline, field_span.start)
-            jfmt_write(^f, jfmt_name(f, field.name))
-            jfmt_write(^f, ": ")
-            jfmt_fmt_type(^f, field.ty)
-            jfmt_comma_after(^f, multiline, field_span.end)
-        }
-        jfmt_comma_end(^f, multiline, source)
-        jfmt_write(^f, ")")
-        jfmt_emit_trailing(^f, message.span.end)
-    }
-    f.indent -= 1
-    jfmt_emit_leading(^f, protocol.span.end)
     jfmt_end_block(^f)
 }
 

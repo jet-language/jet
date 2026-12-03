@@ -1,0 +1,288 @@
+// core.tasks.protocol — an ordered two-party message exchange, checked by
+// typestate.
+//
+// `Payment: Protocol{ client: Hello(version: Int) … }` lists the exchange one
+// message per line (or `;`): the sender (`client` or `server`), then the
+// message and its fields; a message with no fields may leave off `()`. The
+// binding expands to two `#SingleUse` handles, `Payment.Client` and
+// `Payment.Server`, whose states run one step per message (`S0 -> S1`, …).
+// `Payment.Client.client()` opens the client handle in `S0`; the sender's
+// `Hello(self, version)` and the receiver's `recv_Hello(self)` move it one
+// state on, so a message sent or received out of order is a typestate error
+// at the call. The methods carry no transport: they type the exchange, and
+// a program moves the messages itself. A line whose sender is neither
+// `client` nor `server` is E0154 at the word.
+use core.prelude.[ExpandItems, ExpandItemsResult]
+
+// One message of the exchange: who sends it, its name, and its fields as
+// written (`version: Int, note: String`).
+ProtocolStep: struct {
+    from_client: Bool,
+    name: String,
+    fields: String,
+}
+
+/// An ordered message exchange between a client and a server; see the
+/// module comment for the line form.
+Protocol: struct {
+    steps: [ProtocolStep],
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: [ProtocolStep],
+
+        parse: fn(raw: String) -[]> DSLParseResult<[ProtocolStep], DSLSlot> {
+            protocol_parse(raw)
+        }
+
+        highlight: fn(raw: String) -[]> [DSLToken] {
+            protocol_parse(raw).tokens
+        }
+
+        build: fn(shape: [ProtocolStep], _holes: [String]) -[]> Protocol { Protocol{steps: shape} }
+    }
+
+    impl ExpandItems {
+        Data: Unit,
+
+        expand_items: fn(self, name: String) -[]> ExpandItemsResult {
+            ExpandItemsResult{source: protocol_source(self.steps, name), errors: [DSLError]{}, members: [String]{"Client", "Server"}}
+        }
+
+        expand_data: fn(self) -[]> Unit {}
+    }
+}
+
+priv protocol_source: fn(steps: [ProtocolStep], name: String) -[]> String {
+    ^states: "        S0"
+    loop index in 0..<steps.len() {
+        states = "{states} -> S{index + 1}\n        S{index + 1}"
+    }
+    ^out: [String]{}
+    out.push("#SingleUse Client: struct {{\n    state {{\n{states}\n    }}\n\n    _token: Int\n}}\n")
+    out.push("#SingleUse Server: struct {{\n    state {{\n{states}\n    }}\n\n    _token: Int\n}}\n")
+    loop side in [String]{"Client", "Server"} {
+        handle: "{name}.{side}"
+        sends_client: side == "Client"
+        opener: if sends_client { "client" } else { "server" }
+        ^methods: [String]{"    {opener}: fn() -> {handle}.S0 {{ {{_token: 0}} }}\n"}
+        loop (index, step) in steps {
+            terminal: index + 1 == steps.len()
+            from: "{handle}.S{index}"
+            to: "{handle}.S{index + 1}"
+            if step.from_client == sends_client {
+                fields: if step.fields == "" { "" } else { ", {step.fields}" }
+                methods.push(if terminal { "    {step.name}: fn(self: ^^{from}{fields}) {{}}\n" } else { "    {step.name}: fn(self: ^^{from}{fields}) -> {to} Err! {{ Ok(self) }}\n" })
+            } else {
+                methods.push(if terminal { "    recv_{step.name}: fn(self: ^^{from}) {{}}\n" } else { "    recv_{step.name}: fn(self: ^^{from}) -> {to} Err! {{ Ok(self) }}\n" })
+            }
+        }
+        out.push("impl {handle} {{\n{methods.join("\n")}}}\n")
+    }
+    out.join("\n")
+}
+
+// One lexed piece of a protocol literal: a word, a line break (newline or
+// `;`), punctuation, or a parenthesized field list.
+priv ProtocolPiece: struct {
+    kind: Int,
+    start: Int,
+    end: Int,
+}
+
+priv PROTOCOL_WORD: 0
+priv PROTOCOL_BREAK: 1
+priv PROTOCOL_PUNCT: 2
+priv PROTOCOL_GROUP: 3
+
+priv protocol_word_byte: fn(b: Int) -[]> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+// The index just past the group opening at `at`; the end of the text when
+// it never closes.
+priv protocol_group_end: fn(bytes: [U8], at: Int) -[]> Int {
+    n: bytes.len()
+    ^depth: 0
+    ^i: at
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            depth -= 1
+            if depth == 0 { return i + 1 }
+        }
+        i += 1
+    }
+    n
+}
+
+priv protocol_lex: fn(bytes: [U8]) -[]> [ProtocolPiece] {
+    n: bytes.len()
+    ^pieces: [ProtocolPiece]{}
+    ^i: 0
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 10 || b == 59 {
+            pieces.push(ProtocolPiece{kind: PROTOCOL_BREAK, start: i, end: i + 1})
+            i += 1
+            skip
+        }
+        if b == 32 || b == 9 || b == 13 {
+            i += 1
+            skip
+        }
+        if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 47 {
+            loop i < n && (Int{bytes[i]}) != 10 { i += 1 }
+            skip
+        }
+        if b == 40 {
+            end: protocol_group_end(bytes, i)
+            pieces.push(ProtocolPiece{kind: PROTOCOL_GROUP, start: i, end: end})
+            i = end
+            skip
+        }
+        if protocol_word_byte(b) {
+            start: i
+            loop i < n && protocol_word_byte(Int{bytes[i]}) { i += 1 }
+            pieces.push(ProtocolPiece{kind: PROTOCOL_WORD, start: start, end: i})
+            skip
+        }
+        if b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 62 {
+            pieces.push(ProtocolPiece{kind: PROTOCOL_PUNCT, start: i, end: i + 2})
+            i += 2
+            skip
+        }
+        pieces.push(ProtocolPiece{kind: PROTOCOL_PUNCT, start: i, end: i + 1})
+        i += 1
+    }
+    pieces
+}
+
+priv ProtocolParse: struct {
+    bytes: [U8],
+    pieces: [ProtocolPiece],
+    steps: [ProtocolStep],
+    tokens: [DSLToken],
+    errors: [DSLError],
+}
+
+priv protocol_text: fn(state: ProtocolParse, at: Int) -[]> String {
+    DSLSpan.byte_slice(state.bytes, state.pieces[at].start, state.pieces[at].end)
+}
+
+priv protocol_span: fn(state: ProtocolParse, at: Int, end: Int) -[]> DSLSpan {
+    if at < end { return DSLSpan{start: state.pieces[at].start, end: state.pieces[at].end} }
+    last: state.pieces[end - 1]
+    DSLSpan{start: last.start, end: last.end}
+}
+
+priv protocol_fail: fn(state: ^ProtocolParse, at: Int, end: Int, message: String, fix: String) {
+    span: protocol_span(state, at, end)
+    state.errors.push(DSLError{span: span, message: message, why: "A protocol line is the sender, `:`, then the message: `client: Hello(version: Int)`", fix: fix})
+}
+
+// The fields of `(a: T, b: U)` as one comma-separated text, or None after
+// reporting a field that is not `name: Type`.
+priv protocol_fields: fn(state: ^ProtocolParse, group: Int, end: Int) -> String? {
+    piece: state.pieces[group]
+    if (Int{state.bytes[piece.end - 1]}) != 41 {
+        protocol_fail(^state, group, end, "the message's field list never closes", "Close the field list with `)`")
+        return None
+    }
+    ^parts: [String]{}
+    ^depth: 0
+    ^from: piece.start + 1
+    ^i: from
+    loop i <= piece.end - 1 {
+        b: Int{state.bytes[i]}
+        if i == piece.end - 1 || (b == 44 && depth == 0) {
+            part: DSLSpan.byte_slice(state.bytes, from, i).trim()
+            if part != "" {
+                if part.split_once(":") == .Val(pair) && pair.before.trim() != "" && pair.after.trim() != "" {
+                    parts.push("{pair.before.trim()}: {pair.after.trim()}")
+                    state.tokens.push(DSLToken.property(from, i))
+                } else {
+                    state.errors.push(DSLError{span: DSLSpan{start: from, end: i}, message: "a message field is `name: Type`", why: "Each field of a message gives its name and type", fix: "Write the field as `name: Type`"})
+                    return None
+                }
+            }
+            from = i + 1
+        } else if b == 40 || b == 91 || b == 123 || b == 60 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 || b == 62 {
+            depth -= 1
+        }
+        i += 1
+    }
+    Val(parts.join(", "))
+}
+
+priv protocol_parse_line: fn(state: ^ProtocolParse, from: Int, end: Int) {
+    sender: if state.pieces[from].kind == PROTOCOL_WORD { protocol_text(state, from) } else { "" }
+    if sender != "client" && sender != "server" {
+        span: protocol_span(state, from, end)
+        state.errors.push(DSLError{
+            span: span,
+            message: "Expected sender `client` or `server`, found `{protocol_text(state, from)}`",
+            fix: "Write `client: Message(…)` when the client sends, or `server: Message(…)` when the server sends.",
+            code: "E0154",
+        })
+        return
+    }
+    state.tokens.push(DSLToken.keyword(state.pieces[from].start, state.pieces[from].end))
+    if !(from + 1 < end && state.pieces[from + 1].kind == PROTOCOL_PUNCT && protocol_text(state, from + 1) == ":") {
+        span: protocol_span(state, from + 1, end)
+        state.errors.push(DSLError{
+            span: span,
+            message: "Expected `:` after the sender `{sender}`",
+            fix: "Write `{sender}: Message(…)`; the sender alone sets the direction.",
+            code: "E0154",
+        })
+        return
+    }
+    if !(from + 2 < end && state.pieces[from + 2].kind == PROTOCOL_WORD) {
+        protocol_fail(^state, from + 2, end, "`{sender}:` names the message it sends", "Write `{sender}: Message(field: Type)`")
+        return
+    }
+    name: protocol_text(state, from + 2)
+    loop step in state.steps {
+        if step.name == name {
+            protocol_fail(^state, from + 2, end, "message `{name}` is already in this protocol", "Give each message its own name")
+            return
+        }
+    }
+    state.tokens.push(DSLToken.func(state.pieces[from + 2].start, state.pieces[from + 2].end))
+    ^fields: ""
+    if from + 3 < end {
+        if state.pieces[from + 3].kind != PROTOCOL_GROUP || from + 4 != end {
+            protocol_fail(^state, from + 3, end, "`{name}` takes its fields in one `( … )` list", "Write `{sender}: {name}(field: Type)`, or `{sender}: {name}` for a message with no fields")
+            return
+        }
+        fields = protocol_fields(^state, from + 3, end) ?? return
+    }
+    state.steps.push(ProtocolStep{from_client: sender == "client", name: name, fields: fields})
+}
+
+priv protocol_parse: fn(raw: String) -[]> DSLParseResult<[ProtocolStep], DSLSlot> {
+    bytes: raw.bytes()
+    ^state: ProtocolParse{bytes: bytes, pieces: protocol_lex(bytes), steps: [ProtocolStep]{}, tokens: [DSLToken]{}, errors: [DSLError]{}}
+    ^from: 0
+    count: state.pieces.len()
+    loop from < count {
+        if state.pieces[from].kind == PROTOCOL_BREAK {
+            from += 1
+            skip
+        }
+        ^end: from
+        loop end < count && state.pieces[end].kind != PROTOCOL_BREAK { end += 1 }
+        protocol_parse_line(^state, from, end)
+        from = end
+    }
+    if state.errors.len() > 0 {
+        return DSLParseResult{shape: [ProtocolStep]?{None}, holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: state.errors}
+    }
+    DSLParseResult{shape: Val(state.steps), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: [DSLError]{}}
+}

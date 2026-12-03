@@ -18,7 +18,7 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [EventLifecycle](EventLifecycle.jet) — Synchronous Event registration order, priority, once, unsubscribe, scope cancellation and scope teardown, on every tier.
 - [FreezeCapture](FreezeCapture.jet) — `freeze` makes one owned snapshot that any task may read.
 - [NativeResourceStreams](NativeResourceStreams.jet) — Channel, timer and file-line streams stay native.
-- [Protocol](Protocol.jet) — Declare the exchange once; compiler generates ordered Payment.Client / Payment.Server handles over #SingleUse + typestate (E0150 on out-of-order send/recv).
+- [Protocol](Protocol.jet) — Declare the exchange once; core.tasks.protocol's `Protocol` generates ordered Payment.Client / Payment.Server handles over #SingleUse + typestate (E0150 on out-of-order send/recv).
 - [RaceCancel](RaceCancel.jet) — Race returns first success; losers cancel at runtime, a busy loser at its next loop iteration.
 - [ScopedBorrowBands](ScopedBorrowBands.jet) — A task group joins every child, so a child may borrow a place its owner still gives access.
 - [SelectChannel](SelectChannel.jet) — A readiness table waits on plain endpoints.

@@ -1,6 +1,6 @@
-// Production codec + E0910 pass. The diagnostic renderings are the unchanged
-// Tests/UI/{published_schema_breaking,migration_add_needs_default,
-// migration_change_no_converter,published_schema_bracket_marker_migration}.stderr.
+// Production codec + E0910 pass over declarations alone. A `Migration` is
+// evaluated by sema, so the steps it bridges are proven by
+// Tests/UI/{migration_*,published_schema_*}.jet.
 use {
     jet_parser.[parse_source]
     jet_sema.[
@@ -13,7 +13,7 @@ use {
         sema_schema_snapshots_put,
         snapshot_from_struct,
     ]
-    jet_foundation.[Diagnostic, Item]
+    jet_foundation.[Diagnostic, InternerDelta, Item]
 }
 
 schema_require: fn(ok: Bool, detail: String) {
@@ -63,45 +63,22 @@ schema_has: fn(diagnostics: [Diagnostic], expected: String) {
         if SchemaSnapshot.parse(raw) == .Err(_) { invalid = true }
         schema_require(invalid, "malformed snapshot")
     }
-    program: sema_program_tables_snapshot()
+    ^td: [InternerDelta]{}
+    program: sema_program_tables_snapshot(^td)
     baseline: schema_baseline([SnapshotField]{SnapshotField{name: "name", ty: "String"}})
     current: schema_items("#Codable(published) Account: struct {{ name: String, verified: Bool }}")
-    added: check_schema_migrations(current, baseline, None, program)
+    added: check_schema_migrations(^td, current, baseline, None, program)
     schema_require(added.len() == 1, "added field yields exactly one diagnostic")
     schema_has(added, "added `verified`, but old data has no value for it")
-    schema_require(check_schema_migrations(current, SchemaSnapshots{}, None, program).len() == 0, "first publication has no baseline")
+    schema_require(check_schema_migrations(^td, current, SchemaSnapshots{}, None, program).len() == 0, "first publication has no baseline")
     grouped: schema_items("#[Codable(published), Rename(.Camel)] Account: struct {{ name: String, verified: Bool }}")
-    schema_has(check_schema_migrations(grouped, baseline, None, program), "added `verified`")
-    add_ok: schema_items("#Codable(published) Account: struct {{ name: String, verified: Bool }}\nmigration Account {{ add verified: Bool = false }}")
-    schema_require(check_schema_migrations(add_ok, baseline, None, program).len() == 0, "declared default bridges addition")
-    rename_ok: schema_items("#Codable(published) Account: struct {{ title: String }}\nmigration Account {{ rename name -> title }}")
-    schema_require(check_schema_migrations(rename_ok, baseline, None, program).len() == 0, "type-preserving rename")
-    remove_ok: schema_items("#Codable(published) Account: struct {{ }}\nmigration Account {{ remove name }}")
-    schema_require(check_schema_migrations(remove_ok, baseline, None, program).len() == 0, "declared removal")
+    schema_has(check_schema_migrations(^td, grouped, baseline, None, program), "added `verified`")
     dropped: schema_items("#Codable(published) Account: struct {{ }}")
-    schema_has(check_schema_migrations(dropped, baseline, None, program), "dropped `name` since version `1.2.3`")
+    schema_has(check_schema_migrations(^td, dropped, baseline, None, program), "dropped `name` since version `1.2.3`")
     changed: schema_items("#Codable(published) Account: struct {{ name: Int }}")
-    schema_has(check_schema_migrations(changed, baseline, None, program), "changed `name` from `String` to `Int`")
-    missing_converter: schema_items("#Codable(published) Account: struct {{ name: Int }}\nmigration Account {{ change name: String -> Int }}")
-    schema_has(check_schema_migrations(missing_converter, baseline, None, program), "has no converter")
-    converted: schema_items("#Codable(published) Account: struct {{ name: Int }}\nmigration Account {{ change name: String -> Int via {{ fn(old) {{ 0 }} }} }}")
-    schema_require(check_schema_migrations(converted, baseline, None, program).len() == 0, "inline converter")
-    impl_converted: schema_items("Label: struct {{ text: String }}\nimpl Label.From(String) {{\n    from: fn(value: String) -> Label {{ Label{{ text: value }} }}\n}}\n#Codable(published) Account: struct {{ name: Label }}\nmigration Account {{ change name: String -> Label }}")
-    schema_require(check_schema_migrations(impl_converted, baseline, None, program).len() == 0, "impl converter")
-    invalid_remove: schema_items("#Codable(published) Account: struct {{ name: String }}\nmigration Account {{ remove name }}")
-    schema_has(check_schema_migrations(invalid_remove, baseline, None, program), "still has that field")
-    invalid_add: schema_items("#Codable(published) Account: struct {{ name: String }}\nmigration Account {{ add name: String = \"\" }}")
-    schema_has(check_schema_migrations(invalid_add, baseline, None, program), "already had that field")
-    bad_type: schema_items("#Codable(published) Account: struct {{ name: String, verified: Bool }}\nmigration Account {{ add verified: Int = 0 }}")
-    schema_has(check_schema_migrations(bad_type, baseline, None, program), "declares a type the field doesn't have (`Bool`)")
-    bad_change: schema_items("#Codable(published) Account: struct {{ name: Int }}\nmigration Account {{ change name: Bool -> Int via {{ fn(old) {{ 0 }} }} }}")
-    schema_has(check_schema_migrations(bad_change, baseline, None, program), "doesn't match the real shapes (`String` -> `Int`)")
-    unknown: schema_items("#Codable(published) Account: struct {{ name: String }}\nmigration Account {{\n remove typo\n add missing: Int = 0\n change absent: String -> Int\n}}")
-    schema_require(check_schema_migrations(unknown, baseline, None, program).len() == 3, "all invalid declared ops reported")
-    renamed_type: schema_items("#Codable(published) Account: struct {{ title: Bool }}\nmigration Account {{ rename name -> title }}")
-    schema_has(check_schema_migrations(renamed_type, baseline, None, program), "dropped `name`")
+    schema_has(check_schema_migrations(^td, changed, baseline, None, program), "changed `name` from `String` to `Int`")
     reorder_baseline: schema_baseline([SnapshotField]{SnapshotField{name: "verified", ty: "Bool"}, SnapshotField{name: "name", ty: "String"}})
-    schema_require(check_schema_migrations(current, reorder_baseline, None, program).len() == 0, "field order is never breaking")
+    schema_require(check_schema_migrations(^td, current, reorder_baseline, None, program).len() == 0, "field order is never breaking")
     loop item in current {
         if item == .Struct(definition) {
             published: snapshot_from_struct(definition, "2.0.0")

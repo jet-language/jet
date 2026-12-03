@@ -1,0 +1,403 @@
+// core.encoding.migration — the steps that bring a published record's old
+// data forward.
+//
+// `RecordHistory: Migration{ record Account … }` names the `#Codable(published)`
+// record it migrates, then one step per line (or `;`):
+//
+//     rename old -> new
+//     add field: Type = default
+//     remove field
+//     change field: Old -> New via { fn(old) { … } }
+//
+// `change` without `via` converts through an `impl New.From(Old)` in scope.
+// Parsing the literal checks the step shapes; an unknown verb is E0911 at
+// the word. The binding expands to one helper function per `add` default
+// and `change` converter, ordinary Jet checked at the binding, and binds the
+// steps as `SchemaMigrationPlan`: the build compares the record with its
+// published snapshot through them (E0910) and the record's generated decode
+// walks old shapes forward through them.
+use core.prelude.[ExpandItems, ExpandItemsResult]
+
+// One migration step. `verb` is `rename`, `add`, `remove` or `change`;
+// `to` is a rename's new field name; `from_type` a change's old type and
+// `to_type` an add's or change's new type, as written; `helper` the
+// generated function giving an add's default or a change's conversion, ""
+// when a change converts through `From`.
+SchemaMigrationStep: struct {
+    verb: String,
+    field: String,
+    to: String,
+    from_type: String,
+    to_type: String,
+    helper: String,
+    expr: String,
+}
+
+// The record a `Migration` literal migrates and its steps, in written order.
+SchemaMigrationPlan: struct {
+    record: String,
+    steps: [SchemaMigrationStep],
+}
+
+/// The steps that migrate a published record's old data; see the module
+/// comment for the step forms.
+Migration: struct {
+    plan: SchemaMigrationPlan,
+
+    impl DSL {
+        Hole: String,
+        Slot: DSLSlot,
+        Shape: SchemaMigrationPlan,
+
+        parse: fn(raw: String) -[]> DSLParseResult<SchemaMigrationPlan, DSLSlot> {
+            migration_parse(raw)
+        }
+
+        highlight: fn(raw: String) -[]> [DSLToken] {
+            migration_parse(raw).tokens
+        }
+
+        build: fn(shape: SchemaMigrationPlan, _holes: [String]) -[]> Migration { Migration{plan: shape} }
+    }
+
+    impl ExpandItems {
+        Data: SchemaMigrationPlan,
+
+        expand_items: fn(self, name: String) -[]> ExpandItemsResult {
+            ^out: [String]{}
+            loop step in self.plan.steps {
+                if step.helper == "" { skip }
+                if step.verb == "add" {
+                    out.push("priv {step.helper}: fn() -> {step.to_type} Never! {{\n{step.expr}\n}}\n")
+                } else {
+                    out.push(migration_converter_source(step))
+                }
+            }
+            ExpandItemsResult{source: out.join("\n"), errors: [DSLError]{}}
+        }
+
+        expand_data: fn(self) -[]> SchemaMigrationPlan {
+            self.plan
+        }
+    }
+}
+
+// One lexed piece of a migration literal: a word, a step break (newline or
+// `;`), punctuation (`->` or one byte), a bracketed group, or a string.
+priv MigrationPiece: struct {
+    kind: Int,
+    start: Int,
+    end: Int,
+}
+
+priv MIGRATION_WORD: 0
+priv MIGRATION_BREAK: 1
+priv MIGRATION_PUNCT: 2
+priv MIGRATION_GROUP: 3
+priv MIGRATION_STRING: 4
+
+priv migration_word_byte: fn(b: Int) -[]> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46
+}
+
+// The index just past the string opening at `at`.
+priv migration_string_end: fn(bytes: [U8], at: Int) -[]> Int {
+    n: bytes.len()
+    ^i: at + 1
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 92 && i + 1 < n {
+            i += 2
+            skip
+        }
+        if b == 34 { return i + 1 }
+        i += 1
+    }
+    n
+}
+
+// The index just past the bracket group opening at `at`; the end of the
+// text when the group never closes.
+priv migration_group_end: fn(bytes: [U8], at: Int) -[]> Int {
+    n: bytes.len()
+    ^depth: 0
+    ^i: at
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 34 {
+            i = migration_string_end(bytes, i)
+            skip
+        }
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            depth -= 1
+            if depth == 0 { return i + 1 }
+        }
+        i += 1
+    }
+    n
+}
+
+priv migration_lex: fn(bytes: [U8]) -[]> [MigrationPiece] {
+    n: bytes.len()
+    ^pieces: [MigrationPiece]{}
+    ^i: 0
+    loop i < n {
+        b: Int{bytes[i]}
+        if b == 10 || b == 59 {
+            pieces.push(MigrationPiece{kind: MIGRATION_BREAK, start: i, end: i + 1})
+            i += 1
+            skip
+        }
+        if b == 32 || b == 9 || b == 13 {
+            i += 1
+            skip
+        }
+        if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 47 {
+            loop i < n && (Int{bytes[i]}) != 10 { i += 1 }
+            skip
+        }
+        if b == 40 || b == 91 || b == 123 {
+            end: migration_group_end(bytes, i)
+            pieces.push(MigrationPiece{kind: MIGRATION_GROUP, start: i, end: end})
+            i = end
+            skip
+        }
+        if b == 34 {
+            end: migration_string_end(bytes, i)
+            pieces.push(MigrationPiece{kind: MIGRATION_STRING, start: i, end: end})
+            i = end
+            skip
+        }
+        if migration_word_byte(b) {
+            start: i
+            loop i < n && migration_word_byte(Int{bytes[i]}) { i += 1 }
+            pieces.push(MigrationPiece{kind: MIGRATION_WORD, start: start, end: i})
+            skip
+        }
+        if b == 45 && i + 1 < n && (Int{bytes[i + 1]}) == 62 {
+            pieces.push(MigrationPiece{kind: MIGRATION_PUNCT, start: i, end: i + 2})
+            i += 2
+            skip
+        }
+        pieces.push(MigrationPiece{kind: MIGRATION_PUNCT, start: i, end: i + 1})
+        i += 1
+    }
+    pieces
+}
+
+// The parse state of one literal: its bytes, pieces, and what it found.
+priv MigrationParse: struct {
+    bytes: [U8],
+    pieces: [MigrationPiece],
+    record: String,
+    steps: [SchemaMigrationStep],
+    tokens: [DSLToken],
+    errors: [DSLError],
+    tag: Int,
+}
+
+priv migration_text: fn(state: MigrationParse, at: Int) -[]> String {
+    DSLSpan.byte_slice(state.bytes, state.pieces[at].start, state.pieces[at].end)
+}
+
+priv migration_span_text: fn(state: MigrationParse, from: Int, to: Int) -[]> String {
+    DSLSpan.byte_slice(state.bytes, state.pieces[from].start, state.pieces[to - 1].end).trim()
+}
+
+priv migration_is: fn(state: MigrationParse, at: Int, end: Int, text: String) -[]> Bool {
+    at < end && state.pieces[at].kind == MIGRATION_PUNCT && migration_text(state, at) == text
+}
+
+priv migration_is_word: fn(state: MigrationParse, at: Int, end: Int) -[]> Bool {
+    at < end && state.pieces[at].kind == MIGRATION_WORD
+}
+
+priv migration_fail: fn(state: ^MigrationParse, at: Int, end: Int, message: String, fix: String) {
+    span: if at < end {
+        DSLSpan{start: state.pieces[at].start, end: state.pieces[at].end}
+    } else if end > 0 {
+        DSLSpan{start: state.pieces[end - 1].start, end: state.pieces[end - 1].end}
+    } else {
+        DSLSpan{start: 0, end: 0}
+    }
+    state.errors.push(DSLError{span: span, message: message, why: "A migration step is `rename old -> new`, `add field: Type = default`, `remove field`, or `change field: Old -> New via {{ … }}`", fix: fix})
+}
+
+// The first piece in `from..<end` that is the punctuation `text`, or `end`.
+priv migration_find: fn(state: MigrationParse, from: Int, end: Int, text: String) -[]> Int {
+    ^at: from
+    loop at < end {
+        if migration_is(state, at, end, text) { return at }
+        at += 1
+    }
+    end
+}
+
+// A 32-bit hash of the literal: it names the binding's helpers, so two
+// migrations of one record never declare the same helper.
+priv migration_tag: fn(bytes: [U8]) -[]> Int {
+    ^hash: 7
+    loop b in bytes {
+        hash = (hash * 31 + Int{b}) % 4294967296
+    }
+    hash
+}
+
+priv migration_step: fn(state: ^MigrationParse, verb: String, field: String, to: String, from_type: String, to_type: String, expr: String) {
+    helper: if expr == "" { "" } else { "jet_migration_{state.tag}_{state.steps.len()}" }
+    state.steps.push(SchemaMigrationStep{verb: verb, field: field, to: to, from_type: from_type, to_type: to_type, helper: helper, expr: expr})
+}
+
+// Parses the step in pieces `from..<end`.
+priv migration_parse_step: fn(state: ^MigrationParse, from: Int, end: Int) {
+    if state.pieces[from].kind != MIGRATION_WORD {
+        unknown: migration_unknown_verb(state, from)
+        state.errors.push(unknown)
+        return
+    }
+    verb: migration_text(state, from)
+    if verb == "record" {
+        state.tokens.push(DSLToken.keyword(state.pieces[from].start, state.pieces[from].end))
+        if !migration_is_word(state, from + 1, end) || from + 2 != end {
+            migration_fail(^state, from + 1, end, "`record` names one record type", "Write `record Account`, naming the `#Codable(published)` record this migration brings forward")
+            return
+        }
+        if state.record != "" {
+            migration_fail(^state, from, end, "a migration names its record once", "Keep one `record` line; give another record its own `Migration` binding")
+            return
+        }
+        state.tokens.push(DSLToken.type_tok(state.pieces[from + 1].start, state.pieces[from + 1].end))
+        state.record = migration_text(state, from + 1)
+        return
+    }
+    if verb != "rename" && verb != "add" && verb != "remove" && verb != "change" {
+        unknown: migration_unknown_verb(state, from)
+        state.errors.push(unknown)
+        return
+    }
+    state.tokens.push(DSLToken.keyword(state.pieces[from].start, state.pieces[from].end))
+    if !migration_is_word(state, from + 1, end) {
+        migration_fail(^state, from + 1, end, "`{verb}` names the field it migrates", "Write the field name after `{verb}`")
+        return
+    }
+    state.tokens.push(DSLToken.property(state.pieces[from + 1].start, state.pieces[from + 1].end))
+    field: migration_text(state, from + 1)
+    if verb == "remove" {
+        if from + 2 != end {
+            migration_fail(^state, from + 2, end, "`remove {field}` takes nothing more", "Write `remove {field}` on its own line")
+            return
+        }
+        migration_step(^state, "remove", field, "", "", "", "")
+        return
+    }
+    if verb == "rename" {
+        if !migration_is(state, from + 2, end, "->") || !migration_is_word(state, from + 3, end) || from + 4 != end {
+            migration_fail(^state, from + 2, end, "`rename {field}` needs `-> new_name`", "Write `rename {field} -> new_name`")
+            return
+        }
+        state.tokens.push(DSLToken.operator(state.pieces[from + 2].start, state.pieces[from + 2].end))
+        state.tokens.push(DSLToken.property(state.pieces[from + 3].start, state.pieces[from + 3].end))
+        migration_step(^state, "rename", field, migration_text(state, from + 3), "", "", "")
+        return
+    }
+    if !migration_is(state, from + 2, end, ":") {
+        migration_fail(^state, from + 2, end, "`{verb} {field}` needs `: Type`", if verb == "add" { "Write `add {field}: Type = default`" } else { "Write `change {field}: Old -> New`" })
+        return
+    }
+    if verb == "add" {
+        equals: migration_find(state, from + 3, end, "=")
+        if equals == from + 3 || equals + 1 >= end {
+            migration_fail(^state, equals, end, "`add {field}` needs a type and `= default`", "Write `add {field}: Type = default`; old data gets the default")
+            return
+        }
+        loop at in (from + 3)..<equals { state.tokens.push(DSLToken.type_tok(state.pieces[at].start, state.pieces[at].end)) }
+        migration_step(^state, "add", field, "", "", migration_span_text(state, from + 3, equals), migration_span_text(state, equals + 1, end))
+        return
+    }
+    arrow: migration_find(state, from + 3, end, "->")
+    if arrow == from + 3 || arrow + 1 >= end {
+        migration_fail(^state, arrow, end, "`change {field}` needs `Old -> New`", "Write `change {field}: Old -> New`")
+        return
+    }
+    ^via: arrow + 1
+    loop via < end && !(state.pieces[via].kind == MIGRATION_WORD && migration_text(state, via) == "via") { via += 1 }
+    if via == arrow + 1 {
+        migration_fail(^state, via, end, "`change {field}` needs the new type after `->`", "Write `change {field}: Old -> New`")
+        return
+    }
+    loop at in (from + 3)..<arrow { state.tokens.push(DSLToken.type_tok(state.pieces[at].start, state.pieces[at].end)) }
+    loop at in (arrow + 1)..<via { state.tokens.push(DSLToken.type_tok(state.pieces[at].start, state.pieces[at].end)) }
+    from_type: migration_span_text(state, from + 3, arrow)
+    to_type: migration_span_text(state, arrow + 1, via)
+    if via == end {
+        migration_step(^state, "change", field, "", from_type, to_type, "")
+        return
+    }
+    state.tokens.push(DSLToken.keyword(state.pieces[via].start, state.pieces[via].end))
+    body: via + 1
+    if body + 1 != end || state.pieces[body].kind != MIGRATION_GROUP || (Int{state.bytes[state.pieces[body].start]}) != 123 {
+        migration_fail(^state, body, end, "`via` takes one `{{ … }}` converter", "Write `via {{ fn(old) {{ … }} }}`, a function from `{from_type}` to `{to_type}`")
+        return
+    }
+    inner: DSLSpan.byte_slice(state.bytes, state.pieces[body].start + 1, state.pieces[body].end - 1).trim()
+    if inner == "" {
+        migration_fail(^state, body, end, "`via {{ }}` has no converter", "Write `via {{ fn(old) {{ … }} }}`, a function from `{from_type}` to `{to_type}`")
+        return
+    }
+    migration_step(^state, "change", field, "", from_type, to_type, inner)
+}
+
+priv migration_unknown_verb: fn(state: MigrationParse, at: Int) -[]> DSLError {
+    DSLError{
+        span: DSLSpan{start: state.pieces[at].start, end: state.pieces[at].end},
+        message: "`{migration_text(state, at)}` isn't a known migration verb",
+        why: "A migration contains `rename`, `add`, `remove`, or `change` steps",
+        fix: "Use `rename old -> new`, `add f: T = default`, `remove f`, or `change f: Old -> New via {{ … }}`",
+        code: "E0911",
+    }
+}
+
+priv migration_parse: fn(raw: String) -[]> DSLParseResult<SchemaMigrationPlan, DSLSlot> {
+    bytes: raw.bytes()
+    ^state: MigrationParse{bytes: bytes, pieces: migration_lex(bytes), record: "", steps: [SchemaMigrationStep]{}, tokens: [DSLToken]{}, errors: [DSLError]{}, tag: migration_tag(bytes)}
+    ^from: 0
+    count: state.pieces.len()
+    loop from < count {
+        if state.pieces[from].kind == MIGRATION_BREAK {
+            from += 1
+            skip
+        }
+        ^end: from
+        loop end < count && state.pieces[end].kind != MIGRATION_BREAK { end += 1 }
+        migration_parse_step(^state, from, end)
+        from = end
+    }
+    if state.record == "" && state.errors.len() == 0 {
+        state.errors.push(DSLError{span: DSLSpan{start: 0, end: 0}, message: "a migration names the record it migrates", why: "The steps rename, add, remove and change fields of one `#Codable(published)` record", fix: "Start the migration with `record Name`, naming that record"})
+    }
+    if state.errors.len() > 0 {
+        return DSLParseResult{shape: SchemaMigrationPlan?{None}, holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: state.errors}
+    }
+    DSLParseResult{shape: Val(SchemaMigrationPlan{record: state.record, steps: state.steps}), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: [DSLError]{}}
+}
+
+// A change converter's helper: `via { fn(old) { body } }` becomes the
+// helper's own parameter and body; any other converter is called on the
+// old value.
+priv migration_converter_source: fn(step: SchemaMigrationStep) -[]> String {
+    head: "priv {step.helper}"
+    bytes: step.expr.bytes()
+    pieces: migration_lex(bytes)
+    if pieces.len() == 3 && pieces[0].kind == MIGRATION_WORD && pieces[1].kind == MIGRATION_GROUP && pieces[2].kind == MIGRATION_GROUP {
+        if DSLSpan.byte_slice(bytes, pieces[0].start, pieces[0].end) == "fn" && (Int{bytes[pieces[1].start]}) == 40 && (Int{bytes[pieces[2].start]}) == 123 {
+            param: DSLSpan.byte_slice(bytes, pieces[1].start + 1, pieces[1].end - 1).trim()
+            body: DSLSpan.byte_slice(bytes, pieces[2].start + 1, pieces[2].end - 1)
+            if param != "" && !param.contains(",") && !param.contains(":") {
+                return "{head}: fn({param}: {step.from_type}) -> {step.to_type} Never! {{\n{body}\n}}\n"
+            }
+        }
+    }
+    "{head}: fn(__old: {step.from_type}) -> {step.to_type} Never! {{\n    convert: {step.expr}\n    convert(__old)\n}}\n"
+}

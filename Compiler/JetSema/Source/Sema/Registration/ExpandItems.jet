@@ -7,7 +7,9 @@
 // directly to `priv __jet_expand_data_<Name>` without serializing tables into
 // source text. Expanded items resolve library types and helpers hygienically
 // against the implementing type's defining module (`definition_module`), with
-// zero hidden import injection.
+// zero hidden import injection. A type the result lists in `members` is
+// declared inside the binding (`Client` becomes `Name.Client`), and the
+// generated items' state types are rewritten as written ones are.
 use {
     jet_lexer.[lex_generated, lexed_sweep_names]
     jet_foundation.[
@@ -18,6 +20,8 @@ use {
         Diagnostic,
         Func,
         ImportDecl,
+        Interner,
+        InternerDelta,
         Item,
         NameTable,
         NamedCtValue,
@@ -142,7 +146,7 @@ sema_expand_items_module_providers: fn(ast_names: NameTable, module_identity: St
                     })
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -222,6 +226,7 @@ sema_expand_items_declaring_binding: fn(
 sema_expand_items_pack: fn(definition_module: String, data_type: String, items_ct: ^^CtValue, data_ct: ^^CtValue?) -> CtValue? {
     ^source: ""
     ^errors: [CtValue]{}
+    ^members: [CtValue]{}
     ^found_source: false
     if items_ct.move() == .Struct(_, fields) {
         loop entry in fields.move() {
@@ -231,6 +236,7 @@ sema_expand_items_pack: fn(definition_module: String, data_type: String, items_c
                     found_source = true
                 }
                 "errors" -> if entry.value == .List(rows) { errors = rows }
+                "members" -> if entry.value == .List(rows) { members = rows }
                 else -> {}
             }
         }
@@ -244,6 +250,7 @@ sema_expand_items_pack: fn(definition_module: String, data_type: String, items_c
             NamedCtValue{name: "data_type", value: CtValue.Str{value: "{data_type}"}},
             NamedCtValue{name: "source", value: CtValue.Str{value: source}},
             NamedCtValue{name: "errors", value: CtValue.List{values: errors}},
+            NamedCtValue{name: "members", value: CtValue.List{values: members}},
             NamedCtValue{name: "data", value: data_val},
         },
     })
@@ -254,6 +261,7 @@ priv SemaExpandItemsUnpacked: struct {
     data_type: String,
     source: String,
     errors: [CtValue],
+    members: [String],
     data: CtValue,
 }
 
@@ -264,6 +272,7 @@ priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? 
         ^data_type: ""
         ^source: ""
         ^errors: [CtValue]{}
+        ^members: [String]{}
         ^data: CtValue.Unit
         loop entry in fields.move() {
             if entry.name == {
@@ -271,11 +280,16 @@ priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? 
                 "data_type" -> if entry.value == .Str(text) { data_type = text }
                 "source" -> if entry.value == .Str(text) { source = text }
                 "errors" -> if entry.value == .List(rows) { errors = rows }
+                "members" -> if entry.value == .List(rows) {
+                    loop row in rows {
+                        if row == .Str(text) { members.push(text) }
+                    }
+                }
                 "data" -> data = entry.value
                 else -> {}
             }
         }
-        return Val(SemaExpandItemsUnpacked{definition_module: def_mod, data_type: data_type, source: source, errors: errors, data: data})
+        return Val(SemaExpandItemsUnpacked{definition_module: def_mod, data_type: data_type, source: source, errors: errors, members: members, data: data})
     }
     None
 }
@@ -332,6 +346,10 @@ priv sema_expand_items_stamp_item: fn(item: ^Item, span: Span, name_span: Span, 
                 definition.definition_module = "{def_mod}"
                 definition.site_names = [loop s in site_names { "{s}" }]
             }
+            loop idx in 0..<definition.fields.len() {
+                definition.fields[idx].name_span = name_span
+                definition.fields[idx].ty_span = name_span
+            }
             loop idx in 0..<definition.methods.len() {
                 sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
             }
@@ -346,6 +364,9 @@ priv sema_expand_items_stamp_item: fn(item: ^Item, span: Span, name_span: Span, 
             if def_mod != "" {
                 definition.definition_module = "{def_mod}"
                 definition.site_names = [loop s in site_names { "{s}" }]
+            }
+            loop idx in 0..<definition.variants.len() {
+                definition.variants[idx].name_span = name_span
             }
             loop idx in 0..<definition.methods.len() {
                 sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
@@ -376,14 +397,44 @@ priv sema_expand_items_stamp_item: fn(item: ^Item, span: Span, name_span: Span, 
                 sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
+}
+
+// A generated struct or enum the result names in `members` takes the
+// binding's qualified name (`Client` in binding `Payment` is `Payment.Client`),
+// because a written type name is one identifier.
+priv sema_expand_items_nest: fn(ast_names: ^NameTable, items: ^[Item], binding: String, members: [String]) {
+    if members.len() == 0 { return }
+    loop index in 0..<items.len() {
+        if items[index].in_place() == {
+            .Struct(definition) -> {
+                leaf: ast_name_text(ast_names, definition.name)
+                if members.contains(leaf) { definition.name = name_intern(^ast_names, "{binding}.{leaf}") }
+            }
+            .Enum(definition) -> {
+                leaf: ast_name_text(ast_names, definition.name)
+                if members.contains(leaf) { definition.name = name_intern(^ast_names, "{binding}.{leaf}") }
+            }
+            .Func(_) | .Const(_) | .Impl(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+// Written state types are rewritten before any module registers; generated
+// items name theirs here, against the module's own state types and theirs.
+priv sema_expand_items_state_types: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, written: [Item], expanded: ^[Item]) {
+    ^owners: sema_state_types_owners()
+    sema_state_types_collect(ast_names, written, ^owners)
+    sema_state_types_collect(ast_names, expanded, ^owners)
+    if !sema_state_types_items_name_owner(type_table, ^type_delta, expanded, owners, sema_state_types_owners()) { return }
+    sema_state_types_rewrite_items_in_place(type_table, ^type_delta, ^ast_names, ^expanded, owners, sema_state_types_owners())
 }
 
 // Replaces each `ExpandItems`-declaring binding named in `expanded_items` with
 // its generated data constant (if any) and parsed items, stamped with hygienic
 // `definition_module` resolution back to the implementing type's module.
-sema_expand_items_apply: fn(ast_names: ^NameTable, program: ^Program, expanded_items: ^^[NamedCtValue], diagnostics: ^[Diagnostic]) {
+sema_expand_items_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, program: ^Program, expanded_items: ^^[NamedCtValue], diagnostics: ^[Diagnostic]) {
     loop entry in expanded_items.move() {
         ^index: -1
         loop (position, item) in program.items {
@@ -425,7 +476,8 @@ sema_expand_items_apply: fn(ast_names: ^NameTable, program: ^Program, expanded_i
                     loop diag in parsed.diagnostics { diagnostics.push(diag) }
                     skip
                 }
-                parsed_prog: parsed.program.move()
+                ^parsed_prog: parsed.program.move()
+                sema_expand_items_nest(^ast_names, ^parsed_prog.items, entry.name, unpacked.members)
                 loop parsed_item in parsed_prog.items {
                     root: sema_registration_root_name(ast_names, parsed_item)
                     if root != "" { site_names.push(root) }
@@ -436,6 +488,7 @@ sema_expand_items_apply: fn(ast_names: ^NameTable, program: ^Program, expanded_i
                     sema_expand_items_stamp_item(^copied, span, name_span, is_pub, is_package_pub, unpacked.definition_module, site_names, ^fn_counter)
                     expanded.push(copied)
                 }
+                sema_expand_items_state_types(type_table, ^type_delta, ^ast_names, program.items, ^expanded)
             }
             if unpacked.data_type != "" {
                 init: ast_add_expr_absent(^program.tables, span, AST_NODE_GENERATED)

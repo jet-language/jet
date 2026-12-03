@@ -637,7 +637,7 @@ semindex_type_head: fn(ast_names: NameTable, item: Item) -> SemTypeHead? {
         .Tag(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "tag", span: value.name_span})
         .Distinct(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
         .TypeAlias(value) -> Val(SemTypeHead{name: ast_name_text(ast_names, value.name), kind: "type", span: value.name_span})
-        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+        .Func(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
     }
 }
 
@@ -962,8 +962,6 @@ semindex_item_head: fn(item: Item) -> {name: String, span: Span} {
         .CModule(x) -> {name: "CModule", span: x.span}
         .CodeModule(x) -> {name: "CodeModule", span: x.span}
         .ErrorConv(x) -> {name: "ErrorConv", span: x.from_span}
-        .Migration(x) -> {name: "Migration", span: x.span}
-        .ProtocolDecl(x) -> {name: "ProtocolDecl", span: x.span}
         .TemplateLoop(x) -> {name: "TemplateLoop", span: x.span}
         .GenericModule(x) -> {name: "GenericModule", span: x.span}
         .ModuleAlias(x) -> {name: "ModuleAlias", span: x.span}
@@ -1500,15 +1498,6 @@ semindex_item: fn(item: Item, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriverDocM
             }
         }
         .ErrorConv(_) -> {}
-        .Migration(_) -> {}
-        .ProtocolDecl(value) -> {
-            vname: ast_name_text(ctx.ast_names, value.name)
-            db.defs.push(semindex_type_def(ctx, vname, value.name_span, [String]{}, "type"))
-            loop message in value.messages {
-                mname: ast_name_text(ctx.ast_names, message.name)
-                db.defs.push(semindex_def(ctx, semindex_identity("protocol", ctx.scope_identity, mname), ast_name_text(ctx.ast_names, message.name), semindex_display(ctx, Val(vname), mname), message.name_span, SemKind.EnumVariant{parent: ast_name_text(ctx.ast_names, value.name)}))
-            }
-        }
         .TemplateLoop(value) -> {
             source_saved: semindex_slot_enter(^db, ^ctx, "source", "scalar")
             semindex_expr(value.source, ^db, ^ctx, modules)
@@ -3095,7 +3084,7 @@ semindex_matches_target: fn(definition: SemDef, target: SemAnchor) -> Bool {
         .Enum(_, _) -> kind == "enum"
         .Trait -> kind == "trait"
         .Tag -> kind == "tag"
-        .Type(_) -> kind == "type" || kind == "state" || kind == "protocol"
+        .Type(_) -> kind == "type" || kind == "state"
         .Const -> kind == "const"
         .EnumVariant(_) -> kind == "enum_variant" || kind == "variant" || kind == "state"
         .Field(_, _) -> kind == "field"
@@ -3450,7 +3439,7 @@ semindex_written_declarations: fn(items: [Item]) -> [SemDeclarationAt] {
                 output.push(SemDeclarationAt{span: value.span, kind: "enum"})
                 semindex_nominal_methods(value.methods, value.trait_impls, ^output)
             }
-            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) -> {
+            .EffectDecl(_) | .MarkerDecl(_) | .FactDecl(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Tag(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) -> {
                 output.push(SemDeclarationAt{span: semindex_item_head(item).span, kind: ""})
             }
         }
@@ -3578,7 +3567,7 @@ semindex_exported: fn(ast_names: NameTable, item: Item) -> String? {
         .Tag(value) -> {
             if value.is_pub { name = Val(ast_name_text(ast_names, value.name)) }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     name
 }
@@ -3757,7 +3746,7 @@ semindex_collect_trait_contracts: fn(ast_names: NameTable, items: [Item], owner:
             .GenericModule(generic) -> {
                 semindex_collect_trait_contracts(ast_names, generic.body, owner, members, by_kind, ^contracts)
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
 }
@@ -3770,7 +3759,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
             .Struct(value) -> { declaration = Val(value.name_span) }
             .Enum(value) -> { declaration = Val(value.name_span) }
             .Trait(value) -> declaration = Val(value.name_span)
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if declaration == .Val(found) {
             if found.start == span.start && found.end == span.end { return Val(item) }
@@ -3779,7 +3768,7 @@ semindex_find_declaration: fn(items: [Item], span: Span) -> Item? {
         if item == {
             .CodeModule(code_module) -> { nested_items = code_module.body }
             .GenericModule(generic) -> nested_items = Val(generic.body)
-            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if nested_items == .Val(body) {
             if semindex_find_declaration(body, span) == .Val(nested) { return Val(nested) }
@@ -3832,7 +3821,7 @@ semindex_convert_defs: fn(defs: ^^[SemDef], members: [SemMember], view_provenanc
                         associated: [loop entry in trait_def.assoc_types { SemAssociatedType{name: ast_name_text(doc_module.ast_names, entry.name), ty: None} }]
                         contracts.push(SemTraitContract{trait_name: ast_name_text(doc_module.ast_names, trait_def.name), associated_types: associated, methods: semindex_member_signatures(members, by_kind, tname, "trait_requirement", tname)})
                     }
-                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+                    .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
                 }
             }
         }

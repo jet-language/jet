@@ -31,8 +31,6 @@ use {
         MARKER_RENAME,
         Marker,
         MarkerDecl,
-        MigrationDecl,
-        MigrationOp,
         NAME_CODABLE_TAG,
         NAME_DEFAULT,
         NAME_FIELD,
@@ -54,7 +52,6 @@ use {
         SymbolID,
         TYPE_ID_BOOL,
         TYPE_ID_INT,
-        TYPE_ID_NEVER,
         TYPE_ID_STRING,
         Type,
         TypeID,
@@ -208,10 +205,10 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                     }
                     if decode_ok {
                         generated.push(sema_lazy_struct_decode_header(type_table, ^type_delta, ^ast_names, tables, expanded, items, span))
-                        mig_indices: sema_lazy_migration_indices(expanded, items)
-                        if mig_indices.len() > 0 {
+                        plans: sema_lazy_migration_plans(ast_names, expanded, items)
+                        if plans.len() > 0 {
                             if !providers.loaded { providers = sema_lazy_derive_parse_embedded(^ast_names) }
-                            loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, expanded, items, mig_indices, span) {
+                            loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, expanded, items, plans, span) {
                                 generated.push(helper)
                             }
                         }
@@ -253,7 +250,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                     generated.push(sema_lazy_distinct_header(type_table, ^type_delta, ^ast_names, definition, trait_name, span))
                 }
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     loop item in generated.move() { items.push(item) }
@@ -346,7 +343,7 @@ priv sema_lazy_nominal_codable: fn(ast_names: NameTable, items: [Item], facts: S
         .Distinct(definition) -> {
             if sema_derive_has_name(ast_names, definition.derives, trait_name) { return true }
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     (name != "" && name_find(auto, name) != None) || sema_lazy_impl_flags(facts, name, trait_name) != 0
 }
@@ -365,7 +362,7 @@ priv sema_lazy_wire_params: fn(type_table: Interner, type_delta: ^[InternerDelta
                     return sema_lazy_param_flags(type_table, type_delta, ast_names, definition.type_params, sema_lazy_enum_wire(type_table, ^type_delta, definition))
                 }
             }
-            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         position += 1
     }
@@ -571,7 +568,7 @@ priv sema_lazy_struct_streams: fn(ast_names: NameTable, tables: ASTTables, defin
             return false
         }
     }
-    sema_lazy_migration_indices(definition, items).len() == 0
+    sema_lazy_migration_plans(ast_names, definition, items).len() == 0
 }
 
 priv sema_lazy_struct_encode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, span: Span) -> Item {
@@ -688,20 +685,18 @@ priv sema_lazy_distinct_header: fn(type_table: Interner, type_delta: ^[InternerD
 // ---------------------------------------------------------------------------
 // Migration helpers (bodies expanded from Core/Encoding/Codable.jet).
 
-priv sema_lazy_migration_indices: fn(definition: StructDef, items: [Item]) -> [Int] {
-    ^indices: [Int]{}
-    if !sema_schema_published(definition) || definition.type_params.len() > 0 { return indices }
-    loop (idx, item) in items {
-        if item == .Migration(block) && block.type_name == definition.name {
-            loop operation in block.ops {
-                if operation == .Change(_, _, _, _, _, _, converter, _, _) && converter == None {
-                    return [Int]{}
-                }
-            }
-            indices.push(idx)
+// The migration plans of a non-generic `#Codable(published)` struct, in item
+// order. Empty (no migration chain) when a `change` has no converter: E0910
+// reports that plan.
+priv sema_lazy_migration_plans: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> [SemaMigrationPlan] {
+    if !sema_schema_published(definition) || definition.type_params.len() > 0 { return [SemaMigrationPlan]{} }
+    plans: sema_migration_plans_for(ast_names, items, ast_name_text(ast_names, definition.name))
+    loop plan in plans {
+        loop step in plan.steps {
+            if step.verb == "change" && step.helper == "" { return [SemaMigrationPlan]{} }
         }
     }
-    indices
+    plans
 }
 
 priv sema_lazy_migration_current_name: fn(ast_names: NameTable, definition: StructDef, stored: Bool) -> String {
@@ -716,56 +711,23 @@ priv sema_lazy_migration_walk_name: fn(ast_names: NameTable, definition: StructD
     "jet_serde_migrate_{tname}"
 }
 
-priv sema_lazy_migration_op_name: fn(ast_names: NameTable, kind: String, definition: StructDef, block_index: Int, field: String) -> String {
-    "jet_serde_migrate_{kind}_{ast_name_text(ast_names, definition.name)}_{block_index}_{field}"
-}
-
-priv sema_lazy_migration_total: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> TypeID {
-    types_make(type_table, ^type_delta, TypeView.Result{ok: ty, err: TYPE_ID_NEVER})
-}
-
-priv sema_lazy_migration_helpers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], mig_indices: [Int], span: Span) -> [Item] {
+// The free functions a migrating decode calls besides the binding's own
+// helpers: the current-shape decode and the historical-shape walk (each once
+// more for the storage codec of a struct with a `#Secret` field). Each takes
+// a distinct source span, so no two share a function memory key.
+priv sema_lazy_migration_helpers: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], span: Span) -> [Item] {
     ^helpers: [Item]{}
-    if mig_indices.len() == 0 { return helpers }
-    ^first_type_span: Span{start: span.start, end: span.end}
-    ^first_span: Span{start: span.start, end: span.end}
-    if items[mig_indices[0]] == .Migration(first_block) {
-        first_type_span = Span{start: first_block.type_span.start, end: first_block.type_span.end}
-        first_span = Span{start: first_block.span.start, end: first_block.span.end}
-    }
-    sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, mig_indices, false, first_type_span, first_span, ^helpers, span)
+    if plans.len() == 0 { return helpers }
+    first_type_span: Span{start: plans[0].name_span.start, end: plans[0].name_span.end}
+    first_span: Span{start: plans[0].span.start, end: plans[0].span.end}
+    sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, false, first_type_span, first_span, ^helpers, span)
     if sema_lazy_has_secret(definition) {
-        sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, mig_indices, true, sema_lazy_decode_span(first_type_span), sema_lazy_decode_span(first_span), ^helpers, span)
-    }
-    loop (block_index, item_idx) in mig_indices {
-        if items[item_idx] == .Migration(block) {
-            loop operation in block.ops {
-                if operation == {
-                    .Add(field, _, ty, _, default, default_span, _) -> {
-                        ty_id: types_intern_syntax(type_table, ^type_delta, ty)
-                        ^function: sema_migration_default_function(type_table, type_delta, ^ast_names, ^tables, sema_lazy_migration_op_name(ast_names, "add", definition, block_index, ast_name_text(ast_names, field)), sema_lazy_migration_total(type_table, ^type_delta, ty_id), ExprNode{id: default.id}, Span{start: default_span.start, end: default_span.end})
-                        function.compiler_generated = true
-                        helpers.push(Item.Func{value: function})
-                    }
-                    .Change(field, _, from_ty, _, to_ty, _, converter, converter_span, _) -> {
-                        if converter == .Val(value) {
-                            to_ty_id: types_intern_syntax(type_table, ^type_delta, to_ty)
-                            from_ty_id: types_intern_syntax(type_table, ^type_delta, from_ty)
-                            cspan: if converter_span == .Val(cs) { Span{start: cs.start, end: cs.end} } else { Span{start: block.span.start, end: block.span.end} }
-                            ^function: sema_migration_converter_function(type_table, type_delta, ^ast_names, ^tables, sema_lazy_migration_op_name(ast_names, "conv", definition, block_index, ast_name_text(ast_names, field)), from_ty_id, sema_lazy_migration_total(type_table, ^type_delta, to_ty_id), ExprNode{id: value.id}, cspan)
-                            function.compiler_generated = true
-                            helpers.push(Item.Func{value: function})
-                        }
-                    }
-                    .Rename(_, _, _, _) | .Remove(_, _) -> {}
-                }
-            }
-        }
+        sema_lazy_migration_codec(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, definition, items, plans, true, sema_lazy_decode_span(first_type_span), sema_lazy_decode_span(first_span), ^helpers, span)
     }
     helpers
 }
 
-priv sema_lazy_migration_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], mig_indices: [Int], stored: Bool, current_span: Span, walk_span: Span, helpers: ^[Item], span: Span) {
+priv sema_lazy_migration_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], stored: Bool, current_span: Span, walk_span: Span, helpers: ^[Item], span: Span) {
     tname: ast_name_text(ast_names, definition.name)
     err_ty: sema_data_decode_error(type_table, ^type_delta)
     named_ty: types_make(type_table, ^type_delta, TypeView.Named{name: "{tname}"})
@@ -785,79 +747,67 @@ priv sema_lazy_migration_codec: fn(type_table: Interner, type_delta: ^[InternerD
     tree_p2: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
     ^walk: sema_lazy_method(type_table, type_delta, ^ast_names, sema_lazy_migration_walk_name(ast_names, definition, stored), [TypeParam]{}, [Param]{tree_p2}, walk_res, walk_span)
     // Expand migration walk body via Decode.Derive (mode: "migration_walk").
-    walk_target: sema_lazy_migration_walk_info(type_table, ^type_delta, ast_names, tables, definition, items, mig_indices, stored)
+    walk_target: sema_lazy_migration_walk_info(type_table, ^type_delta, ast_names, tables, definition, plans, stored)
     if sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, "Decode", tname, ^^walk_target, [ExprNode]{}) == .Val(walk_body) {
         walk.body = walk_body.body.move()
     }
     helpers.push(Item.Func{value: walk})
 }
 
-priv sema_lazy_migration_walk_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, items: [Item], mig_indices: [Int], stored: Bool) -> CtValue {
+priv sema_lazy_migration_walk_info: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, plans: [SemaMigrationPlan], stored: Bool) -> CtValue {
     style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
-    ^blocks: [MigrationDecl]{}
-    loop item_idx in mig_indices {
-        if items[item_idx] == .Migration(block) {
-            blocks.push(sema_lazy_clone_migration_decl(block))
-        }
-    }
-    canonical: sema_migration_canonical_shape(ast_names, tables, definition, blocks, stored)
-    // Build per-block step ops as CtValue lists.
+    canonical: sema_migration_canonical_shape(ast_names, tables, definition, plans, stored)
+    // Build per-plan step ops as CtValue lists.
     ^block_ops: [[CtValue]]{}
-    loop (block_index, block) in blocks {
+    loop plan in plans {
         ^ops: [CtValue]{}
-        loop operation in block.ops {
-            if operation == {
-                .Rename(from, _, to, _) -> {
-                    from_key: sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, from))
-                    to_key: sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, to))
+        loop step in plan.steps {
+            key: sema_migration_json_key(ast_names, tables, definition, style, step.field)
+            if step.verb == {
+                "rename" -> {
+                    to_key: sema_migration_json_key(ast_names, tables, definition, style, step.to)
                     ops.push(CtValue.Struct{
                         type_name: "MigrationOpInfo",
                         fields: [NamedCtValue]{
                             NamedCtValue{name: "kind", value: CtValue.Str{value: "rename"}},
-                            NamedCtValue{name: "from_key", value: CtValue.Str{value: from_key}},
+                            NamedCtValue{name: "from_key", value: CtValue.Str{value: key}},
                             NamedCtValue{name: "to_key", value: CtValue.Str{value: to_key}},
                         },
                     })
                 }
-                .Remove(field, _) -> {
-                    removed_key: sema_migration_json_key(ast_names, tables, definition, style, ast_name_text(ast_names, field))
+                "remove" -> {
                     ops.push(CtValue.Struct{
                         type_name: "MigrationOpInfo",
                         fields: [NamedCtValue]{
                             NamedCtValue{name: "kind", value: CtValue.Str{value: "remove"}},
-                            NamedCtValue{name: "from_key", value: CtValue.Str{value: removed_key}},
+                            NamedCtValue{name: "from_key", value: CtValue.Str{value: key}},
                         },
                     })
                 }
-                .Add(field, _, _, _, _, _, _) -> {
-                    fname: ast_name_text(ast_names, field)
-                    added_key: sema_migration_json_key(ast_names, tables, definition, style, fname)
-                    helper: sema_lazy_migration_op_name(ast_names, "add", definition, block_index, fname)
+                "add" -> {
                     ops.push(CtValue.Struct{
                         type_name: "MigrationOpInfo",
                         fields: [NamedCtValue]{
                             NamedCtValue{name: "kind", value: CtValue.Str{value: "add"}},
-                            NamedCtValue{name: "key", value: CtValue.Str{value: added_key}},
-                            NamedCtValue{name: "helper", value: CtValue.Str{value: helper}},
+                            NamedCtValue{name: "key", value: CtValue.Str{value: key}},
+                            NamedCtValue{name: "helper", value: CtValue.Str{value: "{step.helper}"}},
                         },
                     })
                 }
-                .Change(field, _, from_ty, _, _, _, _, _, _) -> {
-                    fname: ast_name_text(ast_names, field)
-                    changed_key: sema_migration_json_key(ast_names, tables, definition, style, fname)
-                    from_ty_id: types_intern_syntax(type_table, ^type_delta, from_ty)
+                "change" -> {
+                    from_ty_id: types_intern_syntax(type_table, ^type_delta, sema_migration_type_syntax(step.from_type))
                     from_text: sema_lazy_type_spelling(type_table, type_delta, from_ty_id)
-                    helper: sema_lazy_migration_op_name(ast_names, "conv", definition, block_index, fname)
                     ops.push(CtValue.Struct{
                         type_name: "MigrationOpInfo",
                         fields: [NamedCtValue]{
                             NamedCtValue{name: "kind", value: CtValue.Str{value: "change"}},
-                            NamedCtValue{name: "key", value: CtValue.Str{value: changed_key}},
+                            NamedCtValue{name: "key", value: CtValue.Str{value: key}},
                             NamedCtValue{name: "from_type", value: CtValue.Str{value: from_text}},
-                            NamedCtValue{name: "helper", value: CtValue.Str{value: helper}},
+                            NamedCtValue{name: "helper", value: CtValue.Str{value: "{step.helper}"}},
                         },
                     })
                 }
+                else -> {}
             }
         }
         block_ops.push(^^ops)
@@ -903,30 +853,6 @@ priv sema_lazy_clone_ct_op: fn(val: CtValue) -> CtValue {
         return CtValue.Struct{type_name: "{tn}", fields: out.move()}
     }
     CtValue.Unit
-}
-
-priv sema_lazy_clone_migration_decl: fn(block: MigrationDecl) -> MigrationDecl {
-    ^ops: [MigrationOp]{}
-    loop op in block.ops {
-        if op == {
-            .Rename(from, fs, to, ts) -> ops.push(MigrationOp.Rename{from: Name{id: from.id}, from_span: Span{start: fs.start, end: fs.end}, to: Name{id: to.id}, to_span: Span{start: ts.start, end: ts.end}})
-            .Remove(field, fs) -> ops.push(MigrationOp.Remove{field: Name{id: field.id}, field_span: Span{start: fs.start, end: fs.end}})
-            .Add(field, fs, ty, ts, def_expr, ds, dfn) -> ops.push(MigrationOp.Add{field: Name{id: field.id}, field_span: Span{start: fs.start, end: fs.end}, ty: sema_lazy_clone_type(ty), ty_span: Span{start: ts.start, end: ts.end}, default: ExprNode{id: def_expr.id}, default_span: Span{start: ds.start, end: ds.end}, default_fn: Name{id: dfn.id}})
-            .Change(field, fs, from_ty, fts, to_ty, tts, conv, cs, cfn) -> {
-                c_opt: if conv == .Val(e) { Val(ExprNode{id: e.id}) } else { None }
-                cs_opt: if cs == .Val(s) { Val(Span{start: s.start, end: s.end}) } else { None }
-                ops.push(MigrationOp.Change{field: Name{id: field.id}, field_span: Span{start: fs.start, end: fs.end}, from_ty: sema_lazy_clone_type(from_ty), from_span: Span{start: fts.start, end: fts.end}, to_ty: sema_lazy_clone_type(to_ty), to_span: Span{start: tts.start, end: tts.end}, converter: c_opt, converter_span: cs_opt, conv_fn: Name{id: cfn.id}})
-            }
-        }
-    }
-    MigrationDecl{type_name: Name{id: block.type_name.id}, type_span: Span{start: block.type_span.start, end: block.type_span.end}, ops: ops.move(), span: Span{start: block.span.start, end: block.span.end}}
-}
-
-priv sema_lazy_clone_type: fn(ty: Type) -> Type {
-    t: interner()
-    ^d: [InternerDelta]{}
-    id: types_intern_syntax(t, ^d, ty)
-    types_syntax(t, d, id)
 }
 
 // ---------------------------------------------------------------------------
@@ -1153,7 +1079,7 @@ priv sema_lazy_codec_plan: fn(type_table: Interner, type_delta: ^[InternerDelta]
         .Struct(definition) -> SemaLazyCodecPlan.Struct{plan: sema_lazy_struct_plan(type_table, ^type_delta, ast_names, source_tables, definition, items, encode)}
         .Enum(definition) -> SemaLazyCodecPlan.Enum{plan: sema_lazy_enum_plan(type_table, ^type_delta, ast_names, source_tables, definition, encode)}
         .Distinct(_) -> SemaLazyCodecPlan.Distinct
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaLazyCodecPlan.Empty
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> SemaLazyCodecPlan.Empty
     }
 }
 
@@ -1724,7 +1650,7 @@ priv sema_lazy_codec_body_from_plan: fn(type_table: Interner, type_delta: ^[Inte
                 info: if encode {
                     sema_lazy_struct_encode_info(ast_names, definition, struct_plan)
                 } else {
-                    migrates: sema_lazy_migration_indices(definition, items).len() > 0
+                    migrates: sema_lazy_migration_plans(ast_names, definition, items).len() > 0
                     sema_lazy_struct_decode_info(type_table, ^type_delta, ^ast_names, ^tables, definition, struct_plan, "decode", false, migrates, span, ^handles)
                 }
                 ^result: sema_lazy_expand_template(type_table, ^type_delta, ^ast_names, ^tables, ^imports, providers, trait_name, tname, ^^info, ^^handles) ?? return None
@@ -1750,7 +1676,7 @@ priv sema_lazy_codec_body_from_plan: fn(type_table: Interner, type_delta: ^[Inte
             result.wire = [TypeID]{base_id}
             return Val(result.move())
         }
-        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     None
 }
@@ -2374,7 +2300,7 @@ sema_codec_index_module: fn(ast_names: NameTable, items: [Item], module_index: I
                 trait_name: (if implementation.trait_name != name_empty() { ast_name_text(ast_names, implementation.trait_name) } else { skip })
                 pair = name_pair_slot(^names, ast_name_text(ast_names, implementation.type_name), trait_name)
             }
-            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> { skip }
+            .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> { skip }
         }
         key: SemaCodecItemKey{module_index: module_index, pair: pair}
         if positions.get(key) == None { positions[key] = position }

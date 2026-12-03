@@ -1,7 +1,7 @@
 // 2: E0910 diff, independent of I/O. None is the status command's deliberately
 // empty advisory registry; builds supply the canonical populated scope
 // environment after type registration.
-use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, name_column, name_column_get, name_column_set, name_column_table, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view, name_empty]
+use jet_foundation.[Diagnostic, Item, Span, StructDef, TTypeDef, Type, owned_trait_conversion, type_name, TYPE_ID_STRING, TypeID, InternerDelta, interner, type_view, types_intern_syntax, types_view, name_empty]
 
 sema_schema_published: fn(definition: StructDef) -> Bool { definition.is_published_schema }
 
@@ -40,28 +40,14 @@ sema_schema_decodable: fn(type_delta: ^[InternerDelta], ty: TypeID, environment:
 
 check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapshots: SchemaSnapshots, environment: SemaScopeEnvironment?, program: SemaProgramTables) -> [Diagnostic] {
     ^diagnostics: [Diagnostic]{}
-    // The rows of each record's migration items: `migrated_rows` binds a
-    // record name to its list in `migrated`.
-    ^migrated_names: name_column_table()
-    ^migrated_rows: name_column()
-    ^migrated: [[Int]]{}
     ^conversions: [{from_ty: String, to_ty: String}]{}
     // A checked program holds each accepted top-level conversion into a
     // failure domain as its lowered routine (sema_error_conversion_items); a
     // parsed one, a nested one and every value conversion
     // (`impl Label.From(String)`) still hold the item.
     ^functions: [String]{}
-    loop (item_index, item) in items {
+    loop item in items {
         if item == {
-            .Migration(migration) -> {
-                if name_column_get(migrated_names, migrated_rows, sema_program_name_text(program, migration.type_name)) == {
-                    .Val(row) -> migrated[row].push(item_index)
-                    .None -> {
-                        name_column_set(^migrated_names, ^migrated_rows, sema_program_name_text(program, migration.type_name), migrated.len())
-                        migrated.push([Int]{item_index})
-                    }
-                }
-            }
             .ErrorConv(conversion) -> {
                 conversions.push({from_ty: sema_program_name_text(program, conversion.from_ty), to_ty: sema_program_name_text(program, conversion.to_ty)})
             }
@@ -88,9 +74,10 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                     }
                 }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
+    plans: sema_migration_plans(program.registration_graph.interner.names, items)
     loop item in items {
         if item == .Struct(definition) {
             if !sema_schema_published(definition) { skip }
@@ -102,120 +89,85 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                 current.push(SnapshotField{name: sema_program_name_text(program, field.name), ty: type_name(field.ty)})
             }
             old: baseline.fields
-            migrated_row: name_column_get(migrated_names, migrated_rows, sema_program_name_text(program, definition.name))
-            name: definition.name
-            if migrated_row == .Val(row) {
-                loop migration_index in migrated[row] {
-                    if items[migration_index] == .Migration(migration) {
-                        loop operation in migration.ops {
-                            if operation == {
-                                .Remove(field, _) -> {
-                                    if {
-                                        sema_schema_field_type(current, sema_program_name_text(program, field)) != None -> {
-                                            diagnostics.push(sema_schema_remove_present(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
-                                        }
-                                        sema_schema_field_type(old, sema_program_name_text(program, field)) == None -> {
-                                            diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "remove", span))
-                                        }
-                                    }
-                                }
-                                .Add(field, _, ty, _, _, _, _) -> {
-                                    declared: type_name(ty)
-                                    if {
-                                        sema_schema_field_type(old, sema_program_name_text(program, field)) != None -> {
-                                            diagnostics.push(sema_schema_add_old(sema_program_name_text(program, name), sema_program_name_text(program, field), span))
-                                        }
-                                        sema_schema_field_type(current, sema_program_name_text(program, field)) == .Val(actual) -> {
-                                            if {
-                                                actual != declared -> {
-                                                    diagnostics.push(sema_schema_add_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared, actual, span))
-                                                }
-                                                sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
-                                                    loop added in definition.fields {
-                                                        ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
-                                                        if added.name == field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
-                                                            diagnostics.push(sema_schema_add_decode(sema_program_name_text(program, name), sema_program_name_text(program, field), actual, span))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        else -> diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "add", span))
-                                    }
-                                }
-                                .Change(field, _, from, _, to, _, _, _, _) -> {
-                                    old_type: sema_schema_field_type(old, sema_program_name_text(program, field))
-                                    new_type: sema_schema_field_type(current, sema_program_name_text(program, field))
-                                    if {
-                                        old_type == .Val(old_ty) -> {
-                                            if {
-                                                new_type == .Val(new_ty) -> {
-                                                    declared_from: type_name(from)
-                                                    declared_to: type_name(to)
-                                                    if old_ty != declared_from || new_ty != declared_to {
-                                                        diagnostics.push(sema_schema_change_mismatch(sema_program_name_text(program, name), sema_program_name_text(program, field), declared_from, declared_to, old_ty, new_ty, span))
-                                                    }
-                                                }
-                                                else -> {
-                                                    diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
-                                                }
-                                            }
-                                        }
-                                        else -> {
-                                            diagnostics.push(sema_schema_unknown(sema_program_name_text(program, name), sema_program_name_text(program, field), "change", span))
-                                        }
-                                    }
-                                }
-                                .Rename(_, _, _, _) -> {}
+            name: sema_program_name_text(program, definition.name)
+            ^steps: [SemaMigrationStep]{}
+            loop plan in plans {
+                if plan.record != name { skip }
+                loop step in plan.steps { steps.push(step) }
+            }
+            loop step in steps {
+                if step.verb == {
+                    "remove" -> {
+                        if {
+                            sema_schema_field_type(current, step.field) != None -> {
+                                diagnostics.push(sema_schema_remove_present(name, step.field, span))
+                            }
+                            sema_schema_field_type(old, step.field) == None -> {
+                                diagnostics.push(sema_schema_unknown(name, step.field, "remove", span))
                             }
                         }
                     }
+                    "add" -> {
+                        declared: step.to_type
+                        if {
+                            sema_schema_field_type(old, step.field) != None -> {
+                                diagnostics.push(sema_schema_add_old(name, step.field, span))
+                            }
+                            sema_schema_field_type(current, step.field) == .Val(actual) -> {
+                                if {
+                                    actual != declared -> {
+                                        diagnostics.push(sema_schema_add_mismatch(name, step.field, declared, actual, span))
+                                    }
+                                    sema_schema_codec(^type_delta, definition, "Decode", environment, program) && !sema_schema_codec(^type_delta, definition, "Encode", environment, program) -> {
+                                        loop added in definition.fields {
+                                            ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, added.ty)
+                                            if sema_program_name_text(program, added.name) == step.field && !sema_schema_decodable(^type_delta, ty_id, environment, program) {
+                                                diagnostics.push(sema_schema_add_decode(name, step.field, actual, span))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> diagnostics.push(sema_schema_unknown(name, step.field, "add", span))
+                        }
+                    }
+                    "change" -> {
+                        old_type: sema_schema_field_type(old, step.field)
+                        new_type: sema_schema_field_type(current, step.field)
+                        if old_type == .Val(old_ty) && new_type == .Val(new_ty) {
+                            if old_ty != step.from_type || new_ty != step.to_type {
+                                diagnostics.push(sema_schema_change_mismatch(name, step.field, step.from_type, step.to_type, old_ty, new_ty, span))
+                            }
+                        } else {
+                            diagnostics.push(sema_schema_unknown(name, step.field, "change", span))
+                        }
+                    }
+                    else -> {}
                 }
             }
             loop field in baseline.fields {
                 if sema_schema_field_type(current, field.name) != None { skip }
                 ^bridged: false
-                if migrated_row == .Val(row) {
-                    loop migration_index in migrated[row] {
-                        if items[migration_index] == .Migration(migration) {
-                            loop operation in migration.ops {
-                                if operation == {
-                                    .Rename(from, _, to, _) -> {
-                                        if sema_schema_field_type(current, sema_program_name_text(program, to)) == .Val(actual) {
-                                            if sema_program_name_text(program, from) == field.name && actual == field.ty { bridged = true }
-                                        }
-                                    }
-                                    .Remove(removed, _) -> {
-                                        if sema_program_name_text(program, removed) == field.name { bridged = true }
-                                    }
-                                    .Add(_, _, _, _, _, _, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
-                                }
-                            }
-                        }
+                loop step in steps {
+                    if step.verb == "rename" && step.field == field.name {
+                        if sema_schema_field_type(current, step.to) == .Val(actual) && actual == field.ty { bridged = true }
                     }
+                    if step.verb == "remove" && step.field == field.name { bridged = true }
                 }
                 if !bridged {
-                    diagnostics.push(sema_schema_dropped(sema_program_name_text(program, name), field.name, baseline.published_version, span))
+                    diagnostics.push(sema_schema_dropped(name, field.name, baseline.published_version, span))
                 }
             }
             loop field in definition.fields {
-                old_ty: sema_schema_field_type(old, sema_program_name_text(program, field.name)) ?? skip
+                field_name: sema_program_name_text(program, field.name)
+                old_ty: sema_schema_field_type(old, field_name) ?? skip
                 new_ty: type_name(field.ty)
                 if old_ty == new_ty { skip }
                 ^converter: Bool?{None}
-                if migrated_row == .Val(row) {
-                    loop migration_index in migrated[row] {
-                        if items[migration_index] == .Migration(migration) {
-                            loop operation in migration.ops {
-                                if operation == .Change(changed, _, from, _, to, _, via, _, _) {
-                                    if changed == field.name && type_name(from) == old_ty && type_name(to) == new_ty {
-                                        converter = Val(via != None)
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                        if converter != None { break }
+                loop step in steps {
+                    if step.verb == "change" && step.field == field_name && step.from_type == old_ty && step.to_type == new_ty {
+                        converter = Val(step.helper != "")
+                        break
                     }
                 }
                 if converter == {
@@ -228,37 +180,24 @@ check_schema_migrations: fn(type_delta: ^[InternerDelta], items: [Item], snapsho
                                 }
                             }
                             if !has_impl {
-                                diagnostics.push(sema_schema_no_converter(sema_program_name_text(program, name), sema_program_name_text(program, field.name), old_ty, new_ty, span))
+                                diagnostics.push(sema_schema_no_converter(name, field_name, old_ty, new_ty, span))
                             }
                         }
                     }
                     .None -> {
-                        diagnostics.push(sema_schema_changed(sema_program_name_text(program, name), sema_program_name_text(program, field.name), old_ty, new_ty, span))
+                        diagnostics.push(sema_schema_changed(name, field_name, old_ty, new_ty, span))
                     }
                 }
             }
             loop field in definition.fields {
-                if sema_wire_field_is_synthetic(sema_program_name_text(program, field.name)) { skip }
-                if sema_schema_field_type(old, sema_program_name_text(program, field.name)) != None { skip }
+                field_name: sema_program_name_text(program, field.name)
+                if sema_wire_field_is_synthetic(field_name) { skip }
+                if sema_schema_field_type(old, field_name) != None { skip }
                 ^supplied: false
-                if migrated_row == .Val(row) {
-                    loop migration_index in migrated[row] {
-                        if items[migration_index] == .Migration(migration) {
-                            loop operation in migration.ops {
-                                if operation == {
-                                    .Rename(_, _, to, _) -> {
-                                        if to == field.name { supplied = true }
-                                    }
-                                    .Add(added, _, _, _, _, _, _) -> {
-                                        if added == field.name { supplied = true }
-                                    }
-                                    .Remove(_, _) | .Change(_, _, _, _, _, _, _, _, _) -> {}
-                                }
-                            }
-                        }
-                    }
+                loop step in steps {
+                    if (step.verb == "rename" && step.to == field_name) || (step.verb == "add" && step.field == field_name) { supplied = true }
                 }
-                if !supplied { diagnostics.push(sema_schema_added(sema_program_name_text(program, name), sema_program_name_text(program, field.name), span)) }
+                if !supplied { diagnostics.push(sema_schema_added(name, field_name, span)) }
             }
         }
     }
@@ -276,11 +215,11 @@ sema_schema_field_type: fn(fields: [SnapshotField], name: String) -> String? {
 }
 
 sema_schema_dropped: fn(name: String, field: String, version: String, span: Span) -> Diagnostic {
-    sema_error("E0910", span, "the published record `{name}` dropped `{field}` since version `{version}`, with no migration to bridge it", "`#Codable(published)` pins a record's saved shape at release; old data written with `{field}` could no longer be read", "add `migration {name} {{ remove {field} }}` to delete it, `migration {name} {{ rename {field} -> <new> }}` if you renamed it, or bump the major version")
+    sema_error("E0910", span, "the published record `{name}` dropped `{field}` since version `{version}`, with no migration to bridge it", "`#Codable(published)` pins a record's saved shape at release; old data written with `{field}` could no longer be read", "add `{name}History: Migration{{ record {name}; remove {field} }}` to delete it, `{name}History: Migration{{ record {name}; rename {field} -> <new> }}` if you renamed it, or bump the major version")
 }
 
 sema_schema_changed: fn(name: String, field: String, old: String, current: String, span: Span) -> Diagnostic {
-    sema_error("E0910", span, "the published record `{name}` changed `{field}` from `{old}` to `{current}`, with no migration to bridge it", "`#Codable(published)` pins a record's saved shape at release; old data stored at the previous type could no longer be read", "add `migration {name} {{ change {field}: {old} -> {current} via {{ fn(old) {{ … }} }} }}`, or bump the major version")
+    sema_error("E0910", span, "the published record `{name}` changed `{field}` from `{old}` to `{current}`, with no migration to bridge it", "`#Codable(published)` pins a record's saved shape at release; old data stored at the previous type could no longer be read", "add `{name}History: Migration{{ record {name}; change {field}: {old} -> {current} via {{ fn(old) {{ … }} }} }}`, or bump the major version")
 }
 
 sema_schema_no_converter: fn(name: String, field: String, old: String, current: String, span: Span) -> Diagnostic {
@@ -288,15 +227,15 @@ sema_schema_no_converter: fn(name: String, field: String, old: String, current: 
 }
 
 sema_schema_added: fn(name: String, field: String, span: Span) -> Diagnostic {
-    sema_error("E0910", span, "the published record `{name}` added `{field}`, but old data has no value for it", "`#Codable(published)` records already written without this field can't be read unless there's a default to fill it in", "add `migration {name} {{ add {field}: <Type> = <default> }}` to supply the value, or bump the major version")
+    sema_error("E0910", span, "the published record `{name}` added `{field}`, but old data has no value for it", "`#Codable(published)` records already written without this field can't be read unless there's a default to fill it in", "add `{name}History: Migration{{ record {name}; add {field}: <Type> = <default> }}` to supply the value, or bump the major version")
 }
 
 sema_schema_remove_present: fn(name: String, field: String, span: Span) -> Diagnostic {
-    sema_error("E0910", span, "the migration removes `{field}`, but `{name}` still has that field", "a `remove` op declares a field is gone, but the current `#Codable(published)` struct still defines it", "delete the field from `{name}: struct`, or drop the `remove {field}` line")
+    sema_error("E0910", span, "the migration removes `{field}`, but `{name}` still has that field", "a `remove` op declares a field is gone, but the current `#Codable(published)` struct still defines it", "delete the field from `{name}: struct`, or drop the `remove {field}` step")
 }
 
 sema_schema_add_old: fn(name: String, field: String, span: Span) -> Diagnostic {
-    sema_error("E0910", span, "the migration adds `{field}`, but `{name}` already had that field", "an `add` op declares a brand-new field, but the prior published snapshot already records this one", "drop the `add {field}` line; if its type changed, use `change` instead")
+    sema_error("E0910", span, "the migration adds `{field}`, but `{name}` already had that field", "an `add` op declares a brand-new field, but the prior published snapshot already records this one", "drop the `add {field}` step; if its type changed, use `change` instead")
 }
 
 sema_schema_change_mismatch: fn(name: String, field: String, from: String, to: String, old: String, current: String, span: Span) -> Diagnostic {
@@ -312,7 +251,7 @@ sema_schema_add_decode: fn(name: String, field: String, ty: String, span: Span) 
 }
 
 sema_schema_unknown: fn(name: String, field: String, verb: String, span: Span) -> Diagnostic {
-    sema_error("E0910", span, "the `{verb} {field}` migration on `{name}` names a field that doesn't exist", "a migration op must reference a field of this record — either its published shape or its current one", "check the spelling of `{field}`, or remove the `{verb}` op")
+    sema_error("E0910", span, "the `{verb} {field}` migration on `{name}` names a field that doesn't exist", "a migration op must reference a field of this record — either its published shape or its current one", "check the spelling of `{field}`, or remove the `{verb}` step")
 }
 
 // Enters module `module_index` in the pass's scope environment; with none

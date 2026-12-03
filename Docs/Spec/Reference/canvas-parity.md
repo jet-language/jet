@@ -46,8 +46,6 @@ graph gesture. The coverage labels mean:
 - [Item::CModule] status=unsupported expert FFI surface, source edits only.
 - [Item::CodeModule] status=readonly module facts, source edits.
 - [Item::ErrorConv] status=readonly conversion facts, source edits.
-- [Item::Migration] status=readonly schema-evolution facts, source edits.
-- [Item::ProtocolDecl] status=readonly protocol facts, source edits.
 - [Item::TemplateLoop] status=readonly item-template expansion facts, source
   edits.
 - [Item::GenericModule] status=readonly module-template facts, source edits.

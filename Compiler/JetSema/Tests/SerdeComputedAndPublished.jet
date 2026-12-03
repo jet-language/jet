@@ -174,7 +174,10 @@ serde_compile_clean: fn(label: String, source: String) Err! {
     // Published struct with #Secret and migration must stay clean and keep synthetic
     // wire fields invisible to schema snapshots and migration checks.
     migrated_source: [String]{
-        "use json: core.encoding.json",
+        "use {{",
+        "    json: core.encoding.json",
+        "    core.encoding.migration.[Migration]",
+        "}}",
         "",
         "#Codable(published)",
         "Account: struct {{",
@@ -183,7 +186,8 @@ serde_compile_clean: fn(label: String, source: String) Err! {
         "    active: Bool,",
         "    token: #Secret String,",
         "}}",
-        "migration Account {{",
+        "AccountHistory: Migration{{",
+        "    record Account",
         "    rename name -> title",
         "    add active: Bool = true",
         "}}",
@@ -194,7 +198,10 @@ serde_compile_clean: fn(label: String, source: String) Err! {
     }.join("\n")
     serde_compile_clean("published_secret_migration", migrated_source)!
 
-    // Verify expanded published struct still snapshots only written fields and passes migration check.
+    // Verify expanded published struct still snapshots only written fields. The
+    // migration check against the old shape needs the evaluated `Migration`,
+    // which Tests/UI/published_schema_migrated.jet and
+    // Examples/Data/TableSecretMigration.jet prove.
     ^parsed: parse_source(migrated_source.bytes())
     assert(parsed.diagnostics.len() == 0, "migrated_source parsed")
     ^items: parsed.program.items.move()
@@ -210,25 +217,4 @@ serde_compile_clean: fn(label: String, source: String) Err! {
         }
     }
     assert(found_account, "expanded Account struct present")
-    ^baseline: SchemaSnapshots{}
-    sema_schema_snapshots_put(
-        ^baseline,
-        "Account",
-        SchemaSnapshot{
-            schema_version: U32{1},
-            type_name: "Account",
-            published_version: "1.0.0",
-            squashed_before: None,
-            fields: [SnapshotField]{
-                SnapshotField{name: "id", ty: "Int"},
-                SnapshotField{name: "name", ty: "String"},
-                SnapshotField{name: "token", ty: "#Secret String"},
-            },
-        },
-    )
-    ^snap_program: sema_program_tables_snapshot(^td)
-    snap_program.registration_graph.interner.names = parsed.names.move()
-    mig_diags: check_schema_migrations(^td, items, baseline, None, snap_program)
-    mig_problems: [loop d in mig_diags { "{d.code}: {d.what}" }]
-    assert(mig_diags.len() == 0, "unexpected migration diagnostics: {mig_problems.join("; ")}")
 }

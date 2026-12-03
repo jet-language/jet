@@ -1552,10 +1552,15 @@ defined in the compile-time section above.
 `#Codable(published) Name: struct { … }` marks a public record whose field layout is
 snapshotted under `.jet/cache/schema/`. A later project build compares the
 current shape with that snapshot by field name, ignoring order. A breaking shape
-change is E0910 unless a `migration` block declares it. The four operations are:
+change is E0910 unless a migration declares it. A migration is a library DSL,
+`Migration` from `core.encoding.migration`: its first line names the record it
+migrates, and each further line is one of four steps:
 
 ```jet
-migration UserRecord {
+use core.encoding.migration.[Migration]
+
+UserRecordHistory: Migration{
+    record UserRecord
     rename name -> display_name
     remove legacy_id
     add verified: Bool = false
@@ -1566,8 +1571,8 @@ migration UserRecord {
 `rename` targets an existing field of the same type. `change` resolves its
 converter in order: inline `via { … }`, an in-scope `impl New.From(Old)`, then an
 E0910 asking for one. `add` supplies the value for old records. There is no
-`reorder` operation because field order is not a breaking shape change. `drop`
-and `reorder`, and other unknown verbs, teach E0911. An operation that contradicts
+`reorder` step because field order is not a breaking shape change. `drop`
+and `reorder`, and other unknown verbs, teach E0911. A step that contradicts
 the real shape is itself an E0910-family error. A single-file run accepts the
 marker but enforces the comparison only when a project snapshot exists.
 
@@ -1581,17 +1586,17 @@ Typed `decode<T>` is the one codec contract and returns `T ![FieldError]` (or
 `[T] ![FieldError]` for CSV). Schema migration is silent inside that call; it
 has no second decoder or migration-report result.
 
-For a concrete `#Codable(published)` type that derives `Decode` and has migration
-blocks, decode first tries the current shape. If that fails, it compares the
+For a concrete `#Codable(published)` type that derives `Decode` and has
+migrations, decode first tries the current shape. If that fails, it compares the
 wire key set (after any field `#Rename` and type `#Rename(.Case)` treatment) with historical shapes
 from newest to oldest, rewrites the first match forward in source order, and
-decodes the current shape. The `rename` operation moves a
+decodes the current shape. The `rename` step moves a
 key, `remove` drops it, `add` evaluates its default, and `change` decodes,
 converts, and re-encodes the old field; an old value that does not decode
 fails the call with that field's errors. A converter
 and an `add` default are ordinary Jet expressions checked and lowered through
 the normal pipeline. If no shape matches, the original decode error is
-returned. Types with no migration blocks pay no chain cost, and CSV applies the
+returned. Types with no migration pay no chain cost, and CSV applies the
 chain per row.
 
 ### Struct layout
@@ -4609,7 +4614,7 @@ qualifier or `priv(package)` on a top-level declaration other than a module
 siblings call each other freely.
 
 A member import names any top-level declaration: a function, type, enum,
-trait, tag, protocol, or constant. A constant is declared like any other item,
+trait, tag, or constant. A constant is declared like any other item,
 `MAX_ITEMS: 8`, and is read qualified (`limits.MAX_ITEMS`) or by name after
 `use limits.[MAX_ITEMS]`. A `use` inside an inline-module body follows the
 same rule.
