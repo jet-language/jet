@@ -1,5 +1,6 @@
 // Borrowed View<U8> windows from MappedFile and SharedGuard<MappedFile> cannot
-// escape their owner's lifetime or outlive a move of the mapping.
+// escape their owner's lifetime or outlive a move of the mapping, bare or
+// nested in a carrier (`Ok(Val(view))`, a record field, a value-`if` arm).
 use files: core.files
 
 escape_mapped: fn(path: String) -> View<U8> {
@@ -17,6 +18,38 @@ move_while_viewed: fn(path: String) {
     v: m.window_len(0, 0) !! panic("window")
     m2: m.move()
     print("{v.len()} {m2.len()}")
+}
+
+#Error
+Missing: struct {}
+
+nested_mapped: fn(path: String) -> View<U8>? Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    Ok(Val(w))
+}
+
+nested_guard: fn(shared: Shared<files.MappedFile>) -> View<U8>? Missing! {
+    g: shared.guard_read()
+    w: g.value.window(0, 4) !! return Err(Missing{})
+    Ok(Val(w))
+}
+
+nested_list: fn() -> View<U8>? Missing! {
+    buf: [U8]{1, 2, 3, 4}
+    Ok(Val(buf[0..<4]))
+}
+
+nested_field: fn(path: String) -> {view: View<U8>?, len: Int} Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    Ok({view: Val(w), len: 4})
+}
+
+nested_arm: fn(path: String, first: Bool) -> View<U8>? Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    if first { Ok(Val(w)) } else { Ok(None) }
 }
 
 run: fn() {

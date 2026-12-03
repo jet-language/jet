@@ -8378,7 +8378,10 @@ ir_list_index: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, index: I
         if ir_failed(b) || list < 0 { return -1 }
     }
     row: ir_list_item(^m, p, b, list) ?? return ir_fail_slot(^b, span, "index read of {ir_type_name(m, p, base_ty)}")
+    // An early exit out of the index ends a fresh handle the List is lent from.
+    guard: ir_guard_lent_handle_base(^m, p, ^b, lent_base, span)
     address: ir_checked_element(^m, p, ^b, list, index, row, span)
+    ir_unguard_lent_handle_base(^b, guard)
     if ir_failed(b) { return -1 }
     read: ir_load_at(m, ^b, address, 0, row)
     ir_end_read_base(^m, p, ^b, if lent_base >= 0 { lent_base } else { list }, read, span)
@@ -8920,7 +8923,10 @@ ir_slice: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base: Int, s
         if ir_failed(b) || source < 0 { return -1 }
     }
     text: ir_untag(m, p, base_ty) == TYPE_ID_STRING
+    // An early exit out of the bounds ends a fresh handle the List is lent from.
+    guard: ir_guard_lent_handle_base(^m, p, ^b, lent_base, span)
     bounds: ir_slice_bounds(^m, p, ^b, start, end, range, text, span)
+    ir_unguard_lent_handle_base(^b, guard)
     if ir_failed(b) || bounds.len() != 3 { return -1 }
     if location.line > 0 { b.line = location.line }
     ^args: [Int]{source}
@@ -9015,13 +9021,17 @@ ir_view_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver:
         if ir_failed(b) || source < 0 { return -1 }
     }
     element_row: ir_list_item(^m, p, b, source) ?? return ir_fail_slot(^b, span, "a view of {ir_type_name(m, p, receiver_ty)}")
-    bounds: if args.len() == {
-        1 -> ir_slice_bounds(^m, p, ^b, args[0], args[0], Val(args[0]), false, span)
-        2 -> ir_slice_bounds(^m, p, ^b, args[0], args[1], None, false, span)
-        else -> {
-            return ir_fail_slot(^b, span, "a view with {args.len()} bounds")
-        }
+    if args.len() != 1 && args.len() != 2 {
+        return ir_fail_slot(^b, span, "a view with {args.len()} bounds")
     }
+    // An early exit out of the bounds ends a fresh handle the List is lent from.
+    guard: ir_guard_lent_handle_base(^m, p, ^b, lent_base, span)
+    bounds: if args.len() == 1 {
+        ir_slice_bounds(^m, p, ^b, args[0], args[0], Val(args[0]), false, span)
+    } else {
+        ir_slice_bounds(^m, p, ^b, args[0], args[1], None, false, span)
+    }
+    ir_unguard_lent_handle_base(^b, guard)
     if ir_failed(b) || bounds.len() != 3 { return -1 }
     if line > 0 { b.line = line }
     window: ir_list_window(p, ^m, ^b, row, source, element_row, bounds, line, true)

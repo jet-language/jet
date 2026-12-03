@@ -1,0 +1,58 @@
+// A read through the bytes of a MappedFile made in the same expression ends
+// that MappedFile when its index or bounds leave early through `!`: an
+// indexed byte, a View slice, and an owned slice each give the file back,
+// so the next write to it succeeds. The same reads that complete end it once.
+use files: core.files
+
+#Error
+Boom: struct {
+    at: String,
+}
+
+at_or_fail: fn(at: Int, fail: Bool) -> Int Boom! {
+    if fail { return Err(Boom{at: "bound"}) }
+    at
+}
+
+view_len: fn(v: View<U8>) -> Int { v.len() }
+
+owned_len: fn(v: [U8]) -> Int { v.len() }
+
+indexed: fn(path: String, fail: Bool) -[FS.Read]> Int Boom! {
+    byte: (files.map(path) !! return Err(Boom{at: "map"})).bytes[at_or_fail(1, fail)!]
+    Int{byte}
+}
+
+viewed: fn(path: String, fail: Bool) -[FS.Read]> Int Boom! {
+    view_len((files.map(path) !! return Err(Boom{at: "map"})).bytes[0..<at_or_fail(3, fail)!])
+}
+
+owned: fn(path: String, fail: Bool) -[FS.Read]> Int Boom! {
+    owned_len((files.map(path) !! return Err(Boom{at: "map"})).bytes[0..<at_or_fail(4, fail)!])
+}
+
+outcome: fn(result: Int Boom!) -> String {
+    if result == {
+        .Ok(value) -> "ok {value}"
+        .Err(e) -> "left at {e.at}"
+    }
+}
+
+rewrite: fn(path: String, text: String) -[FS.Write]> String {
+    if files.write(path, text) == {
+        .Ok(_) -> "written"
+        .Err(e) -> "refused: {e}"
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("map-early-exit")!
+    path: files.join(scratch.path, "bytes.bin")
+    files.write(path, "abcdef")!
+    print("indexed exit: {outcome(indexed(path, true))}, then {rewrite(path, "bbcdef")}")
+    print("view exit: {outcome(viewed(path, true))}, then {rewrite(path, "cbcdef")}")
+    print("owned exit: {outcome(owned(path, true))}, then {rewrite(path, "dbcdef")}")
+    print("indexed read: {outcome(indexed(path, false))}, then {rewrite(path, "ebcdef")}")
+    print("view read: {outcome(viewed(path, false))}, then {rewrite(path, "fbcdef")}")
+    print("owned read: {outcome(owned(path, false))}, then {rewrite(path, "gbcdef")}")
+}

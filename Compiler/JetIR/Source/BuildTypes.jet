@@ -1405,6 +1405,37 @@ ir_hold_lent_handle_base: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: In
     ir_hold_statement_guard(^b, base, glue, drops)
 }
 
+// Guards a fresh handle `base` while the index or bounds read through its
+// lent List field are built: an early exit out of them (`!`, `?`, a
+// return) ends it (ir_exit_statement_guards). Once they are built the
+// caller drops the guard (ir_unguard_lent_handle_base) and ends or holds
+// `base` itself, so it ends once on every path. The guard's index, -1 when
+// `base` needs no end.
+ir_guard_lent_handle_base: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, span: Span) -> Int {
+    if base < 0 || !b.fresh[base] || b.views.get(base) != None || ir_lent(b, base) {
+        return -1
+    }
+    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[base], false, span)
+    if ir_failed(b) {
+        return -1
+    }
+    drops: ir_has_drop(m, b, base)
+    if glue < 0 && !drops {
+        return -1
+    }
+    at: b.statement_guards.len()
+    ir_hold_statement_guard(^b, base, glue, drops)
+    at
+}
+
+// Drops the guard ir_guard_lent_handle_base took at `at`.
+ir_unguard_lent_handle_base: fn(b: ^IRBuilder, at: Int) {
+    if at < 0 || at >= b.statement_guards.len() {
+        return
+    }
+    _: b.statement_guards.remove(at, .Slot)
+}
+
 // The runtime record a value of `ty` crosses a route as: a struct or payload
 // enum the program lays out itself whose runtime handle row has a record
 // schema.
