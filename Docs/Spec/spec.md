@@ -2524,7 +2524,12 @@ normalized exponents and division subtracts them, so `Length / Time` is
 index and API snapshots serialize normalized identity and numeric base; runtime
 values carry only the numeric base (D-SHAPE-QUANTITY1).
 
-Currency remains nominal. A user quantity family declares a base and exact
+Currency remains nominal. A `#UnitFamily` declaration (`#UnitFamily(Currency) { usd, eur }`
+or `#UnitFamily(Length, base: m) { ... }`) is Jet's single unit-family model:
+the compiler owns the closed dimension, rational scale/offset, and affine
+algebra checker, and generic code abstracts over units through
+`Quantity<Dimension, Kind>` bounds with no separate `Unit` trait
+(`D-UNITFAMILY-FORM1=A`). A user quantity family declares a base and exact
 rational scale/offset with stable package identity. A nonzero offset mints
 separate `Point` and `Delta` types for each member. Sema owns closed affine
 algebra and exactness: implicit conversion is value-aware and never rounds,
