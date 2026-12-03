@@ -1,0 +1,116 @@
+// Seeded mutations of mix(key, data) = (key op data) + data, with `key`
+// fixed, selected by the compiler's own x86-64 and wasm32 selectors. The
+// plain function passes the fixed-timing validators; a mutation that divides
+// the fixed key, or adds it with a trap on overflow, is refused, and a target
+// with no validator refuses even the plain function.
+use {
+    jet_foundation.[TYPE_ID_U64]
+    jet_backend.[X64EmitRow]
+    jet_ir.[IRModule, IROp, IRSlotKind, IR_OVERFLOW_TRAP, IR_OVERFLOW_WRAP, ir_emit, ir_function_new, ir_intern_name, ir_module_new, ir_scalar_type_row, ir_slot, ir_timing_check_selected, ir_x64_compile_function, ir_x64_tables]
+    jet_timing_check.[TimingCode]
+    jet_web.[WebRef, WebState, web_function_sig, web_select_function]
+}
+
+// mix(key, data) = (key `op` data) + data under `overflow`, with `key` fixed
+// when `fixed`, as `m`'s one function.
+seeded_module: fn(op: IROp, overflow: Int, fixed: Bool) -> IRModule {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_U64)
+    ^f: ir_function_new(^m, "mix", "test:timing.jet.mix", "", "timing.jet", 1)
+    key: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "key"), 1)
+    data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
+    f.result = word
+    mixed: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+    sum: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+    f.slot_fixed[key] = fixed
+    ^_: ir_emit(^f, op, mixed, key, data, overflow, 2)
+    ^_: ir_emit(^f, IROp.Add, sum, mixed, data, IR_OVERFLOW_WRAP, 3)
+    ^_: ir_emit(^f, IROp.Return, -1, sum, -1, -1, 3)
+    m.functions.push(f)
+    m
+}
+
+// The selection errors of the seeded function on x86-64.
+seeded_x64: fn(op: IROp, overflow: Int) -> [String] {
+    m: seeded_module(op, overflow, true)
+    compiled: ir_x64_compile_function(m, ir_x64_tables(m), 0)
+    compiled.errors.move()
+}
+
+// The selection errors of the seeded function on wasm32.
+seeded_wasm32: fn(op: IROp, overflow: Int) -> [String] {
+    m: seeded_module(op, overflow, true)
+    tables: ir_x64_tables(m)
+    // Each selector text (a stop's message) at address 0.
+    ^data_at: [Int]{}
+    loop _ in tables.lengths { data_at.push(0) }
+    ^st: WebState{
+        app: false,
+        stop_points: false,
+        data_at: data_at,
+        table_base: 0,
+        slots: [Int]{-1},
+        slot_rows: [Int]{},
+        types: [String]{},
+        type_rows: [String:Int]{},
+        refs: [WebRef]{},
+        ref_rows: [String:Int]{},
+        internal: [String:Int]{},
+        exports: [String:String]{},
+        hosts: [String:Bool]{},
+        sigs: [String]{web_function_sig(m, m.functions[0])},
+        poll: -1,
+        trap: -1,
+        turn: -1,
+        armed: -1,
+        errors: [String]{},
+    }
+    ^_: web_select_function(^st, m, tables, 0)
+    st.errors.move()
+}
+
+seeded_has: fn(errors: [String], text: String) -> Bool {
+    loop error in errors {
+        if error.contains(text) { return true }
+    }
+    false
+}
+
+#Test("x86-64: the plain function passes and a seeded division and trap are refused") {
+    assert_eq(seeded_x64(IROp.BitXor, IR_OVERFLOW_WRAP).len(), 0)
+    assert_eq(seeded_x64(IROp.Mul, IR_OVERFLOW_WRAP).len(), 0)
+    divided: seeded_x64(IROp.Div, IR_OVERFLOW_WRAP)
+    assert(divided.len() > 0)
+    assert(divided[0].starts_with("mix: instruction 0 (div) at timing.jet:2: fixed timing: "))
+    assert(seeded_has(divided, "a fixed operand meets an instruction the x86-64 table has no row for"))
+    assert(seeded_has(divided, "a division of a fixed value (`emit 0 div"))
+    trapped: seeded_x64(IROp.Add, IR_OVERFLOW_TRAP)
+    assert(seeded_has(trapped, "a stop decided by a fixed value (`emit 0 jcc"))
+}
+
+#Test("wasm32: the plain function passes and a seeded division is refused") {
+    assert_eq(seeded_wasm32(IROp.BitXor, IR_OVERFLOW_WRAP).len(), 0)
+    divided: seeded_wasm32(IROp.Div, IR_OVERFLOW_WRAP)
+    assert(seeded_has(divided, "mix: instruction 0 (div) at timing.jet:2: fixed timing: a fixed operand meets `i64.div_u`, which the wasm32 table has no row for"))
+}
+
+#Test("a target with no validator refuses a function with a fixed slot and never sees one without") {
+    m: seeded_module(IROp.BitXor, IR_OVERFLOW_WRAP, true)
+    ^errors: [String]{}
+    code: TimingCode.X64Log{log: [X64EmitRow]{}}
+    ir_timing_check_selected(m, m.functions[0], "aarch64", ^^code, ^errors)
+    assert_eq(errors.len(), 1)
+    assert_eq(errors[0], "mix: fixed timing: no validator is registered for target `aarch64`, so its selected code is refused unchecked")
+    public: seeded_module(IROp.Div, IR_OVERFLOW_WRAP, false)
+    again: TimingCode.X64Log{log: [X64EmitRow]{}}
+    ir_timing_check_selected(public, public.functions[0], "aarch64", ^^again, ^errors)
+    assert_eq(errors.len(), 1)
+    assert_eq(seeded_x64_public(IROp.Div).len(), 0)
+}
+
+// An unmarked function's x86-64 selection: no validator runs.
+seeded_x64_public: fn(op: IROp) -> [String] {
+    m: seeded_module(op, IR_OVERFLOW_WRAP, false)
+    compiled: ir_x64_compile_function(m, ir_x64_tables(m), 0)
+    compiled.errors.move()
+}

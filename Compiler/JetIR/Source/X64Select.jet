@@ -30,6 +30,7 @@
 use {
     core.collections.[Rows]
     jet_foundation.[Type, compiler_threads_single, name_count, name_empty, name_find, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_I8, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U16, TYPE_ID_U64, TYPE_ID_U8]
+    jet_timing_check.[TimingCode, TIMING_TARGET_X64]
     jet_backend.[
         X64Alu,
         X64CallArgument,
@@ -6188,7 +6189,8 @@ ir_x64_stack_saved_xmm: fn(xmm: Int) -> Int {
 }
 
 // Function row `row` (`f`, borrowed from `m`). A function with a fixed slot
-// keeps its encoder's emission log for the fixed-timing check (Timing.jet).
+// keeps its encoder's emission log for the fixed-timing check (Timing.jet
+// ir_timing_check_selected).
 ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables, row: Int, poll_in: Int{-2}, trap_in: Int{-2}, turn_in: Int{-2}, zone_plot_in: Int{-2}, zone_frame_in: Int{-2}) -> IRX64FunctionResult {
     checked: ir_timing_marked(f)
     logged: tables.logged
@@ -6609,7 +6611,10 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     }
     name: ir_name(m, if f.symbol.id != U32{0} { f.symbol } else if f.key.id != U32{0} { f.key } else { f.name })
     log: if logged { ir_x64_log_text(m, f, e.code) } else { [String]{} }
-    if checked { ir_timing_x64_check(m, f, e.code.log, ^e.errors) }
+    if checked {
+        code: TimingCode.X64Log{log: e.code.log.move()}
+        ir_timing_check_selected(m, f, TIMING_TARGET_X64, ^^code, ^e.errors)
+    }
     IRX64FunctionResult{
         function: X64CompiledFunction{id: X64FunctionID{value: row}, name: name, code: e.code.bytes.move(), relocs: e.relocs.move(), align: align, zones: zones, zone_ends: zone_ends},
         debug: X64FunctionDebug{lines: lines.move(), body: body_at, cfi: cfi.move(), ranges: ranges.move(), stack: stack, dynamic: e.dynamic, inlines: ir_x64_inline_ranges(f, positions), allocs: allocs, calls: e.calls.move()},

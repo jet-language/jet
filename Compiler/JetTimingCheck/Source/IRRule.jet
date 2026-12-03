@@ -1,0 +1,55 @@
+// IR Lint's fixed rule (JetIR Lint.jet runs it after the build and after
+// each optimizer pass, rule IR_LINT_FIXED). No fixed slot may be an If's or
+// BrIf's test, a Div's, Rem's, FloorDiv's or Mod's operand, a Shl's or Shr's
+// amount, the address of a Load, Store, StreamStore, Offset or CopyBytes, a
+// CallIndirect's callee, or the operand of a word Add, Sub or Mul that does
+// not wrap.
+timing_check_ir: fn(facts: TimingFacts) -> [TimingViolation] {
+    ^out: [TimingViolation]{}
+    loop (at, row) in facts.rows {
+        a: row.a
+        b: row.b
+        what: if row.op == {
+            .If | .BrIf -> if a { "decides a branch" } else { "" }
+            .Div | .Rem | .FloorDiv | .Mod -> if a || b { "divides" } else { "" }
+            .Shl | .Shr -> if b { "is a shift amount" } else { "" }
+            .Add | .Sub | .Mul -> if (a || b) && row.dst == .Word && !row.wraps {
+                "meets arithmetic that traps"
+            } else {
+                ""
+            }
+            .Load | .Store | .StreamStore | .Offset -> if a { "is an address" } else { "" }
+            .CopyBytes -> if a || b { "is an address" } else { "" }
+            .CallIndirect -> if a { "is a call target" } else { "" }
+            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Return | .Unreachable | .Sqrt | .IntBig -> ""
+        }
+        if what != "" { out.push(TimingViolation{at: at, message: "a fixed value {what}"}) }
+    }
+    out
+}
+
+// A row of `op` whose `a` and `b` fields are fixed as given, writing a word
+// under policy `wraps`.
+timing_ir_test_row: fn(op: ^^TimingOp, a: Bool, b: Bool, wraps: Bool) -> TimingRow {
+    TimingRow{op: op, a: a, b: b, operand: a || b, wraps: wraps, dst: .Word, plain_drop: false, asm_callee: false}
+}
+
+#Test("the fixed rule refuses a fixed divisor, branch test, shift amount and trapping arithmetic") {
+    rows: [TimingRow]{
+        timing_ir_test_row(.Div, false, true, true),
+        timing_ir_test_row(.BrIf, true, false, true),
+        timing_ir_test_row(.Shl, false, true, true),
+        timing_ir_test_row(.Add, true, false, false),
+        timing_ir_test_row(.Add, true, false, true),
+        timing_ir_test_row(.BitXor, true, true, true),
+        timing_ir_test_row(.Shl, true, false, true),
+    }
+    found: timing_check_ir(TimingFacts{rows: rows, fixed: [Bool]{true}})
+    assert_eq(found.len(), 4)
+    assert_eq(found[0].at, 0)
+    assert_eq(found[0].message, "a fixed value divides")
+    assert_eq(found[1].message, "a fixed value decides a branch")
+    assert_eq(found[2].message, "a fixed value is a shift amount")
+    assert_eq(found[3].at, 3)
+    assert_eq(found[3].message, "a fixed value meets arithmetic that traps")
+}

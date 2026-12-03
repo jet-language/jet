@@ -15,8 +15,9 @@
 // `flag` local that point reads.
 use {
     jet_backend.[LINK_FAULT_REPORT]
-    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IRType, IRX64Tables, IR_INT_INLINE_BITS, IR_OVERFLOW_WRAP, IR_STOP_TURN_KEY, IR_TAIL_JUMP, IR_X64_DIVIDED_BY_ZERO, ir_args, ir_clone_shares_name, ir_code_line_source, ir_emit, ir_end, ir_function_new, ir_kind_name, ir_module_new, ir_name, ir_name_at, ir_name_is, ir_named_function, ir_op_name, ir_open, ir_open_if, ir_opt_polls_checks_call, ir_overflow_wraps, ir_slot, ir_stop_name, ir_stop_poll, ir_text_row, ir_timing_marked, ir_type_row, ir_word_row, ir_x64_overflow_message, ir_x64_tables, ir_x64_text_rows_get]
-    jet_foundation.[Type, name_count, TYPE_ID_BOOL, TYPE_ID_INT]
+    jet_ir.[IRFunction, IRModule, IROp, IRSlotKind, IRType, IRX64Tables, IR_INT_INLINE_BITS, IR_OVERFLOW_WRAP, IR_STOP_TURN_KEY, IR_TAIL_JUMP, IR_X64_DIVIDED_BY_ZERO, ir_args, ir_clone_shares_name, ir_code_line_source, ir_emit, ir_end, ir_function_new, ir_intern_name, ir_kind_name, ir_module_new, ir_name, ir_name_at, ir_name_is, ir_named_function, ir_op_name, ir_open, ir_open_if, ir_opt_polls_checks_call, ir_overflow_wraps, ir_slot, ir_stop_name, ir_stop_poll, ir_text_row, ir_timing_check_selected, ir_timing_marked, ir_type_row, ir_word_row, ir_x64_overflow_message, ir_x64_tables, ir_x64_text_rows_get]
+    jet_foundation.[Type, name_count, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_U64]
+    jet_timing_check.[TimingCode, TIMING_TARGET_WASM32, timing_wasm32_patched]
     jet_wasm.[WASM_F32, WASM_F64, WASM_I32, WASM_I64, wasm_put_unsigned, wasm_sig_type]
 }
 
@@ -122,10 +123,10 @@ web_select_function: fn(st: ^WebState, m: IRModule, tables: IRX64Tables, row: In
 
 // A function with a fixed slot (JetIR Timing.jet ir_timing_marked) records
 // where each instruction's code starts, and the code one slot alone decides
-// (WebEmitter.decided), for the fixed-timing check
-// (Timing.jet web_timing_check). A program's body records its line rows
-// (WebBody.lines): the function's line for the prologue, then each
-// instruction's.
+// (WebEmitter.decided), for the fixed-timing check (the jet_timing_check
+// component's wasm32 validator, reading timing_wasm32_patched). A program's
+// body records its line rows (WebBody.lines): the function's line for the
+// prologue, then each instruction's.
 web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tables) -> WebBody {
     ^e: web_emitter(m, f)
     e.file_text = ir_x64_text_rows_get(tables.texts, m.names.texts[Int{f.source_file.id}])
@@ -177,7 +178,10 @@ web_select_body: fn(st: ^WebState, m: IRModule, f: IRFunction, tables: IRX64Tabl
     }
     web_return(^e, st, m, f, -1)
     body: web_finish(e)
-    if checked { web_timing_check(^st, m, f, body, marks, e.decided) }
+    if checked {
+        code: TimingCode.WasmBody{code: timing_wasm32_patched(body.code, body.fixups), marks: marks.move(), decided: e.decided.move()}
+        ir_timing_check_selected(m, f, TIMING_TARGET_WASM32, ^^code, ^st.errors)
+    }
     body
 }
 
@@ -1148,8 +1152,8 @@ web_word_binary: fn(e: ^WebEmitter, st: ^WebState, m: IRModule, f: IRFunction, t
             }
         }
         if checked {
-            // The count alone decides the check, as on x86-64 (JetIR
-            // Timing.jet admits a stop whose tested value is public).
+            // The count alone decides the check, as on x86-64 (the x86-64
+            // validator admits a stop whose tested value is public).
             start: e.code.len()
             web_get(^e, right)
             web_i64(^e, bits)
@@ -1706,4 +1710,54 @@ web_test_ends_with: fn(code: [U8], tail: [U8]) -> Bool {
         plain: web_select_test_turn_after_call(-1, indirect)
         assert(!web_test_ends_with(plain, [U8]{0x45, 0x71, 0x04, 0x40, 0x10}))
     }
+}
+
+// The findings of a body whose one IR instruction `op` reads fixed `key`
+// (slot 0) and public `data`, selected as `instructions` (no local
+// declarations, no `end`) whose padded call indices start at `fixups`.
+web_timing_test_errors: fn(op: IROp, instructions: [U8], fixups: [Int]) -> [String] {
+    ^m: ir_module_new()
+    word: ir_type_row(^m, TYPE_ID_U64) ?? panic("no U64 row")
+    ^f: ir_function_new(^m, "mix", "test:timing.jet.mix", "", "timing.jet", 1)
+    key: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "key"), 1)
+    data: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "data"), 1)
+    mixed: ir_slot(^f, word, IRSlotKind.Temp, -1, 0)
+    f.slot_fixed[key] = true
+    ^_: ir_emit(^f, op, mixed, key, data, IR_OVERFLOW_WRAP, 2)
+    // The body's one byte of local declarations comes first.
+    ^bytes: [U8]{0x00}
+    loop byte in instructions { bytes.push(byte) }
+    bytes.push(0x0b)
+    ^patches: [Int]{}
+    loop at in fixups {
+        patches.push(at + 1)
+        patches.push(0)
+    }
+    code: TimingCode.WasmBody{code: timing_wasm32_patched(bytes, patches), marks: [Int]{0, 0, instructions.len(), -1}, decided: [Int]{}}
+    ^errors: [String]{}
+    ir_timing_check_selected(m, f, TIMING_TARGET_WASM32, ^^code, ^errors)
+    errors
+}
+
+#Test("A fixed word's xor passes the wasm32 validator and its division does not") {
+    // local.get 0, local.get 1, i64.xor, local.set 2
+    assert_eq(web_timing_test_errors(IROp.BitXor, [U8]{0x20, 0x00, 0x20, 0x01, 0x85, 0x21, 0x02}, [Int]{}).len(), 0)
+    // local.get 0, local.get 1, i64.div_u, local.set 2
+    errors: web_timing_test_errors(IROp.Div, [U8]{0x20, 0x00, 0x20, 0x01, 0x80, 0x21, 0x02}, [Int]{})
+    assert_eq(errors.len(), 1)
+    assert_eq(errors[0], "mix: instruction 0 (div) at timing.jet:2: fixed timing: a fixed operand meets `i64.div_u`, which the wasm32 table has no row for")
+}
+
+#Test("A call's unpatched index is read as its index, not as unreachable padding") {
+    // local.get 0, call (padded index), drop
+    code: [U8]{0x20, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1a}
+    assert_eq(web_timing_test_errors(IROp.BitXor, code, [Int]{3}).len(), 0)
+    // Unpatched, its padding would be four `unreachable`s.
+    assert_eq(web_timing_test_errors(IROp.BitXor, code, [Int]{}).len(), 4)
+}
+
+#Test("A direct tail call passes the wasm32 validator as the call it starts with") {
+    // local.get 0, return_call (padded index)
+    code: [U8]{0x20, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00}
+    assert_eq(web_timing_test_errors(IROp.BitXor, code, [Int]{3}).len(), 0)
 }

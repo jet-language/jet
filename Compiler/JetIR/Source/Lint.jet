@@ -36,7 +36,8 @@
 //     every value a data instruction computes from one are fixed, and no
 //     fixed value decides a branch, is a divisor or dividend, a shift
 //     amount, an address or an indirect call target, or meets a word Add,
-//     Sub or Mul that traps on overflow (ir_lint_fixed).
+//     Sub or Mul that traps on overflow (ir_lint_timing: the rule is the
+//     jet_timing_check component's, reading facts ir_timing_facts computes).
 // Per module it checks each type row's kind and layout against its checked
 // Type. ir_lint_core_routes checks each Core call registry row with a
 // runtime route against the route's arity (the lint tests);
@@ -51,6 +52,7 @@
 // program are linted before their x86-64 compile (`eval.batch`,
 // `eval.entry`, JetEval Native.jet).
 use jet_foundation.[BUILTIN_STATIC_ROWS, CompilerThreads, FunctionCallMetadata, IR_RUNTIME_HANDLES, Name, Type, compiler_take_rows, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_transfer_rows, effect_vocabulary_enum_names, effect_vocabulary_list_view_count, effect_vocabulary_lowered, ir_key_index, ir_key_index_keys, ir_key_row, name_column_table, name_count, name_find, name_intern, type_name, TypeID, type_is_none]
+use jet_timing_check.[timing_check_ir]
 
 // One finding. `function` is "name [key]" ("-" for a module row), `key`
 // the function's key ("" for a module row), `pass` where it was found,
@@ -110,7 +112,7 @@ IR_LINT_ROW_OBJECT: 2
 IR_LINT_ROW_BAD: 3
 
 // The rules. Every row names one.
-// A fixed value where its timing would show (ir_lint_fixed).
+// A fixed value where its timing would show (ir_lint_timing).
 IR_LINT_FIXED: "timing.fixed"
 
 IR_LINT_ARENA: "arena"
@@ -788,7 +790,7 @@ ir_lint_function: fn(m: IRModule, context: IRLintContext, f: IRFunction, pass: S
             }
         } else {
             ir_lint_instructions(m, context, f, pass, ^out)
-            if out.len() == before { ir_lint_fixed(m, f, pass, ^out) }
+            if out.len() == before { ir_lint_timing(m, f, pass, ^out) }
         }
     }
     if out.len() - before > IR_LINT_FUNCTION_LIMIT {
@@ -874,31 +876,14 @@ ir_lint_kind: fn(m: IRModule, f: IRFunction, slot: Int) -> IRTypeKind {
     m.types[f.slot_type[slot]].kind
 }
 
-// The fixed rule. The fixed slots are Timing.jet's (ir_timing_fixed): the
+// The fixed rule: the jet_timing_check component's (timing_check_ir) over
+// the facts of `f` (Timing.jet ir_timing_facts), whose fixed slots are the
 // marked ones (IRFunction.slot_fixed) and each one a data instruction writes
-// from one. No fixed slot may be an If's or BrIf's test, a Div's, Rem's,
-// FloorDiv's or Mod's operand, a Shl's or Shr's amount, the address of a
-// Load, Store, StreamStore, Offset or CopyBytes, a CallIndirect's callee, or
-// the operand of a word Add, Sub or Mul that does not wrap.
-ir_lint_fixed: fn(m: IRModule, f: IRFunction, pass: String, out: ^[IRLintFinding]) {
-    if !ir_timing_marked(f) {
-        return
-    }
-    fixed: ir_timing_fixed(f)
-    loop at in 0..<f.op.len() {
-        a: ir_timing_at(fixed, f.a[at])
-        b: ir_timing_at(fixed, f.b[at])
-        what: if f.op[at] == {
-            .If | .BrIf -> if a { "decides a branch" } else { "" }
-            .Div | .Rem | .FloorDiv | .Mod -> if a || b { "divides" } else { "" }
-            .Shl | .Shr -> if b { "is a shift amount" } else { "" }
-            .Add | .Sub | .Mul -> if (a || b) && ir_lint_kind(m, f, f.dst[at]) == .Word && f.c[at] != IR_OVERFLOW_WRAP { "meets arithmetic that traps" } else { "" }
-            .Load | .Store | .StreamStore | .Offset -> if a { "is an address" } else { "" }
-            .CopyBytes -> if a || b { "is an address" } else { "" }
-            .CallIndirect -> if a { "is a call target" } else { "" }
-            .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Return | .Unreachable | .Sqrt | .IntBig -> ""
-        }
-        if what != "" { out.push(ir_lint_at(f, at, pass, IR_LINT_FIXED, "a fixed value {what}")) }
+// from one. A function with no marked slot is not checked.
+ir_lint_timing: fn(m: IRModule, f: IRFunction, pass: String, out: ^[IRLintFinding]) {
+    if !ir_timing_marked(f) { return }
+    loop violation in timing_check_ir(ir_timing_facts(m, f)) {
+        out.push(ir_lint_at(f, violation.at, pass, IR_LINT_FIXED, violation.message))
     }
 }
 
