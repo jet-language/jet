@@ -2555,7 +2555,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 }
             }
             if statement_end { fallback_payload = TYPE_ID_UNIT }
-            sema_single_use_leave_scope(^check)
+            sema_linear_leave_scope(^check)
             sema_scope_rollback(^check.scopes, block_mark)
             if {
                 checked_block.value.len() == 0 && tail_value != None -> {
@@ -2608,7 +2608,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
             // E0140: this route leaves like a `return` statement (the
             // returned value was moved above).
             or_ret_span: Span{start: return_span.start, end: return_span.start + "return".len()}
-            sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", or_ret_span, ^check.diagnostics)
+            sema_linear_check_exit(^check.state, check.context.duty_scope_depth, "return", or_ret_span, ^check.diagnostics)
             sema_ownership_check_borrowed_gaps_exit(check.state, "`return`", or_ret_span, check.scopes, ^check.diagnostics)
         }
         .Panic(name_span, args) -> {
@@ -2628,7 +2628,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 check.diagnostics.push(sema_error("E0115", route_span, "`break` only works inside a loop", "`break` and `skip` steer the nearest `loop` loop", "move this inside a loop, or remove it"))
                 return None
             }
-            if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) { sema_single_use_check_loop_exit(^check, frame_index, "break", route_span) }
+            if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) { sema_linear_check_loop_exit(^check, frame_index, "break", route_span) }
             fallback_tree = Val(TOrFallback.Break)
         }
         .Continue(route_span) -> {
@@ -2637,7 +2637,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 return None
             }
             if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) {
-                sema_single_use_check_loop_exit(^check, frame_index, "skip", route_span)
+                sema_linear_check_loop_exit(^check, frame_index, "skip", route_span)
                 sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
             }
             fallback_tree = Val(TOrFallback.Continue)
@@ -2647,7 +2647,7 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 check.diagnostics.push(sema_error("E0405", route_span, "the `?? break` label is not an enclosing loop", "the fallback route must name an active loop label", "use an enclosing loop label"))
                 return None
             }
-            if sema_loop_value_resolve_frame(check.context, Val(sema_name_text(program, check.context, label))) == .Val(frame_index) { sema_single_use_check_loop_exit(^check, frame_index, "break", route_span) }
+            if sema_loop_value_resolve_frame(check.context, Val(sema_name_text(program, check.context, label))) == .Val(frame_index) { sema_linear_check_loop_exit(^check, frame_index, "break", route_span) }
             fallback_tree = Val(TOrFallback.BreakLabel{label: sema_name_text(program, check.context, label)})
         }
         .ContinueLabel(label, route_span) -> {
@@ -2656,13 +2656,13 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
                 return None
             }
             if sema_loop_value_resolve_frame(check.context, Val(sema_name_text(program, check.context, label))) == .Val(frame_index) {
-                sema_single_use_check_loop_exit(^check, frame_index, "skip", route_span)
+                sema_linear_check_loop_exit(^check, frame_index, "skip", route_span)
                 sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
             }
             fallback_tree = Val(TOrFallback.ContinueLabel{label: sema_name_text(program, check.context, label)})
         }
     }
-    sema_single_use_leave_scope(^check)
+    sema_linear_leave_scope(^check)
     Val(SemaOrFallbackRoute{payload: fallback_payload, value: fallback_tree, reaches_merge: fallback_reaches_merge, ambient_err: ambient_err})
 }
 
@@ -3743,7 +3743,7 @@ sema_expression_check_condition: fn(type_delta: ^[InternerDelta], tables: ASTTab
 // the in-condition declaration a `&&` chain reads, which the branch repeats.
 // A payload that the binding owns (its subject is a temporary or a
 // `.move()`, not a named place that keeps owning it) carries the payload's
-// `#SingleUse` duty exactly as a plain binding of the same value does.
+// `#Linear` duty exactly as a plain binding of the same value does.
 sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tables: ASTTables, bindings: [SemaConditionBinding], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, track: Bool) {
     loop binding in bindings {
         extracted_view_mut: if !binding.window && binding.symbol.ty == .Val(bound_ty) { if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, bound_ty))) == .Apply(view_name, _) { view_name == "ViewMut" } else { false } } else { false }
@@ -3782,7 +3782,7 @@ sema_expression_declare_condition_bindings: fn(type_delta: ^[InternerDelta], tab
             }
         }
         if track && !binding.window && !in_place && !sema_copy_site_payload_of_named_subject(program.registration_graph.interner.names, tables, check.tables_own, check.state, sema_ownership_payload_key(binding.symbol.name, binding.symbol.span)) {
-            sema_single_use_note_binding(^type_delta, program, environment, ^check, binding.symbol)
+            sema_linear_note_binding(^type_delta, program, environment, ^check, binding.symbol)
         }
     }
 }
@@ -3892,7 +3892,7 @@ sema_expression_if_hoisted: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         chain_local: sema_expression_if_rebound_chain(program.registration_graph.interner.names, tables, subject, else_value, ^check)
         checked = sema_expression_if(^type_delta, tables, condition_local, then_body, then_value, else_body, chain_local, span, expected, program, environment, ^check)
     }
-    if table_it { sema_single_use_leave_scope(^check) }
+    if table_it { sema_linear_leave_scope(^check) }
     binding_stmt: binding ?? return None
     table: checked ?? return None
     Val(sema_tree_node(program.registration_graph.interner, type_delta, table.ty, TExprKind.InlineBlock{body: [TStmt]{binding_stmt, TStmt.ExprStmt{value: table, span: span}}}, span))
@@ -4143,7 +4143,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     ^deferred_then_state: [SemaOwnershipState]{}
     ^then_path: sema_ownership_fork_base(fork)
     // The then-arm scope exit (its table is gone, so only the ownership side
-    // of sema_single_use_leave_scope remains); reported after the else arm.
+    // of sema_linear_leave_scope remains); reported after the else arm.
     ^then_end_diagnostics: [Diagnostic]{}
     if defer_then {
         deferred_then_scopes.push(sema_scope_snapshot(check.scopes))
@@ -4168,7 +4168,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
             sema_stmt_record_returned_arm_views(^type_delta, tables, then_value, first, !no_fallthrough && first.ty != TYPE_ID_NEVER, then_mark.return_type, program, environment, ^check)
         }
         then_first = Val(first)
-        sema_single_use_check_scope_end(check.state, ^then_end_diagnostics)
+        sema_linear_check_scope_end(check.state, ^then_end_diagnostics)
         sema_ownership_leave_scope(^check.state)
         then_path = sema_ownership_fork_path(check.state, fork)
     }
@@ -4234,7 +4234,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     }
     else_reaches_merge: !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, else_body) && else_checked.ty != TYPE_ID_NEVER
     if returned { sema_stmt_record_returned_arm_views(^type_delta, tables, else_value, else_checked, else_reaches_merge, else_mark.return_type, program, environment, ^check) }
-    sema_single_use_leave_scope(^check)
+    sema_linear_leave_scope(^check)
     sema_scope_rollback(^check.scopes, else_mark)
     else_path: sema_ownership_fork_path(check.state, fork)
     sema_ownership_fork_rollback(^check.state, fork)
@@ -4271,7 +4271,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     }
     then_reaches_merge: !sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, then_body) && then_checked.ty != TYPE_ID_NEVER
     if defer_then {
-        sema_single_use_check_scope_end(deferred_then_state[0], ^check.diagnostics)
+        sema_linear_check_scope_end(deferred_then_state[0], ^check.diagnostics)
         sema_ownership_leave_scope(^deferred_then_state[0])
         then_path = sema_ownership_fork_path(deferred_then_state[0], fork)
     } else {
@@ -4281,14 +4281,14 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     }
     // The single-use check reads the state before the `if`, which the
     // rollback left live; the join and share notes report nothing.
-    ^single_use_moves: [[Bool]]{}
+    ^linear_moves: [[Bool]]{}
     if then_reaches_merge {
-        single_use_moves.push(sema_single_use_path_moves(check.state, then_path))
+        linear_moves.push(sema_linear_path_moves(check.state, then_path))
     }
     if else_reaches_merge {
-        single_use_moves.push(sema_single_use_path_moves(check.state, else_path))
+        linear_moves.push(sema_linear_path_moves(check.state, else_path))
     }
-    sema_single_use_check_paths(^check, single_use_moves)
+    sema_linear_check_paths(^check, linear_moves)
     joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge, check.state.share_found)
     sema_ownership_fork_apply(^check.state, joined)
     sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
@@ -4380,7 +4380,7 @@ priv sema_expression_type_table_check_arm: fn(type_delta: ^[InternerDelta], tabl
     ^body: sema_check_statements_before(^type_delta, tables, arm_body, Val(arm_value), arm_return, program, environment, ^check, mark.loop_depth)
     ^value: TExpr?{None}
     if body.complete { value = sema_check_expression(^type_delta, tables, arm_value, arm_expected, program, environment, ^check) }
-    sema_single_use_leave_scope(^check)
+    sema_linear_leave_scope(^check)
     path: sema_ownership_fork_path(check.state, fork)
     sema_ownership_fork_rollback(^check.state, branch_fork)
     sema_ownership_fork_close(^check.state, branch_fork)
@@ -4461,8 +4461,8 @@ sema_expression_type_table: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     no_else: walk.no_else
     complete: walk.complete
     sema_ownership_fork_rollback(^check.state, fork)
-    single_use_moves: [loop path in reaching { sema_single_use_path_moves(check.state, path) }]
-    sema_single_use_check_paths(^check, single_use_moves)
+    linear_moves: [loop path in reaching { sema_linear_path_moves(check.state, path) }]
+    sema_linear_check_paths(^check, linear_moves)
     base: sema_ownership_fork_base(fork)
     joined: if sema_ownership_paths_join(check.state, fork, ^reaching) == .Val(merged) { sema_ownership_path_join(check.state, fork, merged, merged, true, check.state.share_found) } else { sema_ownership_path_join(check.state, fork, base, base, false, check.state.share_found) }
     sema_ownership_fork_apply(^check.state, joined)

@@ -365,9 +365,9 @@ SemaOwnershipBindingFact: struct {
     references: Int,
     writes: Int,
     active: Bool,
-    // This binding owns a `#SingleUse` value's consume duty
-    // (Ownership/SingleUse.jet).
-    single_use: Bool,
+    // This binding owns a `#Linear` value's consume duty
+    // (Ownership/Linear.jet).
+    linear: Bool,
     // The methods its type declares to consume it (a task's `join` and
     // `detach`), which its diagnostics name; empty for `consume`.
     duty_methods: [String]{[String]{}},
@@ -375,7 +375,7 @@ SemaOwnershipBindingFact: struct {
     // out discharges it as a move of the whole value does.
     duty_fields: [String]{[String]{}},
     // A record or enum owing the duty only through a field or payload: a
-    // loan of it leaves the duty here (sema_single_use_lendable).
+    // loan of it leaves the duty here (sema_linear_lendable).
     lendable: Bool{false},
     // Provenance belongs to this exact binding, not its name.
     frozen_site: SemaOwnershipFreezeSite?{None},
@@ -472,7 +472,7 @@ SemaOwnershipState: struct {
     declaration_previous: [Int],
     // Scope buckets may hold stale rows; readers check the declaration itself.
     active_rows: [[Int]],
-    single_use_rows: [Int],
+    linear_rows: [Int],
     // Rows before dirty_clean have canonical reference counts again.
     dirty_rows: [Int],
     dirty_clean: Int,
@@ -641,7 +641,7 @@ SemaOwnershipUndo: struct {
     references: Int,
     writes: Int,
     active: Bool,
-    single_use: Bool,
+    linear: Bool,
     frozen_site: SemaOwnershipFreezeSite?,
 }
 
@@ -654,7 +654,7 @@ SemaOwnershipFork: struct {
     trail: Int,
     dirty: Int,
     dirty_clean: Int,
-    single_use: Int,
+    linear: Int,
     moved: [SemaOwnershipMovedPlace],
     loans: [SemaOwnershipLoan],
     views: [SemaOwnershipViewFact],
@@ -768,7 +768,7 @@ sema_ownership_state_init: fn() -> SemaOwnershipState {
         key_facts: [SemaOwnershipKeyFacts]{},
         declaration_previous: [Int]{},
         active_rows: [[Int]]{},
-        single_use_rows: [Int]{},
+        linear_rows: [Int]{},
         dirty_rows: [Int]{},
         dirty_clean: 0,
         anchors: SemaOwnershipAnchors{slots: [Int:Int]{}, rows: [[Int]]{}},
@@ -859,7 +859,7 @@ sema_ownership_state_snapshot: fn(source: SemaOwnershipState) -> SemaOwnershipSt
     snapshot.key_facts = source.key_facts
     snapshot.declaration_previous = source.declaration_previous
     snapshot.active_rows = source.active_rows
-    snapshot.single_use_rows = source.single_use_rows
+    snapshot.linear_rows = source.linear_rows
     snapshot.dirty_rows = source.dirty_rows
     snapshot.dirty_clean = source.dirty_clean
     snapshot.anchors = source.anchors
@@ -901,7 +901,7 @@ sema_ownership_state_restore: fn(state: ^SemaOwnershipState, saved: ^^SemaOwners
     state.key_facts = saved.key_facts.move()
     state.declaration_previous = saved.declaration_previous.move()
     state.active_rows = saved.active_rows.move()
-    state.single_use_rows = saved.single_use_rows.move()
+    state.linear_rows = saved.linear_rows.move()
     state.dirty_rows = saved.dirty_rows.move()
     state.dirty_clean = saved.dirty_clean
     state.anchors = saved.anchors.move()
@@ -938,9 +938,9 @@ sema_ownership_state_restore_path: fn(state: ^SemaOwnershipState, saved: SemaOwn
     // copy: the restored path takes its own active_rows, while `saved` is the caller's saved state
     // (a read parameter), restored again on every remaining path.
     state.active_rows = saved.active_rows.copy()
-    // copy: the restored path takes its own single_use_rows, while `saved` is the caller's saved
+    // copy: the restored path takes its own linear_rows, while `saved` is the caller's saved
     // state (a read parameter), restored again on every remaining path.
-    state.single_use_rows = saved.single_use_rows.copy()
+    state.linear_rows = saved.linear_rows.copy()
     // copy: the restored path takes its own dirty_rows, while `saved` is the caller's saved state
     // (a read parameter), restored again on every remaining path.
     state.dirty_rows = saved.dirty_rows.copy()
@@ -1231,7 +1231,7 @@ sema_ownership_note_undo: fn(state: ^SemaOwnershipState, row: Int) {
     if state.forks == 0 {
         return
     }
-    undo: SemaOwnershipUndo{row: row, references: state.declarations[row].references, writes: state.declarations[row].writes, active: state.declarations[row].active, single_use: state.declarations[row].single_use, frozen_site: state.declarations[row].frozen_site}
+    undo: SemaOwnershipUndo{row: row, references: state.declarations[row].references, writes: state.declarations[row].writes, active: state.declarations[row].active, linear: state.declarations[row].linear, frozen_site: state.declarations[row].frozen_site}
     state.trail.push(undo)
 }
 
@@ -1255,12 +1255,12 @@ sema_ownership_push_declaration: fn(state: ^SemaOwnershipState, fact: ^^SemaOwne
     state.key_facts[slot].last = row
     active: fact.active
     scope_depth: fact.scope_depth
-    single_use: fact.single_use
+    linear: fact.linear
     references: fact.references
     writes: fact.writes
     state.declarations.push(^^fact)
     if active { sema_ownership_active_add(^state, scope_depth, row) }
-    if single_use { state.single_use_rows.push(row) }
+    if linear { state.linear_rows.push(row) }
     canonical: sema_ownership_canonical_counts(state, row)
     if canonical.references != references || canonical.writes != writes {
         sema_ownership_mark_dirty(^state, row)
@@ -1319,20 +1319,20 @@ sema_ownership_deactivate: fn(state: ^SemaOwnershipState, row: Int) {
     state.declarations[row].active = false
 }
 
-sema_ownership_set_single_use: fn(state: ^SemaOwnershipState, row: Int) {
-    if state.declarations[row].single_use {
+sema_ownership_set_linear: fn(state: ^SemaOwnershipState, row: Int) {
+    if state.declarations[row].linear {
         return
     }
     sema_ownership_note_undo(^state, row)
-    state.declarations[row].single_use = true
-    state.single_use_rows.push(row)
+    state.declarations[row].linear = true
+    state.linear_rows.push(row)
 }
 
-// The rows flagged `single_use`, in declaration order.
-sema_ownership_single_use_rows: fn(state: SemaOwnershipState) -> [Int] {
+// The rows flagged `linear`, in declaration order.
+sema_ownership_linear_rows: fn(state: SemaOwnershipState) -> [Int] {
     ^rows: [Int]{}
-    loop row in state.single_use_rows {
-        if row >= state.declarations.len() || !state.declarations[row].single_use || rows.contains(row) {
+    loop row in state.linear_rows {
+        if row >= state.declarations.len() || !state.declarations[row].linear || rows.contains(row) {
             skip
         }
         rows.push(row)
@@ -1498,7 +1498,7 @@ sema_ownership_declare_binding: fn(state: ^SemaOwnershipState, symbol: Symbol, p
             references: 0,
             writes: 0,
             active: true,
-            single_use: false,
+            linear: false,
         },
     )
 }
@@ -4345,11 +4345,11 @@ sema_ownership_mark_move_as: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 }
 
 sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, consumer: String, unmarked: Bool, allow_borrowed_gap: Bool, diagnostics: ^[Diagnostic]) -> Bool {
-    // A `#SingleUse` name an owning position wraps in `Val`, `Ok` or `Err`
+    // A `#Linear` name an owning position wraps in `Val`, `Ok` or `Err`
     // (`return Ok(block)`) moves into the wrapper with its duty; it never
     // copies, so the wrapper's move is the name's own.
     wrapped: if ast_over_expr_kind(tables, own, expr) == .Ident { false } else { true }
-    if unmarked && wrapped && sema_ownership_moved_name(program.registration_graph.interner.names, tables, own, expr) == .Val(inner) && sema_single_use_argument(program.registration_graph.interner.names, tables, own, state, inner, scopes) != None {
+    if unmarked && wrapped && sema_ownership_moved_name(program.registration_graph.interner.names, tables, own, expr) == .Val(inner) && sema_linear_argument(program.registration_graph.interner.names, tables, own, state, inner, scopes) != None {
         return sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, inner, scopes, consumer, unmarked, allow_borrowed_gap, ^diagnostics)
     }
     // A share site copies; the source stays usable.
@@ -4478,8 +4478,8 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
     }
     if !sema_ownership_state_type_is_copy(^type_delta, program, environment, state, move_ty) {
         ^origin: sema_ownership_move_origin(program.registration_graph.interner, ^type_delta, tables, own, expr, move_ty, consumer, unmarked, scopes.copies_explicit)
-        // A `#SingleUse` value keeps its exact move; it never copies.
-        if sema_single_use_key(state, places[0].root_id) { origin.share_ty = type_none() }
+        // A `#Linear` value keeps its exact move; it never copies.
+        if sema_linear_key(state, places[0].root_id) { origin.share_ty = type_none() }
         before_count: state.moved.len()
         sema_ownership_record_moved_places(program.registration_graph.interner.names, tables, own, ^state, expr, places, scopes, unmarked, origin)
         if opens_borrowed_gap {
@@ -4814,10 +4814,10 @@ sema_ownership_diag_place_alias_move: fn(name: String, consumer: String, span: S
 }
 
 // With `borrowed_read`, a read argument of a non-scalar read parameter keeps
-// its loan through the call. `single_use` is false for a receiver call: E0142
+// its loan through the call. `linear` is false for a receiver call: E0142
 // belongs to direct calls and function values
 // (check_callable_argument_ownership), never to a Core route or a method call.
-sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, callee: String, params: [SemaCallParam], receiver: AccessConvention?, args: ^[CallArg], scopes: SemaScopeTable, diagnostics: ^[Diagnostic], initial_accesses: ^^[SemaOwnershipCallAccess], initial_accepted: Bool, initial_complete: Bool, borrowed_read: Bool, single_use: Bool) -> SemaOwnershipCheckResult {
+sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ^ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, callee: String, params: [SemaCallParam], receiver: AccessConvention?, args: ^[CallArg], scopes: SemaScopeTable, diagnostics: ^[Diagnostic], initial_accesses: ^^[SemaOwnershipCallAccess], initial_accepted: Bool, initial_complete: Bool, borrowed_read: Bool, linear: Bool) -> SemaOwnershipCheckResult {
     ^accesses: initial_accesses
     ^accepted: initial_accepted
     ^complete: initial_complete
@@ -4852,7 +4852,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
             is_copy: sema_ownership_state_type_is_copy(^type_delta, program, environment, state, type_or(param.ty, named_id))
             sema_call_marks_check_argument(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, scopes, callee, receiver, params, param, arg, is_copy, ^diagnostics)
         }
-        if !binder_rooted && single_use && !callee.starts_with("core.") && !sema_single_use_check_argument(program.registration_graph.interner.names, tables, own, state, callee, param.convention, arg.expr, scopes, ^diagnostics) {
+        if !binder_rooted && linear && !callee.starts_with("core.") && !sema_linear_check_argument(program.registration_graph.interner.names, tables, own, state, callee, param.convention, arg.expr, scopes, ^diagnostics) {
             accepted = false
             skip
         }
@@ -5677,7 +5677,7 @@ sema_ownership_note_implicit_take: fn(type_delta: ^[InternerDelta], tables: ASTT
         if sema_ownership_binding_is_borrowed_param(binding) || binding.place_alias || binding.string_view {
             return None
         }
-        if sema_single_use_key(state, binding.symbol.id) { return None }
+        if sema_linear_key(state, binding.symbol.id) { return None }
         if sema_ownership_binding_captured(scopes, binding) { return None }
         if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, ty), types_syntax(program.registration_graph.interner, type_delta, required)) || sema_ownership_type_mentions_generic(program.registration_graph.interner, type_delta, ty, generic_params) {
             return None
@@ -8684,7 +8684,7 @@ sema_ownership_state_fork: fn(state: SemaOwnershipState) -> SemaOwnershipFork {
         trail: state.trail.len(),
         dirty: state.dirty_rows.len(),
         dirty_clean: state.dirty_clean,
-        single_use: state.single_use_rows.len(),
+        linear: state.linear_rows.len(),
         moved: state.moved,
         loans: state.loans,
         views: state.views,
@@ -8756,12 +8756,12 @@ sema_ownership_fork_rollback: fn(state: ^SemaOwnershipState, fork: SemaOwnership
         state.declarations[undo.row].references = undo.references
         state.declarations[undo.row].writes = undo.writes
         state.declarations[undo.row].active = undo.active
-        state.declarations[undo.row].single_use = undo.single_use
+        state.declarations[undo.row].linear = undo.linear
         state.declarations[undo.row].frozen_site = undo.frozen_site
     }
     sema_ownership_truncate_declarations(^state, fork.declarations)
     sema_ownership_truncate_references(^state, fork.references)
-    loop state.single_use_rows.len() > fork.single_use { ^_: state.single_use_rows.pop() }
+    loop state.linear_rows.len() > fork.linear { ^_: state.linear_rows.pop() }
     loop state.dirty_rows.len() > fork.dirty { ^_: state.dirty_rows.pop() }
     state.dirty_clean = fork.dirty_clean
     state.scope_depth = fork.scope_depth

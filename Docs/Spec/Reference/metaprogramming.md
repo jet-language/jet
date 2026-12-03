@@ -827,7 +827,7 @@ parses `display()`. A capture is complete or refused: `reflect.of(x)` retains
 every stored field of `x`, and a stored field that can't be reflected the way
 `x` itself is (one that does not show, or one bearing a secret) refuses the
 whole call with E0112 naming the field. A capture is an ordinary copy of the
-value, so a value that can't be copied (one holding a `#SingleUse` value,
+value, so a value that can't be copied (one holding a `#Linear` value,
 resource state or a borrowed loan) is refused with E0112 too.
 
 Reflection costs only what a program reflects. A program that imports

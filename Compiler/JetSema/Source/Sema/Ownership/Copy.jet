@@ -243,8 +243,8 @@ SemaCopySccMember: struct {
     is_struct: Bool,
     distinct: Bool,
     resource: Bool,
-    single_use: Bool,
-    move_only: Bool,
+    linear: Bool,
+    never_copy: Bool,
     complete: Bool,
 }
 
@@ -430,10 +430,10 @@ sema_copy_handle_without_clone: fn(name: String) -> Bool {
     !IR_RUNTIME_HANDLES[row].clone
 }
 
-// A builtin head whose Core declaration is `#MoveOnly` (`Atomic`, the Cell
+// A builtin head whose Core declaration is `#!Copy` (`Atomic`, the Cell
 // and Shared guards, the mutable views): its values move and never copy.
 sema_copy_apply_is_noncloneable: fn(name: String) -> Bool {
-    builtin_carrier_declares(name, MarkerHook.MoveOnly)
+    builtin_carrier_declares(name, MarkerHook.Copy)
 }
 
 // Whether `ty` is a builtin head (`Atomic<Int>`) whose Core declaration
@@ -913,19 +913,19 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
     resource_impl: sema_copy_nominal_close(^type_delta, graph, table, nominal, row)
     resource: resource_impl.value
     if !resource_impl.known { complete = false }
-    single_use: sema_copy_nominal_single_use(nominal)
-    move_only: sema_copy_nominal_declares(graph.interner.names, nominal, MarkerHook.MoveOnly)
+    linear: sema_copy_nominal_linear(nominal)
+    never_copy: sema_copy_nominal_declares(graph.interner.names, nominal, MarkerHook.Copy)
     is_struct: nominal.kind == SemaRegistrationNominalKind.Struct
     distinct: nominal.kind == SemaRegistrationNominalKind.Distinct
     declared_types: sema_copy_nominal_declared_types(^type_delta, nominal, bindings, graph)
-    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, is_struct, distinct, resource, single_use, move_only, complete, graph, table, caller, generic_params, ^walk)
+    result: sema_copy_nominal_combine(^type_delta, actual, declared_types, is_struct, distinct, resource, linear, never_copy, complete, graph, table, caller, generic_params, ^walk)
     ^_: walk.active.pop()
     if walk.table {
         ^_: walk.path_ids.pop()
         ^_: walk.path_keys.pop()
         ^_: walk.path_index.pop()
         self_loop: walk.path_self.pop() ?? false
-        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), is_struct: is_struct, distinct: distinct, resource: resource, single_use: single_use, move_only: move_only, complete: complete}
+        member: SemaCopySccMember{key: finished_key, index: index, actual: actual, declared: declared_types.move(), is_struct: is_struct, distinct: distinct, resource: resource, linear: linear, never_copy: never_copy, complete: complete}
         return sema_copy_scc_finish(^type_delta, member, result, self_loop, outer_tainted, outer_low, graph, table, caller, generic_params, ^walk)
     }
     walk.finished[finished_key] = Val(SemaCopyWalkRow{facts: result, tainted: walk.tainted})
@@ -934,18 +934,18 @@ sema_copy_nominal_facts: fn(type_delta: ^[InternerDelta],
 }
 
 // A nominal's facts from its declared part types and its own capabilities. A
-// `#SingleUse` nominal closes nothing, so it is no resource, but its one duty
+// `#Linear` nominal closes nothing, so it is no resource, but its one duty
 // has one owner just as a resource's cleanup does: it never copies, and a
 // value holding one holds a duty, so it is never copied out of a place either.
-// A `#MoveOnly` nominal never copies either, but owes no duty.
+// A `#!Copy` nominal never copies either, but owes no duty.
 sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     actual: TypeID,
     declared_types: [TypeID],
     is_struct: Bool,
     distinct: Bool,
     resource: Bool,
-    single_use: Bool,
-    move_only: Bool,
+    linear: Bool,
+    never_copy: Bool,
     complete_parts: Bool,
     graph: SemaRegistrationGraph,
     table: SemaCopyFactsTable,
@@ -958,7 +958,7 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
     ^clock: false
     ^dynamic_loan: false
     ^complete: complete_parts
-    ^holds: resource || single_use
+    ^holds: resource || linear
     ^all_copyable: is_struct || distinct
     ^offset: 0
     ^max_align: 1
@@ -979,9 +979,9 @@ sema_copy_nominal_combine: fn(type_delta: ^[InternerDelta],
         holds = holds || nested.holds_resource
     }
     if distinct { cloneable = true }
-    if resource || single_use || move_only { cloneable = false }
+    if resource || linear || never_copy { cloneable = false }
     total_size: sema_copy_align_up(offset, max_align)
-    structural_copy: all_copyable && !resource && !single_use && !move_only && !heap && !clock && !dynamic_loan && !holds && complete && total_size <= COPY_STRUCT_MAX_BYTES
+    structural_copy: all_copyable && !resource && !linear && !never_copy && !heap && !clock && !dynamic_loan && !holds && complete && total_size <= COPY_STRUCT_MAX_BYTES
     scalar_layout: sema_copy_primitive_layout(graph.interner, type_delta, actual)
     copyable: structural_copy || scalar_layout != None
     copy_size: if structural_copy { total_size } else if scalar_layout == .Val(lay) { lay.size } else { -1 }
@@ -1076,7 +1076,7 @@ sema_copy_scc_finish: fn(type_delta: ^[InternerDelta],
     loop changed {
         changed = false
         loop member_index in 0..<members.len() {
-            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].is_struct, members[member_index].distinct, members[member_index].resource, members[member_index].single_use, members[member_index].move_only, members[member_index].complete, graph, table, caller, generic_params, ^walk)
+            facts: sema_copy_nominal_combine(^type_delta, members[member_index].actual, members[member_index].declared, members[member_index].is_struct, members[member_index].distinct, members[member_index].resource, members[member_index].linear, members[member_index].never_copy, members[member_index].complete, graph, table, caller, generic_params, ^walk)
             if walk.finished[members[member_index].key] == .Val(previous) {
                 if !sema_copy_facts_same(previous.facts, facts) {
                     walk.finished[members[member_index].key] = Val(SemaCopyWalkRow{facts: facts, tainted: false})
@@ -1190,7 +1190,7 @@ sema_copy_apply_facts: fn(type_delta: ^[InternerDelta],
 }
 
 // Structural Copy judgment: primitive scalars plus small plain all-scalar
-// structs (<= 32 bytes, zero heap pointers, no `#Close`/`#MoveOnly`/`#SingleUse`).
+// structs (<= 32 bytes, zero heap pointers, no `#Close`/`#!Copy`/`#Linear`).
 sema_copy_is_copy: fn(type_delta: ^[InternerDelta], ty: TypeID, env: SemaScopeEnvironment, program: SemaProgramTables, generic_params: [TGenericParam]) -> Bool {
     if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, ty) { return true }
     if types_view(program.registration_graph.interner, type_delta, ty) == {
@@ -1432,20 +1432,20 @@ sema_copy_fork_parts: fn(type_delta: ^[InternerDelta], nominal: SemaRegistration
     parts
 }
 
-// A struct or enum declared `#SingleUse`.
-sema_copy_nominal_single_use: fn(nominal: SemaRegistrationNominal) -> Bool {
+// A struct or enum declared `#Linear`.
+sema_copy_nominal_linear: fn(nominal: SemaRegistrationNominal) -> Bool {
     if nominal.source == .SourceAST(item) {
-        if item == .Struct(definition) { return definition.is_single_use }
-        if item == .Enum(definition) { return definition.is_single_use }
+        if item == .Struct(definition) { return definition.is_linear }
+        if item == .Enum(definition) { return definition.is_linear }
     }
     false
 }
 
 // A struct or enum declared with the Prelude type marker that reaches `hook`
-// (`#SingleUse`, `#MoveOnly`, `#Local`). The marker is found by its declared
+// (`#Linear`, `#!Copy`, `#Local`). The marker is found by its declared
 // identity: a marker a module declares under the same name reaches no hook.
 sema_copy_nominal_declares: fn(ast_names: NameTable, nominal: SemaRegistrationNominal, hook: MarkerHook) -> Bool {
-    if hook == MarkerHook.SingleUse { return sema_copy_nominal_single_use(nominal) }
+    if hook == MarkerHook.Linear { return sema_copy_nominal_linear(nominal) }
     if nominal.source == .SourceAST(item) {
         if item == .Struct(definition) {
             return sema_marker_with_hook(ast_names, definition.type_markers, hook) != None
@@ -1506,11 +1506,11 @@ sema_copy_holds_declared_in: fn(type_delta: ^[InternerDelta], ty: TypeID, enviro
 // Whether a value of `ty` acts when it goes: a resource or a value holding
 // one (a Close duty at any depth, a handle that never clones), a cell or
 // shared guard, a child process (its tree ends with its last handle), a
-// temporary directory (removed when its owner drops) or a `#SingleUse`
+// temporary directory (removed when its owner drops) or a `#Linear`
 // carrier such as a task handle (its duty speaks for it). A binding of one is
 // used by being held, so it is no unused binding (L0101).
 sema_copy_acts_when_dropped: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck, generic_params: [TGenericParam]) -> Bool {
-    if sema_copy_carrier_declares(program.registration_graph.interner, type_delta, ty, MarkerHook.SingleUse) { return true }
+    if sema_copy_carrier_declares(program.registration_graph.interner, type_delta, ty, MarkerHook.Linear) { return true }
     if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Int | .Float | .Bool | .IntN(_, _) | .Float32 | .Char | .String | .Fn(_, _, _, _, _, _) -> return false
         .Named(_) | .Apply(_, _) | .Never -> {
@@ -1528,9 +1528,9 @@ sema_copy_acts_when_dropped: fn(type_delta: ^[InternerDelta], ty: TypeID, progra
     facts.resource || facts.holds_resource || facts.dynamic_loan
 }
 
-// A refused copy's diagnostic. A value that is or holds a `#SingleUse` value
+// A refused copy's diagnostic. A value that is or holds a `#Linear` value
 // is refused for its duty, whatever else it holds. One that is or holds a
-// `#MoveOnly` value is refused for that marker, unless it is itself a
+// `#!Copy` value is refused for that marker, unless it is itself a
 // resource or a Cell guard, whose own reason says more.
 sema_copy_refusal: fn(type_delta: ^[InternerDelta], facts: SemaCopyFacts, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables) -> Diagnostic? {
     if facts.accepted || !facts.complete { return None }
@@ -1538,29 +1538,29 @@ sema_copy_refusal: fn(type_delta: ^[InternerDelta], facts: SemaCopyFacts, span: 
     fix: "move it instead with `.move()`; a second one has to come from wherever this one came from"
     graph: program.registration_graph
     found: sema_copy_fork_row_at(^type_delta, facts.source, graph, sema_type_module_row(graph, environment.module_identity))
-    if sema_copy_holds_declared_in(^type_delta, facts.source, environment, program, MarkerHook.SingleUse) {
-        if found == .Val(row) && sema_copy_nominal_single_use(graph.modules[row.module_index].nominals[row.row]) {
-            return Val(sema_error("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#SingleUse`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
+    if sema_copy_holds_declared_in(^type_delta, facts.source, environment, program, MarkerHook.Linear) {
+        if found == .Val(row) && sema_copy_nominal_linear(graph.modules[row.module_index].nominals[row.row]) {
+            return Val(sema_error("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#Linear`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
         }
-        return Val(sema_error("E0211", span, "`{shown}` can't be copied", "it holds a `#SingleUse` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
+        return Val(sema_error("E0211", span, "`{shown}` can't be copied", "it holds a `#Linear` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
     }
-    if facts.resource || facts.dynamic_loan || !sema_copy_holds_declared_in(^type_delta, facts.source, environment, program, MarkerHook.MoveOnly) {
+    if facts.resource || facts.dynamic_loan || !sema_copy_holds_declared_in(^type_delta, facts.source, environment, program, MarkerHook.Copy) {
         return sema_copy_diagnostic(program.registration_graph.interner, type_delta, facts, span)
     }
     caller: sema_type_module_row(graph, environment.module_identity)
-    if sema_copy_declares_at(^type_delta, facts.source, graph, caller, MarkerHook.MoveOnly) {
-        return Val(sema_error("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#MoveOnly`: its values move and never copy", fix))
+    if sema_copy_declares_at(^type_delta, facts.source, graph, caller, MarkerHook.Copy) {
+        return Val(sema_error("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#!Copy`: its values move and never copy", fix))
     }
-    why: sema_copy_move_only_field_why(^type_delta, shown, facts.source, graph, caller) ?? "it holds a `#MoveOnly` value, which moves and never copies"
+    why: sema_copy_never_copy_field_why(^type_delta, shown, facts.source, graph, caller) ?? "it holds a `#!Copy` value, which moves and never copies"
     Val(sema_error("E0211", span, "`{shown}` can't be copied", why, fix))
 }
 
-// Why a record that holds a `#MoveOnly` value can't be copied, through its
+// Why a record that holds a `#!Copy` value can't be copied, through its
 // first stored field that is or holds one, named by the field and its type as
 // the record's source writes them. A write window is "a mutable view": its
 // carrier is a Core-private type no reason names. None for a value with no
 // such field (an enum, a list).
-sema_copy_move_only_field_why: fn(type_delta: ^[InternerDelta], holder: String, ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> String? {
+sema_copy_never_copy_field_why: fn(type_delta: ^[InternerDelta], holder: String, ty: TypeID, graph: SemaRegistrationGraph, caller: Int) -> String? {
     row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return None
     nominal: graph.modules[row.module_index].nominals[row.row]
     bindings: sema_copy_generic_bindings(graph.interner, type_delta, nominal, ty).bindings
@@ -1569,11 +1569,11 @@ sema_copy_move_only_field_why: fn(type_delta: ^[InternerDelta], holder: String, 
         member_type: sema_type_resolve_member_type(^type_delta, graph, nominal, field.ty)
         part: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings)
         ^seen: [String]{}
-        if !sema_copy_holds_declared(^type_delta, part, graph, caller, ^seen, MarkerHook.MoveOnly) { skip }
+        if !sema_copy_holds_declared(^type_delta, part, graph, caller, ^seen, MarkerHook.Copy) { skip }
         what: if {
             sema_ownership_is_window_type(graph.interner, type_delta, part) -> "a mutable view"
-            sema_copy_declares_at(^type_delta, part, graph, caller, MarkerHook.MoveOnly) -> "a `#MoveOnly` `{type_name(types_syntax(graph.interner, type_delta, part))}`"
-            else -> "a `{type_name(types_syntax(graph.interner, type_delta, part))}` that holds a `#MoveOnly` value"
+            sema_copy_declares_at(^type_delta, part, graph, caller, MarkerHook.Copy) -> "a `#!Copy` `{type_name(types_syntax(graph.interner, type_delta, part))}`"
+            else -> "a `{type_name(types_syntax(graph.interner, type_delta, part))}` that holds a `#!Copy` value"
         }
         return Val("`{holder}` holds field `{field.symbol.name}`, {what}, which moves and never copies")
     }
@@ -1590,10 +1590,10 @@ sema_copy_declares_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaR
 }
 
 // Why a value holding a duty can't be copied out of its place: the duty is a
-// resource's cleanup or a `#SingleUse` value's job.
+// resource's cleanup or a `#Linear` value's job.
 sema_copy_place_duty_why: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
-    if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.SingleUse) {
-        return "it holds a `#SingleUse` value, whose one duty has one owner; this position takes an owned value, so the copy and the place would both owe that duty"
+    if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Linear) {
+        return "it holds a `#Linear` value, whose one duty has one owner; this position takes an owned value, so the copy and the place would both owe that duty"
     }
     "it holds a resource, which has one cleanup owner; this position takes an owned value, so the copy and the place would both close the same resource"
 }

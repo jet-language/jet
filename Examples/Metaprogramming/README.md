@@ -54,7 +54,7 @@ Run a lesson from the repository root, for example `jet run Examples/Metaprogram
 
 ## Derives
 
-- [AutoDerivePolicy](Derives/AutoDerivePolicy/) — Auto-derive policy: Package policy sets the default.
+- [AutoDerivePolicy](Derives/AutoDerivePolicy/) — Auto-derive policy: A struct or enum derives its structural traits by default.
 - [FieldTypes](Derives/FieldTypes.jet) — A reflected record names its type `type`, a Type: a derive reads `field.type.name`, and so does `T.reflect()`; its `identity` names a declared type by its module.
 - [MarkerDerives](Derives/MarkerDerives.jet)
 - [SerdeDerive](Derives/SerdeDerive.jet)

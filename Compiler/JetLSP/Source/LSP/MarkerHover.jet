@@ -1,0 +1,113 @@
+// Hover and definition on a marker name. A marker the compiler declares is a
+// struct in Prelude/Markers.jet with a `///` doc; the hover shows the row the
+// registration table read from it (its declaration, sites, scopes, jump
+// class) and that doc as its purpose, so no hover text lives here. A
+// definition goes to that declaration in the toolchain's Markers.jet.
+use {
+    jet_foundation.[MARKER_SOURCE, Span, applied_rule_declaration_render, marker_source_doc_at, registration_marker_rule]
+    jet_lexer.[TOKEN_BANG, TOKEN_COMMA, TOKEN_DOT, TOKEN_HASH, TOKEN_IDENT, TOKEN_LBRACKET, TOKEN_LPAREN, TOKEN_RPAREN, token_text]
+}
+
+// A marker name under the cursor: `name` is its dotted words, `signed` a `!`
+// before it, and `span` the words' span.
+LSPMarkerName: struct {
+    name: String,
+    signed: Bool,
+    span: Span,
+}
+
+// The marker name at `offset`: the words after a `#` or `#!`, or one entry
+// of a `#[…]` group. A word inside a marker's argument list is no marker
+// name.
+lsp_marker_name_at: fn(view: LSPView, offset: Int) -> LSPMarkerName? {
+    tokens: view.lexed.tokens
+    at: lsp_ident_position(tokens, offset)
+    if at < 0 { return None }
+    ^first: at
+    loop first >= 2 && tokens[first - 1].kind == TOKEN_DOT && tokens[first - 2].kind == TOKEN_IDENT { first -= 2 }
+    ^last: at
+    loop last + 2 < tokens.len() && tokens[last + 1].kind == TOKEN_DOT && tokens[last + 2].kind == TOKEN_IDENT { last += 2 }
+    ^before: first - 1
+    signed: before >= 0 && tokens[before].kind == TOKEN_BANG
+    if signed { before -= 1 }
+    if before < 0 { return None }
+    if tokens[before].kind != TOKEN_HASH {
+        if tokens[before].kind != TOKEN_COMMA && tokens[before].kind != TOKEN_LBRACKET { return None }
+        // An entry of a `#[…]` group: back to its `#[` over the entries
+        // before it and their argument lists.
+        ^depth: 0
+        ^position: before
+        ^opened: false
+        loop position >= 0 && !opened {
+            kind: tokens[position].kind
+            if {
+                kind == TOKEN_RPAREN -> { depth += 1 }
+                kind == TOKEN_LPAREN -> {
+                    if depth == 0 { return None }
+                    depth -= 1
+                }
+                depth > 0 -> {}
+                kind == TOKEN_LBRACKET -> {
+                    if position < 1 || tokens[position - 1].kind != TOKEN_HASH { return None }
+                    opened = true
+                }
+                kind == TOKEN_IDENT || kind == TOKEN_DOT || kind == TOKEN_COMMA || kind == TOKEN_BANG -> {}
+                else -> { return None }
+            }
+            position -= 1
+        }
+        if !opened { return None }
+    }
+    ^words: [String]{}
+    ^word: first
+    loop word <= last {
+        words.push(token_text(view.lexed.tables, tokens[word]))
+        word += 2
+    }
+    Val(LSPMarkerName{name: words.join("."), signed: signed, span: Span{start: tokens[first].span.start, end: tokens[last].span.end}})
+}
+
+// Where `name: struct` starts in `source`, a marker file's text, when it
+// declares that marker.
+lsp_marker_declaration_start: fn(source: String, name: String) -> Int? {
+    if source.starts_with("{name}: struct ") { return Val(0) }
+    found: source.partition("\n{name}: struct ")
+    if found.sep == "" { return None }
+    Val(found.head.count_bytes() + 1)
+}
+
+// A compiler-declared marker's hover: its registered declaration and purpose,
+// then where it is written, its scopes and how a jump leaves its body. A
+// value tag (`#Secret`) has no applied-rule row; its hover is its purpose. A
+// signed `#!Name` is the marked type's refusal of `Name`.
+lsp_marker_markdown: fn(view: LSPView, offset: Int) -> String? {
+    marker: lsp_marker_name_at(view, offset) ?? return None
+    ^text: ""
+    if registration_marker_rule(marker.name) == .Val(rule) {
+        text = lsp_hover_markdown(applied_rule_declaration_render(rule), rule.purpose)
+        sites: [loop site in rule.sites { "`.{site}`" }]
+        ^facts: [String]{"Written on: {sites.join(", ")}"}
+        if rule.policy_scopes.len() > 0 {
+            scopes: [loop scope in rule.policy_scopes { "`.{scope}`" }]
+            facts.push("Scopes: {scopes.join(", ")}")
+        }
+        facts.push("Jumps: `.{rule.jumps}`")
+        if rule.repeatable { facts.push("Repeatable: more than one may mark one site") }
+        text = "{text}\n\n{facts.join("\n\n")}"
+    } else {
+        start: lsp_marker_declaration_start(MARKER_SOURCE, marker.name) ?? return None
+        text = lsp_hover_markdown("#{marker.name}", marker_source_doc_at(MARKER_SOURCE.bytes(), start))
+    }
+    if marker.signed { text = "{text}\n\n`#!{marker.name}` refuses `{marker.name}` for the marked type." }
+    Val(text)
+}
+
+// The declaration of the compiler-declared marker at `offset` in the
+// toolchain's Markers.jet, as a location; None for any other name or when
+// the check read no toolchain tree.
+lsp_marker_definition_json: fn(view: LSPView, offset: Int) -> String? {
+    marker: lsp_marker_name_at(view, offset) ?? return None
+    file: view.checked.markers_file ?? return None
+    start: lsp_marker_declaration_start(file.source, marker.name) ?? return None
+    Val(lsp_source_location_json(lsp_path_to_uri(file.path), file.source, Span{start: start, end: start + marker.name.count_bytes()}))
+}

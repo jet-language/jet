@@ -1,7 +1,7 @@
 // The compiler's carriers: the storage types Core's door to the compiler
 // (Core/Builtins/Builtins.jet) declares `priv` and by arity alone, such as
 // `priv Atomic: struct<T> {}`, with the Prelude type markers written on each
-// (`#MoveOnly`, `#Local`, `#SingleUse`) and the methods that consume it.
+// (`#!Copy`, `#Local`, `#Linear`) and the methods that consume it.
 // Being private, a declaration is never what a bare `Atomic<Int>` names: the
 // checker types and lowers the carrier itself, in programs that load no
 // jet_builtins too (builtin_carrier_declaration). So the file is read while
@@ -24,8 +24,8 @@ BUILTIN_CARRIERS: #run builtin_carrier_rows(embed_file("toolchain:{BUILTIN_CARRI
 
 // Each top-level `priv Name: struct<…> {}` or `priv Name: struct {}` of
 // `text`, in source order, with the hooks of the markers on the lines right
-// above it (`#MoveOnly`, `#[MoveOnly, Local]`). A marker with no compiler hook
-// adds none. A declaration that opens a block (`priv Task: struct<T> {`)
+// above it (`#!Copy`, `#[!Copy, Local]`). A marker with no compiler hook
+// adds none, and neither does a positive `#Copy` (marker_hook_of_written). A declaration that opens a block (`priv Task: struct<T> {`)
 // runs to the next `}` line, and each `name: fn(^^self` line inside it
 // consumes the carrier.
 builtin_carrier_rows: fn(text: String) -> [BuiltinCarrier] {
@@ -46,12 +46,12 @@ builtin_carrier_rows: fn(text: String) -> [BuiltinCarrier] {
         }
         if line.starts_with("#[") && line.ends_with("]") {
             loop name in line.slice(2..<line.len() - 1).split(", ").to_list() {
-                if marker_hook_of_declaration(name) == .Val(hook) { hooks.push(hook) }
+                if marker_hook_of_written(name) == .Val(hook) { hooks.push(hook) }
             }
             skip
         }
         if line.starts_with("#") {
-            if marker_hook_of_declaration(line.slice(1..<line.len())) == .Val(hook) {
+            if marker_hook_of_written(line.slice(1..<line.len())) == .Val(hook) {
                 hooks.push(hook)
             }
             skip
@@ -111,23 +111,23 @@ builtin_carrier_declaration: fn(module_name: String, visibility: NameVisibility)
 }
 
 #Test("a carrier takes the hooks of the markers right above it") {
-    text: "#MoveOnly\npriv Atomic: struct<T> {{}}\n\n#[MoveOnly, Local]\npriv SharedGuard: struct<T> {{}}\n// a comment\npriv Plain: struct<T> {{}}\n#MoveOnly\nWord: struct<bits: Int> {{}}\nRole: struct {{\n    kind: RoleKind,\n}}\n#SingleUse\npriv Job: struct<T> {{\n    finish: fn(^^self) {{}}\n\n    peek: fn(self) {{}}\n    drop_it: fn(^^self) {{}}\n}}\npriv Handle: struct {{}}\n"
+    text: "#!Copy\npriv Atomic: struct<T> {{}}\n\n#[!Copy, Local]\npriv SharedGuard: struct<T> {{}}\n// a comment\n#Copy\npriv Plain: struct<T> {{}}\n#!Copy\nWord: struct<bits: Int> {{}}\nRole: struct {{\n    kind: RoleKind,\n}}\n#Linear\npriv Job: struct<T> {{\n    finish: fn(^^self) {{}}\n\n    peek: fn(self) {{}}\n    drop_it: fn(^^self) {{}}\n}}\npriv Handle: struct {{}}\n"
     rows: builtin_carrier_rows(text)
     assert_eq(rows.len(), 5)
     assert_eq(rows[0].name, "Atomic")
-    assert_eq(rows[0].hooks, [MarkerHook]{MarkerHook.MoveOnly})
-    assert_eq(rows[1].hooks, [MarkerHook]{MarkerHook.MoveOnly, MarkerHook.Local})
+    assert_eq(rows[0].hooks, [MarkerHook]{MarkerHook.Copy})
+    assert_eq(rows[1].hooks, [MarkerHook]{MarkerHook.Copy, MarkerHook.Local})
     assert_eq(rows[2].name, "Plain")
     assert_eq(rows[2].hooks.len(), 0)
     assert_eq(rows[3].name, "Job")
-    assert_eq(rows[3].hooks, [MarkerHook]{MarkerHook.SingleUse})
+    assert_eq(rows[3].hooks, [MarkerHook]{MarkerHook.Linear})
     assert_eq(rows[3].consumes, [String]{"finish", "drop_it"})
     assert_eq(rows[4].name, "Handle")
     assert_eq(rows[4].consumes.len(), 0)
-    assert(builtin_carrier_declares("Atomic", MarkerHook.MoveOnly) && !builtin_carrier_declares("Atomic", MarkerHook.Local))
-    assert(builtin_carrier_declares("ViewMut", MarkerHook.MoveOnly))
-    assert(builtin_carrier_declares("CellReadGuard", MarkerHook.Local) && builtin_carrier_declares("SharedGuard", MarkerHook.MoveOnly))
-    assert(builtin_carrier_declares("Task", MarkerHook.SingleUse) && builtin_carrier_consumes("Task") == [String]{"join", "detach"})
+    assert(builtin_carrier_declares("Atomic", MarkerHook.Copy) && !builtin_carrier_declares("Atomic", MarkerHook.Local))
+    assert(builtin_carrier_declares("ViewMut", MarkerHook.Copy))
+    assert(builtin_carrier_declares("CellReadGuard", MarkerHook.Local) && builtin_carrier_declares("SharedGuard", MarkerHook.Copy))
+    assert(builtin_carrier_declares("Task", MarkerHook.Linear) && builtin_carrier_consumes("Task") == [String]{"join", "detach"})
     assert(builtin_carrier_named("Receiver") && builtin_carrier_named("Sender") && builtin_carrier_named("ProcessChild"))
     assert(builtin_carrier_declaration(CORE_BUILTINS_MODULE, NameVisibility.Private))
     assert(!builtin_carrier_declaration(CORE_BUILTINS_MODULE, NameVisibility.Public) && !builtin_carrier_declaration(CORE_BUILTINS_MODULE, NameVisibility.Package))

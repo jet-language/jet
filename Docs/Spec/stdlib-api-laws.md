@@ -105,7 +105,7 @@ Return a new allocation by value. Do not write into a caller-supplied buffer
 unless the API is explicitly a low-allocation path.
 
 Make mutation visible: a mutating function takes `^T`, while ownership
-transfer takes `^^T`. Document the invariant enforced by every `#SingleUse`
+transfer takes `^^T`. Document the invariant enforced by every `#Linear`
 type.
 
 ### Internal Core Shared publication

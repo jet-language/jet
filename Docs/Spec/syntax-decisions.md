@@ -162,8 +162,14 @@ D-CAPBUNDLE1 / D-CAPPLANE1=A *(card #762)* give each derived rule one
 concept on every type. D-MARK-META1=B *(ratified 2026-07-12, card #509)* folds
 the maturity trio into a `#Meta(maturity: …)` field. D-DET1: a
 `#Nondeterministic("reason") { … }` block is the reason-gated escape from
-determinism. D-REPLAY1: `#Replayable` rejects any reachable `Time`, `Rand`,
-`Net` or `IO` effect not routed through a deterministic handle (E0725).
+determinism. `#Repeatable` is the one marker for work that may run again:
+non-repeatable work it reaches is E0778. Move-only and must-consume types
+are type-behavior markers: `#!Copy` makes a type's values move and never copy
+(E0211, which also covers every holder; a bare `#Copy` is E0903), and `#Linear` makes each value one
+that every path must consume exactly once (E0140-E0142). Per-type signed
+markers (`#[!Debug, !Codable]`) are the only auto-derive refusal; no package
+switch exists. A marker documents itself: the `///` doc on its struct is the
+purpose that hover, go-to-definition and `jet explain` show.
 
 **D-CHOOSE-TEST1=A** *(card #1651)*: a refutable test statement gives the
 subject, its expected shape and the route for a miss. It

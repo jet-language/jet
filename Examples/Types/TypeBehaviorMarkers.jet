@@ -1,0 +1,55 @@
+// Type-behavior markers state how a type's values behave, each on the type
+// or function itself. Every marker's purpose is the `///` doc of its struct
+// in Compiler/Prelude/Markers.jet: `jet explain "#Linear"` prints it, and editor
+// hover shows it.
+//   - `#!Copy`: the value moves and never copies; `.copy()` of it is E0211.
+//   - `#Linear`: each value is consumed exactly once on every path; one left
+//     unused is E0140.
+//   - `#[!Debug, !Codable]`: the type refuses traits a struct derives by
+//     default, so it has no `{value:Debug}` form and no wire codec.
+//   - `#Repeatable`: calling the function twice leaves kept data as calling it
+//     once; a call it reaches that is not repeatable is E0778.
+#!Copy
+Seat: struct {
+    row: Int,
+    number: Int,
+}
+
+#Linear
+Lease: struct {
+    holder: String,
+    seat: Seat,
+}
+
+#[!Debug, !Codable]
+PassCode: struct {
+    digits: String,
+}
+
+// Takes the seat by move: the caller's binding is gone after the call.
+lease: fn(holder: String, seat: ^^Seat) -> Lease {
+    Lease{holder: holder.copy(), seat: seat}
+}
+
+// Consumes the lease: its one duty is discharged here.
+release: fn(held: ^^Lease) -> String {
+    "{held.holder} released row {held.seat.row}, seat {held.seat.number}"
+}
+
+// A read-only rule: running it twice changes nothing it keeps.
+#Repeatable
+fare: fn(seat: Seat) -> Int {
+    seat.row * 10 + seat.number
+}
+
+masked: fn(code: PassCode) -> String {
+    "code ending {code.digits.slice(code.digits.len() - 2, code.digits.len())}"
+}
+
+run: fn() {
+    seat: Seat{row: 4, number: 12}
+    print("fare {fare(seat)}, again {fare(seat)}")
+    held: lease("Ada", seat)
+    print(release(held))
+    print(masked(PassCode{digits: "482913"}))
+}

@@ -15,8 +15,10 @@ use {
         ImplConstValue,
         Item,
         ItemTemplateLoop,
+        MARKER_COPY,
         Marker,
         MarkerCallArg,
+        MarkerHook,
         MarkerDecl,
         MarkerDeclParam,
         NamedType,
@@ -628,6 +630,7 @@ parser_parse_marker_group_entries: fn(state: ^JetParserState, declaration: Bool)
         }
         name: parser_expect_marker_path(^state, "for a marker in a marker group")
         if negated && !declaration { parser_check_signed_marker(^state, start.start, name) }
+        if !negated && !declaration { parser_check_unsigned_marker(^state, name) }
         ^args: ParsedMarkerArgs{args: [MarkerCallArg]{}, labels: [CallLabel?]{}}
         ^end: name.span
         if parser_current_kind(^state) == TOKEN_LPAREN {
@@ -657,14 +660,24 @@ parser_parse_marker_group_entries: fn(state: ^JetParserState, declaration: Bool)
     ParsedMarkerGroup{markers: markers, span: span}
 }
 
-// `!` refuses only a trait the
-// structural auto-derive engine can provide, bare or inside `#[…]`.
+// `!` refuses a trait the structural auto-derive engine can provide, bare or
+// inside `#[…]`, or states `#!Copy`, the never-copy fact.
 parser_check_signed_marker: fn(state: ^JetParserState, bang_start: Int, name: Token) {
     marker_name: parser_value(state, name)
-    if owned_trait_auto_derive_marker(marker_name) {
+    if owned_trait_auto_derive_marker(marker_name) || marker_name == MARKER_COPY {
         return
     }
     parser_add_fatal_code(^state, "E0931", Span{start: bang_start, end: name.span.end}, "`!{marker_name}` is not a signed auto-derive trait", "`!` rejects compiler generation only for structurally auto-derived traits", "remove `!` from `#{marker_name}`, or use it with an auto-derived trait")
+}
+
+// E0903: the Prelude `#Copy` written without `!` states nothing, since a type
+// copies exactly when its parts do; `#!Copy` is the fact.
+parser_check_unsigned_marker: fn(state: ^JetParserState, name: Token) {
+    marker_name: parser_value(state, name)
+    if marker_name != MARKER_COPY || !parser_marker_name_is_hook(state, marker_name, name.span.start, MarkerHook.Copy) {
+        return
+    }
+    parser_add_error_code_edit(^state, "E0903", name.span, "`#Copy` has no meaning without `!`", "whether a type copies follows from its parts, and `#!Copy` is the one marker that changes it: its values move and never copy", "write `#!Copy` to make the type move-only, or remove the marker", TextEdit{span: Span{start: name.span.start, end: name.span.start}, new_text: "!"})
 }
 
 // A marker argument is an ordinary (optionally labeled) call argument or an

@@ -407,13 +407,87 @@ marker_source_declaration: fn(name: String, body: String) -> TAppliedRule? {
 // marker text.
 marker_source_read: fn(source: String) -> [TAppliedRule] {
     ^rows: [TAppliedRule]{}
+    bytes: source.bytes()
     loop member in marker_source_members(marker_source_strip_comments(source)) {
         name: marker_source_struct_name(member) ?? skip
         if marker_source_declaration(name, marker_source_block(member, "{name}: struct")) == .Val(row) {
-            rows.push(row)
+            ^documented: row
+            declared: source.partition("\n{name}: struct ")
+            if declared.sep != "" { documented.purpose = marker_source_doc_at(bytes, declared.head.count_bytes() + 1) }
+            rows.push(documented)
         }
     }
     rows
+}
+
+// The `///` doc above the declaration line holding `def_start` in `bytes`,
+// over the marker lines (`#…`) between them: its lines joined into
+// paragraphs, a blank `///` line between two. It is the marker's purpose as
+// hover, `jet explain` and the primer show it.
+marker_source_doc_at: fn(bytes: [U8], def_start: Int) -> String {
+    ^end: if def_start < bytes.len() { def_start } else { bytes.len() }
+    loop end > 0 && bytes[end - 1] != (U8{10}) { end -= 1 }
+    ^lines: [String]{}
+    loop end > 0 {
+        stop: end - 1
+        ^start: stop
+        loop start > 0 && bytes[start - 1] != (U8{10}) { start -= 1 }
+        text: (String.from_bytes(bytes[start..<stop]) !! break).trim()
+        if lines.len() == 0 && text.starts_with("#") {
+            end = start
+            skip
+        }
+        if !text.starts_with("///") { break }
+        lines.push(text.removeprefix("///").trim())
+        end = start
+    }
+    ^paragraphs: [String]{}
+    ^current: [String]{}
+    // `lines` holds the doc bottom-up, so popping reads it top-down.
+    loop lines.len() > 0 {
+        line: lines.pop() ?? break
+        if line == "" {
+            if current.len() > 0 {
+                paragraphs.push(current.join(" "))
+                current = [String]{}
+            }
+        } else {
+            current.push(line)
+        }
+    }
+    if current.len() > 0 { paragraphs.push(current.join(" ")) }
+    paragraphs.join("\n\n")
+}
+
+// One registered rule as its marker type on one line: fields, then the
+// `impl Marker` settings. The primer, `jet inspect digest`, `jet explain` and
+// hover show it.
+applied_rule_declaration_render: fn(rule: TAppliedRule) -> String {
+    ^fields: [String]{}
+    loop param in rule.signature.params {
+        default: if param.default_source == .Val(value) { "{{{value}}}" } else { "" }
+        fields.push("{param.name}: {param.source_type}{default}")
+    }
+    if rule.signature.variadic_source_type == .Val(source_type) {
+        variadic_name: if rule.signature.variadic_name == .Val(name) { "{name}" } else { "values" }
+        fields.push("{variadic_name}: [{source_type}]")
+    }
+    sites: [loop site in rule.sites { ".{site}" }]
+    ^settings: [String]{"sites: [{sites.join(", ")}]"}
+    if rule.repeatable { settings.push("repeatable: true") }
+    if rule.owns_menu { settings.push("owns_menu: true") }
+    if rule.inherits { settings.push("inherits: true") }
+    if rule.resolution != "SiteBound" { settings.push("resolution: .{rule.resolution}") }
+    if rule.jumps != "Transparent" { settings.push("jumps: .{rule.jumps}") }
+    if rule.policy_scopes.len() > 0 {
+        scopes: [loop scope in rule.policy_scopes { ".{scope}" }]
+        settings.push("scopes: [{scopes.join(", ")}]")
+    }
+    if rule.companion_site == .Val(companion) {
+        settings.push("companion: [{companion.rule}, .{companion.site}]")
+    }
+    fields.push("impl Marker {{ {settings.join(", ")} }}")
+    "{rule.name}: struct {{ {fields.join(", ")} }}"
 }
 
 // `RuleSignature.render`: `(name: Type{default}, …, Variadic...)`.

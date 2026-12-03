@@ -657,7 +657,7 @@ parser_parse_marker: fn(state: ^JetParserState) -> Marker {
         negated = true
     }
     name: parser_expect_marker_path(^state, "after `#` in a declaration marker")
-    if negated { parser_check_signed_marker(^state, bang_start, name) }
+    if negated { parser_check_signed_marker(^state, bang_start, name) } else { parser_check_unsigned_marker(^state, name) }
     ^args: ParsedMarkerArgs{args: [MarkerCallArg]{}, labels: [CallLabel?]{}}
     ^end: name.span
     if parser_current_kind(^state) == TOKEN_LPAREN {
@@ -2297,12 +2297,6 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             .Reactive -> {
                 if marker.args.len() == 0 { func.is_reactive = true }
             }
-            .Replayable -> {
-                if marker.args.len() == 0 {
-                    func.is_replayable = true
-                    func.replayable_span = Val(marker.span)
-                }
-            }
             .MustUse -> {
                 if marker.args.len() == 0 {
                     func.is_must_use = true
@@ -2452,8 +2446,8 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             // `#FX` is the effect row's, `#Redact` marks fields and `#Root` a
             // parameter; `#StepLimit` belongs to bindings, and sema refuses
             // it on a function by its sites, as it refuses the type markers
-            // `#SingleUse`, `#MoveOnly` and `#Local` (a type or binding fact).
-            .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .SingleUse | .MoveOnly | .Once | .Local | .Interrupt | .Context | .FX | .Allow | .Deadline | .StepLimit | .Rename | .EveryField -> {}
+            // `#Linear`, `#!Copy` and `#Local` (a type or binding fact).
+            .FFI | .Import | .Memo | .Redact | .Root | .Commutative | .Static | .Linear | .Copy | .Once | .Local | .Interrupt | .Context | .FX | .Allow | .Deadline | .StepLimit | .Rename | .EveryField -> {}
         }
     }
     // `#Job` metadata and its `every:` schedule.
@@ -2683,7 +2677,7 @@ parser_parse_struct_field_loop: fn(state: ^JetParserState) -> StructFieldLoop {
 }
 
 // The markers, the derives and serde markers they request, the package
-// auto-derive default and the SingleUse/MustUse/ published-schema facts. They
+// auto-derive default and the Linear/MustUse/ published-schema facts. They
 // apply once the whole body is read, so a marker line anywhere in the body
 // counts the same as the markers above.
 parser_apply_struct_markers: fn(state: ^JetParserState, value: ^StructDef, markers: ^^[Marker], grouped: Bool) {
@@ -2804,7 +2798,7 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after enum variants")
     value.span = parser_cover(modifiers.start_span, close.span)
     // Attach type markers, as for structs: markers, derives, serde markers,
-    // the package auto-derive default and SingleUse/MustUse, applied once the
+    // the package auto-derive default and Linear/MustUse, applied once the
     // body (and every marker line in it) is read.
     interp_name_2747_0: parser_name_text(state, value.name)
     markers: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, close.span.start, "enum `{interp_name_2747_0}`")
@@ -3417,9 +3411,9 @@ parser_parse_function_type_alias: fn(state: ^JetParserState, modifiers: ParsedIt
 parser_apply_type_markers: fn(state: JetParserState, value: ^StructDef, markers: [Marker]) {
     loop marker in markers {
         hook: parser_marker_hook(state, marker) ?? skip
-        if hook == .SingleUse {
-            value.is_single_use = true
-            value.single_use_span = Val(marker.span)
+        if hook == .Linear {
+            value.is_linear = true
+            value.linear_span = Val(marker.span)
         }
         if hook == .MustUse {
             value.is_must_use = true

@@ -191,7 +191,7 @@ sema_stmt_for_rev_range: fn(ast_names: NameTable, tables: ASTTables, own: ^ASTTa
 sema_stmt_check_block: fn(type_delta: ^[InternerDelta], tables: ASTTables, body: [StmtNode], return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, owner: String, loop_depth: Int) -> SemaStatementResult {
     sema_scope_enter(^check.scopes, ^check.state, owner)
     result: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
-    sema_single_use_leave_scope(^check)
+    sema_linear_leave_scope(^check)
     result
 }
 
@@ -681,12 +681,12 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         }
                     }
                 }
-                // E0140: a `#SingleUse` value still owing its job can't leave
+                // E0140: a `#Linear` value still owing its job can't leave
                 // with a `return` (the returned value was moved above),
                 // `return Err(…)` included. Only a propagated failure leaves
                 // without this check.
                 return_span: Span{start: span.start, end: span.start + "return".len()}
-                sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", return_span, ^check.diagnostics)
+                sema_linear_check_exit(^check.state, check.context.duty_scope_depth, "return", return_span, ^check.diagnostics)
                 sema_ownership_check_borrowed_gaps_exit(check.state, "`return`", return_span, check.scopes, ^check.diagnostics)
             }
             .For -> {
@@ -773,7 +773,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             check.diagnostics.push(sema_error("E0364", ast_over_expr_span(tables, check.tables_own, end_expr), "this range includes `{len_root}.len()`, one past the last index", "`{len_root}.len()` is the count of items, so inclusive `..` runs one step too far when the body indexes `{len_root}`", "write `loop (i, item) in {len_root}` — or `loop i in {len_root}.indexes()` — or `0..<{len_root}.len()`"))
                         }
                         if label != None { sema_scope_pop_loop_label(^check.scopes) }
-                        sema_single_use_leave_scope(^check)
+                        sema_linear_leave_scope(^check)
                         if !sema_stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, false, true) {
                             valid = false
                         }
@@ -890,8 +890,8 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                                 }
                             }
                         }
-                        // A list whose elements owe a `#SingleUse` duty hands each one over.
-                        consumes_collection: !item_mutable && (sema_stmt_for_in_consumes_collection(program.registration_graph.interner, type_delta, collection.ty, item_type) || (sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty) && sema_single_use_type(^type_delta, item_type, environment, program)))
+                        // A list whose elements owe a `#Linear` duty hands each one over.
+                        consumes_collection: !item_mutable && (sema_stmt_for_in_consumes_collection(program.registration_graph.interner, type_delta, collection.ty, item_type) || (sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty) && sema_linear_type(^type_delta, item_type, environment, program)))
                         task_list_consume: consumes_collection && sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty)
                         owns_collection: !consumes_collection || (sema_stmt_for_in_can_consume_collection(program.registration_graph.interner.names, tables, check.tables_own, collection_expr) && (!task_list_consume || sema_stmt_for_in_frame_owns(program.registration_graph.interner.names, tables, collection_expr, ^check)))
                         if !owns_collection {
@@ -946,7 +946,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             first_local_type = Val(types_syntax(program.registration_graph.interner, type_delta, first_type))
                             second_local_type = Val(second_type ?? types_syntax(program.registration_graph.interner, type_delta, item_type))
                         }
-                        // Each `#SingleUse` element a consuming loop hands over owes its
+                        // Each `#Linear` element a consuming loop hands over owes its
                         // own duty in the body; task handles keep their join rule.
                         element_owes_duty: ((consumes_collection && sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty)) || sema_stmt_for_in_takes_map(program.registration_graph.interner, type_delta, tables, check.tables_own, collection_expr, collection.ty)) && !sema_stmt_for_in_type_requires_owned_iteration(program.registration_graph.interner, type_delta, item_type)
                         ^first_local: TLocal?{None}
@@ -1022,7 +1022,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         check.context.arrow_loop_body = previous_arrow_loop_body
                         if !nested.complete { valid = false }
                         if label != None { sema_scope_pop_loop_label(^check.scopes) }
-                        sema_single_use_leave_scope(^check)
+                        sema_linear_leave_scope(^check)
                         if !sema_stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, false, true) {
                             valid = false
                         }
@@ -1105,7 +1105,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     if checked_step == None { step_valid = false } else { step_tree = checked_step }
                 }
                 if label != None { sema_scope_pop_loop_label(^check.scopes) }
-                sema_single_use_leave_scope(^check)
+                sema_linear_leave_scope(^check)
                 if !sema_stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, true, true) {
                     loop_scope_valid = false
                 }
@@ -1179,7 +1179,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         ^nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "while.body@{span.start}", loop_depth + 1)
                         check.context.arrow_loop_body = previous_arrow_loop_body
                         if label != None { sema_scope_pop_loop_label(^check.scopes) }
-                        sema_single_use_leave_scope(^check)
+                        sema_linear_leave_scope(^check)
                         // A literal `true` condition never skips the body, as
                         // `loop`.
                         if !sema_stmt_close_loop_value_frame(type_delta, program, environment, ^check, loop_frame_index, ^nested.value, loop_fork, false, !sema_stmt_refutable_expr_is_true(tables, check.tables_own, condition)) {
@@ -1190,7 +1190,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             sema_stmt_uninit_fill_counted(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, check.scopes, previous, condition, None, body)
                         }
                         if nested.complete && loop_scope_valid {
-                            sema_single_use_note_drain(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, condition, body, check.scopes)
+                            sema_linear_note_drain(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, condition, body, check.scopes)
                         }
                         if {
                             !nested.complete || !loop_scope_valid -> complete = false
@@ -1224,7 +1224,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             complete = false
                         }
                         else -> {
-                            sema_single_use_check_loop_exit(^check, frame_index, "break", span)
+                            sema_linear_check_loop_exit(^check, frame_index, "break", span)
                             sema_loop_value_record_break(^check, frame_index)
                             output.push(TStmt.Break{label: None, span: span})
                         }
@@ -1254,7 +1254,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     }
                     else -> {
                         if sema_loop_value_resolve_frame(check.context, None) == .Val(frame_index) {
-                            sema_single_use_check_loop_exit(^check, frame_index, "skip", span)
+                            sema_linear_check_loop_exit(^check, frame_index, "skip", span)
                             sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                         }
                         output.push(TStmt.Continue{label: None, span: span})
@@ -1273,7 +1273,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             complete = false
                         }
                         else -> {
-                            sema_single_use_check_loop_exit(^check, frame_index, "break", span)
+                            sema_linear_check_loop_exit(^check, frame_index, "break", span)
                             sema_loop_value_record_break(^check, frame_index)
                             output.push(TStmt.Break{label: Val(sema_name_text(program, check.context, name)), span: span})
                         }
@@ -1306,7 +1306,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     }
                     else -> {
                         if sema_loop_value_resolve_frame(check.context, Val(sema_name_text(program, check.context, name))) == .Val(frame_index) {
-                            sema_single_use_check_loop_exit(^check, frame_index, "skip", span)
+                            sema_linear_check_loop_exit(^check, frame_index, "skip", span)
                             sema_ownership_check_loop_move_backedge(program.registration_graph.interner, type_delta, ^check.state, check.context.loop_value_frames[frame_index], ^check.diagnostics)
                         }
                         output.push(TStmt.Continue{label: Val(sema_name_text(program, check.context, name)), span: span})
@@ -2049,7 +2049,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 }
             }
             nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
-            sema_single_use_leave_scope(^check)
+            sema_linear_leave_scope(^check)
             if {
                 !nested.complete -> { complete = false }
                 else -> {

@@ -249,11 +249,9 @@ SemaEffectFunctionSource: struct {
     name_span: Span?{None},
     declared_effects: [EffectRowEntry]?,
     is_pure: Bool,
-    is_replayable: Bool,
     is_unsafe: Bool,
     unsafe_reason: String?,
     unsafe_span: Span?,
-    replayable_span: Span?,
     // The body's `#FX(…)` regions with valid cap lists (E0712).
     fx_regions: [SemaEffectFxRegion]{[SemaEffectFxRegion]{}},
     // Loop statement spans; memory work inside one has no
@@ -641,8 +639,6 @@ SemaEffectNode: struct {
     prohibited: [String],
     has_declared_row: Bool,
     is_pure: Bool,
-    is_replayable: Bool,
-    replayable_span: Span?,
     is_unsafe: Bool,
     unsafe_reason: String?,
     unsafe_span: Span?,
@@ -870,11 +866,9 @@ sema_effect_source_from_header: fn(type_table: Interner, type_delta: ^[InternerD
         name_span: Val(func.name_span),
         declared_effects: func.declared_effects,
         is_pure: func.is_pure,
-        is_replayable: func.is_replayable,
         is_unsafe: func.is_unsafe,
         unsafe_reason: if func.unsafe_reason != name_empty() { Val(ast_name_text(ast_names, func.unsafe_reason)) } else { None },
         unsafe_span: func.unsafe_span,
-        replayable_span: func.replayable_span,
         fx_regions: owned.fx_regions.move(),
         loop_spans: owned.loop_spans.move(),
         assume_det_spans: owned.assume_det_spans.move(),
@@ -3684,12 +3678,6 @@ sema_effect_file_caps_of: fn(index: Int, direct: [[SemaEffectModuleCap]], parent
     caps
 }
 
-sema_effect_replayable_diagnostic: fn(node: SemaEffectNode, reached: [String]) -> Diagnostic {
-    span: node.replayable_span ?? node.name_span
-    diagnostic: sema_error("E0725", span, "`{node.name}` is `#Replayable` but reaches `{sema_effect_show(reached)}`", "`#Replayable` code must replay from explicit inputs; ambient time, randomness, network, or console IO would make the same replay diverge", "inject a deterministic clock/RNG or mockable input, pass recorded data in, or move the ambient effect outside the replayable function")
-    diagnostic_with_rights(diagnostic, "replayable", [String]{node.name}, [String]{}, None)
-}
-
 // `effect_key`: a method's key is `Owner.name`.
 sema_effect_chain_name: fn(type_table: Interner, type_delta: [InternerDelta], function: FnBody) -> String {
     owner: if function.kind == {
@@ -4112,8 +4100,6 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
         prohibited: [String]{},
         has_declared_row: false,
         is_pure: function.is_pure,
-        is_replayable: false,
-        replayable_span: None,
         is_unsafe: function.is_unsafe,
         unsafe_reason: None,
         unsafe_span: None,
@@ -4163,10 +4149,8 @@ sema_effect_node_from_source: fn(type_table: Interner, type_delta: ^[InternerDel
     node.name_span = actual.name_span ?? actual.span
     node.has_declared_row = actual.declared_effects != None
     node.is_pure = actual.is_pure
-    node.is_replayable = actual.is_replayable
     node.is_unsafe = actual.is_unsafe
     node.is_guest_export = actual.is_guest_export
-    node.replayable_span = actual.replayable_span
     node.unsafe_reason = actual.unsafe_reason
     node.unsafe_span = actual.unsafe_span
     node.loop_spans = actual.loop_spans
@@ -8567,19 +8551,6 @@ sema_effect_check_node: fn(node: SemaEffectNode, solved: [String], secret_reache
     if prohibited.len() > 0 {
         diagnostics.push(sema_effect_with_instance_notes(sema_effect_prohibited_diagnostic(node, prohibited, panic_steps, unsafe_reach), notes, prohibited))
         valid = false
-    }
-    if node.is_replayable {
-        ^forbidden: [String]{}
-        loop effect_name in solved {
-            root: sema_effect_root(effect_name)
-            if root == "Time" || root == "Rand" || root == "Net" || root == "IO" {
-                sema_effect_set_add(^forbidden, effect_name)
-            }
-        }
-        if forbidden.len() > 0 {
-            diagnostics.push(sema_effect_replayable_diagnostic(node, forbidden))
-            valid = false
-        }
     }
     valid
 }

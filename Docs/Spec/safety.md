@@ -7745,7 +7745,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
-      "file": "Examples/ErrorsAndEffects/Effects/SingleUse.jet",
+      "file": "Examples/ErrorsAndEffects/Effects/Linear.jet",
       "line": 85,
       "column": 5,
       "reason": "event canceled; the ticket admits to nothing, so voiding it is correct"
@@ -9348,56 +9348,56 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/DropErasesNoUnsafeInCodegen.fixture/source-1.jet",
+      "file": "Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet",
       "line": 11,
       "column": 5,
       "reason": "gone"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/DropInsideUnsafeBlockSatisfiesSingleUse.fixture/source-1.jet",
+      "file": "Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet",
       "line": 11,
       "column": 5,
       "reason": "the resource is already gone; nothing to release"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/DropInsideUnsafeFnSatisfiesSingleUse.fixture/source-1.jet",
+      "file": "Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet",
       "line": 9,
       "column": 1,
       "reason": "voids a freshly-acquired lock whose resource is already gone"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/DropInsideUnsafeFnSatisfiesSingleUse.fixture/source-1.jet",
+      "file": "Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet",
       "line": 16,
       "column": 5,
       "reason": "calling the audited voider"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/HolderConsumedCompiles.fixture/main.jet",
+      "file": "Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet",
       "line": 28,
       "column": 5,
       "reason": "the lease's job is done by hand here"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/HolderConsumedCompiles.fixture/main.jet",
+      "file": "Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet",
       "line": 35,
       "column": 5,
       "reason": "the slot's lease is done by hand here"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/HolderDroppedIsE0140.fixture/main.jet",
+      "file": "Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet",
       "line": 33,
       "column": 5,
       "reason": "the lease's job is done by hand here"
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SingleUse/ReuseAfterDropIsE0121.fixture/source-1.jet",
+      "file": "Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet",
       "line": 11,
       "column": 5,
       "reason": "done with it"
@@ -11707,7 +11707,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/UI/Ownership/single_use_holder_dropped_owes_consume.jet",
+      "file": "Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet",
       "line": 33,
       "column": 5,
       "reason": "the lease's job is done by hand here"
@@ -13602,7 +13602,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Crypto/RandomAPISplit.jet | 36:5 | "compare the typed and raw HKDF rungs" |
 | Examples | Examples/Crypto/VaultKeys.jet | 44:5 | "restore audited raw signing-key material" |
 | Examples | Examples/ErrorsAndEffects/Effects/AuditedGateLadder.jet | 6:5 | "the audited block has no low-level operation" |
-| Examples | Examples/ErrorsAndEffects/Effects/SingleUse.jet | 85:5 | "event canceled; the ticket admits to nothing, so voiding it is correct" |
+| Examples | Examples/ErrorsAndEffects/Effects/Linear.jet | 85:5 | "event canceled; the ticket admits to nothing, so voiding it is correct" |
 | Examples | Examples/Interop/FFI/InlineC.jet | 7:1 | "the scalar ABI contract matches the C definition" |
 | Examples | Examples/Interop/FFI/InlineC.jet | 14:1 | "the scalar ABI contract deliberately returns a mismatched result" |
 | Examples | Examples/Interop/FFI/InlineC.jet | 20:5 | "call the audited inline C contract" |
@@ -13831,14 +13831,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/SQL/Fixtures/GuardMissingWhereAndPurge/main.jet | 12:5 | "test runtime missing-WHERE guard" |
 | Tests | Tests/Cases/SQL/Fixtures/RawGateAndTransport/main.jet | 14:5 | "audited dynamic SQL test" |
 | Tests | Tests/Cases/SQL/Fixtures/StatementClass/main.jet | 28:5 | "classify dynamic SQL" |
-| Tests | Tests/Cases/SingleUse/DropErasesNoUnsafeInCodegen.fixture/source-1.jet | 11:5 | "gone" |
-| Tests | Tests/Cases/SingleUse/DropInsideUnsafeBlockSatisfiesSingleUse.fixture/source-1.jet | 11:5 | "the resource is already gone; nothing to release" |
-| Tests | Tests/Cases/SingleUse/DropInsideUnsafeFnSatisfiesSingleUse.fixture/source-1.jet | 9:1 | "voids a freshly-acquired lock whose resource is already gone" |
-| Tests | Tests/Cases/SingleUse/DropInsideUnsafeFnSatisfiesSingleUse.fixture/source-1.jet | 16:5 | "calling the audited voider" |
-| Tests | Tests/Cases/SingleUse/HolderConsumedCompiles.fixture/main.jet | 28:5 | "the lease's job is done by hand here" |
-| Tests | Tests/Cases/SingleUse/HolderConsumedCompiles.fixture/main.jet | 35:5 | "the slot's lease is done by hand here" |
-| Tests | Tests/Cases/SingleUse/HolderDroppedIsE0140.fixture/main.jet | 33:5 | "the lease's job is done by hand here" |
-| Tests | Tests/Cases/SingleUse/ReuseAfterDropIsE0121.fixture/source-1.jet | 11:5 | "done with it" |
+| Tests | Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet | 11:5 | "gone" |
+| Tests | Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet | 11:5 | "the resource is already gone; nothing to release" |
+| Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 9:1 | "voids a freshly-acquired lock whose resource is already gone" |
+| Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 16:5 | "calling the audited voider" |
+| Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 28:5 | "the lease's job is done by hand here" |
+| Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 35:5 | "the slot's lease is done by hand here" |
+| Tests | Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet | 33:5 | "the lease's job is done by hand here" |
+| Tests | Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet | 11:5 | "done with it" |
 | Tests | Tests/Cases/Taint/OriginFactsClearThroughScrubGate.fixture/main.jet | 8:5 | "audited raw SQL after scrub" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineRejectsDirectMMIOOutsideRegion/main.jet | 4:5 | "this address is intentionally outside the board MMIO region" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineValidatesDirectMMIOAccesses/main.jet | 4:5 | "timer register is mapped by board.sensor_v1" |
@@ -14168,7 +14168,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/GatesLoadPackageCeiling/run.jet | 2:5 | "audited load-only gate" |
 | Tests | Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet | 11:5 | "the cells hold no resource, so spending them frees nothing" |
 | Tests | Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet | 16:5 | "the window covers exactly the two Int fields, which `cells` keeps" |
-| Tests | Tests/UI/Ownership/single_use_holder_dropped_owes_consume.jet | 33:5 | "the lease's job is done by hand here" |
+| Tests | Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet | 33:5 | "the lease's job is done by hand here" |
 | Tests | Tests/UI/SecretsExpiry/expiring_secret_loan_rejects_move_variadic_and_drop_paths_3.jet | 13:9 | "attempt to discard a loan" |
 | Tests | Tests/UI/Taint/external_boundaries_seed_origin_facts.jet | 5:5 | "audit" |
 | Tests | Tests/UI/Taint/external_boundaries_seed_origin_facts_2.jet | 5:5 | "audit" |
@@ -14394,9 +14394,9 @@ the function body; they do not exempt a wrapper from the proof requirement.
   {"file": "Core/Sys/Sys.jet", "function": "getsid", "proof": "A read-only POSIX query: it changes no process state, touches no memory the caller owns, and returns an Int or IOError."},
   {"file": "Core/Mem/Mem.jet", "function": "reserve", "proof": "A size of zero or less is an AllocError before the gate (Mem.jet:105). __region_reserve maps `bytes` of fresh private pages that no other owner can see, and a refusal answers 0, which is an AllocError too, so a Region never holds address 0. The Region alone keeps the address and length, with `mapped` set, and `close` unmaps them once at that length. A Block holds an address and a size, not a borrow: reading or writing its bytes takes an #Unsafe pointer whose caller vouches for the region."},
   {"file": "Core/Mem/Mem.jet", "function": "close", "proof": "Unmaps only a region that `reserve` mapped (`mapped` is false for `adopt`), at the address and length reserve recorded. `close` takes the Region (`^^self`), so the pages are unmapped once and no later call names them. A Block left over holds an address and a size, not a borrow; its bytes are reachable only through an #Unsafe pointer whose caller vouches that the region is still open."},
-  {"file": "Core/Mem/Mem.jet", "function": "join", "proof": "The gate only consumes `next`, a #SingleUse Block, after the neighbor check (Mem.jet:177) has stopped with a panic unless `next` starts where this block ends. This block's size then grows over exactly `next`'s bytes, so those bytes keep one owner and one release. No memory is read or written."},
+  {"file": "Core/Mem/Mem.jet", "function": "join", "proof": "The gate only consumes `next`, a #Linear Block, after the neighbor check (Mem.jet:177) has stopped with a panic unless `next` starts where this block ends. This block's size then grows over exactly `next`'s bytes, so those bytes keep one owner and one release. No memory is read or written."},
   {"file": "Core/Mem/Mem.jet", "function": "__allocator_handler", "proof": "A reserved `__` name: only the compiler's lowering of a `#Context(allocator: a)` block calls it, never user code. It takes the address of `allocator`, a place that block borrows for its whole extent. The closure follows that address only when the runtime calls it inside the block (JetRuntime Alloc.jet alloc_user_call), while the borrow keeps the allocator live, in place and borrowed by nothing else. Op 1 rebuilds exactly the Block that op 0 answered, at its address and size."},
-  {"file": "Core/Mem/Mem.jet", "function": "release", "proof": "The method of __ContextAllocator, the stateless allocator behind `context.allocator`. `block` moves in (`^^Block`), and __context_give hands its address and size back to the allocator that served it; a user allocator's block keeps the size its `allocate` was asked for, since `resize` never changes one (its room is 0). The gate then only consumes that #SingleUse Block, so the bytes are released once and no copy of the block lives on. No memory is read or written."}
+  {"file": "Core/Mem/Mem.jet", "function": "release", "proof": "The method of __ContextAllocator, the stateless allocator behind `context.allocator`. `block` moves in (`^^Block`), and __context_give hands its address and size back to the allocator that served it; a user allocator's block keeps the size its `allocate` was asked for, since `resize` never changes one (its room is 0). The gate then only consumes that #Linear Block, so the bytes are released once and no copy of the block lives on. No memory is read or written."}
 ]
 ```
 <!-- unsafe-abstractions:end -->

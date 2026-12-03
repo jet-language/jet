@@ -48,7 +48,7 @@ Run a lesson from the repository root, for example `jet run Examples/ErrorsAndEf
 - [Pure](Effects/Pure.jet)
 - [ScopedEffects](Effects/ScopedEffects.jet) — An effect argument names a scope: `-[FS.Read("ScopedEffects.jet")]>` reads that one file, a folder scope covers the files below it, and a scoped denial refuses only its folder.
 - [SelfMutation](Effects/SelfMutation.jet) — Self-mutation in `^self` methods.
-- [SingleUse](Effects/SingleUse.jet) — Single-use (must-consume) values.
+- [Linear](Effects/Linear.jet) — Linear (must-consume) values.
 - [SmartContext](Effects/SmartContext.jet) — Smart Context — `#Context(field: value) { … }`.
 - [Taint](Effects/Taint.jet) — External values carry origin facts until a typed decode or an explicit #Scrub gate clears them.
 - [TraitCap](Effects/TraitCap.jet) — A trait cap and a method bound together: `#FX(…)` above a trait bounds every implementation of its methods, and a row on one method narrows it further.

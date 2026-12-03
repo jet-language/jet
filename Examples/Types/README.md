@@ -11,7 +11,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [Authority](Authority/) — Authority is the one rights value that crosses process, plugin, and session boundaries.
 - [CapabilityBundles](CapabilityBundles.jet) — Operation bundles on nominal `distinct` types.
 - [ConstructionOrder](ConstructionOrder.jet) — struct literals and named enum payloads evaluate their field values in the order they are written, not the order the type declares its fields.
-- [DeclaredFacts](DeclaredFacts.jet) — A package type states `#MoveOnly` (moves, never copies) or `#Local` (stays on its thread) as Core's types do, and a record holding one gets the fact too.
+- [DeclaredFacts](DeclaredFacts.jet) — A package type states `#!Copy` (moves, never copies) or `#Local` (stays on its thread) as Core's types do, and a record holding one gets the fact too.
 - [DistinctForwarding](DistinctForwarding.jet) — A distinct type forwards the traits it names from its base type, and each forwarded member behaves exactly as the base type's: `#Comparable` orders a…
 - [DistinctTypes](DistinctTypes.jet) — Distinct types.
 - [DotConstruction](DotConstruction.jet)
@@ -42,6 +42,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [Structs](Structs.jet)
 - [TypeAlias](TypeAlias.jet) — Transparent generic type aliases shorten fallible signatures.
 - [TypedLiteralForms](TypedLiteralForms.jet) — Universal typed-literal Type{ body } form.
+- [TypeBehaviorMarkers](TypeBehaviorMarkers.jet) — Type-behavior markers state how a type's values behave, each on the type or function itself.
 - [TypeMarksSuffix](TypeMarksSuffix.jet) — `?` and `!` follow the type they mark.
 - [TypeState](TypeState.jet) — Typestate: order-of-events safety, checked at compile time.
 

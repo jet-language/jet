@@ -208,7 +208,13 @@ vocabulary](vocabulary.md).
   not, so a new body marker can't land unclassified. The block gives them as `name: value`
   (`sites: [...]`, `repeatable: true`, …), checked like any trait
   constants (E0933-E0937), and code reads them as `T.sites`
-  (Examples/Metaprogramming/Attributes/MarkerSettings.jet). `group` and
+  (Examples/Metaprogramming/Attributes/MarkerSettings.jet). The `///` doc
+  above a marker's struct is its purpose. For a marker of
+  Prelude/Markers.jet the registration row carries it, so editor hover and
+  `jet explain #Name` show it beside the marker's declaration, sites, scopes
+  and jump class, and go-to-definition opens the struct in the toolchain's
+  Markers.jet. Every marker the Prelude or Core declares has such a doc (the
+  `marker_declarations` guard). `group` and
   `companion` are declaration syntax, not constants, and a group implements
   no `Marker`. The template
   is `expand: fn(self, target: Target) { … }`. A trailing list field
@@ -1268,11 +1274,11 @@ such a function `T.name(…)` calls a static method a bound declares (one
 without `self`, such as `zero: fn() -> Self`): `Self` reads as `T`, and each
 instance calls the implementation its concrete type has. Built-in
 `Display`, `Equatable`, `Debug`, `Comparable`, `Encode`, and `Decode` derive
-when every field qualifies. The
-package default can deny `auto_derive` through
-`policy: { lints: { deny: [auto_derive] } }`. A signed type marker opts one
-trait in or out (`#Display`, `#!Display`, `#Debug`, `#!Debug`), while a
-hand-written implementation wins. A list, fixed list, option or map is
+when every field qualifies. A
+signed type marker opts one type in or out of one trait (`#Display`,
+`#!Display`, `#Debug`, `#!Debug`, `#[!Debug, !Codable]`); no package-wide
+switch exists, so each refusal sits on the type it governs. A hand-written
+implementation wins over both. A list, fixed list, option or map is
 `Display` when its elements are; for `#Error` types, satisfying a `Display`
 bound requires an explicit `impl Display` so caller-facing error boundaries
 never leak internal fields through structural auto-derivation.
@@ -1309,8 +1315,7 @@ exactly as its `Int`. Its wire form needs no marker:
 a distinct type whose base has a codec codes as that base value, as a field,
 an element or a top-level value, and decodes through its own conversion, so a
 range type refuses an out-of-range value as a decode error at its path.
-`#!Codable` refuses it; under a package that denies `auto_derive`, `#Codable`
-asks for it; a hand-written codec wins. Equality comes with every distinct
+`#!Codable` refuses it; a hand-written codec wins. Equality comes with every distinct
 type whose base has it, and a distinct type is a map key or set element exactly
 when its base is. A base without the named trait (`#Numeric` over a `String`)
 is E0905 at the marker, naming the trait and the base. `jet inspect expand
@@ -2549,8 +2554,14 @@ lent out (E2305). `x.copy()` is the one copy spelling; it is a compiler-owned me
 it creates an independent owned value. `.clone()` is not user-typable Jet
 syntax. Copying a value that Jet cannot
 duplicate, such as a function or trait value, is E0211. A type declares that
-its values move and never copy with `#MoveOnly`; copying such a value, or a
-value that holds one, is E0211 too. Copying a scalar is
+its values move and never copy with `#!Copy`; copying such a value, or a
+value that holds one, is E0211 too. `Copy` takes only the signed form: a type
+copies when its parts do, so a bare `#Copy` adds nothing and is E0903, whose
+edit writes the `!`. A `#Linear` type goes further: each value must be
+consumed exactly once on every path. One left unused at the end of its scope
+is E0140, one consumed on only one branch of an `if` is E0141, one lent or
+shared instead of moved is E0142, and `consume` outside `#Unsafe` is E0143
+(Examples/ErrorsAndEffects/Effects/Linear.jet). Copying a scalar is
 legal but redundant.
 The Core-only `IOOperation` carrier is a payload-free runtime `Copy` enum;
 its explicit `.copy()` has no allocation and does not make the type a user export.
@@ -5024,18 +5035,18 @@ and `freeze_capture.out`; UI fixtures are
 
 ### Task completion and cancellation
 
-`Task<T>` is `#SingleUse`: a bound handle owes `join` or `detach`, and its type
+`Task<T>` is `#Linear`: a bound handle owes `join` or `detach`, and its type
 declares both as the consuming methods. `handle.join()` consumes the handle and
 returns `T TaskFailure!`. Calling `join()` twice is **E0121**. Dropping a bound
 `Task` without joining, using its result, or detaching it is **E0140**, whose
 text names `join` and `detach`. Every written exit counts as a drop: a
 `return` (`return Err(…)` included), a `?? return` or `!! return` route, and a `break` or
 `skip` that leaves the loop body the handle is bound in each report E0140 while
-the handle is unsettled. A binding whose `#SingleUse` value was already
+the handle is unsettled. A binding whose `#Linear` value was already
 consumed and is then set to `None` owes nothing until it is given a value
 again; `None` written over a value that still owes its job leaves that job
 owed. A propagated failure (`?`, or a fallible call's own propagation) leaves
-by the failure route, as for every `#SingleUse` value. A failure is
+by the failure route, as for every `#Linear` value. A failure is
 `.Panicked(reason)`, `.Canceled`, or `.DeadlineBlown`. An error that leaves a
 task body whose element is not a `Result` or `Option` stops the task as a panic
 does: its join reports `.Panicked(reason)` with the error's text.

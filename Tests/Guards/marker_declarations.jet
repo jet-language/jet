@@ -71,3 +71,50 @@ s3_guard_retired_marker_forms: fn() {
     guards_enter_root()
     s3_guard_retired_marker_forms()
 }
+
+// The spaces that open `line`.
+marker_docs_indent: fn(line: String) -> Int {
+    line.len() - line.trim_start().len()
+}
+
+// Whether `line` declares a struct at `indent` (`Name: struct`, `priv` or
+// `pub` aside).
+marker_docs_declares_struct: fn(line: String, indent: Int) -> Bool {
+    if marker_docs_indent(line) != indent { return false }
+    text: line.trim().removeprefix("pub ").removeprefix("priv ")
+    pair: text.partition(": struct")
+    pair.sep != "" && pair.head != "" && !pair.head.contains(" ") && (pair.tail == "" || pair.tail.starts_with(" ") || pair.tail.starts_with("<"))
+}
+
+// Every marker the Prelude or Core declares says what it is for: a struct
+// with an `impl Marker` block carries a `///` doc just above it (its own
+// marker lines aside). That doc is the purpose hover, go-to-definition and
+// `jet explain` show, so no per-marker prose table lives anywhere else.
+#Test("every Prelude and Core marker declaration carries a purpose doc") {
+    guards_enter_root()
+    ^missing: [String]{}
+    ^markers: 0
+    loop root in [String]{"Compiler/Prelude", "Core"} {
+        loop item in s3_marker_files.walk_files(root)! {
+            entry: item !! panic("walk {root}: {err}")
+            if !entry.path.ends_with(".jet") { skip }
+            source: s3_marker_files.read(entry.path) !! panic("read {entry.path}: {err}")
+            lines: source.lines()
+            loop at in 0..<lines.len() {
+                if !lines[at].trim().starts_with("impl Marker {{") { skip }
+                indent: marker_docs_indent(lines[at]) - 4
+                ^head: at - 1
+                loop head >= 0 && !marker_docs_declares_struct(lines[head], indent) { head -= 1 }
+                if head < 0 { skip }
+                markers += 1
+                ^above: head - 1
+                loop above >= 0 && lines[above].trim().starts_with("#") { above -= 1 }
+                if above < 0 || !lines[above].trim().starts_with("///") {
+                    missing.push("{entry.path}:{head + 1}: {lines[head].trim()}")
+                }
+            }
+        }
+    }
+    assert(markers > 100, "the marker doc guard found only {markers} marker declarations")
+    assert(missing.len() == 0, "marker declarations without a `///` purpose doc: {missing}")
+}
