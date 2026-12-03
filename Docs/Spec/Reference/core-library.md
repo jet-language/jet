@@ -630,6 +630,21 @@ and `UnixStream`; `finish(...)` on `TLSStream`, `DTLSSession`, `DTLSListener`,
 and `WsConn`) so resource ownership comes solely from `impl Close` declarations,
 identical to any user-declared `Close` type.
 
+### Read-only file mappings (`core.files`)
+
+`core.files.map(path)` returns a native `MappedFile` whose borrowed byte views
+(`window`, `window_len`, `lines`, and `View<U8>` slices of `bytes`) read the
+mapped pages directly without cloning the file onto the heap, while keeping
+the bytes fixed against external writes and truncation (`MapKind.Clone`,
+`MapKind.Held`, or `MapKind.Copy` reported by `mapped.kind()`). Reading
+`mapped.bytes` as an owned `[U8]` copies the mapped bytes into a heap list.
+For callers that explicitly require a direct live `MAP_SHARED` mapping without
+clone, read-lease, or copy isolation, `core.files` provides `#Unsafe`
+`map_raw(path: Path | String) -[FS.Read]> MappedFile IOError!`, which exposes
+external writes live and requires every caller to vouch inside `#Unsafe("…")`
+that no external writer modifies or truncates the file while the mapping or
+any view into it is live.
+
 ### Database crash consistency and storage model
 
 `core.db` verifies whole-or-absent transaction crash recovery (`PRAGMA integrity_check = ok`)

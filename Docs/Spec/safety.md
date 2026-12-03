@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1734,
+  "total": 1757,
   "counts": {
     "Compiler": 874,
-    "Core": 175,
+    "Core": 180,
     "Docs": 10,
-    "Examples": 47,
+    "Examples": 48,
     "Jetpack": 8,
-    "Tests": 592,
+    "Tests": 609,
     "Tools": 28
   },
   "regions": [
@@ -1950,14 +1950,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/Host.jet",
-      "line": 3004,
+      "line": 3005,
       "column": 9,
       "reason": "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program (S36), so its ICE exit takes the unmapped process exit"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/Host.jet",
-      "line": 5219,
+      "line": 5293,
       "column": 5,
       "reason": "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process"
     },
@@ -2195,14 +2195,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionWire.jet",
-      "line": 103,
+      "line": 101,
       "column": 5,
       "reason": "buf holds `got` readable bytes from os_read within its mapped page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionWire.jet",
-      "line": 177,
+      "line": 174,
       "column": 9,
       "reason": "buf holds `chunk_cap` writable bytes and `step <= chunk_cap`"
     },
@@ -3154,84 +3154,84 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 305,
+      "line": 377,
       "column": 5,
       "reason": "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 318,
+      "line": 390,
       "column": 5,
       "reason": "the map owner unmaps its own mapping once, after its pages left the sentry's live storage"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 327,
+      "line": 399,
       "column": 5,
       "reason": "closes a temp-file descriptor this map alone owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 335,
+      "line": 407,
       "column": 5,
       "reason": "fcntl releases the lease on the map's own descriptor"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 346,
+      "line": 418,
       "column": 5,
       "reason": "fstatfs writes one 120-byte statfs into the map's 160-byte scratch"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 402,
+      "line": 474,
       "column": 5,
       "reason": "FICLONE shares the file's blocks with the empty unnamed spare this map owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 420,
+      "line": 492,
       "column": 9,
       "reason": "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 435,
+      "line": 507,
       "column": 9,
       "reason": "ftruncate sizes the unnamed temp file this map owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 477,
+      "line": 549,
       "column": 5,
       "reason": "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 529,
+      "line": 601,
       "column": 9,
       "reason": "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 533,
+      "line": 605,
       "column": 9,
       "reason": "written under the map registry mutex, before any lease can name a slot"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 629,
+      "line": 701,
       "column": 5,
       "reason": "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses"
     },
@@ -5072,21 +5072,21 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteALog.jet",
-      "line": 80,
+      "line": 103,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteALog.jet",
-      "line": 115,
+      "line": 138,
       "column": 5,
       "reason": "the log start runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteALog.jet",
-      "line": 122,
+      "line": 145,
       "column": 5,
       "reason": "the entry function configures before any other thread exists"
     },
@@ -5324,42 +5324,42 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 161,
+      "line": 164,
       "column": 17,
       "reason": "secret is a registered live Secret header (Close unregisters before it clears); its buffer holds capacity bytes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 202,
+      "line": 205,
       "column": 17,
       "reason": "secret is a registered live Secret header; its length and data words are read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 271,
+      "line": 274,
       "column": 17,
       "reason": "secret is a registered live Secret header; its capacity and data words are read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 297,
+      "line": 300,
       "column": 5,
       "reason": "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 334,
+      "line": 337,
       "column": 5,
       "reason": "secret is fresh aligned24B storage this call owns exclusively"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 362,
+      "line": 365,
       "column": 5,
       "reason": "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer"
     },
@@ -6738,21 +6738,28 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/DB/Query.jet",
-      "line": 173,
+      "line": 285,
       "column": 5,
       "reason": "the exact owned query bytes passed the shared strict UTF-8 validator"
     },
     {
       "package": "Core",
+      "file": "Core/DB/Query.jet",
+      "line": 301,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Core",
       "file": "Core/Data/Data.jet",
-      "line": 4876,
+      "line": 4936,
       "column": 5,
       "reason": "inspect existing private Decode carriers only inside checked Core data source"
     },
     {
       "package": "Core",
       "file": "Core/Data/Data.jet",
-      "line": 5260,
+      "line": 5343,
       "column": 5,
       "reason": "inspect existing private Decode carriers only inside checked Core data source"
     },
@@ -6794,7 +6801,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/CSV.jet",
-      "line": 1383,
+      "line": 1382,
       "column": 25,
       "reason": "every byte of the field is below 128, so it is whole UTF-8"
     },
@@ -6954,10 +6961,24 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Core",
+      "file": "Core/Files/Files.jet",
+      "line": 1288,
+      "column": 1,
+      "reason": "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live"
+    },
+    {
+      "package": "Core",
       "file": "Core/Files/Sealed.jet",
       "line": 161,
       "column": 5,
       "reason": "the expert API explicitly authorizes authenticated legacy-v1 migration"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Files/Tests/PathGrammar.jet",
+      "line": 11,
+      "column": 5,
+      "reason": "dsl hook unit test"
     },
     {
       "package": "Core",
@@ -7360,6 +7381,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Core",
+      "file": "Core/Net/Tests/URLGrammar.jet",
+      "line": 17,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Core",
       "file": "Core/Process/Process.jet",
       "line": 419,
       "column": 5,
@@ -7590,6 +7618,13 @@ file in a `Tests/` tree. The ratchet refuses either.
       "reason": "all appended bytes came from complete UTF-8 strings or ASCII"
     },
     {
+      "package": "Core",
+      "file": "Core/Time/Tests/DateTimeGrammar.jet",
+      "line": 15,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
       "package": "Docs",
       "file": "Docs/Audits/PlaceDefault20261121/Probes/returns.jet",
       "line": 107,
@@ -7648,14 +7683,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
-      "line": 613,
+      "line": 625,
       "column": 1,
       "reason": "reads through a raw pointer; addr must be live and valid"
     },
     {
       "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
-      "line": 616,
+      "line": 628,
       "column": 5,
       "reason": "addr is the address of a live Int on this frame"
     },
@@ -7983,6 +8018,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
+      "file": "Examples/Text/DSL/DSLSQL.jet",
+      "line": 32,
+      "column": 5,
+      "reason": "audited static HTML fragment"
+    },
+    {
+      "package": "Examples",
       "file": "Examples/Text/DSL/DSLType.jet",
       "line": 28,
       "column": 5,
@@ -8043,6 +8085,34 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 32,
       "column": 5,
       "reason": "the store test owns the fixture file whose mtime it pins"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet",
+      "line": 12,
+      "column": 5,
+      "reason": "sql audit"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet",
+      "line": 16,
+      "column": 5,
+      "reason": "html audit"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet",
+      "line": 20,
+      "column": 5,
+      "reason": "sh audit"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet",
+      "line": 24,
+      "column": 5,
+      "reason": "pattern audit"
     },
     {
       "package": "Tests",
@@ -8529,6 +8599,55 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 65,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 78,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 88,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 110,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 121,
+      "column": 5,
+      "reason": "audited HTML fragment for encode_hole test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 132,
+      "column": 5,
+      "reason": "audited HTML attribute fragment for test"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet",
+      "line": 150,
+      "column": 5,
+      "reason": "dsl hook unit test"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/DSL/TypedSQLAndHTMLBlocksRunOnEveryTier.fixture/main.jet",
       "line": 23,
       "column": 5,
@@ -8536,10 +8655,24 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/DSL/TypedSQLAndHTMLBlocksRunOnEveryTier.fixture/main.jet",
+      "line": 27,
+      "column": 5,
+      "reason": "audited raw HTML literal"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/DSLBlocks/TypedTextFormsCoverSQLHTMLShAndAuditedRaw/Input/run.jet",
       "line": 9,
       "column": 5,
       "reason": "audited raw SQL literal"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DSLBlocks/TypedTextFormsCoverSQLHTMLShAndAuditedRaw/Input/run.jet",
+      "line": 12,
+      "column": 5,
+      "reason": "audited raw HTML literal"
     },
     {
       "package": "Tests",
@@ -9114,6 +9247,13 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 78,
       "column": 5,
       "reason": "the process is root of a disposable user namespace; it drops to a mapped user"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/OSNative/FilesMapRawLiveWritesAndMapKinds.fixture/main.jet",
+      "line": 43,
+      "column": 5,
+      "reason": "test controls the sole external writer process, overwrites in place without truncating while raw is live, and drops raw before truncation"
     },
     {
       "package": "Tests",
@@ -11336,6 +11476,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Fuzz/Sema/Differential/ex_safety_typed_sql.jet",
+      "line": 19,
+      "column": 5,
+      "reason": "audited static HTML fragment"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Fuzz/Sema/Valid/ex_crypto_crypto_suite.jet",
       "line": 40,
       "column": 5,
@@ -11660,6 +11807,20 @@ file in a `Tests/` tree. The ratchet refuses either.
       "package": "Tests",
       "file": "Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet",
       "line": 5,
+      "column": 5,
+      "reason": "audit"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "audit"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet",
+      "line": 7,
       "column": 5,
       "reason": "audit"
     },
@@ -12393,13 +12554,13 @@ file in a `Tests/` tree. The ratchet refuses either.
 | crate/package | regions |
 | --- | ---: |
 | Compiler | 874 |
-| Core | 175 |
+| Core | 180 |
 | Docs | 10 |
-| Examples | 47 |
+| Examples | 48 |
 | Jetpack | 8 |
-| Tests | 592 |
+| Tests | 609 |
 | Tools | 28 |
-| **total** | **1734** |
+| **total** | **1757** |
 
 ### Regions
 
@@ -12648,8 +12809,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2802:1 | "calls a checked System V void(void) process entry that remains executable for the entire call" |
 | Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2812:1 | "directory and path identify a source-approved statx object; output lends three writable words; the zeroed 256-byte statx stack buffer never escapes" |
 | Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2914:1 | "calls machine code; the caller vouches for its three-word System V signature" |
-| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 3004:9 | "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program (S36), so its ICE exit takes the unmapped process exit" |
-| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 5219:5 | "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process" |
+| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 3005:9 | "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program (S36), so its ICE exit takes the unmapped process exit" |
+| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 5293:5 | "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 128:1 | "caller provides a live mapped buffer with at least 4 writable bytes at addr" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 137:1 | "caller provides a live mapped buffer with at least 2 writable bytes at addr" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 144:1 | "caller provides a live mapped buffer with at least 4 readable bytes at addr" |
@@ -12683,8 +12844,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 537:5 | "buf is a freshly mapped 4096-byte page holding up to 3 pollfd structs" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 566:9 | "poll(2) on up to 3 pollfd entries in mapped memory" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 574:13 | "reading revents fields of up to 3 pollfd structs from mapped page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 103:5 | "buf holds `got` readable bytes from os_read within its mapped page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 177:9 | "buf holds `chunk_cap` writable bytes and `step &lt;= chunk_cap`" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 101:5 | "buf holds `got` readable bytes from os_read within its mapped page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 174:9 | "buf holds `chunk_cap` writable bytes and `step &lt;= chunk_cap`" |
 | Compiler | Compiler/JetRuntime/Source/Alloc.jet | 205:5 | "pointer is a fresh payload whose align &gt;= 8 block reserved the word 24 bytes before it" |
 | Compiler | Compiler/JetRuntime/Source/Alloc.jet | 213:5 | "pointer is an align &gt;= 8 payload being freed with its allocated size; its block reserved the count word 24 bytes before it" |
 | Compiler | Compiler/JetRuntime/Source/Alloc.jet | 245:5 | "anonymous private mmap owns fresh writable bytes and cannot alias a live heap block; a failed syscall produces no allocation" |
@@ -12820,18 +12981,18 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 12:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 164:5 | "page is a fresh private page: the path, then the [type, value] pairs read into it" |
 | Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 76:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 305:5 | "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 318:5 | "the map owner unmaps its own mapping once, after its pages left the sentry's live storage" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 327:5 | "closes a temp-file descriptor this map alone owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 335:5 | "fcntl releases the lease on the map's own descriptor" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 346:5 | "fstatfs writes one 120-byte statfs into the map's 160-byte scratch" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 402:5 | "FICLONE shares the file's blocks with the empty unnamed spare this map owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 420:9 | "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 435:9 | "ftruncate sizes the unnamed temp file this map owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 477:5 | "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 529:9 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 533:9 | "written under the map registry mutex, before any lease can name a slot" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 629:5 | "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 377:5 | "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 390:5 | "the map owner unmaps its own mapping once, after its pages left the sentry's live storage" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 399:5 | "closes a temp-file descriptor this map alone owns" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 407:5 | "fcntl releases the lease on the map's own descriptor" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 418:5 | "fstatfs writes one 120-byte statfs into the map's 160-byte scratch" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 474:5 | "FICLONE shares the file's blocks with the empty unnamed spare this map owns" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 492:9 | "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 507:9 | "ftruncate sizes the unnamed temp file this map owns" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 549:5 | "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 601:9 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 605:9 | "written under the map registry mutex, before any lease can name a slot" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 701:5 | "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses" |
 | Compiler | Compiler/JetRuntime/Source/Comptime.jet | 18:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 107:5 | "the filter is installed once, on the image's only thread, before any call it traps" |
 | Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 159:13 | "the step word is set on the image's only serving thread, before the call that spends it" |
@@ -13094,9 +13255,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/RouteAFiles.jet | 38:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/RouteAFiles.jet | 553:5 | "the audited caller supplies the Linux syscall's valid word arguments and live buffers" |
 | Compiler | Compiler/JetRuntime/Source/RouteAFiles.jet | 559:5 | "the audited caller supplies the Linux syscall's valid word arguments and live buffers" |
-| Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 80:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 115:5 | "the log start runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 122:5 | "the entry function configures before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 103:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 138:5 | "the log start runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 145:5 | "the entry function configures before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/RouteAMath.jet | 14:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 118:5 | "close(2) releases a descriptor this route opened" |
 | Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 128:9 | "read(2) fills at most the caller's remaining owned bytes" |
@@ -13130,12 +13291,12 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2757:9 | "sched_yield retains no memory and yields this OS thread" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 13:5 | "address names bytes bytes of live storage the caller owns or is freeing; effectful asm stores wipe every byte before release or reuse" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 40:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 161:17 | "secret is a registered live Secret header (Close unregisters before it clears); its buffer holds capacity bytes" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 202:17 | "secret is a registered live Secret header; its length and data words are read" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 271:17 | "secret is a registered live Secret header; its capacity and data words are read" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 297:5 | "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 334:5 | "secret is fresh aligned24B storage this call owns exclusively" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 362:5 | "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 164:17 | "secret is a registered live Secret header (Close unregisters before it clears); its buffer holds capacity bytes" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 205:17 | "secret is a registered live Secret header; its length and data words are read" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 274:17 | "secret is a registered live Secret header; its capacity and data words are read" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 300:5 | "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 337:5 | "secret is fresh aligned24B storage this call owns exclusively" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 365:5 | "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer" |
 | Compiler | Compiler/JetRuntime/Source/Sentry.jet | 18:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 91:5 | "x86 pause only hints that this thread is waiting in a spin loop; no memory is touched" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 631:9 | "runtime-init runs before any other thread exists" |
@@ -13332,15 +13493,16 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Crypto/Vault.jet | 442:5 | "vault recipient export provider boundary" |
 | Core | Core/DB/DB.jet | 5934:5 | "configure journal_mode pragma for crash-reopen test" |
 | Core | Core/DB/DB.jet | 5942:5 | "configure synchronous pragma for crash-reopen test" |
-| Core | Core/DB/Query.jet | 173:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
-| Core | Core/Data/Data.jet | 4876:5 | "inspect existing private Decode carriers only inside checked Core data source" |
-| Core | Core/Data/Data.jet | 5260:5 | "inspect existing private Decode carriers only inside checked Core data source" |
+| Core | Core/DB/Query.jet | 285:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
+| Core | Core/DB/Query.jet | 301:5 | "dsl hook unit test" |
+| Core | Core/Data/Data.jet | 4936:5 | "inspect existing private Decode carriers only inside checked Core data source" |
+| Core | Core/Data/Data.jet | 5343:5 | "inspect existing private Decode carriers only inside checked Core data source" |
 | Core | Core/Encoding/CBOR.jet | 126:5 | "inspect private typed carriers without changing public Dyn variants" |
 | Core | Core/Encoding/CBOR.jet | 194:5 | "validated private carriers retain byte strings for typed Encode" |
 | Core | Core/Encoding/CBORStream.jet | 248:9 | "the retained key copies exactly the already validated text bytes" |
 | Core | Core/Encoding/CBORStream.jet | 357:17 | "the exact CBOR text allocation passed strict UTF-8 validation" |
 | Core | Core/Encoding/CSV.jet | 1219:9 | "each completed UTF-8 scalar was validated before its original bytes entered this field" |
-| Core | Core/Encoding/CSV.jet | 1383:25 | "every byte of the field is below 128, so it is whole UTF-8" |
+| Core | Core/Encoding/CSV.jet | 1382:25 | "every byte of the field is below 128, so it is whole UTF-8" |
 | Core | Core/Encoding/Eetf.jet | 617:9 | "inspect private typed carriers without changing public Dyn variants" |
 | Core | Core/Encoding/JSON.jet | 512:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
 | Core | Core/Encoding/JSON.jet | 517:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
@@ -13363,7 +13525,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Files/Data.jet | 272:9 | "native path bytes originate from the host environment and are split at ASCII boundaries" |
 | Core | Core/Files/Files.jet | 899:1 | "compiler store owns the explicit child descriptor slot and retains the held Directory until the process leaf duplicates its descriptor" |
 | Core | Core/Files/Files.jet | 998:9 | "this test owns both held directories and child descriptor slots 198 and 199 until the child runs" |
+| Core | Core/Files/Files.jet | 1288:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
 | Core | Core/Files/Sealed.jet | 161:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
+| Core | Core/Files/Tests/PathGrammar.jet | 11:5 | "dsl hook unit test" |
 | Core | Core/HTTP/Client.jet | 873:5 | "checked resolver octets and port transferred into the socket carrier" |
 | Core | Core/Jobs/Jobs.jet | 381:13 | "match the queue's existing raw wall-clock wait without advancing controlled scheduler time" |
 | Core | Core/Jobs/Jobs.jet | 686:5 | "publish already committed queue observations through the existing validated Devtools event/sink boundary" |
@@ -13421,6 +13585,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Net/SSL/TLS.jet | 4628:1 | "`r` draws test keys and nonces, each used for this run only" |
 | Core | Core/Net/SSL/TLS.jet | 4658:5 | "test keys and nonces, each used for this run only" |
 | Core | Core/Net/SSL/TLS.jet | 4758:5 | "constant-time audit: Argon2id with deterministic salt and derived key length checks" |
+| Core | Core/Net/Tests/URLGrammar.jet | 17:5 | "dsl hook unit test" |
 | Core | Core/Process/Process.jet | 419:5 | "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length" |
 | Core | Core/Process/Process.jet | 525:1 | "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status" |
 | Core | Core/Process/Process.jet | 1458:5 | "test raw command" |
@@ -13454,6 +13619,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/TUI/TUI.jet | 109:5 | "Core TUI reads owned encoded OS environment bytes from the current host; no UTF-8 assumption" |
 | Core | Core/Tasks/Tasks.jet | 118:1 | "`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once" |
 | Core | Core/Testing/Testing.jet | 1779:5 | "all appended bytes came from complete UTF-8 strings or ASCII" |
+| Core | Core/Time/Tests/DateTimeGrammar.jet | 15:5 | "dsl hook unit test" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 107:5 | "a raw word stands in for the destination word of the task's context" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 116:5 | "a raw word stands in for the destination word of the task's context" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 206:17 | "a raw word stands in for the destination word of the task's context" |
@@ -13462,8 +13628,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/fx_line.jet | 13:5 | "probe: a raw write under the empty row" |
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/row_compose.jet | 21:9 | "probe: a raw write under the empty row" |
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/unsafe_callee.jet | 7:5 | "probe: a raw write in a callee" |
-| Docs | Docs/Spec/Reference/syntax-surface.jet | 613:1 | "reads through a raw pointer; addr must be live and valid" |
-| Docs | Docs/Spec/Reference/syntax-surface.jet | 616:5 | "addr is the address of a live Int on this frame" |
+| Docs | Docs/Spec/Reference/syntax-surface.jet | 625:1 | "reads through a raw pointer; addr must be live and valid" |
+| Docs | Docs/Spec/Reference/syntax-surface.jet | 628:5 | "addr is the address of a live Int on this frame" |
 | Examples | Examples/Concurrency/GlobalStateSafety.jet | 47:5 | "single-threaded setup of a raw word" |
 | Examples | Examples/Crypto/CryptoMigration.jet | 35:5 | "AES-256-GCM protocol interoperability" |
 | Examples | Examples/Crypto/CryptoSuite.jet | 40:5 | "known-answer check reads the RFC 7748 shared secret" |
@@ -13510,6 +13676,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Systems/Process/SystemProjection.jet | 27:5 | "fork and reap both children before returning" |
 | Examples | Examples/Text/DSL/DSLRuntimeHole.jet | 21:5 | "DSL example output" |
 | Examples | Examples/Text/DSL/DSLRuntimeHoleStop.jet | 23:5 | "DSL example output" |
+| Examples | Examples/Text/DSL/DSLSQL.jet | 32:5 | "audited static HTML fragment" |
 | Examples | Examples/Text/DSL/DSLType.jet | 28:5 | "DSL example output" |
 | Jetpack | Jetpack/Foundation/Source/TreeHash.jet | 601:9 | "the authority retains the held directory until the process provider duplicates its descriptor; the child descriptor slot is supplied by the compiler" |
 | Jetpack | Jetpack/Provider/Batteries/embedded/embedded.jet | 183:5 | "host replay uses a stack cell for the CMSDK UART0 control register and never dereferences the target address" |
@@ -13519,6 +13686,10 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Jetpack | Jetpack/Publication/Tests/Index.jet | 346:5 | "the test owns the planted lock file it ages" |
 | Jetpack | Jetpack/Store/Tests/ClosureGraph.jet | 65:13 | "the test owns the journal file it just wrote" |
 | Jetpack | Jetpack/Store/Tests/Seal.jet | 32:5 | "the store test owns the fixture file whose mtime it pins" |
+| Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 12:5 | "sql audit" |
+| Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 16:5 | "html audit" |
+| Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 20:5 | "sh audit" |
+| Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 24:5 | "pattern audit" |
 | Tests | Tests/Cases/BackendIce/Fixtures/AsmRail/rail.jet | 10:1 | "the program claims the runtime's stack switch" |
 | Tests | Tests/Cases/BackendIce/Fixtures/AsmRail/rail.jet | 36:1 | "the program claims the runtime's TLS base" |
 | Tests | Tests/Cases/BackendIce/Fixtures/AsmRail/rail.jet | 44:5 | "call the leaf the build refuses" |
@@ -13588,8 +13759,17 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_quarantine/unsafe_sentries_quarantine.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Tests | Tests/Cases/Custom/Fixtures/SentrySourcePolicyOffIsTierParity/fixture.jet | 7:5 | "the local cell is live for this raw read" |
 | Tests | Tests/Cases/DB/MetamorphicSQL.fixture/main.jet | 122:5 | "metamorphic SQL test harness" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 65:5 | "dsl hook unit test" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 78:5 | "dsl hook unit test" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 88:5 | "dsl hook unit test" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 110:5 | "dsl hook unit test" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 121:5 | "audited HTML fragment for encode_hole test" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 132:5 | "audited HTML attribute fragment for test" |
+| Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 150:5 | "dsl hook unit test" |
 | Tests | Tests/Cases/DSL/TypedSQLAndHTMLBlocksRunOnEveryTier.fixture/main.jet | 23:5 | "audited raw SQL literal" |
+| Tests | Tests/Cases/DSL/TypedSQLAndHTMLBlocksRunOnEveryTier.fixture/main.jet | 27:5 | "audited raw HTML literal" |
 | Tests | Tests/Cases/DSLBlocks/TypedTextFormsCoverSQLHTMLShAndAuditedRaw/Input/run.jet | 9:5 | "audited raw SQL literal" |
+| Tests | Tests/Cases/DSLBlocks/TypedTextFormsCoverSQLHTMLShAndAuditedRaw/Input/run.jet | 12:5 | "audited raw HTML literal" |
 | Tests | Tests/Cases/Debug/AFaultNamesItsRoutineAndTask.fixture/main.jet | 6:5 | "the program copies from an address it never mapped, to fault" |
 | Tests | Tests/Cases/DevPartsRoutine/JIT1216AdversarialRegressions.fixture/raw_alias/run.jet | 5:5 | "the pointer stays inside this stack frame" |
 | Tests | Tests/Cases/DevPartsRoutine/UnsafeBlocksAreEvaluatedWithLiveSentries.fixture/fault.jet | 4:5 | "mapped address is valid and aligned" |
@@ -13672,6 +13852,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/MemorySemantics/UnsafeAddressKeepsStringAliveToBlockEnd.fixture/main.jet | 9:5 | "label is live on this frame until this block ends" |
 | Tests | Tests/Cases/ModuleStorage/ModuleGlobalsStartLaidOutUnlessTheyHoldAHandle.fixture/main.jet | 114:5 | "one task writes the globals" |
 | Tests | Tests/Cases/OSNative/CredentialsChangeOnEveryThread.fixture/main.jet | 78:5 | "the process is root of a disposable user namespace; it drops to a mapped user" |
+| Tests | Tests/Cases/OSNative/FilesMapRawLiveWritesAndMapKinds.fixture/main.jet | 43:5 | "test controls the sole external writer process, overwrites in place without truncating while raw is live, and drops raw before truncation" |
 | Tests | Tests/Cases/OSNative/ForkUnderLoadChildCompletes.fixture/main.jet | 47:9 | "the child only allocates, resolves and exits; the parent reaps it" |
 | Tests | Tests/Cases/Observe/PanicContextUsesOnlyLexicallyLiveLocals.fixture/unsafe/panic_lexical_unsafe.jet | 4:5 | "the region only binds and prints a local; it reads and writes no raw memory" |
 | Tests | Tests/Cases/OutputCallable/RunnableContractsAndSelectionFailInSema.fixture/probe3/main.jet | 3:1 | "raw boundary" |
@@ -13989,6 +14170,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Fixtures/native_inline_c_shared_state.jet | 13:1 | "reads the counter defined by fixture_bump" |
 | Tests | Tests/Fixtures/native_inline_c_shared_state.jet | 25:5 | "the counter is private to these two bodies" |
 | Tests | Tests/Fuzz/Sema/Differential/ex_crypto_crypto_migration.jet | 29:5 | "AES-256-GCM protocol interoperability" |
+| Tests | Tests/Fuzz/Sema/Differential/ex_safety_typed_sql.jet | 19:5 | "audited static HTML fragment" |
 | Tests | Tests/Fuzz/Sema/Valid/ex_crypto_crypto_suite.jet | 40:5 | "known-answer check reads the RFC 7748 shared secret" |
 | Tests | Tests/Fuzz/Sema/Valid/ex_lowlevel_lowlevel.jet | 8:5 | "`cell` is live on this stack frame and the pointer never escapes" |
 | Tests | Tests/Fuzz/Sema/Valid/ex_lowlevel_lowlevel.jet | 22:5 | "`cell` is a live Int on this stack frame; the pointer never escapes" |
@@ -14036,6 +14218,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/Taint/origin_facts_clear_only_after_typed_decode.jet | 5:5 | "audit" |
 | Tests | Tests/UI/Taint/origin_facts_clear_only_after_typed_decode_2.jet | 15:5 | "audit" |
 | Tests | Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet | 5:5 | "audit" |
+| Tests | Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet | 6:5 | "audit" |
+| Tests | Tests/UI/Taint/origin_marked_text_rejects_raw_sinks.jet | 7:5 | "audit" |
 | Tests | Tests/UI/UnsafeAndRuntime/VolatileWriteEmitIsByteExact/run.jet | 3:1 | "UART TX register is mapped by the target machine" |
 | Tests | Tests/UI/UnsafeEffectBudget/unsafedep/unsafedep.jet | 3:5 | "audited peek" |
 | Tests | Tests/UI/UnsafeForbidden/run.jet | 2:5 | "not allowed" |

@@ -262,6 +262,72 @@ compiler_mapped_unregister: fn(node: I64) {
     I64{1}
 }
 
+// Direct live read-only shared mapping (MAP_SHARED) without clone, read lease,
+// or copy fallback. Backed by `#Unsafe files.map_raw`: external writes are
+// visible live and external truncation may fault with SIGBUS.
+#Export(c) jet_std_files_map_raw: fn(path: I64, output: I64, error: I64) -> I64 {
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
+    scratch: jet_rt_alloc(I64{160}, I64{8})
+    errno: wrapping(scratch + I64{128})
+    file: jet_fd_open_raw(path, I64{1}, I64{0}, errno)
+    if (file == I64{0}) {
+        code: rt_text_word(wrapping(errno + I64{8}))
+        jet_rt_free(scratch, I64{160}, I64{8})
+        return compiler_fs_errno(HOST_IO_OP_READ, path, code, error)
+    }
+    jet_fd_stat_raw(file, scratch, errno)
+    ^failure: if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
+    length: rt_text_word(wrapping(scratch + I64{56}))
+    if (failure == I64{0} && length < I64{0}) {
+        jet_fd_drop_raw(file)
+        jet_rt_free(scratch, I64{160}, I64{8})
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, path, I64{0}, rt_static_text("mapped file is too large for a byte view"), error)
+    }
+    ^locked: false
+    if (failure == I64{0}) {
+        jet_fd_lock_raw(file, I64{5}, errno)
+        failure = if (rt_text_word(errno) == I64{0}) { I64{0} } else { -rt_text_word(wrapping(errno + I64{8})) }
+        locked = failure == I64{0}
+    }
+    ^pointer: I64{1}
+    ^key: I64{0}
+    ^kind: MAPPED_COPY
+    if (failure == I64{0}) {
+        key = jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        compiler_mapped_key_into(key, path)
+        if (length != I64{0}) {
+            number: jet_fd_number_raw(file)
+            kind = MAPPED_HELD
+            pointer = compiler_mapped_mmap_flags(number, length, I64{1})
+            if (pointer < I64{0} && pointer >= I64{-4095}) { failure = pointer }
+        }
+    }
+    if (failure < I64{0}) {
+        if locked { jet_fd_lock_raw(file, I64{8}, errno) }
+        jet_fd_drop_raw(file)
+        if (key != I64{0}) {
+            jet_rt_string_drop(key)
+            jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
+        }
+        jet_rt_free(scratch, I64{160}, I64{8})
+        return compiler_fs_errno(HOST_IO_OP_READ, path, -failure, error)
+    }
+    node: compiler_mapped_register(key)
+    jet_rt_free(key, RT_TEXT_VALUE_BYTES, I64{8})
+    map: jet_rt_alloc(MAPPED_BYTES, I64{8})
+    rt_text_store(map, I64{0})
+    rt_text_store(wrapping(map + MAPPED_FILE), file)
+    rt_text_store(wrapping(map + MAPPED_NODE), node)
+    rt_text_store(wrapping(map + MAPPED_POINTER), pointer)
+    rt_text_store(wrapping(map + MAPPED_LENGTH), length)
+    rt_text_store(wrapping(map + MAPPED_KIND), kind)
+    rt_text_store(wrapping(map + MAPPED_SLOT), I64{0})
+    jet_rt_string_clone_into(wrapping(map + MAPPED_PATH), path)
+    jet_rt_free(scratch, I64{160}, I64{8})
+    rt_text_store(output, map)
+    I64{1}
+}
+
 #Export(c) jet_rt_handle_drop_jet_mapped_file: fn(map: I64) {
     if (map == I64{0}) {
         return
@@ -301,9 +367,15 @@ compiler_mapped_unregister: fn(node: I64) {
 // the address, or the negative errno. The mapping's whole pages are live to
 // the memory sentry until compiler_mapped_munmap.
 compiler_mapped_mmap: fn(fd: I64, length: I64) -> I64 {
+    compiler_mapped_mmap_flags(fd, length, I64{2})
+}
+
+// mmap of `length` read-only bytes of descriptor `fd` from its start with
+// mapping flags `flags` (MAP_PRIVATE = 2 or MAP_SHARED = 1).
+compiler_mapped_mmap_flags: fn(fd: I64, length: I64, flags: I64) -> I64 {
     ^pointer: I64{0}
     #Unsafe("the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them") {
-        pointer = os_map_untracked_i64(I64{0}, length, I64{1}, I64{2}, fd, I64{0})
+        pointer = os_map_untracked_i64(I64{0}, length, I64{1}, flags, fd, I64{0})
     }
     if (pointer >= I64{0} || pointer < I64{-4095}) {
         jet_rt_sentry_register_allocation(pointer, compiler_mapped_pages(length))
