@@ -5718,9 +5718,16 @@ sema_ownership_binding_captured: fn(scopes: SemaScopeTable, binding: SemaScopeBi
 }
 
 sema_ownership_type_mentions_generic: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, generic_params: [TGenericParam]) -> Bool {
+    sema_ownership_type_mentions_generic_named(type_table, type_delta, ty, generic_params, "")
+}
+
+// Whether `ty` mentions a parameter of `generic_params`, or, with `only`
+// written, the parameter of that name.
+sema_ownership_type_mentions_generic_named: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID, generic_params: [TGenericParam], only: String) -> Bool {
     if types_view(type_table, type_delta, ty) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(type_table, type_delta, ty))
+            if only != "" && only != name { return false }
             loop param in generic_params {
                 if param.name == name { return true }
             }
@@ -5728,15 +5735,15 @@ sema_ownership_type_mentions_generic: fn(type_table: Interner, type_delta: [Inte
         }
         .Apply(_, args) -> {
             loop arg in args {
-                if sema_ownership_type_mentions_generic(type_table, type_delta, arg, generic_params) { return true }
+                if sema_ownership_type_mentions_generic_named(type_table, type_delta, arg, generic_params, only) { return true }
             }
             false
         }
-        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Shared(inner) -> sema_ownership_type_mentions_generic(type_table, type_delta, inner, generic_params)
-        .Map(key, _, value) | .Result(key, value) -> sema_ownership_type_mentions_generic(type_table, type_delta, key, generic_params) || sema_ownership_type_mentions_generic(type_table, type_delta, value, generic_params)
+        .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Shared(inner) -> sema_ownership_type_mentions_generic_named(type_table, type_delta, inner, generic_params, only)
+        .Map(key, _, value) | .Result(key, value) -> sema_ownership_type_mentions_generic_named(type_table, type_delta, key, generic_params, only) || sema_ownership_type_mentions_generic_named(type_table, type_delta, value, generic_params, only)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_ownership_type_mentions_generic(type_table, type_delta, field.ty, generic_params) { return true }
+                if sema_ownership_type_mentions_generic_named(type_table, type_delta, field.ty, generic_params, only) { return true }
             }
             false
         }

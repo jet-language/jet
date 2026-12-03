@@ -529,7 +529,7 @@ sema_call_rule_stage: fn(type_delta: ^[InternerDelta], program: SemaProgramTable
 // and callee identities, module and span (from the name to the last
 // argument), the `name` it was written with, the file a stand-in call
 // stands for (`source`), its `receiver` and its `args` in written order,
-// then the keys of its table (sema_rule_table_keys), then the TypeId of
+// then the keys of its table (sema_rule_table_keys), then the Type of
 // each checked explicit type argument (`type_args`). An argument's span runs
 // over all it writes (sema_rule_arg_span), its `type` is the type its own
 // check gives it (`_` when that check fails), a lambda's the type its check
@@ -639,8 +639,8 @@ sema_rule_identity: fn(graph: SemaRegistrationGraph, key: String, known: ^SemaRu
 
 // The checked argument `expression` as a rule hears it: its own check with
 // `expected`, or, when that fails on a type name (`Checkout`,
-// `Box<Int>`), its check where the prelude `Type` is expected, which makes
-// it that type's `Type` value.
+// `Box<Int>`), its check where the compiler's `Type` is expected, which
+// makes it that type's `Type` value.
 sema_rule_probe: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     ^probe_diagnostics: [Diagnostic]{}
     probed: sema_probe_expression(^type_delta, tables, expression, expected, program, environment, ^check, ^probe_diagnostics)
@@ -648,8 +648,7 @@ sema_rule_probe: fn(type_delta: ^[InternerDelta], tables: ASTTables, expression:
         return probed
     }
     if ast_over_expr_kind(tables, check.tables_own, expression) == .Ident || ast_over_expr_kind(tables, check.tables_own, expression) == .TypeValue {
-        named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_core_source_type_name(program, "core.prelude", "Type")})
-        value_type: sema_expr_expected_type(^type_delta, named_id, environment, program)
+        value_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Type"})
         ^type_diagnostics: [Diagnostic]{}
         return sema_probe_expression(^type_delta, tables, expression, value_type, program, environment, ^check, ^type_diagnostics)
     }
@@ -831,7 +830,7 @@ sema_rule_lambda_function: fn(type_delta: ^[InternerDelta], tables: ASTTables, l
 // Appends the words of one CompilerArg of a heard call, whose value the
 // build knows as `known`, which names or writes the function `function`
 // (sema_rule_function_of) and which spells the parts `parts`
-// (sema_rule_written), to `heard`; its type is the TypeId the one maker
+// (sema_rule_written), to `heard`; its type is the Type the one maker
 // makes in `graph`.
 sema_rule_call_arg: fn(heard: ^SemaCallRuleHeard, label: ^^String?, ty: TypeID, known: TComptimeValue?, function: ^^SemaRuleFunction?, parts: ^^TComptimeValue?, span: Span, graph: SemaRegistrationGraph, types: ^[InternerDelta], environment: SemaScopeEnvironment) {
     ^labeled: 0
@@ -1299,8 +1298,8 @@ SEMA_CALL_RULE_F32_MAX: Float{340282346638528859811704183484516925440.0}
 // `caller` names it, as the Dyn its `encode()` returns, so a rule reads what
 // the run would encode (`CompilerArg.value`). A Bool, an Int or
 // fixed-width integer, a Float or F32, a Char, a String, a built-in Path and
-// a prelude `Type` are that case, a Char, a Path and a Type (its path) as
-// their Text; a list is the Array of its
+// the compiler's `Type` are that case, a Char, a Path and a Type (its
+// identity) as their Text; a list is the Array of its
 // items, but a byte list is None (Encode writes Bytes). A struct or enum
 // counts only when its Encode is the derived one with no codec option
 // (sema_rule_value_derives_encode): a struct is the Object of its encoded
@@ -1375,18 +1374,20 @@ sema_rule_value_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
         }
         return None
     }
+    // The compiler's `Type` has no Encode; it is heard as its identity's text.
+    if sema_type_value_named(graph.interner, type_delta, ty) {
+        if value == .Struct(_, fields) {
+            loop field in fields {
+                if field.name == "identity" && field.value == .String(identity) {
+                    return Val(sema_rule_dyn("Text", TComptimeValue.String{value: identity}))
+                }
+            }
+        }
+        return None
+    }
     if types_view(graph.interner, type_delta, ty) == .Named(_) {
         row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, caller) ?? return None
         if graph.modules[row.module_index].nominals[row.row].generic_params.len() > 0 { return None }
-        // The prelude's `Type` has no Encode; it is heard as its path's text.
-        if graph.modules[row.module_index].module_name == "core.prelude" && graph.modules[row.module_index].nominals[row.row].symbol.name == "Type" {
-            if value == .Struct(_, fields) && fields.len() == 1 {
-                if fields[0].value == .String(path) {
-                    return Val(sema_rule_dyn("Text", TComptimeValue.String{value: path}))
-                }
-            }
-            return None
-        }
         if !sema_rule_value_derives_encode(graph, row.module_index, graph.modules[row.module_index].nominals[row.row].symbol.name) {
             return None
         }
@@ -1709,7 +1710,7 @@ sema_call_rule_columns_arg: fn(words: ^[Int], at: Int, texts: [Int], types: [Int
     if words[at + 6] > 0 { words[at + 6] = words[at + 6] + offsets.written }
 }
 
-// The index of a TypeId among the batch's types: a batch's arguments have
+// The index of a Type among the batch's types: a batch's arguments have
 // few types, so one is found by a scan.
 sema_call_rule_columns_type: fn(columns: ^SemaCallRuleColumns, ty: ^^TComptimeValue) -> Int {
     loop (index, known) in columns.types {
@@ -1747,7 +1748,7 @@ sema_call_rule_batch_source: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_RULES_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: marker}), value: TComptimeValue.List{values: columns.rules.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WORDS_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_U8}), value: TComptimeValue.Bytes{value: columns.words.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TEXTS_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: TYPE_ID_STRING}), value: texts, span: batch.span},
-            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TYPES_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, "TypeId"), value: TComptimeValue.List{values: columns.types.move()}, span: batch.span},
+            SemaComptimePreparedLocal{name: SEMA_CALL_RULE_TYPES_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, "Type"), value: TComptimeValue.List{values: columns.types.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_VALUES_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, SEMA_CORE_DYN), value: TComptimeValue.List{values: columns.values.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_FUNCTIONS_LOCAL, ty: sema_fact_list_of(graph.interner, ^type_delta, "FunctionInfo"), value: TComptimeValue.List{values: columns.functions.move()}, span: batch.span},
             SemaComptimePreparedLocal{name: SEMA_CALL_RULE_WRITTEN_LOCAL, ty: types_make(graph.interner, ^type_delta, TypeView.List{element: written_part_list_ty}), value: TComptimeValue.List{values: columns.written.move()}, span: batch.span},

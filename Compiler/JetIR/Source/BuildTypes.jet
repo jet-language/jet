@@ -4,7 +4,7 @@
 use {
     jet_foundation.[CORE_ENUM_CASE_ROWS, IRRuntimeHandle, Interner, JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES, ModuleID, Name, NameTable, Span, SymbolID, TYPE_ID_UNIT, Type, TypeID, TypeKind, TypeTupleField, build_time_refused, delta_type_intern_syntax, delta_type_kind, delta_type_syntax, interner_fork_delta, type_b_type, type_find_syntax, type_id_well_known, type_kind, type_syntax, BinOp, TCLIBinding, TCompilerBuiltin, TComptimeValue, TDeclarationOwnership, TField, FnBody, TGenericParam, TNarrowOutcome, TNumericOp, TSerdeAttribute, TShapeFieldNames, TTextPatternPart, TTryConvert, TTypeDef, TTypeDefKind, TVariant, TVariantPayload, core_identity_module, core_module_has_type, core_record_layout_names, core_source_owns_type, core_source_part_owns_type, ir_host_value_leaf, jet_target_layout_aggregate_size, jet_target_layout_place, measure_literal_value, module_is_core, module_none, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, type_carrier_identity, type_carrier_identity_grouped, type_name, type_union_member_payload, type_union_member_tag, type_union_member_tag_in, type_written_head, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_I64, TypeIDTupleField, type_is_none, type_none, type_view, type_intern_syntax]
     jet_foundation.[IR_GENERATED_RECORDS, TShapeFormatName, atomic_carrier_named, core_type_modules, intrinsic_precise_type_named, ir_handle_laid_opaque, ir_record_schema, ir_record_schema_row, ir_record_variant_position, owned_operator_role, owned_trait_arithmetic, owned_trait_for_role, str_selector_style, symbol_key_leaf, symbol_key_names]
-    jet_foundation.[InternerDelta, TypeView, delta_has_rows, interner_merge_delta, name_empty, slots_parts, type_id_remap, type_is_string_view_element, types_make, types_view]
+    jet_foundation.[InternerDelta, TypeView, compiler_take_rows, delta_has_rows, interner_merge_delta, name_empty, slots_parts, stable_id, type_id_remap, type_is_string_view_element, types_make, types_view]
     jet_sema.[JET_CORE_ERROR_FAMILY, sema_type_def_instance_type]
 }
 
@@ -733,9 +733,13 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
     if args.len() == 0 || name == "Plugin" {
         if ir_handle_row(^m, p, ty, name) == .Val(handle) { return Val(handle) }
     }
-    // Compile-time code holds a TypeId as its handle (ir_type_handle).
+    // Compile-time code holds a Type as its handle (ir_type_handle), and
+    // the running program as its token (ir_type_token).
     if ir_type_handle(m, p, ty) {
-        return Val(ir_intern_type(^m, "typeid:handle", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, name_empty())))
+        return Val(ir_intern_type(^m, "type:handle", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, name_empty())))
+    }
+    if ir_type_token(m, p, ty) {
+        return Val(ir_intern_type(^m, "type:token", ir_layout(IRTypeKind.Word, tid, 8, 8, IRClass.Integer, false, 64, name_empty())))
     }
     // A compiler value (ir_host_value_type) is the word naming it in the
     // evaluator's host table, declared or not.
@@ -1018,7 +1022,7 @@ ir_handle_row_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, name: String) -> 
 }
 
 // Whether a value of `ty` holds a compiler value host word
-// (ir_host_value_type) or a TypeId handle (ir_type_handle) anywhere: itself,
+// (ir_host_value_type) or a Type handle (ir_type_handle) anywhere: itself,
 // or an element, payload or member of it.
 ir_host_value_held: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == {
@@ -1065,25 +1069,151 @@ ir_host_err_name: fn(m: IRModule, p: IRProgram, row: Int) -> String? {
     None
 }
 
-// Whether `ty` is a TypeId that compile-time code (IRProgram.comptime_values,
-// IRProgram.invocation) holds as a handle: a word, the address of the type's
-// row in the call's type table, which the compiler writes into the child
-// (JetEval Host.jet) once per distinct TypeId. A field read projects that
-// row (ir_type_handle_row), so a TypeId passes, copies and is held as one
-// word, however many types its bindings and signature name. The running
-// program keeps the TypeId record. A program's own `TypeId` is spelled by its
-// key, never the bare name the compiler-owned row holds.
-ir_type_handle: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
-    if !p.comptime_values && !p.invocation { return false }
+// Whether `ty` is the compiler's `Type`. A program's own `Type` is spelled by
+// its key, never the bare name the compiler-owned row holds.
+ir_type_value: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Named(name) {
-        if name != "TypeId" { return false }
+        if name != "Type" { return false }
         row: ir_type_def(p, name) ?? return false
         return p.types[row].key == name
     }
     false
 }
 
-// Whether type row `row` is a TypeId handle (ir_type_handle): its members are
+// Whether `ty` is a Type that compile-time code (IRProgram.comptime_values,
+// IRProgram.invocation) holds as a handle: a word, the address of the type's
+// row in the call's type table, which the compiler writes into the child
+// (JetEval Host.jet) once per distinct Type. A field read projects that
+// row (ir_type_handle_row), so a Type passes, copies and is held as one
+// word, however many types its bindings and signature name.
+ir_type_handle: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    if !p.comptime_values && !p.invocation { return false }
+    ir_type_value(m, p, ty)
+}
+
+// Whether `ty` is a Type the running program holds as its token
+// (ir_type_token_of): one opaque word, equal exactly when two values name
+// one type, so it compares, hashes and keys a map as a word does. No member
+// is laid out: sema refuses every member read a runtime entry reaches
+// (E0956), and a Type shows its path through the program's one display
+// helper (ir_type_display).
+ir_type_token: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
+    if p.comptime_values || p.invocation { return false }
+    ir_type_value(m, p, ty)
+}
+
+// Whether type row `row` is a running program's Type token (ir_type_token).
+ir_type_token_row: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
+    if m.types[row].kind != .Word || p.comptime_values || p.invocation { return false }
+    ir_type_token(m, p, ir_row_ty(m, p, row))
+}
+
+// A running program's Type token and the path it shows (IRModule.type_tokens).
+IRTypeToken: struct {
+    token: Int,
+    identity: String,
+}
+
+// The token of Type `value`, the record reflection makes (JetSema
+// sema_comptime_reflection_type_id): the stable hash of its identity, the
+// type's canonical path with its module and generic arguments, so it is
+// the same in every part, tier and thread count, and two types of one name
+// in two modules differ. The token is no promise across builds. The module
+// keeps the identity for the display helper; None for a value that is no
+// Type record.
+ir_type_token_of: fn(m: ^IRModule, value: TComptimeValue) -> Int? {
+    if value == .Struct(type_name, fields) && type_name == "Type" {
+        loop field in fields {
+            if field.name == "identity" && field.value == .String(identity) {
+                token: Int{stable_id("type.token", identity) & U64{4611686018427387903}}
+                loop known in m.type_tokens {
+                    if known.token == token { return Val(token) }
+                }
+                m.type_tokens.push(IRTypeToken{token: token, identity: identity.copy()})
+                return Val(token)
+            }
+        }
+    }
+    None
+}
+
+// The key of the program's one Type display helper (ir_type_display).
+IR_TYPE_DISPLAY_KEY: "#type.display"
+
+// Pushes onto text builder `builder` the path of the Type in `slot`. A
+// running program's token shows through the program's one display helper:
+// reserved here, its body built once every part has drained
+// (ir_type_display_fill) from every Type the program made, so a program that
+// never shows a Type holds no path. Compile-time code's handle
+// (ir_type_handle) shows its row's `identity`, the same path.
+ir_type_display: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot: Int) {
+    if ir_type_handle_row(m, p, b.f.slot_type[slot]) {
+        member: ir_member_of(^m, p, b, slot, "identity") ?? {
+            ir_fail(^b, Span{start: 0, end: 0}, "display of a Type without its identity")
+            return
+        }
+        path: ir_member_read(^m, ^b, slot, member)
+        _: ir_runtime(^m, ^b, "jet_rt_string_builder_push", [Int]{builder, path}, -1)
+        return
+    }
+    helper: ir_keyed_function(m, IR_TYPE_DISPLAY_KEY) ?? ir_reserve_slot(^m, IR_TYPE_DISPLAY_KEY)
+    start: ir_args(^b.f, [Int]{slot, builder})
+    ir_emit(^b.f, IROp.Call, -1, helper, start, 2, b.line)
+}
+
+// Builds module `m`'s Type display helper, when it reserved one
+// (ir_type_display): a chain over `tokens`, the union of every part's
+// (IRModule.type_tokens) in token order, so each part builds the same body.
+// Two types of one token stop the build (exit 101).
+ir_type_display_fill: fn(m: ^IRModule, p: IRProgram, tokens: [IRTypeToken]) {
+    id: ir_keyed_function(m, IR_TYPE_DISPLAY_KEY) ?? return
+    if id < 0 { return }
+    ^a: ir_builder_new(ir_hashed_function(^m, "type_display", IR_TYPE_DISPLAY_KEY, "jet_ir_render_", "", 0))
+    token_ty: ir_type_make(^m, p, TypeView.Named{name: "Type"})
+    token_row: ir_value_type(^m, p, token_ty) ?? ir_word_row(^m)
+    value: ir_new_slot(^a, token_row, IRSlotKind.Param, ir_intern_name(^m, "value"))
+    builder: ir_new_slot(^a, ir_pointer_row(^m), IRSlotKind.Param, ir_intern_name(^m, "builder"))
+    loop known in tokens {
+        token: ir_word_const(^m, ^a, known.token)
+        same: ir_bool_op(p, ^m, ^a, IROp.Eq, value, token)
+        ir_open_if(^a.f, same, a.line)
+        ir_push_static(p, ^m, ^a, builder, known.identity)
+        ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+        ir_end(^a.f, a.line)
+    }
+    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+}
+
+// The union of the Type tokens of `modules` (IRModule.type_tokens, taken
+// out of each), in token order; two identities of one token stop the build.
+ir_type_tokens_union: fn(modules: ^[[IRModule]]) -> [IRTypeToken] {
+    ^all: [IRTypeToken]{}
+    loop part in 0..<modules.len() {
+        loop at in 0..<modules[part].len() {
+            loop known in compiler_take_rows<IRTypeToken>(^modules[part][at].type_tokens) {
+                ^seen: false
+                loop held in all {
+                    if held.token == known.token {
+                        if held.identity != known.identity { panic("Type tokens collide: `{held.identity}` and `{known.identity}`") }
+                        seen = true
+                        break
+                    }
+                }
+                if !seen { all.push(^^known) }
+            }
+        }
+    }
+    ir_type_tokens_sort(^all)
+    all
+}
+
+// Puts `tokens` in token order, the order the display helper tests them in.
+ir_type_tokens_sort: fn(tokens: ^[IRTypeToken]) {
+    tokens.sort_by(fn(left: IRTypeToken, right: IRTypeToken) { left.token <=> right.token })
+}
+
+// Whether type row `row` is a Type handle (ir_type_handle): its members are
 // laid out at the address its word holds, as an aggregate's are at its
 // storage, and the row there is never written.
 ir_type_handle_row: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
@@ -1092,7 +1222,7 @@ ir_type_handle_row: fn(m: IRModule, p: IRProgram, row: Int) -> Bool {
 }
 
 // Whether the members of the value in `slot` are laid out at its word: an
-// aggregate's storage, or the row a TypeId handle names (ir_type_handle_row).
+// aggregate's storage, or the row a Type handle names (ir_type_handle_row).
 ir_members_at: fn(m: IRModule, p: IRProgram, b: IRBuilder, slot: Int) -> Bool {
     row: b.f.slot_type[slot]
     m.types[row].kind == .Aggregate || ir_type_handle_row(m, p, row)
@@ -1156,8 +1286,8 @@ ir_host_constant: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, key:
 }
 
 // Compile-time literal `value` of compiler value type row `row`
-// (ir_host_value_row) or TypeId handle row (ir_type_handle_row), such as a
-// prepared local's read or a written `TypeId{Point}`: the module keeps it
+// (ir_host_value_row) or Type handle row (ir_type_handle_row), such as a
+// prepared local's read or a written `Type{Point}`: the module keeps it
 // (IRModule.host_literals) under its function and the slot of its key text,
 // which no other literal of the function shares, and the compiler answers it
 // from there (ir_host_route kind 6).
@@ -2196,6 +2326,12 @@ ir_render: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, slot: Int, 
         return ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
     }
     if slot < 0 { return ir_fail_slot(^b, span, "display of {ir_type_name(m, p, ty)} without a value") }
+    // A Type shows its path in every mode (ir_type_display).
+    if ir_type_token_row(m, p, b.f.slot_type[slot]) || ir_type_handle_row(m, p, b.f.slot_type[slot]) {
+        builder: ir_text_builder(p, ^m, ^b)
+        ir_type_display(^m, p, ^b, builder, slot)
+        return ir_runtime(^m, ^b, "jet_rt_string_builder_finish_into", [Int]{builder}, string_row)
+    }
     // A Debug render (`{value:Debug}`, `.debug()`) calls the user's Debug
     // implementation, at the top level and for nested values alike.
     selected: if mode == .Debug { ir_render_debug_impl(^m, p, ^b, slot) } else { ir_render_impl(^m, p, ^b, slot, mode) }
@@ -2513,6 +2649,10 @@ ir_render_handle_symbol: fn(m: IRModule, p: IRProgram, ty: TypeID, mode: IRRende
 ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot: Int, mode: IRRender, member: Bool, span: Span) {
     kind: ir_kind_of(m, b, slot)
     ty: ir_row_ty(m, p, b.f.slot_type[slot])
+    if ir_type_token_row(m, p, b.f.slot_type[slot]) || ir_type_handle_row(m, p, b.f.slot_type[slot]) {
+        ir_type_display(^m, p, ^b, builder, slot)
+        return
+    }
     // Under Debug a nested value calls its user Debug implementation too
     // (`[debug-only]` for a List of a Debug-implementing owner).
     selected: if mode == .Debug { ir_render_debug_impl(^m, p, ^b, slot) } else { ir_render_impl(^m, p, ^b, slot, mode) }
@@ -2768,9 +2908,7 @@ ir_render_nominal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, s
 
 // The shown name: a generated `__jet_` prefix is not shown.
 ir_render_name: fn(name: String) -> String {
-    if !name.starts_with("__jet_") { return name.copy() }
-    bytes: name.bytes()
-    String.from_bytes(bytes.slice(6, bytes.len())) !! name.copy()
+    name.remove_prefix("__jet_")
 }
 
 ir_nominal_name: fn(m: IRModule, p: IRProgram, ty: TypeID) -> String? {
@@ -2991,7 +3129,7 @@ ir_binary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, op: BinOp, overflow: Bo
             return dst
         }
         // An inline Option compares as an Option (ir_equal, ir_order_sign),
-        // and a TypeId handle as a TypeId (ir_equal_into).
+        // and a Type handle as a Type (ir_equal_into).
         scalar: kind == .Int || (kind == .Word && !ir_option_inline(m, b.f.slot_type[left]) && !ir_type_handle_row(m, p, b.f.slot_type[left])) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32
         if !scalar {
             if op == .Eq || op == .Ne {
@@ -3667,7 +3805,7 @@ ir_equal_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
     ty: ir_untag(m, p, ir_row_ty(m, p, row))
     if left < 0 || right < 0 { return ir_fail(^b, span, "comparison of {ir_type_name(m, p, ty)}") }
     // An inline Option compares its Int payloads (the Option arm): two big
-    // Ints of one value are two words. A TypeId handle compares as a TypeId.
+    // Ints of one value are two words. A Type handle compares as a Type.
     if kind == .Int || (kind == .Word && !ir_option_inline(m, row) && !ir_type_handle(m, p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
         equal: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)
         return ir_exit_unless(m, ^b, equal, differ)
@@ -3826,8 +3964,8 @@ ir_equal_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
         ir_stop_check(^m, ^b)
         return ir_exit_unless(m, ^b, equal, differ)
     }
-    // Two TypeId handles (ir_type_handle) of one table are one row exactly
-    // when the TypeIds are equal (JetEval Host.jet writes each distinct one
+    // Two Type handles (ir_type_handle) of one table are one row exactly
+    // when the Types are equal (JetEval Host.jet writes each distinct one
     // once); rows of two calls' tables compare member by member, as the
     // record does.
     if kind == .Word && ir_type_handle(m, p, ty) {

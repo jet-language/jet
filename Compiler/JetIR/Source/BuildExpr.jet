@@ -2738,6 +2738,11 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
                 }
             }
             rec_ty: ir_ty(^m, p, b, receiver)
+            // The running program holds a Type as one opaque word (ir_type_token);
+            // sema refuses every member read a runtime entry reaches (E0956).
+            if ir_type_token(m, p, rec_ty) {
+                return ir_comptime_input_unreachable(^m, p, ^b, expression_ty, "Type.{field.name}")
+            }
             if ir_reactive_type(m, p, rec_ty) {
                 return ir_reactive_field(^m, p, ^b, expression_ty, receiver, field.name, span)
             }
@@ -9959,6 +9964,10 @@ ir_comptime: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value: TC
     if ir_host_value_row(m, p, row) != None || ir_type_handle_row(m, p, row) {
         return ir_host_literal(p, ^m, ^b, row, value)
     }
+    if ir_type_token_row(m, p, row) {
+        token: ir_type_token_of(^m, value) ?? return ir_fail_slot(^b, span, "Type constant without its identity")
+        return ir_int_constant(p, ^m, ^b, row, token)
+    }
     if value == {
         .Int(number) -> return ir_int_constant(p, ^m, ^b, row, number)
         .Bool(flag) -> return ir_int_constant(p, ^m, ^b, row, if flag { 1 } else { 0 })
@@ -10184,14 +10193,14 @@ ir_comptime_struct: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, ro
 // A member the compiler answers from (JetSema sema_fact_answered_member):
 // a written marker argument's `MarkerArgInfo.value`, which `info.marker(T)`
 // reads (JetEval jet_eval_reflection_marker_value) and whose type is the
-// marker parameter's, and a TypeId's `handle` and `table`, the compilation's
-// type row the compiler reads a TypeId back by (comptime_type_id_row). No
+// marker parameter's, and a Type's `handle` and `table`, the compilation's
+// type row the compiler reads a Type back by (comptime_type_id_row). No
 // program reads any of them, so the IR lays each out as a host word
 // (ir_compiler_owned_core_fields). A type row is the interner's, numbered in
 // the order the checking threads made the rows, so the running program
 // holds 0 there: its bytes are the same for any thread count.
 ir_comptime_answered_member: fn(m: IRModule, p: IRProgram, ty: TypeID, field: String) -> Bool {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == TypeView.Named{name: "TypeId"} { return field == "handle" || field == "table" }
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == TypeView.Named{name: "Type"} { return field == "handle" || field == "table" }
     ir_type_view(m, p, ir_untag(m, p, ty)) == TypeView.Named{name: "MarkerArgInfo"} && field == "value"
 }
 
@@ -10494,8 +10503,9 @@ ir_report_location: fn(p: IRProgram, location: TPanicLoc) -> TPanicLoc {
     located
 }
 
-// A comptime input call (embed_file, embed_bytes, find, net.fetch) in the
-// running program's copy. The compiler answers these calls in the
+// A comptime input call (embed_file, embed_bytes, find, net.fetch) or a
+// read of a compile-time `Type` member in the running program's copy. The
+// compiler answers these in the
 // compile-time and build copies only, and sema refuses every one a runtime
 // entry can reach (E0956), so control reaching one is a compiler defect: it
 // stops through jet_rt_unreachable (exit 101), as any other `Never` does.

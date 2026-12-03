@@ -1,65 +1,73 @@
-// A type as a value: the prelude's `Type`. Where a `Type` is expected (a
+// A type as a value: the compiler's `Type`. Where a `Type` is expected (a
 // `Type` parameter, field or result, a `[Type: V]` key, a `[Type]` element,
-// the right of an `==` against a `Type`), a type name is one:
-// `counts[Position] = 2`, `if t == { Position -> … }`. `Type{Rock}` names one
-// explicitly and `type_of(p)` is the static type of a name or field path.
-// Anywhere else a type name stays E0636.
+// the right of an `==` against a `Type`), a type the module sees is one,
+// written bare (`I64`, `geo.Point`, `[Point]`, `Box<Int>`) or as
+// `Type{Point}`: `counts[Position] = 2`, `if t == { Position -> … }`.
+// `type_of(p)` is the static type of a name or field path. Anywhere else a
+// type name stays E0636.
 //
-// The value is the struct literal of `Type`'s one private field, `path`: the
-// type's identity as reflection spells it, each declared type qualified by its
-// module and a generic's arguments included (`shop.Box<Int>`), so two values
-// are equal, hash alike and key one map entry exactly when they name one type.
-// Inside a generic body a type that names a type parameter (`V`,
-// `Box<V>`) is one too: a TypePath node, which each instance builds as the
-// text the same type's written `Type{…}` holds (sema_type_value_path). Only
-// the compiler writes that literal; no text becomes a `Type`.
+// The value is the one reflection gives the type (the record the one maker,
+// sema_comptime_reflection_type_id, builds), checked where it is written. A
+// running program holds it as one word, the type's row in the compilation,
+// so two values are equal, order alike and key one map entry exactly when
+// they name one type, generic arguments included; compile-time code reads
+// its members (`identity`, `name`, `kind`, …). Inside a generic body a type
+// that names a type parameter (`V`, `Box<V>`) is the value of the type each
+// instance fills in: a TraitConst of TYPE_ID_TRAIT no instance shapes, whose
+// rows the program publishes (sema_effect_type_reflections), so `Type{V}` at
+// `V = Rock` is `Type{Rock}`; the staged check of an instance's copy of a
+// compile-time site reads the value it binds (sema_comptime_bound_type_id).
+// Only the compiler makes one: no text becomes a `Type`. A program that
+// declares its own `Type` names that type instead.
 use jet_foundation.[
     Call,
-    Diagnostic,
     NodeKind,
     Span,
-    Type,
+    TYPE_ID_TRAIT,
     TypedLitBody,
-    core_identity_in_module,
     foundation_named_type,
-    type_name,
     ASTTables,
     ExprNode,
     ast_over_expr_field,
+    ast_over_expr_ident,
     ast_over_expr_kind,
-    TYPE_ID_STRING,
+    ast_over_expr_span,
+    ast_over_expr_typed_lit,
     TypeID,
+    Interner,
     InternerDelta,
-    interner,
     type_is_none,
     type_none,
-    type_syntax, types_syntax,
-    type_view,
     TypeView,
     types_make,
     types_intern_syntax,
     types_view,
 ]
 
-// The prelude's `Type`, resolved, when `expected` is it.
+// The compiler's `Type`, when `expected` is it.
 sema_type_value_type: fn(type_delta: ^[InternerDelta], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
-    if !type_is_none(expected) { return sema_type_value_resolved(^type_delta, expected, program, environment, check) }
+    if !type_is_none(expected) { return sema_type_value_resolved(^type_delta, expected, program, environment) }
     type_none()
 }
 
-// The prelude's `Type`, resolved, when `wanted` is it. A resolved Core
-// nominal is spelled `<module>.<leaf>`; only a name ending in the leaf is
-// resolved, which keeps the test off every other type.
-sema_type_value_resolved: fn(type_delta: ^[InternerDelta], wanted: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TypeID {
-    if types_view(program.registration_graph.interner, type_delta, wanted) == .Named(written) && written.ends_with("Type") {
-        resolved: sema_expr_expected_type(^type_delta, wanted, environment, program)
-        if types_view(program.registration_graph.interner, type_delta, resolved) == .Named(name) {
-            if name.ends_with(".Type") && core_identity_in_module(name, "core.prelude") {
-                return resolved
-            }
+// The compiler's `Type`, when `wanted` is it: the bare `Type` in a module
+// that declares no `Type` of its own, whose checked types name it by its key.
+sema_type_value_resolved: fn(type_delta: ^[InternerDelta], wanted: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment) -> TypeID {
+    if sema_type_value_named(program.registration_graph.interner, type_delta, wanted) {
+        graph: program.registration_graph
+        if graph.mode == .Snapshot { return type_none() }
+        if sema_type_resolve_nominal_row_at(^type_delta, graph, wanted, sema_scope_caller_row(environment, graph)) != None {
+            return type_none()
         }
+        return types_make(graph.interner, ^type_delta, TypeView.Named{name: "Type"})
     }
     type_none()
+}
+
+// Whether checked type `ty` is the compiler's `Type`: a declared `Type` is
+// named by its key, never the bare name.
+sema_type_value_named: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    types_view(type_table, type_delta, ty) == TypeView.Named{name: "Type"}
 }
 
 // The right of an `==` or `!=` that may name a type: a bare name or a
@@ -68,41 +76,67 @@ sema_type_value_operand: fn(tables: ASTTables, own: ASTTables, right: ExprNode) 
     ast_over_expr_kind(tables, own, right) == .Ident || ast_over_expr_kind(tables, own, right) == .TypeValue
 }
 
-// `ty` as a `Type` value typed `value_type` (the prelude `Type`, resolved).
-// Nothing is evaluated: the value is the type's path, known at compile time,
-// or for a type that names a type parameter, at each instance.
+// `ty` as a `Type` value typed `value_type` (the compiler's `Type`). Nothing
+// is evaluated: the value is the type's, made at compile time, or for a type
+// that names a type parameter, at each instance.
 sema_type_value_of: fn(type_delta: ^[InternerDelta], ty: TypeID, value_type: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     graph: program.registration_graph
-    val_ty_name: type_name(types_syntax(program.registration_graph.interner, type_delta, value_type))
-    if sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, val_ty_name) == .Val(owner) {
-        if sema_scope_declaration_struct(environment, program, owner.id) == .Val(shape) {
-            loop field in shape.fields {
-                if !sema_name_is(program, check.context, field.name, "path") { skip }
-                expected_ty: sema_expr_expected_type(^type_delta, ty, environment, program)
-    text: sema_type_value_path(^type_delta, expected_ty, span, graph, environment, ^check.context)
-                fact: sema_expression_struct_field_fact(^type_delta, field, owner, [String]{}, [TypeID]{}, environment, program, ^check.context)
-                boxed: fact.boxed
-                ^reference: sema_expression_field_ref(program.registration_graph.interner, ^type_delta, fact.symbol, Val(owner.id), fact.field_ty)
-                reference.boxed = boxed
-                return Val(sema_tree_node(program.registration_graph.interner, type_delta, value_type, TExprKind.StructLit{fields: [TStructFieldValue]{TStructFieldValue{field: reference, value: text, boxed: boxed}}}, span))
+    if types_view(graph.interner, type_delta, ty) == .Named(name) {
+        if sema_comptime_bound_type_id(name, ^check) == .Val(bound) {
+            return Val(sema_tree_node(graph.interner, type_delta, value_type, TExprKind.CtLit{value: bound}, span))
+        }
+    }
+    if sema_ownership_type_mentions_generic(graph.interner, type_delta, ty, environment.generic_params) {
+        loop param in environment.generic_params {
+            if sema_ownership_type_mentions_generic_named(graph.interner, type_delta, ty, environment.generic_params, param.name) {
+                check.context.generic_reflections.push(sema_fact_named(graph.interner, ^type_delta, param.name))
+            }
+        }
+        return Val(sema_node(graph.interner, ^check.context, value_type, NodeKind.TraitConst{owner: ty, trait_name: TYPE_ID_TRAIT, name: ""}, span))
+    }
+    caller: sema_scope_caller_row(environment, graph)
+    Val(sema_tree_node(graph.interner, type_delta, value_type, TExprKind.CtLit{value: sema_comptime_reflection_type_id(graph, ^type_delta, caller, ty)}, span))
+}
+
+// The `Type` value of an expression written where a `Type` is expected
+// (`expected`): `Type{Point}` (whose one name reads as a shorthand field) or
+// `Type{Box<Int>}`, or a type written bare (`I64`, `geo.Point`, `[Point]`,
+// `Box<V>`, a type parameter). None for any other expression, which checks
+// as it is written (a local holding a `Type`, a call returning one).
+sema_type_value_expression: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    value_type: sema_type_value_type(^type_delta, expected, program, environment, check)
+    if type_is_none(value_type) { return None }
+    graph: program.registration_graph
+    ^written: expr
+    if ast_over_expr_kind(tables, check.tables_own, expr) == .TypedLit {
+        typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, expr)
+        head: typed_lit_view.head ?? return None
+        if !(head == .Named(_)) { return None }
+        head_type: types_intern_syntax(graph.interner, ^type_delta, head)
+        if type_is_none(sema_type_value_type(^type_delta, head_type, program, environment, check)) {
+            return None
+        }
+        written = if typed_lit_view.body == {
+            .Value(value) -> value
+            .Fields(fields) -> if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) { fields[0].value } else {
+                return None
+            }
+            .Elements(_) | .Entries(_) | .ByteText(_) | .Empty -> {
+                return None
             }
         }
     }
-    sema_check_unsupported(^check.context, "the type `{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}` (at offset {span.start}) has no `Type` value: the prelude `Type` declares no `path` field")
-    None
-}
-
-// The path a `Type` of `ty` holds: its qualified spelling, or, when `ty`
-// names a type parameter, a TypePath node, which each instance builds as the
-// spelling of the type it fills in (JetIR ir_type_path_text), so `Type{V}`
-// at `V = Rock` lowers as `Type{Rock}` does.
-sema_type_value_path: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span, graph: SemaRegistrationGraph, environment: SemaScopeEnvironment, context: ^SemaCheckContext) -> TExpr {
-    if !sema_ownership_type_mentions_generic(graph.interner, type_delta, ty, environment.generic_params) {
-        named_id: sema_comptime_reflection_named_type(^type_delta, graph, sema_scope_caller_row(environment, graph), ty, qualified: true)
-    path: type_name(types_syntax(graph.interner, type_delta, named_id))
-        return sema_tree_node(graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: path}}}, span)
+    span: ast_over_expr_span(tables, check.tables_own, expr)
+    if ast_over_expr_kind(tables, check.tables_own, written) == .Ident {
+        name: sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, written).name)
+        if sema_scope_resolve_index(check.scopes, name) == None && (sema_type_name_is_generic(environment.generic_params, name) || sema_comptime_bound_type_id(name, ^check) != None) {
+            param_type: types_make(graph.interner, ^type_delta, TypeView.Named{name: name})
+            return sema_type_value_of(^type_delta, param_type, value_type, span, program, environment, ^check)
+        }
     }
-    sema_node(graph.interner, ^context, TYPE_ID_STRING, NodeKind.TypePath{ty: ty}, span)
+    ty: sema_call_type_written_as_value(^type_delta, tables, check.tables_own, written, environment, graph)
+    if type_is_none(ty) { return None }
+    sema_type_value_of(^type_delta, ty, value_type, span, program, environment, ^check)
 }
 
 // A type name where a `Type` is expected: the value it names. A builtin
@@ -129,8 +163,8 @@ sema_type_value_written: fn(type_delta: ^[InternerDelta], ty: TypeID, span: Span
 }
 
 // `Type{Rock}` and `Type{Box<Int>}`: the one shorthand field or the written
-// type is checked where a `Type` is expected. Any other body
-// (`Type{path: "Rock"}`) is an ordinary literal of a private field.
+// type is checked where a `Type` is expected. Any other body is no `Type`,
+// which only the compiler makes.
 sema_type_value_literal: fn(type_delta: ^[InternerDelta], tables: ASTTables, head: TypeID, body: TypedLitBody, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if type_is_none(sema_type_value_type(^type_delta, head, program, environment, check)) {
         return SemaDirectSpecialCheck{handled: false, value: None}
@@ -158,8 +192,9 @@ sema_call_check_type_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, cal
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     checked: sema_probe_expression_in(^type_delta, tables, call.args[0].expr, type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_core_source_type_name(program, "core.prelude", "Type")})
-    value_type: sema_expr_expected_type(^type_delta, named_id, environment, program)
+    type_named: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Type"})
+    value_type: sema_type_value_resolved(^type_delta, type_named, program, environment)
+    if type_is_none(value_type) { return SemaDirectSpecialCheck{handled: false, value: None} }
     value: sema_type_value_of(^type_delta, checked.ty, value_type, call.name_span, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }

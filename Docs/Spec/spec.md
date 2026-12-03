@@ -161,9 +161,9 @@ vocabulary](vocabulary.md).
   adds no failure route to the function it is in: a failure of
   `encode_hole` or `build` stops the program at the literal, as a rejected
   run-time check does. A type that declares
-  `accepts: fn(slot: Slot, hole: TypeId) -[]> String?` judges each hole of
+  `accepts: fn(slot: Slot, hole: Type) -[]> String?` judges each hole of
   every literal before the program runs, given the slot the hole
-  sits in and its type's TypeId; a reason it gives is E2715 at the hole, and
+  sits in and its type's Type; a reason it gives is E2715 at the hole, and
   a type without `accepts` accepts every hole. A `DSL` method whose
   signature does not match the trait is E0907, and a missing required method
   is E0906 (Examples/Text/DSL/DSLBoundHoles.jet,
@@ -224,7 +224,7 @@ vocabulary](vocabulary.md).
   (E2474). `call` is a
   CompilerCall: its written `name` (a CompilerName), its `args` in written
   order and its `receiver`, each a CompilerArg with its `label`, `type` (a
-  TypeId; `_` when the argument's own check fails), `value`, the
+  Type; `_` when the argument's own check fails), `value`, the
   `function` it names, its `span` and the parts it is `written` with. An
   argument that names a declared
   function by its bare name, as `f.reflect()` resolves it, carries that
@@ -297,7 +297,7 @@ vocabulary](vocabulary.md).
   `b.program.packages()` holds one PackageInfo per package: its `name`,
   `identity` and `version`, the ModuleInfo of each of its file `modules`,
   all their `types` and `functions`, and its `settings`. Each SettingInfo
-  names a declared setting, its `type` (a TypeId: the type's module-qualified
+  names a declared setting, its `type` (a Type: the type's module-qualified
   `identity` and its printed `name`), its `default`, the value this build
   `selected`, and its `contributions`: one ContributionInfo per writer, least
   explicit first, with its `value`, its `source` (the SourceSpan of the
@@ -4633,21 +4633,32 @@ module has no record, so binding or passing one, such as `m: math` after
 `use core.math`, reports **E0629**. A function the module offers is a value:
 `f: text.shout` is the function, as `shout` is after `use text.shout`.
 
-A type name is a value only where a `Type` is expected. The prelude's `Type`
+A type name is a value only where a `Type` is expected. The compiler's `Type`
 is a type as a value: a `Type` parameter, field or result, a `[Type:V]` key, a
 `[Type]` element, or the right of `==` against a `Type` takes a type name, so
 `counts[Position] = 2` keys a map by type and `if t == { Position -> … }`
 switches on one. `Type{Rock}` names one explicitly, and `type_of(p)` is the
 static type of a name or field path, read without evaluating it. Two `Type`
-values are equal exactly when they name one type, generic arguments included:
-`Box<Int>` and `Box<String>` are different keys. A builtin type's name is one
-as a declared type's is: `counts[Int] = 1` keys a map by `Int`, and
+values are equal exactly when they name one type, by its definition, its
+module and its generic arguments: `Box<Int>` and `Box<String>` are different
+keys, and two `Item` structs of two modules are two types. A builtin type's
+name is one as a declared type's is: `counts[Int] = 1` keys a map by `Int`, and
 `type_of(n) == Int` holds for an `Int` binding. Inside a generic body a type
 parameter is one too: `Type{V}`, or `V` where a `Type` is expected, names the
 type each instance fills `V` with, and is equal to that type's written
 `Type{…}`; `Type{Box<V>}` is `Type{Box<Int>}` at `V = Int`. A `Type` displays
 its path, each declared type qualified by its module. Only the compiler builds
 one.
+
+A running program holds a `Type` as one opaque word: it compares, hashes,
+keys a map and displays its path, and no word is promised to be the same in
+another process or build. Its members `identity`, `name`, `signature`,
+`generic_bindings`, `kind` and `field_names` are compile-time facts: compile-time
+code (`#run`, a marker, a DSL's `accepts`) reads them, and a read the running
+program reaches from `run`, `main` or an exported function, directly or
+through what they call or take as values, reports **E0956**. A program keeps
+the paths of its types only when it displays a `Type`. `T.reflect()` stays
+the run-time reflection call.
 
 Anywhere else a type is not a value: binding, passing or printing a type, such
 as `t: Rock` or `print(Rock)`, reports **E0636**. Build a value of the type,

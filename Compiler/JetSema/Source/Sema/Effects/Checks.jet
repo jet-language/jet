@@ -549,7 +549,7 @@ SemaEffectGuard: struct {
 }
 
 // A read a generic body makes that each instance answers on its own: a
-// `T.reflect()` read, or a `TypeId{T}` read (`type_id`), where `owner` names
+// `T.reflect()` read, or a `Type{T}` read (`type_id`), where `owner` names
 // the type parameter it reads, or the value of a compile-time site (`site`,
 // its key), where `owner` applies COMPTIME_SITE_TRAIT to the type
 // parameters the site reads. `span` is the read, and `guards` are those of
@@ -573,7 +573,7 @@ SemaTypeReflectionGuard: struct {
 // the module of the non-generic function whose calls build that instance,
 // which names its types, the read and its module, the constant row `key` it
 // reads (sema_effect_type_reflections), the site a site's read names,
-// whether it reads a TypeId, the type parameters the read's owner names,
+// whether it reads a Type, the type parameters the read's owner names,
 // which `ty` fills in order, and the site values the instance is read under
 // (`guards`): every arm it sits in, in its body and in each call that leads
 // to it.
@@ -2872,6 +2872,31 @@ sema_effect_record_comptime_input: fn(nodes: ^[SemaEffectNode], node_index: Int,
     }
 }
 
+// A read of a compile-time member of the compiler's `Type` (`identity`,
+// `name`, `signature`, `generic_bindings`, `kind`, `field_names`) at `node`,
+// charged to `node_index` once per read: the running program holds a type
+// as one opaque word, so only compile-time code reads what it names.
+sema_effect_record_type_member: fn(type_table: Interner, type_delta: [InternerDelta], nodes: ^[SemaEffectNode], node_index: Int, tree: BodyTree, node: BodyNode) {
+    if node.kind == .Field(receiver, field) {
+        if !SEMA_EFFECT_TYPE_COMPILE_MEMBERS.contains(field.name) || !sema_type_value_named(type_table, type_delta, body_type(type_table, tree, receiver)) {
+            return
+        }
+        sema_effect_node_rare_open(^nodes[node_index])
+        if nodes[node_index].rare.in_place() == .Val(rare) {
+            loop seen in rare.comptime_inputs {
+                if seen.span.start == node.span.start && seen.span.end == node.span.end {
+                    return
+                }
+            }
+            rare.comptime_inputs.push(TEffectSpan{name: "Type.{field.name}", span: node.span})
+        }
+    }
+}
+
+// The `Type` members only compile-time code reads (CORE_RECORD_FIELD_ROWS
+// owner `Type`; `handle` and `table` are the compiler's own).
+SEMA_EFFECT_TYPE_COMPILE_MEMBERS: [String]{"identity", "name", "signature", "generic_bindings", "kind", "field_names"}
+
 // A task context read at `node`, charged to `node_index` once per field
 // (`context.<field>`) or key (`context.get(key)`), or a call through a
 // function value that is not a lambda this body writes
@@ -2977,24 +3002,35 @@ sema_effect_context_reach: fn(nodes: [SemaEffectNode], root: Int, facts: ^TEffec
 // run while compiling (`prep_functions`, a comptime item's callees). That is
 // `run`, a test, a job and a callback a host names; `build`, which runs while
 // building, is not one. A function that only compile-time sites or prep code
-// name is prep code. The result holds, for each function the entries reach
-// that makes an input, the call path from an entry to it, entry first
-// (E0956).
-sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prep_functions: NameTable, symbols: SymbolTable) -> [[Int]] {
+// name is prep code. A `Type` member read (`type_members`) is held to the
+// program's own roots, `run`, `main` and a guest export, and what they call
+// or take as values: a library function nothing names, a marker's `check`
+// the compiler runs while checking, and a helper only a `#run` default
+// calls are never built into the running program. The result holds, for
+// each function the entries reach that makes an input of that kind, the
+// call path from an entry to it, entry first (E0956).
+sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], prep_functions: NameTable, symbols: SymbolTable, type_members: Bool) -> [[Int]] {
     ^paths: [[Int]]{}
     any: loop node in nodes {
-        if node.rare == .Val(rare) && rare.comptime_inputs.len() > 0 {
+        if node.rare == .Val(rare) && sema_effect_has_input_of_kind(rare.comptime_inputs, type_members) {
             break true
         }
     } ?? false
     if !any { return paths }
     ^comptime_callees: prep_functions.copy()
+    // The callees some call site runs in the program. A `Type` member walk
+    // follows no call to a callee that only compile-time sites call, such as
+    // a `#run` default a runtime caller's call fills in.
+    ^runtime_callees: name_table()
     loop module_row in inputs {
         loop fact in modules[module_row.module_index].call_facts {
-            if !fact.compile_time { skip }
             callee: fact.callee ?? skip
             key: sema_effect_run_key(symbols, callee) ?? skip
-            ^_: name_intern(^comptime_callees, key)
+            if fact.compile_time {
+                ^_: name_intern(^comptime_callees, key)
+            } else if type_members {
+                ^_: name_intern(^runtime_callees, key)
+            }
         }
     }
     ^named: ([loop _ in nodes { false }])
@@ -3013,6 +3049,9 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
         if named[index] || name_find(comptime_callees, node.key) != None || node.chain_name == "build" {
             skip
         }
+        if type_members && node.chain_name != "run" && node.chain_name != "main" && !node.is_guest_export {
+            skip
+        }
         parent[index] = -1
         queue.push(index)
     }
@@ -3024,6 +3063,9 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
         loop position in 0..<(calls + sema_effect_node_value_count(nodes[index])) {
             target: if position < calls { nodes[index].call_targets[position] } else { sema_effect_node_value_target(nodes[index], position - calls) }
             if target < 0 { skip }
+            if type_members && position < calls && name_find(comptime_callees, nodes[target].key) != None && name_find(runtime_callees, nodes[target].key) == None {
+                skip
+            }
             if parent[target] != -2 { skip }
             parent[target] = index
             queue.push(target)
@@ -3031,7 +3073,7 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
     }
     loop index in queue {
         rare: nodes[index].rare ?? skip
-        if rare.comptime_inputs.len() == 0 { skip }
+        if !sema_effect_has_input_of_kind(rare.comptime_inputs, type_members) { skip }
         ^path: [Int]{index}
         ^step: parent[index]
         loop step >= 0 {
@@ -3044,15 +3086,37 @@ sema_effect_runtime_input_paths: fn(nodes: [SemaEffectNode], modules: [SemaGraph
     paths
 }
 
+// Whether `input` is a `Type` member read (sema_effect_record_type_member)
+// when `type_members` holds, or another comptime input when it doesn't.
+sema_effect_input_is_of_kind: fn(input: TEffectSpan, type_members: Bool) -> Bool {
+    input.name.starts_with("Type.") == type_members
+}
+
+// Whether `inputs` holds a comptime input of the kind `type_members` names
+// (sema_effect_input_is_of_kind).
+sema_effect_has_input_of_kind: fn(inputs: [TEffectSpan], type_members: Bool) -> Bool {
+    loop input in inputs {
+        if sema_effect_input_is_of_kind(input, type_members) { return true }
+    }
+    false
+}
+
 // A comptime input a runtime entry reaches: `path` runs from the entry to
-// the function that makes the call (sema_effect_runtime_input_paths), and
-// the report points at the call.
+// the function that makes the call or reads the `Type` member
+// (sema_effect_runtime_input_paths), and the report points at it.
 sema_effect_runtime_input_diagnostic: fn(nodes: [SemaEffectNode], path: [Int], input: TEffectSpan) -> Diagnostic {
     maker: nodes[path[path.len() - 1]].chain_name
+    chain: [loop step in path { nodes[step].chain_name }]
+    if input.name.starts_with("Type.") {
+        member: input.name.slice(5, input.name.len())
+        if path.len() == 1 {
+            return sema_error("E0956", input.span, "`{maker}` runs in the program, so it can't read a `Type`'s `{member}`", "a running program holds a `Type` as one opaque word, and the compiler answers `{member}` only while it compiles", "read `{member}` in compile-time code, such as a prepared constant (`NAME: #run {{ … }}`), and keep that value for run time")
+        }
+        return sema_error("E0956", input.span, "`{maker}` reads a `Type`'s `{member}`, and the running program reaches `{maker}` from `{chain[0]}`", "the call path {chain.join(" → ")} runs in the program, which holds a `Type` as one opaque word; the compiler answers `{member}` only while it compiles", "call `{maker}` only from compile-time code, such as a prepared constant (`NAME: #run {maker}(…)`), and read that value at run time")
+    }
     if path.len() == 1 {
         return sema_error("E0956", input.span, "`{maker}` runs in the program, so it can't call `{input.name}`", "the compiler answers `{input.name}` while it compiles, and nothing calls `{maker}` at compile time, so the call would run in the program", "call `{input.name}` from a prepared constant (`NAME: #run {{ … }}`) and read that value at run time")
     }
-    chain: [loop step in path { nodes[step].chain_name }]
     sema_error("E0956", input.span, "`{maker}` calls `{input.name}`, and the running program reaches `{maker}` from `{chain[0]}`", "the call path {chain.join(" → ")} runs in the program, and the compiler answers `{input.name}` only while it compiles", "call `{maker}` only from compile-time code, such as a prepared constant (`NAME: #run {maker}()`), and read that value at run time")
 }
 
@@ -8928,11 +8992,13 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     }
     // No function a runtime entry reaches may make a comptime input.
     if any_comptime_inputs {
-        loop path in sema_effect_runtime_input_paths(nodes, modules, inputs, prep_functions, calls.symbols) {
-            maker: path[path.len() - 1]
-            made: nodes[maker].rare ?? SEMA_EFFECT_NODE_NO_RARE
-            input_diagnostics: [loop input in made.comptime_inputs { sema_effect_runtime_input_diagnostic(nodes, path, input) }]
-            sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, input_diagnostics)
+        loop type_members in [Bool]{false, true} {
+            loop path in sema_effect_runtime_input_paths(nodes, modules, inputs, prep_functions, calls.symbols, type_members) {
+                maker: path[path.len() - 1]
+                made: nodes[maker].rare ?? SEMA_EFFECT_NODE_NO_RARE
+                input_diagnostics: [loop input in made.comptime_inputs if sema_effect_input_is_of_kind(input, type_members) { sema_effect_runtime_input_diagnostic(nodes, path, input) }]
+                sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[maker].module_index].source_segments, input_diagnostics)
+            }
         }
     }
     sema_effect_check_trait_bounds_parallel(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, threads, ^diagnostics)!
@@ -9952,13 +10018,17 @@ sema_effect_walk_visit_in: fn(type_table: Interner, type_delta: ^[InternerDelta]
 // children: the walk they continue with, or None when they aren't walked.
 sema_effect_walk_enter: fn(type_table: Interner, type_delta: ^[InternerDelta], walk: SemaEffectWalk, nodes: ^[SemaEffectNode], facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], diagnostics: ^[Diagnostic], caller: SemaEffectCaller, tree: BodyTree, expression: Int, node: BodyNode) -> SemaEffectWalk? {
     if walk == {
-        .Collect(node_index) | .TransactCollect(node_index) -> if sema_effect_walk_expr_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, facts, module_facts, ^diagnostics, caller) { Val(walk) } else { None }
+        .Collect(node_index) | .TransactCollect(node_index) -> {
+            sema_effect_record_type_member(type_table, type_delta, ^nodes, node_index, tree, node)
+            if sema_effect_walk_expr_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, facts, module_facts, ^diagnostics, caller) { Val(walk) } else { None }
+        }
         .Unsafe(audited) -> if sema_effect_check_unsafe_enter(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, node, audited, ^diagnostics) { Val(walk) } else { None }
         .Region(node_index, region, skip_tx_hooks) -> sema_effect_walk_region_enter(type_table, ^type_delta, ^nodes, node_index, tree, expression, node, region, skip_tx_hooks, facts, module_facts, ^diagnostics, caller)
         .LambdaBody(node_index) -> {
             // A lambda body's value reads and stops are the enclosing node's,
             // as its calls are the enclosing node's edges; so are the bounded
             // callback slots it fills.
+            sema_effect_record_type_member(type_table, type_delta, ^nodes, node_index, tree, node)
             if node.kind == {
                 .ConstRef(symbol) -> {
                     sema_effect_record_value_reads(type_table, ^nodes, facts, node_index, tree, expression, node)

@@ -1001,56 +1001,6 @@ sema_enter_source_nesting: fn(check: ^SemaBodyCheck, span: Span) -> Bool {
 
 sema_leave_source_nesting: fn(context: ^SemaCheckContext) { context.source_nesting -= 1 }
 
-// The TypeId of a type the module sees, written where a `TypeId` is
-// expected: bare (`I64`, `geo.Point`, `[Point]`) or as `TypeId{…}` (whose
-// one name, `TypeId{Point}`, reads as a shorthand field). It is made here,
-// with the identity reflection gives the same type. A type parameter `T` of
-// a generic body is the TypeId of the type each instance fills `T` with:
-// the body holds one read no instance shapes, a TraitConst of TYPE_ID_TRAIT,
-// whose rows the program publishes (sema_effect_type_reflections); the
-// staged check of an instance's copy of a compile-time site reads the TypeId
-// it binds (sema_comptime_bound_type_id). None for any other value, which
-// checks as it is written, and for a program's own `TypeId`.
-sema_expr_type_id_written: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    graph: program.registration_graph
-    // Snapshot: a TypeId is a registered type's identity, and a lone program registers none.
-    if graph.mode == .Snapshot { return None }
-    caller: sema_scope_caller_row(environment, graph)
-    named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "TypeId"})
-    if sema_type_resolve_nominal_row_at(^type_delta, graph, named_id, caller) != None {
-        return None
-    }
-    ^written: expr
-    if ast_over_expr_kind(tables, check.tables_own, expr) == .TypedLit {
-        typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, expr)
-        if typed_lit_view.head == .Val(.Named(owner)) && owner == "TypeId" {
-            written = if typed_lit_view.body == {
-                .Value(value) -> value
-                .Fields(fields) -> if fields.len() == 1 && ast_over_expr_kind(tables, check.tables_own, fields[0].value) == .Ident && ast_over_expr_ident(tables, check.tables_own, fields[0].value).name == fields[0].name { fields[0].value } else {
-                    return None
-                }
-                .Elements(_) | .Entries(_) | .ByteText(_) | .Empty -> {
-                    return None
-                }
-            }
-        }
-    }
-    if ast_over_expr_kind(tables, check.tables_own, written) == .Ident {
-        ident_view: ast_over_expr_ident(tables, check.tables_own, written)
-        name: ident_view.name
-        if sema_comptime_bound_type_id(sema_name_text(program, check.context, name), ^check) == .Val(id) {
-            return Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "TypeId"}), TExprKind.CtLit{value: id}, ast_over_expr_span(tables, check.tables_own, expr)))
-        }
-        if sema_type_name_is_generic(environment.generic_params, sema_name_text(program, check.context, name)) && sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) == None {
-            check.context.generic_reflections.push(types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, name)}))
-            return Val(sema_node(program.registration_graph.interner, ^check.context, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "TypeId"}), NodeKind.TraitConst{owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: sema_name_text(program, check.context, name)}), trait_name: TYPE_ID_TRAIT, name: ""}, ast_over_expr_span(tables, check.tables_own, expr)))
-        }
-    }
-    ty: sema_call_type_written_as_value(^type_delta, tables, check.tables_own, written, environment, graph)
-    if type_is_none(ty) { return None }
-    Val(sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "TypeId"}), TExprKind.CtLit{value: sema_comptime_reflection_type_id(graph, ^type_delta, caller, ty)}, ast_over_expr_span(tables, check.tables_own, expr)))
-}
-
 sema_check_expression: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     sema_sync_own_names(^check)
     if check.context.eval_walk.rows.len() > 0 {
@@ -1116,9 +1066,10 @@ sema_check_expression: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
             return sema_check_expression_recorded(type_delta, tables, check.tables_own, expr, sema_string_view_materialize(^type_delta, tables, sema_name_text(program, check.context, view_name), view_span, expected, program, environment, ^check), program, ^check.context)
         }
     }
-    // A type written where a `TypeId` is expected is that type's TypeId.
-    if (!type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Named(wanted)) && wanted == "TypeId" {
-        if sema_expr_type_id_written(^type_delta, tables, expr, program, environment, ^check) == .Val(found) {
+    // A type written where a `Type` is expected is that type's value
+    // (Expressions/TypeValues.jet).
+    if (!type_is_none(expected) && types_view(program.registration_graph.interner, type_delta, expected) == .Named(wanted)) && wanted == "Type" {
+        if sema_type_value_expression(^type_delta, tables, expr, expected, program, environment, ^check) == .Val(found) {
             return sema_check_expression_recorded(type_delta, tables, check.tables_own, expr, sema_expr_expected(^type_delta, found, expected, environment, program, ^check.diagnostics), program, ^check.context)
         }
     }

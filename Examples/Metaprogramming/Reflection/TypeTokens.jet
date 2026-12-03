@@ -1,0 +1,80 @@
+// A running program holds a `Type` as one opaque word. Two values are equal
+// exactly when they name one type, by its definition, module and generic
+// arguments: the `Item` of the inline module `shelf` is not the top-level
+// `Item`, and a generic body's `Type{Box<V>}` is the written `Type{Box<Int>}`
+// at `V = Int`. The word keys a map and displays the type's path. Its members
+// are compile-time facts, read here in `#run` constants, where a `Type`
+// compares and keys a map as it does at run time; a member read the running
+// program reaches is E0956.
+shelf: module {
+    Item: struct {
+        label: String,
+    }
+}
+
+Item: struct {
+    count: Int,
+    note: String,
+}
+
+Box: struct<T> {
+    _item: T,
+}
+
+Signal: enum {
+    Stop,
+    Go(Int),
+}
+
+// The box type of this instance's `V`.
+box_of: fn<V>() -> Type { Type{Box<V>} }
+
+// The type of a `shelf.Item` value: the `Item` of module `shelf`.
+shelf_item: fn() -> Type {
+    held: shelf.Item{label: "lamp"}
+    type_of(held)
+}
+
+ITEM_NAMES: #run "{Type{Item}.name} and {shelf_item().name}"
+
+ITEM_KIND: #run if Type{Item}.kind == .Struct { "a struct" } else { "no struct" }
+
+ITEM_FIELDS: #run Type{Item}.field_names.join(", ")
+
+BOX_BINDINGS: #run [loop binding in Type{Box<Int>}.generic_bindings { "{binding.name} = {binding.type.name}" }].join(", ")
+
+SIGNAL_FACTS: #run "{if Type{Signal}.kind == .Enum { "an enum" } else { "no enum" }} of {[loop case in Signal.reflect().cases { case.name }].join(", ")}"
+
+BUILD_KEYS: #run build_keys()
+
+// The keys a map of types holds while the compiler builds: a `Type`
+// compares and keys a map at compile time as it does at run time.
+build_keys: fn() -> String {
+    ^seen: [Type:Int]{}
+    seen[Item] = 1
+    seen[shelf_item()] = 2
+    seen[Type{Item}] = 3
+    "{seen.len()} keys, Item is shelf.Item: {Type{Item} == shelf_item()}"
+}
+
+run: fn() {
+    print("names: {ITEM_NAMES}")
+    print("Item is shelf.Item: {Type{Item} == shelf_item()}")
+    print("Item is Item: {Type{Item} == Item}")
+    print("box_of<Int> is Box<Int>: {box_of<Int>() == Type{Box<Int>}}")
+    print("box_of<String> is Box<Int>: {box_of<String>() == Type{Box<Int>}}")
+
+    // Each type is its own key, whatever its name.
+    ^seen: [Type:String]{}
+    seen[Item] = "top"
+    seen[shelf_item()] = "shelf"
+    seen[box_of<Int>()] = "box"
+    seen[Type{Box<Int>}] = "the same box"
+    print("keys: {seen.len()}, Box<Int> holds {seen.get(Type{Box<Int>}) ?? "nothing"}")
+
+    // Showing a Type writes its path.
+    print("shown: {Type{Item}}, {shelf_item()}, {box_of<Int>()}")
+    print("Item is {ITEM_KIND} with {ITEM_FIELDS}; Box<Int> binds {BOX_BINDINGS}")
+    print("Signal is {SIGNAL_FACTS}")
+    print("at build time: {BUILD_KEYS}")
+}
