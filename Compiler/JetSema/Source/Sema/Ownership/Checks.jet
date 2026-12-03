@@ -8563,6 +8563,16 @@ sema_ownership_moved_covered: fn(merged: [SemaOwnershipMovedPlace], slots: [U32:
     false
 }
 
+sema_ownership_propagate_unbalanced_gap: fn(merged: ^[SemaOwnershipMovedPlace], slots: [U32:Int], rows: [[Int]], candidate: SemaOwnershipMovedPlace) {
+    if !candidate.borrowed_gap || !candidate.unbalanced_gap { return }
+    slot: slots.get(candidate.place.root_id.id) ?? return
+    loop row in rows[slot] {
+        if merged[row].borrowed_gap && sema_ownership_places_overlap(merged[row].place, candidate.place) {
+            merged[row].unbalanced_gap = true
+        }
+    }
+}
+
 // An exact loan shares its root with the loan it repeats.
 sema_ownership_merge_loan: fn(merged: ^[SemaOwnershipLoan], slots: ^[U32:Int], rows: ^[[Int]], loan: SemaOwnershipLoan) {
     if slots.get(loan.place.root_id.id) == .Val(slot) {
@@ -8889,6 +8899,8 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
                 if !on_other { entry.unbalanced_gap = true }
             }
             merged_moves.push(^^entry)
+        } else {
+            sema_ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
         }
     }
     loop moved in else_path.moved {
@@ -8899,6 +8911,8 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
                 entry.unbalanced_gap = true
             }
             merged_moves.push(^^entry)
+        } else {
+            sema_ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
         }
     }
     if !has_else {
@@ -8910,6 +8924,8 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
                     entry.unbalanced_gap = true
                 }
                 merged_moves.push(^^entry)
+            } else {
+                sema_ownership_propagate_unbalanced_gap(^merged_moves, move_slots, move_rows, moved)
             }
         }
     }
