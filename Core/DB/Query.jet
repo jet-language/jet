@@ -298,31 +298,33 @@ priv __query_test_sales: fn() -> [QueryTestSale] {
 }
 
 #Test("SQL row queries bind after parsing and keep typed rows") {
-    rows: __query_test_sales()
-    selected: __query_sql<QueryTestSale>(rows, SQL.build([String]{"SELECT * FROM sales WHERE cents > ", " ORDER BY item"}, [SQLHole]{SQLHole.Value(.Int(50))})) !! panic("sql")
-    assert_eq(selected.plan(), [String]{"scan", "sql"})
-    got: core.data.__query_collect<QueryTestSale>(selected) !! panic("collect")
-    assert_eq(got.len(), 3)
-    assert_eq(got[0].item, "apps")
-    assert_eq(got[1].cents, 90)
-    top: core.data.__query_collect<QueryTestSale>(__query_sql<QueryTestSale>(rows, SQL.build([String]{"SELECT * FROM sales ORDER BY cents DESC LIMIT 2"}, [SQLHole]{})) !! panic("top")) !! panic("top collect")
-    assert_eq(top.len(), 2)
-    assert_eq(top[0].cents, 125)
-    assert_eq(top[1].cents, 90)
-    quoted: core.data.__query_collect<QueryTestSale>(__query_sql<QueryTestSale>(rows, SQL.build([String]{"SELECT * FROM sales WHERE item = ", ""}, [SQLHole]{SQLHole.Value(.Text("it's"))})) !! panic("quoted")) !! panic("quoted collect")
-    assert_eq(quoted.len(), 0)
-    refusals: [String]{"SELECT * FROM sales WHERE missing = 1", "SELECT item FROM sales", "SELECT * FROM sales WHERE cents > ?"}
-    expected: [String]{"analytics query references unknown field `missing`", "SQL projection/grouping changes the row shape; use the Dyn query result", "analytics query WHERE binding is missing"}
-    loop index in 0..<refusals.len() {
-        if __query_sql<QueryTestSale>(rows, SQL.build([String]{refusals[index]}, [SQLHole]{})) == {
-            .Ok(_) -> { panic("SQL query should be refused") }
-            .Err(errors) -> assert_eq(errors[0].reason, expected[index])
+    #Unsafe("dsl hook unit test") {
+        rows: __query_test_sales()
+        selected: __query_sql<QueryTestSale>(rows, SQL.build([String]{"SELECT * FROM sales WHERE cents > ", " ORDER BY item"}, [SQLHole]{SQLHole.Value(.Int(50))})) !! panic("sql")
+        assert_eq(selected.plan(), [String]{"scan", "sql"})
+        got: core.data.__query_collect<QueryTestSale>(selected) !! panic("collect")
+        assert_eq(got.len(), 3)
+        assert_eq(got[0].item, "apps")
+        assert_eq(got[1].cents, 90)
+        top: core.data.__query_collect<QueryTestSale>(__query_sql<QueryTestSale>(rows, SQL.build([String]{"SELECT * FROM sales ORDER BY cents DESC LIMIT 2"}, [SQLHole]{})) !! panic("top")) !! panic("top collect")
+        assert_eq(top.len(), 2)
+        assert_eq(top[0].cents, 125)
+        assert_eq(top[1].cents, 90)
+        quoted: core.data.__query_collect<QueryTestSale>(__query_sql<QueryTestSale>(rows, SQL.build([String]{"SELECT * FROM sales WHERE item = ", ""}, [SQLHole]{SQLHole.Value(.Text("it's"))})) !! panic("quoted")) !! panic("quoted collect")
+        assert_eq(quoted.len(), 0)
+        refusals: [String]{"SELECT * FROM sales WHERE missing = 1", "SELECT item FROM sales", "SELECT * FROM sales WHERE cents > ?"}
+        expected: [String]{"analytics query references unknown field `missing`", "SQL projection/grouping changes the row shape; use the Dyn query result", "analytics query WHERE binding is missing"}
+        loop index in 0..<refusals.len() {
+            if __query_sql<QueryTestSale>(rows, SQL.build([String]{refusals[index]}, [SQLHole]{})) == {
+                .Ok(_) -> { panic("SQL query should be refused") }
+                .Err(errors) -> assert_eq(errors[0].reason, expected[index])
+            }
         }
-    }
-    if query_validate_fields([String]{"item"}, SQL.build([String]{"SELECT * FROM sales ORDER BY cents"}, [SQLHole]{})) == {
-        .Ok(_) -> { panic("an unknown header field should be refused") }
-        .Err(errors) -> {
-            assert_eq(errors[0].reason, "analytics query references unknown field `cents`")
+        if query_validate_fields([String]{"item"}, SQL.build([String]{"SELECT * FROM sales ORDER BY cents"}, [SQLHole]{})) == {
+            .Ok(_) -> { panic("an unknown header field should be refused") }
+            .Err(errors) -> {
+                assert_eq(errors[0].reason, "analytics query references unknown field `cents`")
+            }
         }
     }
 }

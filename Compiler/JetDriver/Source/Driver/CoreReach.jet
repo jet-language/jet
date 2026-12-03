@@ -45,7 +45,7 @@
 // (jet_driver_reach_hold), so load time and memory follow reach, not the
 // size of the library.
 use {
-    jet_foundation.[ast_copy_item, ast_merge_late_names, ast_name_text, name_empty, name_table_merge_resolved, name_table_resolve, BOUNDARY_TYPED_HEADS, BUILTIN_METHOD_ROWS, BUILTIN_STATIC_ROWS, CORE_ROOT_TYPES, CompilerThreads, DIAGNOSTIC_LINT, Diagnostic, Func, ImportDecl, Item, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_TARGET, NameTable, PRECISE_TYPES, ParseResult, Span, TraitImplBlock, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, core_module_export, core_module_has_member, core_module_has_type, diagnostic_with_source_path, name_find, name_index, name_intern, name_intern_bytes, name_table, name_table_sized, name_text, owned_trait, owned_trait_codec, sema_casing_marker_qualifier, ASTTables, ast_expr_enum_lit, ast_expr_kind]
+    jet_foundation.[ast_copy_item, ast_merge_late_names, ast_name_text, name_empty, name_table_merge_resolved, name_table_resolve, BOUNDARY_TYPED_HEADS, BUILTIN_METHOD_ROWS, BUILTIN_STATIC_ROWS, CORE_ROOT_TYPES, CompilerThreads, DIAGNOSTIC_LINT, Diagnostic, Func, ImportDecl, Item, MARKER_HTML, MARKER_NO_PRELUDE, MARKER_POLICY, MARKER_TARGET, Name, NameTable, PRECISE_TYPES, ParseResult, Span, TraitImplBlock, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, compiler_threads_single, core_module_export, core_module_has_member, core_module_has_type, diagnostic_with_source_path, name_find, name_index, name_intern, name_intern_bytes, name_table, name_table_sized, name_text, owned_trait, owned_trait_codec, sema_casing_marker_qualifier, ASTTables, ast_expr_enum_lit, ast_expr_kind]
     jet_lexer.[
         lexed_sweep_names,
         token_name_text,
@@ -817,18 +817,19 @@ jet_driver_core_route: fn(routes: JetDriverCoreRoutes, name: String) -> Bool {
 // The jet_builtins role the one marker of function `value` of a routed
 // module names (`#Builtin.Role(.SinF32)`), or None.
 jet_driver_core_role: fn(ast_names: NameTable, tables: ASTTables, routes: JetDriverCoreRoutes, value: Func) -> String? {
-    if !routes.routed || value.markers.len() != 1 { return None }
-    marker: value.markers[0]
-    if marker.negated || marker.args.len() != 1 { return None }
-    marker_name: ast_name_text(ast_names, marker.name)
-    if marker_name != SEMA_CORE_ROLE_MARKER && !marker_name.ends_with(".{SEMA_CORE_ROLE_MARKER}") {
-        return None
-    }
-    if marker.args[0] == .Expr(expression) {
-        if ast_expr_kind(tables, expression) == .EnumLit {
-            enum_lit_view: ast_expr_enum_lit(tables, expression)
-            variant: enum_lit_view.variant
-            return Val(ast_name_text(ast_names, variant))
+    if !routes.routed || value.markers.len() == 0 { return None }
+    loop marker in value.markers {
+        if marker.negated || marker.args.len() != 1 { skip }
+        marker_name: ast_name_text(ast_names, marker.name)
+        if marker_name != SEMA_CORE_ROLE_MARKER && !marker_name.ends_with(".{SEMA_CORE_ROLE_MARKER}") {
+            skip
+        }
+        if marker.args[0] == .Expr(expression) {
+            if ast_expr_kind(tables, expression) == .EnumLit {
+                enum_lit_view: ast_expr_enum_lit(tables, expression)
+                variant: enum_lit_view.variant
+                return Val(ast_name_text(ast_names, variant))
+            }
         }
     }
     None
@@ -959,10 +960,23 @@ jet_driver_spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellin
     if end < source.len() && source[end] == (U8{46}) { kind += 2 }
     spellings.starts.push(start)
     spellings.keys.push(word * 4 + kind)
-    if kind == 2 && start > 0 && source[start - 1] == (U8{35}) {
-        marker: Int{name_intern_bytes(^spellings.table, source, start - 1, end).id}
-        spellings.starts.push(start)
-        spellings.keys.push(marker * 4 + kind)
+    if kind == 2 && start > 0 {
+        prev: source[start - 1]
+        if prev == (U8{35}) {
+            marker: Int{name_intern_bytes(^spellings.table, source, start - 1, end).id}
+            spellings.starts.push(start)
+            spellings.keys.push(marker * 4 + kind)
+        } else if prev == (U8{91}) || prev == (U8{44}) || prev == (U8{32}) || prev == (U8{33}) {
+            ^before: start - 1
+            loop before > 0 && (source[before] == (U8{32}) || source[before] == (U8{9}) || source[before] == (U8{10}) || source[before] == (U8{13}) || source[before] == (U8{33})) {
+                before -= 1
+            }
+            if source[before] == (U8{35}) || source[before] == (U8{91}) || source[before] == (U8{44}) {
+                marker: Int{name_intern(^spellings.table, "#{name_text(spellings.table, Name{id: U32{word}})}").id}
+                spellings.starts.push(start)
+                spellings.keys.push(marker * 4 + kind)
+            }
+        }
     }
 }
 
