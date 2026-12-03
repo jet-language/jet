@@ -45,6 +45,9 @@ sema_pure_root_diagnostic: fn(root: String, call: ^^String, path: ^[String], spa
 // `module_index` is the module of `owner`, whose call facts the walk reads.
 sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, places: [SemaPureRootPosition], calls: SemaEffectCallIndex, owner: FnBody, module_index: Int, expression: Int, shallow: Bool, visited: ^[Bool], path: ^[String]) -> Diagnostic? {
     node: body_node(owner.tree, expression)
+    if node.kind == .HostCall(host) && host == .DebugTrace(_) {
+        return None
+    }
     ^pure_builtin: false
     if node.kind == .BuiltinMethod(_, op, _) {
         pure_builtin = !sema_effect_builtin_may_have_effect(op)
@@ -93,8 +96,11 @@ sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: D
                     denied = sema_effect_without_deny_only(names).len() > 0
                 } else {
                     // A written lambda's call is its body, walked where the
-                    // lambda is written.
-                    denied = !sema_effect_is_compiler_intrinsic(node.kind) && !sema_effect_local_lambda_call(owner.tree, node.kind)
+                    // lambda is written; a pass-through callback or trait-value
+                    // call inside a helper whose own solved row is pure has its
+                    // concrete effects charged to its caller.
+                    pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && sema_effect_without_deny_only(owner.effects.solved).len() == 0
+                    denied = !sema_effect_is_compiler_intrinsic(node.kind) && !sema_effect_local_lambda_call(owner.tree, node.kind) && !pass_pure
                 }
             } else {
                 // Use the source witnesses already published by the one effect

@@ -1,0 +1,92 @@
+// Automatic effect pass-through for higher-order callbacks, non-escaping
+// trait-value parameters, struct function-field parameters, and static
+// generic trait dispatch without unrelated-impl pollution.
+
+Source: trait {
+    text: fn(self) -> String,
+    bracketed: fn(self) -> String { "<{self.text()}>" }
+}
+
+Plain: struct {
+    body: String,
+
+    impl Source {
+        text: fn(self) -> String { self.body }
+    }
+}
+
+Boxed: struct<T> {
+    value: T,
+    label: String,
+
+    impl Source {
+        text: fn(self) -> String { self.label }
+    }
+}
+
+NoisySource: struct {
+    msg: String,
+
+    impl Source {
+        text: fn(self) -> String {
+            print("noisy:{self.msg}")
+            self.msg
+        }
+    }
+}
+
+Widget: struct {
+    render: fn(Int) -> String,
+}
+
+compose_two: fn(f: fn(Int) -> Int, g: fn(Int) -> Int, x: Int) -[]> Int {
+    g(f(x))
+}
+
+repeat_sum: fn(n: Int, acc: Int, step: fn(Int) -> Int) -[]> Int {
+    if n <= 0 { return acc }
+    repeat_sum(n - 1, step(acc), step)
+}
+
+forward_apply: fn(f: fn(Int) -> Int, x: Int) -[]> Int {
+    compose_two(f, fn(v: Int) { v + 10 }, x)
+}
+
+count_trait: fn(source: Source) -[]> Int {
+    source.text().len()
+}
+
+draw_widget: fn(w: Widget, n: Int) -[]> String {
+    w.render(n)
+}
+
+generic_bracket: fn<T: Source>(item: T) -[]> String {
+    item.bracketed()
+}
+
+pure_pipeline: fn() -[]> String {
+    a: compose_two(fn(n: Int) { n * 3 }, fn(n: Int) { n + 2 }, 4)
+    b: repeat_sum(3, 1, fn(n: Int) { n * 2 })
+    c: forward_apply(fn(n: Int) { n * 2 }, 5)
+    d: count_trait(Plain{body: "hello"})
+    e: draw_widget(Widget{render: fn(n: Int) { "w:{n}" }}, 9)
+    f: generic_bracket(Boxed<Int>{value: 1, label: "box"})
+    "{a} {b} {c} {d} {e} {f}"
+}
+
+impure_pipeline: fn() -[IO]> Int {
+    compose_two(
+        fn(n: Int) {
+            print("step:{n}")
+            n + 1
+        },
+        fn(n: Int) { n * 4 },
+        3,
+    )
+}
+
+run: fn() {
+    print(pure_pipeline())
+    print("impure:{impure_pipeline()}")
+    print("noisy_len:{count_trait(NoisySource{msg: "ok"})}")
+}

@@ -1,16 +1,15 @@
 // A type's inferred effect row: everything a value of the type can reach.
 // It is the union of its methods' solved rows, the rows written on its
 // function-typed fields, and the inferred rows of the types its fields and
-// enum payloads hold. A trait's row is the union of its implementing types'
-// rows. Field types refer back to other types, so the rows are solved to a
+// enum payloads hold. A trait does not union unrelated implementers across the
+// program. Field types refer back to other types, so the rows are solved to a
 // fixed point, and a recursive type settles on the union of its cycle.
 use jet_foundation.[ModuleID, Span, Type, name_column, name_column_get, name_column_set, name_column_table, symbol_table_key, type_written_head, TypeID, InternerDelta, interner, type_is_none, type_syntax, type_view, types_syntax, types_view]
 
 // One source of a type's effects. A `method` names its function in
 // `function_key` and takes that function's solved row; a `field` carries the
-// row written on its function type in `effects`; a `field type` or an
-// `impl` names, in `type_key`, the type or implementing type whose row it
-// adds.
+// row written on its function type in `effects`; a `field type` names, in
+// `type_key`, the type whose row it adds.
 SemaEffectTypeSource: struct {
     kind: String,
     label: String,
@@ -21,8 +20,8 @@ SemaEffectTypeSource: struct {
 }
 
 // The sources one module writes for one struct, enum or trait, keyed by its
-// symbol key. Methods or impls written in other modules add shapes with the
-// same key; the solver joins them.
+// symbol key. Methods written in other modules add shapes with the same key;
+// the solver joins them.
 SemaEffectTypeShape: struct {
     key: String,
     span: Span,
@@ -45,7 +44,7 @@ SemaEffectTypeRow: struct {
 }
 
 // The shapes of the types `source_module` declares, and of those it adds
-// methods to or implements traits for in `impl` blocks.
+// methods to in `impl` blocks.
 sema_effect_type_shapes: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, source_module: SemaRegistrationModule) -> [SemaEffectTypeShape] {
     module_identity: source_module.module_identity
     ^shapes: [SemaEffectTypeShape]{}
@@ -64,12 +63,6 @@ sema_effect_type_shapes: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
             sema_effect_type_add_held(^type_delta, graph, module_identity, variant.symbol.name, variant.symbol.span, payload, ^shape.sources)
         }
         shapes.push(shape)
-        if nominal.source == .SourceAST(item) {
-            loop block in sema_registration_item_trait_blocks(item) {
-                trait_symbol: sema_type_graph_trait_symbol(^type_delta, graph, module_identity, sema_graph_name_text(graph, block.trait_name)) ?? skip
-                shapes.push(sema_effect_type_impl_shape(symbol_table_key(graph.symbols, trait_symbol.id), key, nominal.symbol.name, nominal.symbol.span))
-            }
-        }
     }
     loop implementation in source_module.impls {
         target_id: implementation.target_nominal ?? skip
@@ -80,13 +73,30 @@ sema_effect_type_shapes: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
             shape.sources.push(sema_effect_type_method_source(graph, function))
         }
         shapes.push(shape)
-        trait_name: implementation.trait_name ?? skip
-        ^trait_symbol: implementation.trait_symbol
-        if trait_symbol == None {
-            trait_symbol = sema_type_graph_trait_symbol(^type_delta, graph, module_identity, trait_name)
-        }
-        if trait_symbol == .Val(symbol) {
-            shapes.push(sema_effect_type_impl_shape(symbol_table_key(graph.symbols, symbol.id), target, implementation.target_type_name, span))
+    }
+    loop item in source_module.declarations {
+        if item == .Trait(definition) {
+            trait_symbol: sema_type_graph_trait_symbol(^type_delta, graph, module_identity, sema_graph_name_text(graph, definition.name)) ?? skip
+            trait_key: symbol_table_key(graph.symbols, trait_symbol.id)
+            ^shape: SemaEffectTypeShape{key: trait_key, span: definition.span, sources: [SemaEffectTypeSource]{}}
+            if definition.cap == .Val(cap) {
+                if sema_effect_cap_ceiling(cap) == .Val(ceiling) && ceiling.len() > 0 {
+                    shape.sources.push(SemaEffectTypeSource{kind: "cap", label: sema_graph_name_text(graph, definition.name), effects: ceiling, type_key: "", span: cap.span})
+                }
+            }
+            loop method in definition.methods {
+                row: method.declared_effects ?? skip
+                ^effects: [String]{}
+                loop entry in row {
+                    if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
+                    effect_name: sema_effect_parse_name(entry.name) ?? skip
+                    ^_: sema_effect_set_add(^effects, effect_name)
+                }
+                if effects.len() > 0 {
+                    shape.sources.push(SemaEffectTypeSource{kind: "method", label: sema_graph_name_text(graph, method.name), effects: effects, type_key: "", span: method.name_span})
+                }
+            }
+            shapes.push(shape)
         }
     }
     shapes
@@ -94,12 +104,6 @@ sema_effect_type_shapes: fn(type_delta: ^[InternerDelta], graph: SemaRegistratio
 
 sema_effect_type_method_source: fn(graph: SemaRegistrationGraph, function: SemaRegistrationFunction) -> SemaEffectTypeSource {
     SemaEffectTypeSource{kind: "method", label: function.symbol.name.copy(), effects: [String]{}, type_key: "", span: function.symbol.span, function_key: symbol_table_key(graph.symbols, function.symbol.id)}
-}
-
-// A trait's shape holding one implementing type.
-sema_effect_type_impl_shape: fn(trait_key: String, implementer_key: String, implementer: String, span: Span) -> SemaEffectTypeShape {
-    source: SemaEffectTypeSource{kind: "impl", label: implementer.copy(), effects: [String]{}, type_key: implementer_key.copy(), span: span}
-    SemaEffectTypeShape{key: trait_key.copy(), span: span, sources: [SemaEffectTypeSource]{source}}
 }
 
 // The sources a field or payload named `label` of type `ty` adds: the row

@@ -265,6 +265,22 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         if dirty.len() > 5 { log.err("  … and {dirty.len() - 5} more\n") }
     }
 
+    // Refusing leftover `debug(...)` traces runs before registry key or
+    // network access and is never bypassed by `--force`.
+    ^entry_notices: [String]{}
+    ^entry: ""
+    if jet_cli_find_project_entry(root, "publish", color, ^entry_notices) == {
+        .Entry(found) -> entry = found.path
+        .Refused(plan) -> return jet_cli_publish_refusal(plan, color)
+        .Absent -> {}
+    }
+    if entry != "" && publish_files.is_file(entry) {
+        if jet_cli_publish_debug_trace_refusal(entry, color) == .Val(refused) {
+            log.err(refused)
+            return log.finish(JET_DRIVER_EXIT_USER_ERROR)
+        }
+    }
+
     // E1292 and key creation happen before progress, cloning or mutation;
     // an existing key and `--no-sign` never generate one.
     registry: publication_resolve_publish_registry()
@@ -299,13 +315,6 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
 
     if !quiet { log.out("Publishing `{name}` v{version} ...") }
     if !quiet { log.out("[1/3] Checking build ...") }
-    ^notices: [String]{}
-    ^entry: ""
-    if jet_cli_find_project_entry(root, "publish", color, ^notices) == {
-        .Entry(found) -> entry = found.path
-        .Refused(plan) -> return jet_cli_publish_refusal(plan, color)
-        .Absent -> {}
-    }
     ^build_ok: false
     if {
         entry != "" && publish_files.is_file(entry) -> {
@@ -575,6 +584,26 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
 JetCLIPublishAPI: struct {
     rows: [PublicAPIItem],
     refusal: String,
+}
+
+// Refuses any leftover `debug(...)` trace (L3405/E3405) in the package before
+// publication, even when `--force` is passed.
+jet_cli_publish_debug_trace_refusal: fn(entry: String, color: Bool) -> String? {
+    compiled: jet_cli_compile_file(entry, color, None, JetDriverCompileMode.Check) !! return None
+    if compiled == {
+        .Refused(_) -> None
+        .Compiled(result, snapshot) -> {
+            presented: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            ^traces: [Diagnostic]{}
+            loop diagnostic in presented.move() {
+                if diagnostic.code == "E3405" || diagnostic.code == "L3405" {
+                    traces.push(^^diagnostic)
+                }
+            }
+            if traces.len() == 0 { return None }
+            Val(diagnostic_render_all("", "", traces, color))
+        }
+    }
 }
 
 jet_cli_publish_public_api: fn(root: String, entry: String, package: String, color: Bool) -> JetCLIPublishAPI Err! {
