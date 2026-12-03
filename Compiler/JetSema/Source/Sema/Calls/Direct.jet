@@ -23,7 +23,6 @@ use {
         Item,
         NAME_ERR,
         NAME_KW_NONE,
-        NAME_NEW,
         NAME_RUN,
         Name,
         NameTable,
@@ -55,8 +54,6 @@ use {
         TypeView,
         ast_add_expr_absent,
         ast_add_expr_call,
-        ast_add_expr_ident,
-        ast_add_expr_method_call,
         ast_add_expr_present,
         ast_add_expr_str,
         ast_add_expr_struct_lit,
@@ -497,43 +494,7 @@ sema_call_try_ambient_prelude: fn(type_delta: ^[InternerDelta], tables: ASTTable
             }
             sema_call_ambient_source_alias(^type_delta, tables, call, "core.mem", sema_name_text(program, check.context, call.name), expected, program, environment, ^check)
         }
-        "Decimal" | "Complex" | "Quaternion" -> {
-            if sema_call_value_type_args_refused(program.registration_graph.interner.names, call, ^check.diagnostics) {
-                return SemaDirectSpecialCheck{handled: true, value: None}
-            }
-            if sema_name_is(program, check.context, call.name, "Decimal") {
-                return sema_call_check_value_constructor(^type_delta, tables, call, "Decimal", [TypeID]{TYPE_ID_STRING}, false, expected, program, environment, ^check)
-            }
-            if sema_name_is(program, check.context, call.name, "Quaternion") {
-                return sema_call_check_value_constructor(^type_delta, tables, call, "Quaternion", [TypeID]{TYPE_ID_FLOAT, TYPE_ID_FLOAT, TYPE_ID_FLOAT, TYPE_ID_FLOAT}, false, expected, program, environment, ^check)
-            }
-            sema_call_check_value_constructor(^type_delta, tables, call, "Complex", [TypeID]{TYPE_ID_FLOAT, TYPE_ID_FLOAT}, false, expected, program, environment, ^check)
-        }
-        else -> {
-            call_name_text: sema_name_text(program, check.context, call.name)
-            if !sema_expr_is_math_type_name(call_name_text) {
-                return SemaDirectSpecialCheck{handled: false, value: None}
-            }
-            if sema_call_value_type_args_refused(program.registration_graph.interner.names, call, ^check.diagnostics) {
-                return SemaDirectSpecialCheck{handled: true, value: None}
-            }
-            // A math type Core's source declares builds through its own
-            // `new`, which must give that type: `Vec3(…)` reads as a `Vec3`.
-            graph: program.registration_graph
-            if sema_type_source_owns_nominal(^type_delta, graph, call_name_text, sema_scope_caller_row(environment, graph)) {
-                method_call_receiver: ast_add_expr_ident(^check.tables_own, call.name, call.name_span, AST_NODE_GENERATED)
-                invocation: ast_add_expr_method_call(^check.tables_own, method_call_receiver, NAME_NEW, call.name_span, [Type]{}, [Type]{}, call.args, AST_NODE_GENERATED)
-                built: sema_check_expression(^type_delta, tables, invocation, expected, program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
-                owner: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: call_name_text})
-                if sema_call_type_assignable(^type_delta, owner, built.ty, program, environment, check) != .Val(true) {
-                    check.diagnostics.push(sema_type_mismatch(^type_delta, owner, built.ty, call.name_span, program))
-                    return SemaDirectSpecialCheck{handled: true, value: None}
-                }
-                return SemaDirectSpecialCheck{handled: true, value: Val(built)}
-            }
-            components: [loop _ in 0..<sema_call_math_arity(call_name_text) { sema_call_math_scalar_type(call_name_text) }]
-            sema_call_check_value_constructor(^type_delta, tables, call, call_name_text, components, true, expected, program, environment, ^check)
-        }
+        else -> SemaDirectSpecialCheck{handled: false, value: None}
     }
 }
 
@@ -678,15 +639,6 @@ sema_stmt_emit_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], e
     sema_error("E0807", span, "this emits {sema_type_show(type_table, type_delta, offered)}, but the active `Emit` expects {sema_type_show(type_table, type_delta, element)}", "every `emit` call must match the element type of its active `Emit<T>` handler", sema_type_fix_hint(type_table, type_delta, element, offered))
 }
 
-// `Mat3<Int>(…)`: a built-in value type built by a call has fixed component
-// types and no type parameters, so written type arguments are refused, never
-// ignored.
-sema_call_value_type_args_refused: fn(ast_names: NameTable, call: Call, diagnostics: ^[Diagnostic]) -> Bool {
-    if call.type_args.len() == 0 { return false }
-    diagnostics.push(sema_error("E0119", call.name_span, "`{ast_name_text(ast_names, call.name)}` is not generic", "`{ast_name_text(ast_names, call.name)}` is a built-in value type with fixed component types, so it takes no type arguments", "remove the type arguments: write `{ast_name_text(ast_names, call.name)}(…)`"))
-    true
-}
-
 // A readable prelude alias whose Core declaration is source-owned is called as
 // the item import the prelude opens: its checked source declaration is the
 // target.
@@ -748,9 +700,8 @@ sema_call_close_declared_in_core: fn(type_delta: ^[InternerDelta], graph: SemaRe
     module_is_core(graph.modules[row.module_index].module_identity)
 }
 
-// The scalar slots of a built-in math value type's positional constructor: a
-// lane type's lane count, a vector's dimension, a square matrix's N*N
-// column-major components.
+// The scalar slots of a built-in math value type: a lane type's lane count,
+// a vector's dimension, a square matrix's N*N column-major components.
 sema_call_math_arity: fn(name: String) -> Int {
     if name == {
         "Vec2" -> return 2
@@ -777,59 +728,6 @@ sema_call_math_scalar_type: fn(name: String) -> TypeID {
     if name.starts_with("U32x") { return TYPE_ID_U32 }
     if name.starts_with("U64x") { return TYPE_ID_U64 }
     TYPE_ID_FLOAT
-}
-
-// `Decimal("12.34")`, `Complex(re, im)` and `Vec3(x, y, z)`-style math
-// constructors: each argument is checked against its component type in order
-// and the call becomes the type's precise or math builtin.
-sema_call_check_value_constructor: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, type_name_value: String, components: [TypeID], math: Bool, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if call.args.len() != components.len() {
-        what: if {
-            type_name_value == "Decimal" -> "`Decimal` takes exactly one argument, got {call.args.len()}"
-            type_name_value == "Complex" -> "`Complex` takes exactly two arguments, got {call.args.len()}"
-            else -> "`{type_name_value}` takes exactly {components.len()} component{if components.len() == 1 { "" } else { "s" }}, got {call.args.len()}"
-        }
-        why: if {
-            type_name_value == "Decimal" -> "`Decimal` parses an exact base-10 decimal from a `String`"
-            type_name_value == "Complex" -> "`Complex` takes the real part first and the imaginary part second"
-            else -> "`{type_name_value}` is a built-in {if type_name_value.starts_with("Vec") || type_name_value.starts_with("Mat") { "linear-algebra" } else { "SIMD lane" }} type — construct it from its {components.len()} components"
-        }
-        fix: if {
-            type_name_value == "Decimal" -> "write `Decimal(\"12.34\")`"
-            type_name_value == "Complex" -> "write `Complex(real, imaginary)`"
-            else -> {
-                slots: [loop _ in components { "…" }]
-                "write `{type_name_value}({slots.join(", ")})`"
-            }
-        }
-        check.diagnostics.push(sema_error("E0103", call.name_span, what, why, fix))
-        loop argument_index in 0..<call.args.len() {
-            ^_: sema_check_expression(^type_delta, tables, call.args[argument_index].expr, type_none(), program, environment, ^check)
-        }
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    ^values: [TExpr]{}
-    ^complete: true
-    loop index in 0..<components.len() {
-        component: components[index]
-        checked: sema_check_expression(^type_delta, tables, call.args[index].expr, component, program, environment, ^check) ?? {
-            complete = false
-            skip
-        }
-        coerced: sema_expr_expected(^type_delta, checked, component, environment, program, ^check.diagnostics) ?? {
-            complete = false
-            skip
-        }
-        values.push(coerced)
-    }
-    if !complete { return SemaDirectSpecialCheck{handled: true, value: None} }
-    result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: type_name_value})
-    kind: if {
-        math -> TExprKind.MathBuiltin{type_name: type_name_value, function: "new", args: values}
-        type_name_value == "Decimal" -> TExprKind.PreciseBuiltin{type_name: type_name_value, function: "from_str", args: values}
-        else -> TExprKind.PreciseBuiltin{type_name: type_name_value, function: "from_parts", args: values}
-    }
-    SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, result_ty, ^^kind, call.name_span), expected, environment, program, ^check.diagnostics)}
 }
 
 // An ambient row's IO effect, recorded as its call-site fact so the effect

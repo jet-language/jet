@@ -1,0 +1,414 @@
+use {
+    kernel_types_files: core.files
+}
+
+// The kernel type boundary. Sema knows a closed set of language types by
+// name: the kernel carriers, whose borrow, thread and iteration rules only the
+// compiler can prove, and the literal and precise number types, which have
+// literal forms. Every other Core type is an ordinary declaration, and sema
+// reaches its behavior through what the declaration says (a trait it
+// implements, a marker on it, its module identity), never through its name.
+//
+// The guard scans sema's sources for the role names that sema used to key
+// behavior on, in every form a name can take there: a whole string (`"Set"`),
+// a suffix (`".TempDir"`), a qualified or interpolated path
+// (`"<corelib>/core.mem.Arena"`, `"{module}.Set"`), a generic head
+// (`"Set<{t}>"`), and a registry constant whose text is one of those (a
+// `JetFoundation/Data/Syntax` row such as `TYPE_SET`, or an interned name
+// such as `NAME_NEW`). The method name `new` is guarded the same way: a
+// static method named `new` is an ordinary static method.
+//
+// A kernel or literal name is allowed. A guarded name is a violation held to
+// its file's ledger row, which only shrinks; a file with no row holds none.
+// A string that spells a guarded name but names no Core type (an effect, a
+// tag marker's own name) is listed with its reason in the reviewed
+// not-a-type ledger, which must match exactly.
+KERNEL_TYPES_ROOT: "Compiler/JetSema/Source"
+
+KERNEL_TYPES_LEDGER: "Tests/Guards/kernel_types/ceilings.tsv"
+
+KERNEL_TYPES_NOT_TYPES: "Tests/Guards/kernel_types/not_types.tsv"
+
+KERNEL_TYPES_CONSTANTS: "Compiler/JetFoundation/Data/Syntax"
+
+KERNEL_TYPES_NAMES: "Compiler/JetFoundation/Source/AST/Names.jet"
+
+// The closed kernel: the carriers only the compiler can type.
+KERNEL_TYPES_KERNEL: [String]{
+    "View", "ViewMut", "Pin", "ViewIter", "Ptr", "Group", "Task", "Shared", "SharedGuard", "Weak", "Cell",
+    "Atomic", "Atom", "Mutex", "Sender", "Receiver", "Condition", "Dyn", "Authority", "Iter", "Stream", "ComputeViewMut",
+}
+
+// The literal and precise number types among the guarded names.
+KERNEL_TYPES_LITERAL: [String]{"Duration", "Decimal", "Fraction"}
+
+// The Core type names sema used to key behavior on: the kernel and literal
+// names above, which stay allowed, and the ordinary Core types below, which
+// are violations.
+KERNEL_TYPES_GUARDED: [String]{
+    "CellReadGuard", "CellEditGuard", "ProcessChild", "TempDir", "TempFile", "MappedFile", "FileScope", "FileReader",
+    "FileWriter", "FileLock", "ID", "Pool", "Arena", "Bump", "Fixed", "JSON", "TOML", "YAML", "CSV", "DateTime",
+    "ZonedDateTime", "Date", "LocalDate", "LocalTime", "Instant", "Set", "Secret", "new",
+}
+
+kernel_types_byte: fn(bytes: [U8], index: Int) -> Int {
+    if index < 0 || index >= bytes.len() { return -1 }
+    Int{bytes[index]}
+}
+
+kernel_types_ident_byte: fn(b: Int) -> Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// The guarded name a string's text spells, or None. The text is a name only
+// when it holds no space or punctuation outside a path: letters, digits and
+// `_ . : / < > { } -`. A leading `<…>` root (`<corelib>/`) is no part of the
+// name; past it, the head is the part before a `<`, and the leaf is the
+// head's part after the last `.`, `/`, `:` or interpolation.
+kernel_types_spelled: fn(text: String) -> String? {
+    if text == "" { return None }
+    loop b in text.bytes() {
+        c: Int{b}
+        if !kernel_types_ident_byte(c) && c != 46 && c != 58 && c != 47 && c != 60 && c != 62 && c != 123 && c != 125 && c != 45 { return None }
+    }
+    path: if text.starts_with("<") { (text.split_once(">") ?? return None).after } else { text }
+    head: (path.split_once("<") ?? return kernel_types_leaf_guarded(path)).before
+    kernel_types_leaf_guarded(head)
+}
+
+kernel_types_leaf_guarded: fn(head: String) -> String? {
+    bytes: head.bytes()
+    ^start: bytes.len()
+    loop start > 0 {
+        c: kernel_types_byte(bytes, start - 1)
+        if c == 46 || c == 47 || c == 58 || c == 125 { break }
+        start -= 1
+    }
+    leaf: String.from_bytes((bytes[start..<bytes.len()]).copy()) !! return None
+    if KERNEL_TYPES_GUARDED.contains(leaf) { Val(leaf) } else { None }
+}
+
+// The registry constants whose text spells a guarded name: each
+// `NAME: "text"` row of the syntax data, and each interned name the names
+// table pins with `ast_name_text(table, NAME), "text")`.
+kernel_types_constants: fn(data: [String], names: String) -> [String:String] {
+    ^found: [String:String]{}
+    loop text in data {
+        loop line in text.lines() {
+            row: line.split_once(": \"") ?? skip
+            if !line.ends_with("\"") || row.before == "" || row.before.contains(" ") { skip }
+            first: kernel_types_byte(row.before.bytes(), 0)
+            if first < 65 || first > 90 { skip }
+            spelled: kernel_types_spelled(row.after.slice(0, row.after.len() - 1)) ?? skip
+            found[row.before] = spelled
+        }
+    }
+    loop line in names.lines() {
+        pinned: line.split_once("ast_name_text(table, ") ?? skip
+        row: pinned.after.split_once("), \"") ?? skip
+        if !row.after.ends_with("\")") { skip }
+        spelled: kernel_types_spelled(row.after.slice(0, row.after.len() - 2)) ?? skip
+        found[row.before] = spelled
+    }
+    found
+}
+
+kernel_types_note: fn(hits: ^[String:Int], name: String) {
+    hits[name] = (hits.get(name) ?? 0) + 1
+}
+
+// Read a string literal from its opening quote; its text, with each
+// interpolation as `{}` and each `{{`/`}}` as one brace, is classified when
+// it closes. Interpolated code is scanned as code.
+kernel_types_string: fn(bytes: [U8], start: Int, triple: Bool, constants: [String:String], hits: ^[String:Int]) -> Int {
+    ^cursor: if triple { start + 3 } else { start + 1 }
+    ^text: [U8]{}
+    loop cursor < bytes.len() {
+        b: kernel_types_byte(bytes, cursor)
+        if b == 92 {
+            text.push(bytes[cursor])
+            cursor += 2
+            skip
+        }
+        closed: if triple { b == 34 && kernel_types_byte(bytes, cursor + 1) == 34 && kernel_types_byte(bytes, cursor + 2) == 34 } else { b == 34 }
+        if closed {
+            shown: String.from_bytes(text.move()) !! ""
+            if kernel_types_spelled(shown) == .Val(name) { kernel_types_note(^hits, name) }
+            return if triple { cursor + 3 } else { cursor + 1 }
+        }
+        if b == 123 {
+            text.push(bytes[cursor])
+            if kernel_types_byte(bytes, cursor + 1) == 123 {
+                cursor += 2
+                skip
+            }
+            cursor = kernel_types_code(bytes, cursor + 1, true, constants, ^hits)
+            text.push(bytes[cursor - 1])
+            skip
+        }
+        if b == 125 && kernel_types_byte(bytes, cursor + 1) == 125 {
+            text.push(bytes[cursor])
+            cursor += 2
+            skip
+        }
+        text.push(bytes[cursor])
+        cursor += 1
+    }
+    cursor
+}
+
+// Scan live code, skipping `//` and `/* … */` comments, raw backtick text
+// and char literals, noting each guarded string and constant.
+kernel_types_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, constants: [String:String], hits: ^[String:Int]) -> Int {
+    ^cursor: start
+    ^brace_depth: 0
+    loop cursor < bytes.len() {
+        b: kernel_types_byte(bytes, cursor)
+        if b == 47 && kernel_types_byte(bytes, cursor + 1) == 47 {
+            loop cursor < bytes.len() && kernel_types_byte(bytes, cursor) != 10 { cursor += 1 }
+            skip
+        }
+        if b == 47 && kernel_types_byte(bytes, cursor + 1) == 42 {
+            cursor += 2
+            ^depth: 1
+            loop cursor < bytes.len() && depth > 0 {
+                if kernel_types_byte(bytes, cursor) == 47 && kernel_types_byte(bytes, cursor + 1) == 42 {
+                    depth += 1
+                    cursor += 2
+                    skip
+                }
+                if kernel_types_byte(bytes, cursor) == 42 && kernel_types_byte(bytes, cursor + 1) == 47 {
+                    depth -= 1
+                    cursor += 2
+                    skip
+                }
+                cursor += 1
+            }
+            skip
+        }
+        if b == 96 {
+            ^fence: 0
+            loop kernel_types_byte(bytes, cursor + fence) == 96 { fence += 1 }
+            cursor += fence
+            loop cursor < bytes.len() {
+                if kernel_types_byte(bytes, cursor) != 96 {
+                    cursor += 1
+                    skip
+                }
+                ^run: 0
+                loop kernel_types_byte(bytes, cursor + run) == 96 { run += 1 }
+                cursor += run
+                if run == fence { break }
+            }
+            skip
+        }
+        if b == 39 {
+            cursor += 1
+            loop cursor < bytes.len() {
+                cb: kernel_types_byte(bytes, cursor)
+                if cb == 92 {
+                    cursor += 2
+                    skip
+                }
+                cursor += 1
+                if cb == 39 || cb == 10 { break }
+            }
+            skip
+        }
+        if b == 34 {
+            triple: kernel_types_byte(bytes, cursor + 1) == 34 && kernel_types_byte(bytes, cursor + 2) == 34
+            cursor = kernel_types_string(bytes, cursor, triple, constants, ^hits)
+            skip
+        }
+        if kernel_types_ident_byte(b) {
+            ^end: cursor
+            loop kernel_types_ident_byte(kernel_types_byte(bytes, end)) { end += 1 }
+            word: String.from_bytes((bytes[cursor..<end]).copy()) !! ""
+            if constants.get(word) == .Val(name) { kernel_types_note(^hits, name) }
+            cursor = end
+            skip
+        }
+        if stop_on_close_brace {
+            if b == 123 {
+                brace_depth += 1
+                cursor += 1
+                skip
+            }
+            if b == 125 {
+                if brace_depth == 0 { return cursor + 1 }
+                brace_depth -= 1
+                cursor += 1
+                skip
+            }
+        }
+        cursor += 1
+    }
+    cursor
+}
+
+// The guarded names one source spells, counted per name.
+kernel_types_count: fn(text: String, constants: [String:String]) -> [String:Int] {
+    ^hits: [String:Int]{}
+    _: kernel_types_code(text.bytes(), 0, false, constants, ^hits)
+    hits
+}
+
+// Every `path<TAB>name` key's count under `root`.
+kernel_types_scan: fn(path: String, constants: [String:String], counts: ^[String:Int]) {
+    kind: kernel_types_files.stat(path) !! return
+    if kind.is_symlink { return }
+    if kind.is_dir {
+        loop child in (kernel_types_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") { skip }
+            kernel_types_scan("{path}/{child.name}", constants, ^counts)
+        }
+        return
+    }
+    if !path.ends_with(".jet") { return }
+    text: kernel_types_files.read(path) !! panic("read {path}: {err}")
+    loop (name, found) in kernel_types_count(text, constants) {
+        counts["{path}\t{name}"] = found
+    }
+}
+
+// The ledger rows as `path<TAB>name` keys and their counts. A row is the
+// path, the name and the count, tab-separated; `reasoned` rows add a fourth
+// column, the reason the string names no type.
+kernel_types_rows: fn(ledger: String, reasoned: Bool, label: String, problems: ^[String]) -> [String:Int] {
+    ^rows: [String:Int]{}
+    columns: if reasoned { 4 } else { 3 }
+    loop line in ledger.lines() {
+        if line == "" || line.starts_with("#") { skip }
+        row: line.split("\t").to_list()
+        count: if row.len() == columns { Int.parse(row[2]) !! -1 } else { -1 }
+        if count < 0 || (reasoned && row[3] == "") {
+            what: if reasoned { "the path, the name, the count and the reason" } else { "the path, the name and the ceiling" }
+            problems.push("malformed {label} row `{line}`: write {what}, tab-separated")
+            skip
+        }
+        if !KERNEL_TYPES_GUARDED.contains(row[1]) {
+            problems.push("{row[0]}: {label} row names `{row[1]}`, which is no guarded name")
+            skip
+        }
+        key: "{row[0]}\t{row[1]}"
+        if rows.get(key) != None {
+            problems.push("{row[0]}: the {label} names `{row[1]}` twice")
+            skip
+        }
+        if count == 0 {
+            problems.push("{row[0]}: a zero {label} row for `{row[1]}` is no row; delete it")
+            skip
+        }
+        rows[key] = count
+    }
+    rows
+}
+
+// Every file and name whose count differs from what its rows allow, and
+// every malformed, repeated or stale row.
+kernel_types_problems: fn(counts: [String:Int], ledger: String, not_types: String) -> [String] {
+    ^problems: [String]{}
+    ceilings: kernel_types_rows(ledger, false, "ledger", ^problems)
+    reviewed: kernel_types_rows(not_types, true, "not-a-type", ^problems)
+    loop (key, found) in counts {
+        place: key.split_once("\t") ?? skip
+        ceiling: ceilings.get(key) ?? 0
+        exempt: reviewed.get(key) ?? 0
+        if found > ceiling + exempt {
+            problems.push("{place.before}: {found - exempt} `{place.after}` name uses over its ceiling of {ceiling}; reach the type through a trait it implements or a marker it declares instead of its name")
+        }
+        if found < exempt {
+            problems.push("{place.before}: {found} `{place.after}` strings under its not-a-type count of {exempt}; lower it to {found}")
+        } else if found < ceiling + exempt {
+            problems.push("{place.before}: {found - exempt} `{place.after}` name uses under its ceiling of {ceiling}; lower the ceiling to {found - exempt}")
+        }
+    }
+    loop (key, _) in ceilings {
+        place: key.split_once("\t") ?? skip
+        if counts.get(key) == None { problems.push("{place.before}: no `{place.after}` name uses left; delete its ledger row") }
+    }
+    loop (key, _) in reviewed {
+        place: key.split_once("\t") ?? skip
+        if counts.get(key) == None { problems.push("{place.before}: no `{place.after}` strings left; delete its not-a-type row") }
+    }
+    problems.sort()
+    problems
+}
+
+kernel_types_read_constants: fn() -> [String:String] {
+    ^data: [String]{}
+    loop child in (kernel_types_files.list_dir(KERNEL_TYPES_CONSTANTS) !! panic("list {KERNEL_TYPES_CONSTANTS}: {err}")) {
+        if !child.name.ends_with(".jet") { skip }
+        path: "{KERNEL_TYPES_CONSTANTS}/{child.name}"
+        data.push(kernel_types_files.read(path) !! panic("read {path}: {err}"))
+    }
+    names: kernel_types_files.read(KERNEL_TYPES_NAMES) !! panic("read {KERNEL_TYPES_NAMES}: {err}")
+    kernel_types_constants(data, names)
+}
+
+#Test("sema names no Core type outside the kernel beyond its ledger ceiling, and every ceiling matches its file") {
+    guards_enter_root()
+    assert(kernel_types_files.is_dir(KERNEL_TYPES_ROOT), "the kernel type root {KERNEL_TYPES_ROOT} must exist")
+    constants: kernel_types_read_constants()
+    assert((constants.get("NAME_NEW") ?? "") == "new", "the interned name NAME_NEW must read as `new`")
+    assert((constants.get("TYPE_SET") ?? "") == "Set", "the syntax row TYPE_SET must read as `Set`")
+    ^counts: [String:Int]{}
+    kernel_types_scan(KERNEL_TYPES_ROOT, constants, ^counts)
+    ledger: kernel_types_files.read(KERNEL_TYPES_LEDGER) !! panic("read {KERNEL_TYPES_LEDGER}: {err}")
+    not_types: kernel_types_files.read(KERNEL_TYPES_NOT_TYPES) !! panic("read {KERNEL_TYPES_NOT_TYPES}: {err}")
+    assert_eq(kernel_types_problems(counts, ledger, not_types).join("\n"), "")
+}
+
+#Test("the kernel is closed at 22 carriers and no guarded name is a kernel or literal name") {
+    assert_eq(KERNEL_TYPES_KERNEL.len(), 22)
+    loop name in KERNEL_TYPES_GUARDED {
+        assert(!KERNEL_TYPES_KERNEL.contains(name) && !KERNEL_TYPES_LITERAL.contains(name), "`{name}` is both guarded and allowed")
+    }
+}
+
+#Test("the kernel type guard reads every spelling of a guarded name") {
+    constants: kernel_types_constants([String]{"TYPE_SET: \"Set\"\nMEM_POOL: \"Pool\"\nTYPE_VIEW: \"View\"\nTEXT: \"a Set\"\n"}, "    assert_eq(ast_name_text(table, NAME_NEW), \"new\")\n")
+    assert_eq(constants.len(), 3)
+    assert_eq(constants.get("NAME_NEW"), .Val("new"))
+    source: `a: x == "Set" || y.ends_with(".TempDir")
+b: "<corelib>/core.mem.Arena"
+c: "{m}.Set" + "Set<{t}>"
+// "Pool"
+d: "a Pool" + "View" + "Settings" + 'S'
+e: TYPE_SET + MEM_POOL + TYPE_VIEW + MY_TYPE_SET
+f: "{q("new")}" + "{{Set}}" + """ID"""
+`
+    counts: kernel_types_count(source, constants)
+    assert_eq(counts.get("Set"), .Val(4))
+    assert_eq(counts.get("TempDir"), .Val(1))
+    assert_eq(counts.get("Arena"), .Val(1))
+    assert_eq(counts.get("Pool"), .Val(1))
+    assert_eq(counts.get("new"), .Val(1))
+    assert_eq(counts.get("ID"), .Val(1))
+    assert_eq(counts.len(), 6)
+}
+
+#Test("the kernel type guard reports a new check, a missed drop and stale rows") {
+    counts: [String:Int]{"A.jet\tSet": 3, "B.jet\tPool": 1, "D.jet\tID": 1, "E.jet\tSecret": 2}
+    ledger: "# comment\nA.jet\tSet\t2\nB.jet\tPool\t3\nC.jet\tArena\t1\nE.jet\tSecret\t1\n"
+    not_types: "E.jet\tSecret\t1\tthe effect\nF.jet\tSecret\t1\tthe effect\n"
+    assert_eq(
+        kernel_types_problems(counts, ledger, not_types),
+        [String]{
+            "A.jet: 3 `Set` name uses over its ceiling of 2; reach the type through a trait it implements or a marker it declares instead of its name",
+            "B.jet: 1 `Pool` name uses under its ceiling of 3; lower the ceiling to 1",
+            "C.jet: no `Arena` name uses left; delete its ledger row",
+            "D.jet: 1 `ID` name uses over its ceiling of 0; reach the type through a trait it implements or a marker it declares instead of its name",
+            "F.jet: no `Secret` strings left; delete its not-a-type row",
+        },
+    )
+    assert_eq(
+        kernel_types_problems([String:Int]{}, "A.jet\tSet\tx\nB.jet\tView\t1\nC.jet\tSet\t0\n", "D.jet\tSet\t1\t\n"),
+        [String]{
+            "B.jet: ledger row names `View`, which is no guarded name",
+            "C.jet: a zero ledger row for `Set` is no row; delete it",
+            "malformed ledger row `A.jet\tSet\tx`: write the path, the name and the ceiling, tab-separated",
+            "malformed not-a-type row `D.jet\tSet\t1\t`: write the path, the name, the count and the reason, tab-separated",
+        },
+    )
+}
