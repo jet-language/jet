@@ -42,9 +42,7 @@ use {
         InternerDelta,
         InternerRemap,
         Item,
-        MARKER_ARG,
         MARKER_AS,
-        MARKER_CLI,
         MARKER_DEPRECATED,
         MARKER_DOC,
         MARKER_OPEN,
@@ -81,6 +79,7 @@ use {
         SymbolKind,
         SymbolTable,
         TCompilerBuiltin,
+        TGenericParam,
         TYPE_ID_INT,
         TYPE_ID_NEVER,
         TYPE_ID_STRING,
@@ -103,12 +102,14 @@ use {
         Variant,
         VariantPayload,
         ast_comptime_generated_path,
+        ast_copy_item,
         ast_expr_bool,
         ast_expr_enum_lit,
         ast_expr_ident,
         ast_expr_kind,
-    ast_expr_typed_lit,
+        ast_expr_typed_lit,
         ast_expr_span,
+        ast_merge_late_names,
         ast_name_text,
         ast_over_expr_kind,
         ast_over_expr_paren,
@@ -168,6 +169,8 @@ use {
         name_pair_slot,
         name_table,
         name_table_compilation,
+        name_table_merge_resolved,
+        name_table_resolve,
         name_table_sized,
         name_text,
         name_text_hash,
@@ -206,11 +209,16 @@ use {
         types_view,
         unit_family_distinct_defs,
         ast_view_owned,
-]
+    ]
     jet_codec.[BodyCodecIn]
+    jet_lexer.[
+        lex_generated,
+        lexed_sweep_names,
+    ]
     jet_parser.[
         jfmt_decode_shapes,
         parse_generated_source,
+        parse_lexed_with_source,
         parse_type_text,
         parser_line_starts,
     ]
@@ -4506,9 +4514,6 @@ sema_registration_prepare_module_row: fn(type_table: Interner, type_delta: ^[Int
     // are checked on the registered items, after the trait registry is built.
     sema_registration_serde_items(type_table, ^type_delta, ast_names, module_row.program.tables, module_row.program.items, ^diagnostics)
     sema_registration_codable_options(^ast_names, module_row.program.tables, module_row.program.items, ^diagnostics)
-    // The `#CLI` items are checked on the registered items, after struct
-    // registration.
-    sema_registration_cli_items(type_table, ^type_delta, ast_names, module_row.program.tables, module_row.program.items, ^diagnostics)
     // Only foreign-handle rows change; every other row is read in place (a
     // copied row would carry its whole source declaration).
     loop nominal_index in 0..<module_row.nominals.len() {
@@ -5058,124 +5063,6 @@ sema_registration_prepared_place: fn(prepared: ^[SemaRegistrationPreparedSlot], 
     }
 }
 
-// The CLI shape of one `#CLI` field.
-SemaRegistrationCLIFieldKind: enum {
-    Flag,
-    OptionalOption,
-    DefaultedOption,
-    RequiredOption,
-}
-
-// Every `#CLI` program struct of the module, in item order. A struct that is
-// not `#CLI` may carry neither a callable member (E1345) nor `#Arg` (E1319). A
-// `#CLI` struct's fields each map to one flag (E1305), keep
-// `#Arg(flag_only: true)` meaningful (E1309), derive distinct flags beside the
-// reserved `--help`/`--allow`/`--deny` (E1306), use one-letter distinct
-// `short:` names (E1318), and keep `env:` off presence flags (E1319). Its
-// methods and bound members are commands with one namespace (E1344), read-only
-// receivers (E1347), and callable shapes (E1345), and are not allowed on a
-// Codable struct (E1346).
-sema_registration_cli_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], diagnostics: ^[Diagnostic]) {
-    loop item in items {
-        if item == .Struct(definition) {
-            ^cli: false
-            loop derive_item in definition.derives {
-                if derive_item.name == Name{id: U32{246}} { cli = true }
-            }
-            if !cli {
-                loop binding in definition.cli_bindings {
-                    diagnostics.push(sema_registration_e1345(ast_names, ast_name_text(ast_names, binding.name), binding.name_span, "a callable member is only valid inside a `#CLI` program struct"))
-                }
-                loop field in definition.fields {
-                    loop marker in field.serde_markers {
-                        if ast_name_text(ast_names, marker.name) == MARKER_ARG {
-                            diagnostics.push(sema_registration_e1319(ast_name_text(ast_names, marker.name), ast_name_text(ast_names, field.name), "`#Arg` describes a generated command input, but this struct is not `#CLI`.", "remove the marker, or mark the command-input struct `#CLI`", marker.name_span))
-                        }
-                    }
-                }
-                skip
-            }
-            // Flag, short option and command words are never empty.
-            ^seen_flags: name_table_sized(definition.fields.len() + 8)
-            loop name in ([String]{"help", "allow", "deny"}) { ^_: name_intern(^seen_flags, name) }
-            // Each short option in `short_names`, the field that selects it at its id.
-            ^short_names: name_table_sized(8)
-            ^short_fields: [String]{""}
-            if sema_registration_cli_standard(ast_names, tables, definition.type_markers) {
-                loop name in ([String]{"verbose", "quiet", "color", "version"}) {
-                    ^_: name_intern(^seen_flags, name)
-                }
-                ^_: sema_registration_cli_short_take(^short_names, ^short_fields, "v", "standard --verbose")
-                ^_: sema_registration_cli_short_take(^short_names, ^short_fields, "q", "standard --quiet")
-            }
-            loop field in definition.fields {
-                kind: sema_registration_cli_field_kind(type_table, ^type_delta, field) ?? {
-                    diagnostics.push(sema_error("E1305", field.name_span, "field `{ast_name_text(ast_names, field.name)}` has no CLI flag mapping ({type_name(field.ty)})", "a `#[CLI]` field becomes one `--flag` (and a positional when required); only `Int` (including inline ranges), `Float`, `Bool`, `String`, `Path`, and `T?` of those have a defined shape (nested `#[CLI]` structs and other collection/closure types don't).", "change the field to a supported type, or drop it from the `#[CLI]` struct"))
-                    skip
-                }
-                flag_only: sema_registration_cli_arg_option(ast_names, field.serde_markers, "flag_only")
-                if flag_only == .Val(value) && sema_registration_cli_true(tables, value) && kind != SemaRegistrationCLIFieldKind.RequiredOption {
-                    diagnostics.push(sema_error("E1309", ast_expr_span(tables, value), "`#Arg(flag_only: true)` on `{ast_name_text(ast_names, field.name)}` has nothing to opt out of", "`flag_only: true` keeps a required value field off bare positional input. Bool fields, optional fields (`T?`), and fields with a `{{expr}}` default already stay flag-only.", "remove `flag_only: true`, or make the field a required scalar without a `{{expr}}` default"))
-                }
-                flag: sema_checked_field_shape_names(ast_names, tables, tables, definition, field).args
-                known_flags: name_count(seen_flags)
-                if name_index(name_intern(^seen_flags, flag)) < known_flags {
-                    diagnostics.push(sema_error("E1306", field.name_span, "two `#[CLI]` fields both derive the flag `--{flag}`", "every field needs a distinct `--flag`; generated commands reserve `--help`, `--allow`, and `--deny`.", "rename the colliding field or choose a non-reserved flag name."))
-                }
-                sema_registration_cli_short_name(ast_names, tables, field, ^short_names, ^short_fields, ^diagnostics)
-                if kind == SemaRegistrationCLIFieldKind.Flag {
-                    env_option: sema_registration_cli_arg_option(ast_names, field.serde_markers, "env")
-                    if env_option == .Val(value) && sema_registration_cli_literal(ast_names, tables, tables, value) != None {
-                        diagnostics.push(sema_registration_e1319("Arg(env:)", ast_name_text(ast_names, field.name), "a `Bool` command field is a presence flag, while `env:` lowers to a value option.", "remove `env:`, or use it on an `Int`, `Float`, `String`, `Path`, or optional value field", ast_expr_span(tables, value)))
-                    }
-                }
-            }
-            ^seen_commands: name_table_sized(definition.methods.len() + definition.cli_bindings.len() + 1)
-            ^command_count: 0
-            loop function in definition.methods {
-                if sema_computed_field_getter_function(ast_names, function) { skip }
-                command_count += 1
-                command: unicode.lower(ast_name_text(ast_names, function.name))
-                sema_registration_cli_command_word(command, function.name_span, seen_flags, ^seen_commands, ^diagnostics)
-                ^receiver: Param?{None}
-                loop param in function.params {
-                    if param.name == NAME_SELF {
-                        receiver = Val(param)
-                        break
-                    }
-                }
-                if receiver == .Val(self_param) && self_param.convention != AccessConvention.Read {
-                    diagnostics.push(sema_error("E1347", self_param.name_span, "a CLI method receiver must be read-only", "shared root flags are parsed into one program value and command dispatch must not mutate that value.", "change the receiver to read-only `self`"))
-                }
-                sema_registration_cli_callable_params(type_table, ^type_delta, ast_names, tables, function, command, None, ^diagnostics)
-            }
-            loop binding in definition.cli_bindings {
-                command_count += 1
-                sema_registration_cli_command_word(unicode.lower(ast_name_text(ast_names, binding.name)), binding.name_span, seen_flags, ^seen_commands, ^diagnostics)
-                ^foreign_marker: false
-                loop marker in binding.markers {
-                    if ast_name_text(ast_names, marker.name) != MARKER_DOC { foreign_marker = true }
-                }
-                if foreign_marker {
-                    diagnostics.push(sema_registration_e1345(ast_names, ast_name_text(ast_names, binding.name), binding.name_span, "a callable member accepts `#Doc`, but field-only CLI markers do not apply to bindings"))
-                }
-                target: sema_registration_cli_binding_target(tables, items, binding.target) ?? {
-                    diagnostics.push(sema_registration_e1345(ast_names, ast_name_text(ast_names, binding.name), ast_expr_span(tables, binding.target), "the binding target must be a function declared in the same program module"))
-                    skip
-                }
-                sema_registration_cli_callable_params(type_table, ^type_delta, ast_names, tables, target, ast_name_text(ast_names, binding.name), Val(ast_name_text(ast_names, definition.name)), ^diagnostics)
-            }
-            ^codable: false
-            loop derive_item in definition.derives {
-                if owned_trait_codec_marker(ast_name_text(ast_names, derive_item.name)) { codable = true }
-            }
-            if command_count > 0 && codable {
-                diagnostics.push(sema_error("E1346", definition.name_span, "callable CLI members cannot be declared on a Codable struct", "CLI commands are behavior, while Codable structs contain only serializable data fields.", "split the command program struct from the Codable data struct"))
-            }
-        }
-    }
-}
-
 // `#As`: a struct passes as one stored field where that
 // field's type is expected (sema_expression_as_field). A second `#As` field
 // is E1129; `#As` on a computed field, which stores no value, is E1131.
@@ -5206,248 +5093,14 @@ sema_registration_as_marker: fn(ast_names: NameTable, markers: [Marker]) -> Span
     None
 }
 
-// E1318: the field's `#Arg(short:)`, when it is one literal string, is one
-// ASCII letter that no earlier field (or the standard pack) already selects.
-sema_registration_cli_short_name: fn(ast_names: NameTable, tables: ASTTables, field: Field, short_names: ^NameTable, short_fields: ^[String], diagnostics: ^[Diagnostic]) {
-    value: sema_registration_cli_arg_option(ast_names, field.serde_markers, "short") ?? return
-    short: sema_registration_cli_literal(ast_names, tables, tables, value) ?? return
-    span: ast_expr_span(tables, value)
-    bytes: short.bytes()
-    ^letter: false
-    if bytes.len() == 1 {
-        code: Int{bytes[0]}
-        letter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-    }
-    if !letter {
-        diagnostics.push(sema_error("E1318", span, "`#Arg(short: \"{short}\")` is not a one-letter option", "the shared command parser treats a short option as one ASCII letter.", "use one letter, such as `#Arg(short: \"p\")`"))
-        return
-    }
-    if sema_registration_cli_short_take(^short_names, ^short_fields, short, ast_name_text(ast_names, field.name)) == .Val(first) {
-        diagnostics.push(sema_error("E1318", span, "`#Arg(short: \"{short}\")` is used by both `{first}` and `{ast_name_text(ast_names, field.name)}`", "each short option must select only one `#CLI` field.", "give `{first}` or `{ast_name_text(ast_names, field.name)}` a different `short:` value"))
-    }
-}
-
-// The field that selected short option `short` before `field_name` takes it
-// (`names` holds each short option, `fields` its field by id).
-sema_registration_cli_short_take: fn(names: ^NameTable, fields: ^[String], short: String, field_name: String) -> String? {
-    id: name_index(name_intern(^names, short))
-    if id == fields.len() {
-        fields.push("")
-        fields[id] = field_name
-        return None
-    }
-    previous: fields[id]
-    fields[id] = field_name
-    Val(previous)
-}
-
-// E1344: a command word may name neither a root flag nor another command. A
-// word that names a root flag is not recorded as a command.
-sema_registration_cli_command_word: fn(command: String, span: Span, seen_flags: NameTable, seen_commands: ^NameTable, diagnostics: ^[Diagnostic]) {
-    ^collides: name_find(seen_flags, command) != None
-    if !collides {
-        known: name_count(seen_commands)
-        collides = name_index(name_intern(^seen_commands, command)) < known
-    }
-    if collides {
-        diagnostics.push(sema_error("E1344", span, "CLI command `{command}` collides with another command or root flag", "a program struct has one command namespace and one root flag namespace; a word cannot name both.", "rename the command or the root field so every command word is unique"))
-    }
-}
-
-// A command takes the shared program struct at most once, first and read-only
-// (bound members only), and otherwise only scalar or optional scalar,
-// non-variadic parameters with literal defaults.
-sema_registration_cli_callable_params: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, command: String, shared_type: String?, diagnostics: ^[Diagnostic]) {
-    ^shared_slots: [Int]{}
-    if shared_type == .Val(shared_name) {
-        loop (index, param) in function.params {
-            leaf: sema_registration_cli_named_leaf(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty)) ?? skip
-            if leaf == shared_name { shared_slots.push(index) }
-        }
-        if shared_slots.len() > 1 || (shared_slots.len() == 1 && shared_slots[0] != 0) {
-            diagnostics.push(sema_registration_e1345(ast_names, command, function.name_span, "a bound function may receive the shared program struct only once, as its first parameter"))
-        }
-    }
-    loop (index, param) in function.params {
-        if param.name == NAME_SELF {
-            if shared_type != None {
-                diagnostics.push(sema_registration_e1345(ast_names, command, param.name_span, "a bound function receives shared state as an ordinary first program-struct parameter, not as a method receiver"))
-            }
-            skip
-        }
-        if shared_slots.contains(index) {
-            if param.convention != AccessConvention.Read {
-                diagnostics.push(sema_registration_e1345(ast_names, command, param.name_span, "the shared program-struct parameter must be read-only"))
-            }
-            skip
-        }
-        if param.variadic || param.variadic_bound_list != None {
-            diagnostics.push(sema_registration_e1345(ast_names, command, param.name_span, "command parameters cannot be variadic; use one scalar or optional scalar parameter per input"))
-            skip
-        }
-        if !sema_registration_cli_field_mapped(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, param.ty)) {
-            diagnostics.push(sema_registration_e1345(ast_names, command, param.ty_span, "every command parameter must be a CLI scalar or optional scalar"))
-        }
-        if param.default == .Val(default) && !sema_registration_cli_literal_default(ast_names, tables, default) {
-            diagnostics.push(sema_registration_e1345(ast_names, command, param.name_span, "a command default must be a CLI compile-time scalar value"))
-        }
-    }
-}
-
-// A literal Int, Float, Bool or String, under any parentheses.
-sema_registration_cli_literal_default: fn(ast_names: NameTable, tables: ASTTables, expr: ExprNode) -> Bool {
-    current: sema_registration_cli_without_parens(tables, tables, expr)
-    if ast_expr_kind(tables, current) == {
-        .Int | .Float | .Bool | .Str -> true
-        .StrMatchLit | .BinMatchLit | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
-    }
-}
-
-// The last `.` segment of a named type.
-sema_registration_cli_named_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
-    if types_view(type_table, type_delta, ty) == .Named(name) {
-        parts: name.split(".").to_list()
-        return Val(parts[parts.len() - 1])
-    }
-    None
-}
-
-// The module function a bound CLI member names.
-sema_registration_cli_binding_target: fn(tables: ASTTables, items: [Item], target: ExprNode) -> Func? {
-    current: sema_registration_cli_without_parens(tables, tables, target)
-    if ast_expr_kind(tables, current) == .Ident {
-        ident_view: ast_expr_ident(tables, current)
-        name: ident_view.name
-        loop item in items {
-            if item == .Func(function) && function.name == name { return Val(function) }
-        }
-    }
-    None
-}
-
-sema_registration_cli_without_parens: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode {
+// Strips enclosing parentheses from an AST expression node.
+sema_expr_without_parens: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode {
     ^current: expr
     loop {
         if ast_over_expr_kind(tables, own, current) != .Paren { break }
         current = ast_over_expr_paren(tables, own, current).value
     }
     current
-}
-
-// The first marker named `name`.
-sema_registration_cli_marker: fn(ast_names: NameTable, markers: [Marker], name: String) -> Marker? {
-    loop marker in markers {
-        if ast_name_text(ast_names, marker.name) == name { return Val(marker) }
-    }
-    None
-}
-
-// The written option of a field's `#Arg(flag_only:, short:,
-// env:)` bound to `name`, by label or by position.
-sema_registration_cli_arg_option: fn(ast_names: NameTable, markers: [Marker], name: String) -> ExprNode? {
-    marker: sema_registration_cli_marker(ast_names, markers, MARKER_ARG) ?? return None
-    parameters: [String]{"flag_only", "short", "env"}
-    loop index in 0..<marker.args.len() {
-        ^bound: if index < parameters.len() { parameters[index] } else { "" }
-        if index < marker.arg_labels.len() && marker.arg_labels[index] == .Val(label) {
-            bound = ast_name_text(ast_names, label.name)
-        }
-        if bound != name { skip }
-        if marker.args[index] == .Expr(value) { return Val(value) }
-        return None
-    }
-    None
-}
-
-// An `#Arg` option's one literal string.
-sema_registration_cli_literal: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode) -> String? {
-    if ast_over_expr_kind(tables, own, value) != .Str { return None }
-    // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-    parts: ast_view_owned(ast_over_expr_str(tables, own, value).parts)
-    if parts.len() == 1 {
-        if parts[0] == .Lit(text) { return Val(ast_over_name_text(ast_names, own, text)) }
-    }
-    None
-}
-
-sema_registration_cli_true: fn(tables: ASTTables, value: ExprNode) -> Bool {
-    if ast_expr_kind(tables, value) == .Bool { return ast_expr_bool(tables, value).value }
-    false
-}
-
-// Whether the field's `#Arg` says `flag_only: true`.
-sema_registration_cli_arg_flag_only: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> Bool {
-    value: sema_registration_cli_arg_option(ast_names, markers, "flag_only") ?? return false
-    sema_registration_cli_true(tables, value)
-}
-
-// The `#Arg` option's text (`short:` or `env:`), when it is one literal string.
-sema_registration_cli_arg_text: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, markers: [Marker], name: String) -> String? {
-    value: sema_registration_cli_arg_option(ast_names, markers, name) ?? return None
-    sema_registration_cli_literal(ast_names, tables, own, value)
-}
-
-// `Bool` is a flag; `T?` of a CLI scalar is an optional option; any other CLI
-// scalar is a defaulted or required option.
-sema_registration_cli_field_kind: fn(type_table: Interner, type_delta: ^[InternerDelta], field: Field) -> SemaRegistrationCLIFieldKind? {
-    if field.ty == .Bool { return Val(SemaRegistrationCLIFieldKind.Flag) }
-    if field.ty == .Option(inner) {
-        if sema_registration_cli_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, inner)) {
-            return Val(SemaRegistrationCLIFieldKind.OptionalOption)
-        }
-        return None
-    }
-    if !sema_registration_cli_scalar(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, field.ty)) { return None }
-    ^defaulted: field.default != None
-    loop marker in field.serde_markers {
-        if marker.name == NAME_DEFAULT { defaulted = true }
-    }
-    if defaulted { return Val(SemaRegistrationCLIFieldKind.DefaultedOption) }
-    Val(SemaRegistrationCLIFieldKind.RequiredOption)
-}
-
-sema_registration_e1319: fn(marker: String, field: String, why: String, fix: String, span: Span) -> Diagnostic {
-    sema_error("E1319", span, "`#{marker}` has no CLI mapping for field `{field}`", why, fix)
-}
-
-sema_registration_e1345: fn(ast_names: NameTable, name: String, span: Span, why: String) -> Diagnostic {
-    sema_error("E1345", span, "CLI command member `{name}` has no callable shape", why, "bind a visible function with scalar parameters and, at most, one first read-only parameter of the program-struct type")
-}
-
-// The `#CLI` standard-pack test: `#CLI(Standard)`.
-sema_registration_cli_standard: fn(ast_names: NameTable, tables: ASTTables, markers: [Marker]) -> Bool {
-    loop marker in markers {
-        if ast_name_text(ast_names, marker.name) != MARKER_CLI { skip }
-        loop argument in marker.args {
-            if argument == .Expr(value) && ast_expr_kind(tables, value) == .Ident && ast_name_text(ast_names, ast_expr_ident(tables, value).name) == "Standard" {
-                return true
-            }
-        }
-    }
-    false
-}
-
-// A CLI scalar, or an optional one.
-sema_registration_cli_field_mapped: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == .Option(inner) { return sema_registration_cli_scalar(type_table, type_delta, inner) }
-    sema_registration_cli_scalar(type_table, type_delta, ty)
-}
-
-// `Int` (and an inline range), `Float`, `Bool`, `String`, `Path`.
-sema_registration_cli_scalar: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Int | .InlineRange(_, _, _) | .Float | .Bool | .String -> true
-        .Never -> false
-        .Named(name) -> name == "Path"
-        .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
-// The marker's first argument when it is one literal string.
-sema_registration_cli_marker_string: fn(ast_names: NameTable, tables: ASTTables, marker: Marker) -> String? {
-    if marker.args.len() == 0 { return None }
-    if marker.args[0] == .Expr(value) { return sema_registration_cli_literal(ast_names, tables, tables, value) }
-    None
 }
 
 // On every type that derives a codec explicitly, a container `#Rename(.Case)`
@@ -7375,6 +7028,8 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     sema_registration_index_callables(^graph)
     sema_registration_index_impl_traits(^type_delta, ^graph, threads)!
     sema_registration_flush_delta(^graph, ^type_delta)
+    sema_registration_synthesize_entry_thunks(^type_delta, ^graph)
+    sema_registration_flush_delta(^graph, ^type_delta)
     // The C guest boundary (import surface, export surface, symbol
     // collisions) is checked once every declaration is registered, before any
     // body is checked.
@@ -7395,6 +7050,240 @@ sema_registration_prepare_graph_with_hooks: fn(inputs: ^^[SemaRegistrationModule
     sema_registration_index_nominal_views(^type_delta, ^graph)
     sema_registration_flush_delta(^graph, ^type_delta)
     graph
+}
+
+SEMA_ENTRY_RUN_NAME: "__jet_entry_run"
+
+sema_entry_output_wrapper: fn(address: String) -> String {
+    "{SEMA_ENTRY_RUN_NAME}_{unicode.lower(address)}"
+}
+
+priv SemaEntryThunkTarget: struct {
+    wrapper: String,
+    callee: String,
+    param_ty: TypeID,
+    target_mod_idx: Int,
+    alias: String?,
+    fallible: Bool,
+}
+
+// Generic entry-point protocol (EntryArgs / EntryDispatch):
+// 1. Marks compiler-generated EntryArgs/EntryDispatch impl methods with
+//    `toolchain_entry = true` and `__jet_entry_parse` with `is_cold = true`.
+// 2. Reports E1345 for any struct carrying callable bindings (`cli_bindings`)
+//    that does not satisfy `EntryArgs`.
+// 3. Synthesizes `__jet_entry_run` / `__jet_entry_run_<lower(const)>` thunks
+//    with `compiler_generated = true` and `toolchain_entry = true` for any
+//    1-param `run` or `Output.Executable` whose parameter satisfies `EntryArgs`.
+sema_registration_synthesize_entry_thunks: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph) {
+    // 1. Propagate `toolchain_entry` and `is_cold` onto compiler-generated
+    //    `EntryArgs` / `EntryDispatch` impl methods across all modules.
+    loop mod_idx in 0..<graph.modules.len() {
+        loop item_idx in 0..<graph.modules[mod_idx].program.items.len() {
+            if graph.modules[mod_idx].program.items[item_idx] == .Impl(impl_def) {
+                trait_name: sema_graph_name_text(graph, impl_def.trait_name)
+                if trait_name == "EntryArgs" || trait_name == "EntryDispatch" {
+                    ^updated_impl: impl_def
+                    ^changed: false
+                    loop m_idx in 0..<updated_impl.methods.len() {
+                        if updated_impl.methods[m_idx].compiler_generated {
+                            m_name: sema_graph_name_text(graph, updated_impl.methods[m_idx].name)
+                            updated_impl.methods[m_idx].toolchain_entry = true
+                            if m_name == "__jet_entry_parse" {
+                                updated_impl.methods[m_idx].is_cold = true
+                            }
+                            changed = true
+                        }
+                    }
+                    if changed {
+                        graph.modules[mod_idx].program.items[item_idx] = Item.Impl{value: updated_impl}
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Guard against callable bindings on structs without `EntryArgs`.
+    loop mod_idx in 0..<graph.modules.len() {
+        if module_is_core(graph.modules[mod_idx].module_identity) { skip }
+        mod_id: graph.modules[mod_idx].module_identity
+        ^e1345s: [Diagnostic]{}
+        loop item in graph.modules[mod_idx].program.items {
+            if item == .Struct(definition) && definition.cli_bindings.len() > 0 {
+                struct_ty: types_make(graph.interner, ^type_delta, TypeView.Named{name: sema_graph_name_text(graph, definition.name)})
+                if sema_type_bound_satisfied_with_generics(^type_delta, graph, struct_ty, "EntryArgs", mod_id, [TGenericParam]{}) != Val(true) {
+                    loop binding in definition.cli_bindings {
+                        e1345s.push(sema_error("E1345", binding.name_span, "CLI command member `{sema_graph_name_text(graph, binding.name)}` has no callable shape", "a callable member is only valid inside a `#CLI` program struct", "bind a visible function with scalar parameters and, at most, one first read-only parameter of the program-struct type"))
+                    }
+                }
+            }
+        }
+        if e1345s.len() > 0 {
+            loop diagnostic in e1345s {
+                sema_registration_push_graph_diagnostic(^graph, mod_idx, diagnostic)
+            }
+            graph.complete = false
+        }
+    }
+
+    if !graph.complete { return }
+
+    // 3. Synthesize entry thunks for 1-param `run` and `Output.Executable` entries.
+    ^added_any: false
+    loop mod_idx in 0..<graph.modules.len() {
+        if module_is_core(graph.modules[mod_idx].module_identity) { skip }
+        targets: sema_registration_collect_entry_targets(^type_delta, graph, mod_idx)
+        if targets.len() == 0 { skip }
+        ^thunks: [Func]{}
+        loop target in targets {
+            if sema_registration_module_has_func(graph, mod_idx, target.wrapper) { skip }
+            target_mod_id: graph.modules[target.target_mod_idx].module_identity
+            if !sema_output_entry_arg_parameter(^type_delta, graph, target_mod_id, target.param_ty) { skip }
+            has_dispatch: sema_type_bound_satisfied_with_generics(^type_delta, graph, target.param_ty, "EntryDispatch", target_mod_id, [TGenericParam]{}) == Val(true)
+            ^type_ref: ""
+            if types_view(graph.interner, type_delta, target.param_ty) == .Named(written) {
+                if target.alias == .Val(alias) && !written.contains(".") {
+                    type_ref = "{alias}.{written}"
+                } else {
+                    type_ref = written
+                }
+            }
+            if type_ref == "" { skip }
+            ^source: ""
+            if has_dispatch {
+                source = "{target.wrapper}: fn() Err! {{\n    {type_ref}.__jet_entry_dispatch() !! return Err(err)\n    Ok()\n}}\n"
+            } else {
+                ^field_inits: [String]{}
+                if sema_type_resolve_nominal_row(^type_delta, graph, target.param_ty, target_mod_id) == .Val(row) {
+                    if graph.modules[row.module_index].nominals[row.row].source == .SourceAST(ast_item) {
+                        if ast_item == .Struct(definition) {
+                            loop field in definition.fields {
+                                if field.computed == None {
+                                    fname: sema_graph_name_text(graph, field.name)
+                                    field_inits.push("{fname}: __p.{fname}")
+                                }
+                            }
+                        }
+                    }
+                }
+                call_stmt: if target.fallible { "{target.callee}({type_ref}{{{field_inits.join(", ")}}}) !! return Err(err)" } else { "{target.callee}({type_ref}{{{field_inits.join(", ")}}})" }
+                source = "{target.wrapper}: fn() Err! {{\n    __argv: {type_ref}.__jet_entry_argv()\n    __p: {type_ref}.__jet_entry_parse(__argv) !! return Err(err)\n    {call_stmt}\n    Ok()\n}}\n"
+            }
+            source_bytes: source.bytes()
+            ^lexed: lex_generated(source_bytes)
+            ^resolved: name_table_resolve(graph.interner.names, lexed.tables.names)
+            name_table_merge_resolved(^graph.interner.names, lexed.tables.names, ^resolved)
+            lexed_sweep_names(^lexed, resolved.remap)
+            parsed: ast_merge_late_names(^graph.interner.names, parse_lexed_with_source(^^lexed, source_bytes, parser_line_starts(source_bytes)))
+            if parsed.diagnostics.len() > 0 { skip }
+            loop item in parsed.program.items {
+                copied: ast_copy_item(parsed.program.tables, parsed.program.tables, item, ^graph.modules[mod_idx].program.tables)
+                if copied == .Func(function) {
+                    ^thunk: function
+                    thunk.compiler_generated = true
+                    thunk.toolchain_entry = true
+                    thunks.push(thunk)
+                }
+            }
+        }
+        if thunks.len() == 0 { skip }
+        row_text: module_text(graph.module_table, graph.modules[mod_idx].module_identity)
+        source_file: graph.modules[mod_idx].source_file
+        source_origin: graph.modules[mod_idx].source_origin
+        source_segments: graph.modules[mod_idx].source_segments
+        ^problems: [Diagnostic]{}
+        ^module_row: graph.modules[mod_idx]
+        loop thunk in thunks {
+            item: Item.Func{value: thunk}
+            slot: module_row.program.items.len()
+            ^_: sema_registration_add_root(graph.interner, ^type_delta, graph.interner.names, ^module_row, row_text, ^graph.symbols, item, source_file, source_origin, source_segments, ^problems, slot)
+            module_row.program.items.push(^^item)
+            added_any = true
+        }
+        graph.modules[mod_idx] = module_row
+        loop problem in problems {
+            sema_registration_push_graph_diagnostic(^graph, mod_idx, problem)
+        }
+    }
+    if added_any {
+        sema_registration_index_callables(^graph)
+    }
+}
+
+priv sema_registration_module_has_func: fn(graph: SemaRegistrationGraph, mod_idx: Int, name: String) -> Bool {
+    loop item in graph.modules[mod_idx].program.items {
+        if item == .Func(function) && sema_graph_name_text(graph, function.name) == name { return true }
+    }
+    false
+}
+
+priv sema_registration_find_one_param_fn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, mod_idx: Int, name: String) -> TypeID {
+    loop item in graph.modules[mod_idx].program.items {
+        if item == .Func(function) && sema_graph_name_text(graph, function.name) == name && function.params.len() == 1 {
+            return types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
+        }
+    }
+    type_none()
+}
+
+priv sema_registration_one_param_fn_fallible: fn(graph: SemaRegistrationGraph, mod_idx: Int, name: String) -> Bool {
+    loop item in graph.modules[mod_idx].program.items {
+        if item == .Func(function) && sema_graph_name_text(graph, function.name) == name && function.params.len() == 1 {
+            if function.return_type == None && name == "run" { return true }
+            if function.return_type == .Val(ret_ty) {
+                if ret_ty == .Result(_, err) {
+                    return err != Type.Never
+                }
+            }
+            return false
+        }
+    }
+    false
+}
+
+priv sema_registration_collect_entry_targets: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, mod_idx: Int) -> [SemaEntryThunkTarget] {
+    ^targets: [SemaEntryThunkTarget]{}
+    run_param: sema_registration_find_one_param_fn(^type_delta, graph, mod_idx, "run")
+    if !type_is_none(run_param) {
+        targets.push(SemaEntryThunkTarget{wrapper: SEMA_ENTRY_RUN_NAME, callee: "run", param_ty: run_param, target_mod_idx: mod_idx, alias: None, fallible: sema_registration_one_param_fn_fallible(graph, mod_idx, "run")})
+    }
+    tables: graph.modules[mod_idx].program.tables
+    output_ty: types_syntax(graph.interner, type_delta, types_make(graph.interner, ^type_delta, TypeView.Named{name: "Output"}))
+    loop item in graph.modules[mod_idx].program.items {
+        if item == .Const(definition) {
+            if definition.ty != Val(output_ty) { skip }
+            if ast_expr_kind(tables, definition.value) != .EnumLit { skip }
+            enum_lit_view: ast_expr_enum_lit(tables, definition.value)
+            if sema_graph_name_text(graph, enum_lit_view.variant) != "Executable" { skip }
+            loop arg in enum_lit_view.args {
+                if arg == .Named(label, value) && sema_graph_name_text(graph, label) == "entry" {
+                    wrapper: sema_entry_output_wrapper(sema_graph_name_text(graph, definition.name))
+                    if ast_expr_kind(tables, value) == .Ident {
+                        fn_name: sema_graph_name_text(graph, ast_expr_ident(tables, value).name)
+                        param_ty: sema_registration_find_one_param_fn(^type_delta, graph, mod_idx, fn_name)
+                        if !type_is_none(param_ty) {
+                            targets.push(SemaEntryThunkTarget{wrapper: wrapper, callee: fn_name, param_ty: param_ty, target_mod_idx: mod_idx, alias: None, fallible: sema_registration_one_param_fn_fallible(graph, mod_idx, fn_name)})
+                        }
+                    } else if sema_output_path(graph.interner.names, tables, value) == .Val(path) && path.members.len() == 1 {
+                        alias: path.root
+                        fn_name: sema_graph_name_text(graph, path.members[0].name)
+                        loop imp in graph.modules[mod_idx].imports {
+                            if sema_graph_name_text(graph, imp.declaration.alias) == alias {
+                                if sema_registration_module_index(graph, imp.target_module_identity) == .Val(target_mod) {
+                                    param_ty: sema_registration_find_one_param_fn(^type_delta, graph, target_mod, fn_name)
+                                    if !type_is_none(param_ty) {
+                                        targets.push(SemaEntryThunkTarget{wrapper: wrapper, callee: "{alias}.{fn_name}", param_ty: param_ty, target_mod_idx: target_mod, alias: Val(alias), fallible: sema_registration_one_param_fn_fallible(graph, target_mod, fn_name)})
+                                    }
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    targets
 }
 
 // Seeds the graph's shared Interner with every registered nominal spelling

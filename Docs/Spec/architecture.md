@@ -59,6 +59,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.auth` | Kernel | `Core/Auth/Auth.jet` and the crypto entropy kernel; comptime marshals values. |
 | `core.compress.gzip` | Host | Native compression boundary; comptime rejects unavailable calls. |
 | `core.compress.zstd` | Host | Native compression boundary; comptime rejects unavailable calls. |
+| `core.cli` | Kernel | `Core/CLI/CLI.jet`; `#CLI` and `#Arg` markers, option parsing, and schema records. |
 | `core.compute` | Kernel | `Core/Compute/Compute.jet`; comptime marshals values. |
 | `core.crypto` | Kernel | `Core/Crypto/` owns typed crypto rules; every engine marshals values. |
 | `core.crypto.expert` | Kernel | The audited raw-byte route shares the crypto Prelude symbols; the `#Unsafe` gate is policy, not a second engine implementation. |

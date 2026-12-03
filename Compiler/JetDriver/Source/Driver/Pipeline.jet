@@ -154,7 +154,9 @@ use {
         SemaLocalSpliceDemand,
         SemaLocalSpliceInto,
         sema_finalize_program,
-        sema_cli_entry_output_wrapper,
+        SEMA_ENTRY_RUN_NAME,
+        sema_entry_output_wrapper,
+        sema_type_resolve_nominal_row,
         sema_output_legacy_run_contract,
         sema_output_resolve,
         SemaOutputIntent,
@@ -181,7 +183,6 @@ use {
         sema_dsl_reports,
         sema_dsl_parse_result_errors,
         sema_dsl_run_absent,
-        sema_cli_command_record,
         sema_marker_is_guest_export,
         sema_guest_runtime_binding,
         sema_source_location_at,
@@ -216,6 +217,15 @@ use {
         ast_tables,
         ast_tables_transfer,
         ast_name_text,
+        CLICommandSchema,
+        CLIInputSchema,
+        CLISubcommandSchema,
+        JobFact,
+        JobRegistry,
+        cli_schema_wrap_with_jobs,
+        encode_record,
+        type_none,
+        types_intern_syntax,
 
         DSLRegionFact,
         DSLSemanticTokenFact,
@@ -1455,10 +1465,10 @@ jet_driver_resolve_entry_key: fn(load: JetDriverLoadResult, ast_names: NameTable
                     diagnostics.push(jet_driver_diagnostic_at_loaded_site(load, owner_identity, "E0003", output.definition, "the selected Output entry has no unique checked function identity", "Output entry identity is retained from its registered callable", "retain the canonical function key through checking"))
                     return None
                 }
-                // An entry with its typed CLI parameter starts at the
-                // generated wrapper of its Output (Registration/CliEntry.jet).
+                // An entry with a typed EntryArgs parameter starts at its
+                // synthesized entry thunk (Registration/Items.jet).
                 if output.params.len() == 1 {
-                    wrapper_key: symbol_key_text(SymbolKind.Function, module_text(table, source_module.module_identity), "", sema_cli_entry_output_wrapper(output.address))
+                    wrapper_key: symbol_key_text(SymbolKind.Function, module_text(table, source_module.module_identity), "", sema_entry_output_wrapper(output.address))
                     if jet_driver_function_key_count(functions, wrapper_key) == 1 {
                         return Val(wrapper_key)
                     }
@@ -1538,13 +1548,13 @@ jet_driver_function_key_count: fn(functions: [FnBody], key: String) -> Int {
 }
 
 // jet_driver_default_run_entry over the checked functions: the entry
-// module's `run: fn`, when it takes no parameter, else the generated
-// `__jet_cli_run` of a typed `run: fn(args: T)`.
+// module's `run: fn`, when it takes no parameter, else the synthesized
+// `__jet_entry_run` of a typed `run: fn(args: T)`.
 jet_driver_default_run_key: fn(load: JetDriverLoadResult, functions: [FnBody]) -> String? {
     // A `meta.rewrite_body` module that replaced the entry file's `run`
     // holds it (jet_driver_entry_run_module).
     key: symbol_key_text(SymbolKind.Function, module_text(load.module_table, load.entry_run_module ?? load.entry_module_identity), "", "run")
-    typed_key: symbol_key_text(SymbolKind.Function, module_text(load.module_table, load.entry_module_identity), "", "__jet_cli_run")
+    typed_key: symbol_key_text(SymbolKind.Function, module_text(load.module_table, load.entry_module_identity), "", SEMA_ENTRY_RUN_NAME)
     ^typed: false
     loop function in functions {
         if function.key == typed_key && function.params.len() == 0 { typed = true }
@@ -1556,6 +1566,58 @@ jet_driver_default_run_key: fn(load: JetDriverLoadResult, functions: [FnBody]) -
         return None
     }
     None
+}
+
+// Collects the `jet.command` metadata record for the entry program by reading
+// the entry parameter type's evaluated `__jet_section_command_<T>` `[U8]`
+// constant (when present) and wrapping it with the entry module's `JobRegistry`
+// facts via `cli_schema_wrap_with_jobs`.
+jet_driver_collect_command_record: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, comptime_values: [SemaComptimeItemValue]) -> [U8] {
+    ^jobs: [JobFact]{}
+    loop module_row in graph.modules {
+        if module_row.module_identity != graph.entry_module_identity { skip }
+        jobs = JobRegistry.from_items(graph.interner.names, module_row.program.tables, module_row.declarations).jobs
+        ^param_ty: type_none()
+        loop item in module_row.program.items {
+            if item == .Func(function) && ast_name_text(graph.interner.names, function.name) == "run" && function.params.len() == 1 {
+                param_ty = types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
+                break
+            }
+        }
+        if !type_is_none(param_ty) {
+            if sema_type_resolve_nominal_row(^type_delta, graph, param_ty, module_row.module_identity) == .Val(row) {
+                owner_mod: graph.modules[row.module_index]
+                struct_name: owner_mod.nominals[row.row].symbol.name
+                const_name: "__jet_section_command_{struct_name}"
+                const_key: symbol_key_text(SymbolKind.Constant, module_text(graph.module_table, owner_mod.module_identity), "", const_name)
+                loop item in owner_mod.program.items {
+                    if item == .Const(definition) && ast_name_text(graph.interner.names, definition.name) == const_name {
+                        if definition.ct == .Val(.Bytes(payload)) {
+                            return cli_schema_wrap_with_jobs(payload, jobs)
+                        }
+                        break
+                    }
+                }
+                loop evaluated in comptime_values {
+                    if evaluated.key == const_key {
+                        if evaluated.value == .Bytes(payload) {
+                            return cli_schema_wrap_with_jobs(payload, jobs)
+                        }
+                        if evaluated.value == .List(entries) {
+                            ^payload: [U8]{}
+                            loop entry in entries {
+                                if entry == .Int(b) { payload.push(U8{b & 255}) }
+                            }
+                            return cli_schema_wrap_with_jobs(payload, jobs)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        break
+    }
+    encode_record(CLICommandSchema{entry_type: "", description: None, inputs: [CLIInputSchema]{}, commands: [CLISubcommandSchema]{}, jobs: jobs, standard: false, version: None})
 }
 
 jet_driver_empty_compile_trace: fn() -> JetDriverCompileTrace {
@@ -6240,10 +6302,10 @@ jet_driver_prunable_entry_modules: fn(load: JetDriverLoadResult, modules: [SemaG
 // The functions of `modules` (jet_driver_prunable_entry_modules) that
 // `dead_code: remove` lowers with no call reaching them: the entry
 // `entry_key` and the functions entry resolution names beside it (the entry
-// module's `run`, which a typed CLI's generated `__jet_cli_run` may never
+// module's `run`, which a typed entry's generated `__jet_entry_run` may never
 // call, and each selected Output's function, whose generated wrapper may be
 // the entry; jet_driver_resolve_entry_key); every function the compiler
-// generated or injected (a `__jet_` name, as the typed CLI's run and parse,
+// generated or injected (a `__jet_` name, such as an entry thunk or parse impl,
 // and the Prelude error conversions a `?` calls) or that is a `#Job`
 // (ir_entry_function selects one by the program's first word), scheduled by
 // `#Every`, in a web partition or under any other marker (an `#Export(c)`
@@ -8840,7 +8902,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     jet_driver_trace_step_begin(request.trace_sink, "driver.prelower.registration")
     c_export_rows: jet_driver_c_export_rows(registration_graph, load.entry_module_identity)
     job_rows: jet_driver_job_rows(registration_graph, load.entry_module_identity)
-    command_record: sema_cli_command_record(^td_reg, registration_graph)
+    command_record: jet_driver_collect_command_record(^td_reg, registration_graph, comptime_values)
     budget_spans: jet_driver_effect_budget_name_spans(load, registration_graph)
     budget_roots: jet_driver_package_effect_roots(load, registration_graph)
     // A user module only compile-time code uses is left out like an
@@ -9370,45 +9432,37 @@ jet_driver_release_facts_aside: fn(checked: Int, facts: ^^[SemaCheckedFacts]) {
 // a function that runs only through a value still lists its effects. The
 // maximal row an open-world call seeds into `solved` is a ceiling fact (E0743),
 // not an effect the program performs; a written C call with no declared root
-// lists `FFI.C` as a direct effect. The generated typed-CLI entry
-// `__jet_cli_run` and the parser it calls, `__jet_cli_parse` of its module
-// (`__jet_cli_parse_<binding>` for `__jet_cli_run_<binding>`; JetSema
-// Registration/CliEntry.jet), read argv and its env fallbacks, print help and
-// exit on a refusal through Core; that parse is the toolchain's, so only the
-// user functions they dispatch to contribute required effects. The platform
-// contract's env reads (jet_driver_toolchain_env_read) are the toolchain's too.
+// lists `FFI.C` as a direct effect. Toolchain entry thunks and generated entry
+// argument parsers (`FnBody.toolchain_entry`) read argv and env fallbacks,
+// print help and exit on a refusal through Core; that parse is the toolchain's,
+// so only the user functions they dispatch to contribute required effects. The
+// platform contract's env reads (jet_driver_toolchain_env_read) are the
+// toolchain's too.
 jet_driver_required_effects: fn(functions: [FnBody], entry_key: String) -> [String] {
     // Each key's first row: a hashed map, only looked up.
     by_key: ir_first_function_rows(functions)
     ^pending: [Int]{}
     if ir_function_rows_get(by_key, entry_key) == .Val(entry) { pending.push(entry) }
     ^seen: ([loop _ in functions { false }])
-    ^parser: -1
     ^required: [String]{}
     loop pending.len() > 0 {
         index: pending.pop() ?? break
         if seen[index] { skip }
         seen[index] = true
-        cli: index == parser || (functions[index].name.starts_with("__jet_cli_run") && functions[index].key == entry_key)
-        if !cli {
+        toolchain: functions[index].toolchain_entry
+        if !toolchain {
             loop effect_name in functions[index].effects.direct { required.push(effect_name.copy()) }
         }
         loop edge in functions[index].effects.call_edges {
             callee: ir_function_rows_get(by_key, edge) ?? skip
             if jet_driver_toolchain_env_read(functions[callee]) { skip }
-            if cli && functions[callee].module_name.starts_with("core.") { skip }
-            if cli && index != parser && functions[callee].module_identity == functions[index].module_identity && functions[callee].name == functions[index].name.replace("__jet_cli_run", "__jet_cli_parse") {
-                parser = callee
-            }
+            if toolchain && functions[callee].module_name.starts_with("core.") { skip }
             pending.push(callee)
         }
         loop edge in functions[index].effects.value_edges {
             callee: ir_function_rows_get(by_key, edge) ?? skip
             if jet_driver_toolchain_env_read(functions[callee]) { skip }
-            if cli && functions[callee].module_name.starts_with("core.") { skip }
-            if cli && index != parser && functions[callee].module_identity == functions[index].module_identity && functions[callee].name == functions[index].name.replace("__jet_cli_run", "__jet_cli_parse") {
-                parser = callee
-            }
+            if toolchain && functions[callee].module_name.starts_with("core.") { skip }
             pending.push(callee)
         }
     }
@@ -9968,20 +10022,16 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
             }
         }
     }
-    // The generated typed-CLI entry `__jet_cli_run…` and the parser it calls
+    // Toolchain entry thunks and compiler-generated entry argument parsers
     // read argv, print help and exit through Core as the toolchain's parse
     // (jet_driver_required_effects): those Core calls are not the package's
     // own code, so only the user functions they dispatch to are charged.
-    ^cli: ([loop _ in functions { false }])
+    cli: ([loop function in functions { function.toolchain_entry }])
     ^has_cli: false
-    if functions[entry_row].name.starts_with("__jet_cli_run") {
-        has_cli = true
-        cli[entry_row] = true
-        parse_name: functions[entry_row].name.replace("__jet_cli_run", "__jet_cli_parse")
-        loop (index, function) in functions {
-            if function.module_identity == functions[entry_row].module_identity && function.name == parse_name {
-                cli[index] = true
-            }
+    loop flag in cli {
+        if flag {
+            has_cli = true
+            break
         }
     }
     // Each reached function's own-package effects, to a fixpoint over the

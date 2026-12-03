@@ -289,6 +289,9 @@ sema_marker_rules_site_value: fn(ast_names: NameTable, tables: ASTTables, value:
 }
 
 sema_marker_rules_type_kind: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TAppliedRuleArgKind {
+    if types_view(type_table, type_delta, ty) == .Option(inner) {
+        return sema_marker_rules_type_kind(type_table, type_delta, inner)
+    }
     if ty == TYPE_ID_STRING { return TAppliedRuleArgKind.String }
     if ty == TYPE_ID_BOOL { return TAppliedRuleArgKind.Bool }
     if ty == TYPE_ID_INT { return TAppliedRuleArgKind.Int }
@@ -486,7 +489,7 @@ sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDe
 // identifier-kind type is a menu name.
 sema_marker_rules_rule_requires_menu: fn(rule: TAppliedRule, source_type: String, kind: TAppliedRuleArgKind) -> String? {
     if source_type == "[Effect]" { return Val("Effect") }
-    if kind != TAppliedRuleArgKind.Ident || source_type == "Ident" || source_type == "Type" || source_type == "T.default" {
+    if kind != TAppliedRuleArgKind.Ident || source_type == "Ident" || source_type == "Ident?" || source_type == "Type" || source_type == "T.default" {
         return None
     }
     Val(source_type)
@@ -1204,7 +1207,12 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
         ^observation_requests: [SemaComptimeRequest]{}
         ^observe: true
         unit_argument: ast_over_expr_kind(tables, check.tables_own, argument) == .UnitLit
+        free_ident: (source_type == "Ident" || source_type == "Ident?") && binding.kind == TAppliedRuleArgKind.Ident
         if {
+            free_ident -> {
+                observation_checked = sema_marker_rules_names_item(program.registration_graph.interner.names, tables, check.tables_own, argument, source_type)
+                observe = false
+            }
             !declared && (binding.kind == TAppliedRuleArgKind.Ident || binding.kind == TAppliedRuleArgKind.Any || (binding.kind == TAppliedRuleArgKind.DurationOrString && unit_argument) || (binding.kind == TAppliedRuleArgKind.StringOrMenu && sema_marker_rules_names_menu_word(tables, check.tables_own, argument)) || binding.kind == TAppliedRuleArgKind.EffectRoots) -> {
                 observe = false
             }

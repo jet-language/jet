@@ -268,7 +268,7 @@ sema_derive_template_loop_scope: fn(type_table: Interner, type_delta: ^[Interner
         if item == .Const(definition) {
             ^value: definition.ct
             if value == None {
-                value = sema_derive_static_value(type_table, ^type_delta, ast_names, tables, SemaDeriveExpansion{scope: scope, failure: None}, definition.value)
+                value = sema_derive_static_value(type_table, ^type_delta, ast_names, tables, SemaDeriveExpansion{scope: scope}, definition.value)
             }
             known: value ?? skip
             scope.push(NamedCtValue{name: ast_name_text(ast_names, definition.name), value: known})
@@ -640,18 +640,18 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
 // The body of `rule` expanded over `info` in `tables`, a module's chunk:
 // its template is copied there once (`imports`), and the expansion reads
 // that copy. `site` is the marker's span, where a refusal reports.
-sema_user_rule_expand: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, tables: ^ASTTables, imports: ^SemaDeriveImports, rule: SemaUserRule, info: CtValue, site: Span, diagnostics: ^[Diagnostic]) -> [Item]? {
+sema_user_rule_expand: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, tables: ^ASTTables, imports: ^SemaDeriveImports, rule: SemaUserRule, info: CtValue, site: Span, diagnostics: ^[Diagnostic], owner: CtValue?{None}) -> [Item]? {
     row: sema_derive_template_import(graph.modules[rule.module_index].program.tables, ^tables, ^imports, rule.key, rule.body, rule.reports)
     imports.expansions += 1
     local_types: interner()
     ^local_delta: [InternerDelta]{}
-    sema_derive_expand_rule_body(local_types, ^local_delta, ^graph.interner.names, ^tables, imports.templates[row].body, "target", info, Val(rule.receiver), imports.templates[row].reports, Val(site), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes)
+    sema_derive_expand_rule_body(local_types, ^local_delta, ^graph.interner.names, ^tables, imports.templates[row].body, "target", info, Val(rule.receiver), imports.templates[row].reports, Val(site), rule.definition_module, ^diagnostics, rule.origin, rule.reserved_pastes, graph.build_facts.package_version, owner)
 }
 
 // One use site's argument as a known-time value.
 sema_user_rule_argument: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, argument: MarkerCallArg) -> CtValue? {
     if argument == .Expr(expression) {
-        return sema_derive_static_value(type_table, ^type_delta, ast_names, tables, SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, expression)
+        return sema_derive_static_value(type_table, ^type_delta, ast_names, tables, SemaDeriveExpansion{scope: [NamedCtValue]{}}, expression)
     }
     None
 }
@@ -694,7 +694,7 @@ sema_user_rule_receiver: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 bound = sema_user_rule_argument(type_table, ^type_delta, ast_names, tables, marker.args[positional[next_positional]])
                 next_positional += 1
             } else if param.value == .Val(default) {
-                bound = sema_derive_static_value(type_table, ^type_delta, ast_names, declaration_tables, SemaDeriveExpansion{scope: [NamedCtValue]{}, failure: None}, default)
+                bound = sema_derive_static_value(type_table, ^type_delta, ast_names, declaration_tables, SemaDeriveExpansion{scope: [NamedCtValue]{}}, default)
             }
         }
         if bound == .Val(value) { fields.push(NamedCtValue{name: ast_name_text(ast_names, param.name), value: value}) }
@@ -1039,7 +1039,7 @@ sema_user_rule_collect_member: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
         rule: sema_user_rule_body(^type_delta, graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker) ?? skip
         if type_info == None { type_info = sema_user_template_type_info(graph, module_index, owner) }
         info: sema_user_template_member_info(type_info, list, member, at) ?? sema_user_template_handle(graph.interner.names, kind, member)
-        expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics) ?? skip
+        expanded: sema_user_rule_expand(^type_delta, ^graph, ^tables, ^imports, rule, info, marker.span, ^diagnostics, owner: type_info) ?? skip
         if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
         sema_user_rule_accept(^graph.interner.names, items, sema_graph_name_text(graph, marker.name), None, marker.span, ^^expanded, ^generated, ^diagnostics)
     }

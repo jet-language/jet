@@ -42,10 +42,13 @@ use jet_foundation.[
     Call,
     Field,
     FnBody,
+    Item,
     Lambda,
     Measure,
+    ModuleID,
     NodeKind,
     OrFallback,
+    Span,
     StmtKind,
     TEXPR_FIRST_FLAT_ID,
     TExprType,
@@ -156,6 +159,7 @@ body_flat_function: fn(type_delta: [InternerDelta], value: ^^TFunc, arena: ^^Bod
     nodes_fitted: tree.nodes.len() == reserved_nodes
     stmts_fitted: tree.stmts.len() == reserved_stmts
     tree = body_tree_sealed(tree, nodes_fitted, stmts_fitted)
+    flags: if owned_value.synthetic { body_flat_func_flags(program.registration_graph, owned_value.module_identity, owned_value.name, owned_value.source_span) } else { {is_cold: false, toolchain_entry: false} }
     FnBody{
         name: owned_value.name.move(),
         module_name: owned_value.module_name.move(),
@@ -180,6 +184,8 @@ body_flat_function: fn(type_delta: [InternerDelta], value: ^^TFunc, arena: ^^Bod
         is_main: owned_value.is_main,
         line: owned_value.line,
         synthetic: owned_value.synthetic,
+        is_cold: flags.is_cold,
+        toolchain_entry: flags.toolchain_entry,
         is_unsafe: owned_value.is_unsafe,
         unsafe_gate: owned_value.unsafe_gate.move(),
         is_pure: owned_value.is_pure,
@@ -206,6 +212,66 @@ body_flat_function: fn(type_delta: [InternerDelta], value: ^^TFunc, arena: ^^Bod
         local_obligations_truncated: owned_value.local_obligations_truncated,
         tree: tree,
     }
+}
+
+priv body_flat_func_flags: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String, span: Span) -> {is_cold: Bool, toolchain_entry: Bool} {
+    module_index: sema_registration_module_index(graph, module_identity) ?? return {is_cold: false, toolchain_entry: false}
+    body_flat_items_func_flags(graph, graph.modules[module_index].program.items, name, span) ?? {is_cold: false, toolchain_entry: false}
+}
+
+priv body_flat_items_func_flags: fn(graph: SemaRegistrationGraph, items: [Item], name: String, span: Span) -> {is_cold: Bool, toolchain_entry: Bool}? {
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                if sema_graph_name_text(graph, function.name) == name && function.span.start == span.start && function.span.end == span.end {
+                    return Val({is_cold: function.is_cold, toolchain_entry: function.toolchain_entry})
+                }
+            }
+            .Struct(definition) -> {
+                loop method in definition.methods {
+                    if sema_graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
+                        return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
+                    }
+                }
+                loop impl_block in definition.trait_impls {
+                    loop method in impl_block.methods {
+                        if sema_graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
+                            return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
+                        }
+                    }
+                }
+            }
+            .Enum(definition) -> {
+                loop method in definition.methods {
+                    if sema_graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
+                        return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
+                    }
+                }
+                loop impl_block in definition.trait_impls {
+                    loop method in impl_block.methods {
+                        if sema_graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
+                            return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
+                        }
+                    }
+                }
+            }
+            .Impl(definition) -> {
+                loop method in definition.methods {
+                    if sema_graph_name_text(graph, method.name) == name && method.span.start == span.start && method.span.end == span.end {
+                        return Val({is_cold: method.is_cold, toolchain_entry: method.toolchain_entry})
+                    }
+                }
+            }
+            .CodeModule(code_module) -> {
+                if code_module.body == .Val(body) {
+                    found: body_flat_items_func_flags(graph, body, name, span)
+                    if found != None { return found }
+                }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    None
 }
 
 body_tree_sort_nodes_and_types: fn(nodes: ^[BodyNode], expr_types: ^[TExprType]) {

@@ -44,7 +44,6 @@ use {
     jet_sema.[
         SemaSourceOrigin,
         SemaUnitSourceMentions,
-        sema_cli_entry_expand_into,
         sema_marker_rules_applied_row,
         sema_core_error_family_member,
     ]
@@ -252,20 +251,13 @@ jet_driver_parse_job_bytes: fn(job: JetDriverParseJob) -> Int {
 
 // `threads` are the compiler threads a parse may split one unit across
 // (parse_lexed_with_source_threads); runs the full lex -> merge -> sweep ->
-// parse pipeline on a standalone compilation table, then expands CLI entries
-// for user sources.
+// parse pipeline on a standalone compilation table.
 jet_driver_parse_one: fn(job_input: ^^JetDriverParseJob, threads: CompilerThreads) -> JetDriverParsedUnit Err! {
     job: job_input.move()
-    is_user: job.kind == .Source
     ^names: name_table_compilation()
     ^lexed: jet_driver_lex_unit(^^job, threads, names, do_resolve: true)!
     jet_driver_merge_lexed(^names, ^lexed)
-    ^unit: jet_driver_finish_lexed(^^lexed, threads)!
-    if is_user && !jet_driver_has_errors(unit.parsed.diagnostics) {
-        ^td: [InternerDelta]{}
-        sema_cli_entry_expand_into(interner(), ^td, ^unit.parsed.program, ^names)
-    }
-    unit
+    jet_driver_finish_lexed(^^lexed, threads)!
 }
 
 // Step 1 (parallel): lexes one unit, collects its spellings/demand/holds, and
@@ -433,8 +425,7 @@ jet_driver_merge_lexed: fn(compilation_names: ^NameTable, unit: ^JetDriverLexedU
 }
 
 // Steps 3 and 4 (parallel): sweeps the unit's token/literal `Name` ids through
-// `resolve.remap` and parses the unit. Does not run `sema_cli_entry_expand`,
-// which runs on the load thread after the unit's merge.
+// `resolve.remap` and parses the unit.
 jet_driver_finish_lexed: fn(input: ^^JetDriverLexedUnit, threads: CompilerThreads) -> JetDriverParsedUnit Err! {
     ^unit: input.move()
     if unit.kind == JET_DRIVER_LEXED_READY {

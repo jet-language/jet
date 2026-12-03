@@ -104,7 +104,13 @@ SemaCoreCallRoute: enum {
 sema_call_core_import_target: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, alias: String) -> SemaCallImportTarget? {
     graph: program.registration_graph
     module_index: sema_scope_caller_index(environment, graph) ?? return None
-    imported: sema_core_registration_import(program.registration_graph.interner.names, graph.modules[module_index], graph.module_table, alias) ?? return None
+    ^imported_opt: sema_core_registration_import(program.registration_graph.interner.names, graph.modules[module_index], graph.module_table, alias)
+    if imported_opt == None && environment.definition_module != "" {
+        if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_index) {
+            imported_opt = sema_core_registration_import(program.registration_graph.interner.names, graph.modules[def_index], graph.module_table, alias)
+        }
+    }
+    imported: imported_opt ?? return None
     ^module_name: imported.module_name
     target_index: sema_registration_module_index_text(graph, imported.module_name)
     if target_index != None {
@@ -203,6 +209,24 @@ sema_call_core_import_is_unshadowed: fn(environment: SemaScopeEnvironment, progr
             }
             if skip_binding { skip }
             if visible_symbol.id == binding.symbol.id { return true }
+        }
+    }
+    if environment.definition_module != "" {
+        if sema_registration_module_index_text(graph, environment.definition_module) == .Val(def_index) {
+            loop import in graph.modules[def_index].imports {
+                loop binding in import.bindings {
+                    if import.target_module_identity != target_identity && binding.target_module_identity != target_identity {
+                        skip
+                    }
+                    if binding.local != target.alias { skip }
+                    skip_binding: if target.item == {
+                        .Val(item) -> binding.original != item
+                        .None -> binding.symbol.kind != SymbolKind.Import
+                    }
+                    if skip_binding { skip }
+                    if visible_symbol.id == binding.symbol.id { return true }
+                }
+            }
         }
     }
     return false
@@ -1762,59 +1786,4 @@ sema_data_db_decode_args: fn(type_delta: ^[InternerDelta], args: [CallArg], type
     names: sema_data_db_names(^type_delta, target, program, environment, ^check, span)
     bound.push(CallArg{convention: AccessConvention.Read, expr: names, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: Val(CallLabel{name: sema_intern_name(program, ^check.context, "names"), span: span}), spread: false})
     Val(bound)
-}
-
-// `args.decode<T>()` calls the decoder the `#CLI` expansion gives `T`
-// (sema_cli_entry_projections): it parses the process arguments through the
-// same spec as `run: fn(args: T)`.
-sema_data_args_decode: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if args.len() != 0 {
-        sema_data_arity_diagnostic("core.args.decode", 0, args.len(), span, ^check.diagnostics)
-        sema_data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    target: sema_data_core_target_type(^type_delta, type_args, "decode", span, program, environment, ^check)
-    if type_is_none(target) { return SemaDirectSpecialCheck{handled: true, value: None} }
-    definition: sema_http_route_find_struct(^type_delta, program, environment, check, target, environment.module_identity)
-    ^cli: false
-    if definition == .Val(found) {
-        loop derive_item in found.derives {
-            if derive_item.name == Name{id: U32{246}} { cli = true }
-        }
-    }
-    if !cli {
-        check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}` is not a `#CLI` struct", "`args.decode<T>` decodes the process arguments through the command-line shape of a `#CLI` struct", "mark the struct `#CLI`"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    ^receiver: ExprNode?{None}
-    if types_view(program.registration_graph.interner, type_delta, type_args[0]) == .Named(name) {
-        parts: name.split(".").to_list()
-        loop part in parts.move() {
-            receiver = if receiver == {
-                .Val(base) -> Val(ast_add_expr_field(^check.tables_own, base, sema_intern_name(program, ^check.context, part), span, AST_NODE_GENERATED))
-                .None -> Val(ast_add_expr_ident(^check.tables_own, sema_intern_name(program, ^check.context, part), span, AST_NODE_GENERATED))
-            }
-        }
-    }
-    owner: receiver ?? {
-        check.diagnostics.push(sema_error("E0905", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, target))}` is not a `#CLI` struct", "`args.decode<T>` decodes the process arguments through the command-line shape of a `#CLI` struct", "name the `#CLI` struct as the type argument"))
-        return SemaDirectSpecialCheck{handled: true, value: None}
-    }
-    interned_name_1769_0: sema_intern_name(program, ^check.context, SEMA_CLI_DECODE_METHOD)
-    call: ast_add_expr_method_call(^check.tables_own, owner, interned_name_1769_0, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
-    SemaDirectSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, call, expected, program, environment, ^check)}
-}
-
-// `args.decode<T>()` is compiler-owned with no Core registry row: its body is
-// the `#CLI` expansion of `T`, so (like `ui.mount`) it resolves through the
-// import before the registry route.
-sema_call_try_args_decode: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, alias: String, alias_span: Span, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
-    if module_name != "core.args" || member != "decode" {
-        return SemaDirectSpecialCheck{handled: false, value: None}
-    }
-    imported: sema_call_core_import_target(environment, program, alias) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-    if !sema_call_core_record_import_reference(program, environment, ^check, imported, alias_span) {
-        return SemaDirectSpecialCheck{handled: false, value: None}
-    }
-    sema_data_args_decode(^type_delta, tables, args, type_args, span, expected, program, environment, ^check)
 }

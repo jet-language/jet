@@ -3,7 +3,7 @@
 // spelling of its import alias and module path (`use core.http.server as
 // server` gives `#Server.Get`); a lowercase library part is E0087.
 use {
-    jet_foundation.[ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
+    jet_foundation.[ASTTables, AppliedRuleApplication, CORE_FORMAT_NAMES, CompilerThreads, Diagnostic, EFFECT_VOCABULARY_ROOTS, Func, Item, MARKER_ALLOW, MARKER_FX, MARKER_SOURCE, Marker, MarkerDecl, ModuleID, Program, RuleSite, Span, TAppliedRuleArgumentMenu, TagDef, TextEdit, ast_expr_kind, ast_program, compiler_threads_admit, compiler_threads_joined, compiler_threads_partition, core_bare_marker_module, diagnostic_with_edit, diagnostic_with_source_path, foundation_core_argument_menus, module_is_core, module_none, owned_trait, registration_marker_rule, registration_marker_rules, sema_casing_marker_qualifier, InternerDelta, interner, NAME_DEFAULT, NAME_MARKER_UNSAFE, NameTable, NAME_MARKER_IMPURE, ast_name_text, Name, NAME_MARKER_FX]
     jet_parser.[parse_generated_source]
 }
 
@@ -253,7 +253,22 @@ sema_marker_module_resolve_scoped_in: fn(graph: SemaRegistrationGraph, module_id
         index: sema_registration_module_index(graph, target.module_identity) ?? return SemaMarkerModuleResolution{status: "unknown", declaring_module_identity: target.module_identity, declaration: None}
         listed: if target.module_identity == module_identity { Val(own ?? graph.modules[index].marker_rows) } else { Val(graph.modules[index].marker_rows) }
         resolved: sema_marker_module_resolve_in(graph.interner.names, graph.modules[index].program.items, listed, target)
-        if resolved.status != "unknown" || target.require_export || prefix == "" { return resolved }
+        if resolved.status != "unknown" || target.require_export || prefix == "" {
+            if resolved.status == "unknown" && !name.contains(".") {
+                if core_bare_marker_module(name) == .Val(core_mod) {
+                    loop core_index in 0..<graph.modules.len() {
+                        if !module_is_core(graph.modules[core_index].module_identity) || graph.modules[core_index].module_name != core_mod {
+                            skip
+                        }
+                        core_target: SemaMarkerModuleTarget{status: "found", module_identity: graph.modules[core_index].module_identity, name: "{name}", require_export: true}
+                        core_resolved: sema_marker_module_resolve_in(graph.interner.names, graph.modules[core_index].program.items, None, core_target)
+                        if core_resolved.status != "unknown" { return core_resolved }
+                        break
+                    }
+                }
+            }
+            return resolved
+        }
         parts: prefix.split(".").to_list()
         prefix = parts.slice(0, parts.len() - 1).join(".")
     }
@@ -477,6 +492,20 @@ sema_marker_module_bindings_indexed: fn(ast_names: NameTable, inputs: [SemaRegis
                 if member.status != "unknown" {
                     resolved = member
                     break
+                }
+            }
+        }
+        if resolved.status == "unknown" && !ast_name_text(ast_names, marker.name).contains(".") {
+            if core_bare_marker_module(ast_name_text(ast_names, marker.name)) == .Val(core_mod) {
+                loop source in inputs {
+                    if !module_is_core(source.module_identity) || source.module_name != core_mod {
+                        skip
+                    }
+                    core_member: sema_marker_module_resolve_items(ast_names, source.program.items, SemaMarkerModuleTarget{status: "found", module_identity: source.module_identity, name: ast_name_text(ast_names, marker.name), require_export: true})
+                    if core_member.status != "unknown" {
+                        resolved = core_member
+                        break
+                    }
                 }
             }
         }

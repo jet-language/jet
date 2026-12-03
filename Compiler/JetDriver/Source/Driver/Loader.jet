@@ -7,6 +7,7 @@ use {
     jet_foundation.[InternerDelta, interner, 
         ast_name_text, name_empty, name_intern,
         CORE_BARE_SOURCE_MODULES,
+        CORE_BARE_MARKERS,
         CORE_RECORD_SOURCE_DEMANDS,
         DIAGNOSTIC_ERROR,
         Diagnostic,
@@ -20,6 +21,7 @@ use {
         Span,
         StructureFact,
         core_bare_source_module,
+        core_bare_marker_module,
         core_input_method_module,
         CORE_LANGUAGE_ROOTS,
         FIRST_PARTY_RESERVED,
@@ -36,7 +38,6 @@ use {
     jet_sema.[
         SemaRegistrationImportEdge,
         SemaSourceOrigin,
-        sema_cli_entry_expand_into,
         sema_eval_entry_show,
         sema_script_entry,
         sema_unknown_module_alias,
@@ -332,11 +333,9 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     if modules.len() > 0 && !jet_driver_bind_package_namespaces(compilation_names, ^modules, source_units, catalog.packages, request, ^diagnostics)! {
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
     }
-    jet_driver_expand_imported_cli_entry(^compilation_names, ^modules, source_units, entry_module_identity)
     ^co_roots: [JetDriverLoadRoot]{}
     loop (at, co_index) in co_entry_indices {
         co_module: module_intern(^table, jet_driver_unit_module_identity(source_units[co_index]))
-        jet_driver_expand_imported_cli_entry(^compilation_names, ^modules, source_units, co_module)
         co_roots.push(JetDriverLoadRoot{package_identity: co_entry_packages[at], entry_module_identity: co_module, entry_path: co_entry_paths[at]})
     }
     modules = jet_driver_order_core_modules(compilation_names, modules, source_units, request.core_sources, bare_modules)
@@ -606,13 +605,6 @@ jet_driver_load_walk: fn(
             }
         }
         ^parse_result: parsed_unit.parsed.move()
-        // A typed `run: fn(args: T)` or typed Output entry gets its generated
-        // argv entry on the load thread after the unit's merge.
-        is_prelude_entry: request.prelude_entry && source_unit_index == (entry_index ?? -1)
-        if !embedded && !is_runtime_entry && !is_prelude_entry && !jet_driver_has_errors(parse_result.diagnostics) {
-            ^td: [InternerDelta]{}
-            sema_cli_entry_expand_into(walk_interner, ^td, ^parse_result.program, ^compilation_names)
-        }
         // Runtime member imports consult shared rows only on the load thread.
         if importer_core {
             jet_driver_core_runtime_member_imports(^compilation_names, ^parse_result.program, request.core_sources)
@@ -660,6 +652,18 @@ jet_driver_load_walk: fn(
             loop bare in CORE_BARE_SOURCE_MODULES {
                 if !demand.bare_names.contains(bare.name) { skip }
                 module_name: core_bare_source_module(bare.name) ?? skip
+                owner_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
+                if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
+                if owner_index == .Val(index) {
+                    if !queued[index] {
+                        queued[index] = true
+                        pending.push(index)
+                    }
+                }
+            }
+            loop bare in CORE_BARE_MARKERS {
+                if !demand.bare_markers.contains(bare.name) { skip }
+                module_name: core_bare_marker_module(bare.name) ?? skip
                 owner_index: jet_driver_core_unit(^source_units, ^queued, ^pending, ^generated_records, request.core_sources, module_name, false, entry_module, entry_index ?? 0, Span{start: 0, end: 0}, ^diagnostics)
                 if !bare_modules.contains(module_name) { bare_modules.push(^^module_name) }
                 if owner_index == .Val(index) {

@@ -1,0 +1,2007 @@
+package: {
+    name: "core.cli"
+    version: "0.0.1"
+    edition: "2026"
+    description: "Declarative #CLI and #Arg command-line program markers and entry contracts."
+    license: "MIT"
+    outputs: {
+        cli: .Library{ entry: cli }
+    }
+}
+
+// core.cli — declarative `#CLI` and `#Arg` command-line program markers,
+// entry contracts (`EntryArgs`, `EntryDispatch`), and v8 command schema encoding.
+
+use {
+    args: core.args
+    process: core.process
+    term: core.term
+}
+
+// Entry contract for a typed entry parameter: reads process argv and parses
+// it (including argv[0] as the program name) into `Self`.
+EntryArgs: trait {
+    __jet_entry_argv: fn() -[Exec.Args]> [String],
+    __jet_entry_parse: fn(argv: [String]) -> Self Err!,
+}
+
+// Entry contract for a command-bearing entry parameter: parses process argv
+// and dispatches the selected command method or bound function.
+EntryDispatch: trait {
+    __jet_entry_dispatch: fn() Err!,
+}
+
+// Value kinds encoded in a v8 command schema record.
+CLIValueKind: enum {
+    Bool,
+    Int,
+    Float,
+    String,
+    Path,
+}
+
+// Recorded default for a schema input.
+CLISchemaDefault: enum {
+    TypeDefault,
+    Recorded(value: String),
+}
+
+// Input shape in a v8 command schema record: a presence flag or typed option.
+CLISchemaShape: enum {
+    Flag,
+    Value(kind: CLIValueKind, optional: Bool, default: CLISchemaDefault?),
+}
+
+// One input in a v8 command schema record.
+CLISchemaInput: struct {
+    field: String,
+    flag: String,
+    short: String?,
+    env: String?,
+    help: String,
+    metavar: String?,
+    shape: CLISchemaShape,
+    positional: U16?,
+}
+
+// One subcommand in a v8 command schema record.
+CLISchemaCommand: struct {
+    name: String,
+    description: String?,
+    inputs: [CLISchemaInput],
+}
+
+// Headerless command schema specification (the payload prefix before jobs).
+CLISchemaSpec: struct {
+    entry_type: String,
+    description: String?,
+    standard: Bool,
+    version: String?,
+    inputs: [CLISchemaInput],
+    commands: [CLISchemaCommand],
+}
+
+priv put_u32_le: fn(out: ^[U8], value: Int) {
+    out.push(U8{value & 255})
+    out.push(U8{(value >> 8) & 255})
+    out.push(U8{(value >> 16) & 255})
+    out.push(U8{(value >> 24) & 255})
+}
+
+priv put_schema_string: fn(out: ^[U8], text: String) {
+    raw: text.bytes()
+    put_u32_le(^out, raw.len())
+    loop byte in raw { out.push(byte) }
+}
+
+priv put_schema_opt_string: fn(out: ^[U8], value: String?) {
+    if value == {
+        None -> { out.push(U8{0}) }
+        .Val(text) -> {
+            out.push(U8{1})
+            put_schema_string(^out, text)
+        }
+    }
+}
+
+priv put_schema_input: fn(out: ^[U8], input: CLISchemaInput) {
+    put_schema_string(^out, input.field)
+    put_schema_string(^out, input.flag)
+    put_schema_opt_string(^out, input.short)
+    put_schema_opt_string(^out, input.env)
+    put_schema_string(^out, input.help)
+    put_schema_opt_string(^out, input.metavar)
+    if input.shape == {
+        .Flag -> { out.push(U8{0}) }
+        .Value(kind, optional, default) -> {
+            out.push(U8{1})
+            out.push(
+                if kind == {
+                    .Bool -> U8{0}
+                    .Int -> U8{1}
+                    .Float -> U8{2}
+                    .String -> U8{3}
+                    .Path -> U8{4}
+                },
+            )
+            out.push(if optional { U8{1} } else { U8{0} })
+            if default == {
+                None -> { out.push(U8{0}) }
+                .Val(.TypeDefault) -> { out.push(U8{1}) }
+                .Val(.Recorded(text)) -> {
+                    out.push(U8{2})
+                    put_schema_string(^out, text)
+                }
+            }
+        }
+    }
+    if input.positional == {
+        None -> { out.push(U8{0}) }
+        .Val(order) -> {
+            out.push(U8{1})
+            put_u32_le(^out, Int{order})
+        }
+    }
+}
+
+// Encodes `spec` into the headerless v8 CLI schema payload prefix (everything
+// before the job count that the compiler appends when sealing the record).
+encode_schema_payload: fn(spec: CLISchemaSpec) -> [U8] {
+    ^out: [U8]{}
+    put_schema_string(^out, spec.entry_type)
+    put_schema_opt_string(^out, spec.description)
+    out.push(if spec.standard { U8{1} } else { U8{0} })
+    put_schema_opt_string(^out, spec.version)
+    put_u32_le(^out, spec.inputs.len())
+    loop input in spec.inputs { put_schema_input(^out, input) }
+    put_u32_le(^out, spec.commands.len())
+    loop command in spec.commands {
+        put_schema_string(^out, command.name)
+        put_schema_opt_string(^out, command.description)
+        put_u32_le(^out, command.inputs.len())
+        loop input in command.inputs { put_schema_input(^out, input) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics emitted by `#CLI` and `#Arg` template checks.
+
+priv UnmappedCLIFieldType: struct {
+    field: String,
+    type_name: String,
+
+    impl Diagnostic {
+        code: "E1305",
+
+        what: fn(self) -> String {
+            "Field `{self.field}` has no CLI flag mapping ({self.type_name})"
+        }
+
+        why: fn(self) -> String {
+            "A `#[CLI]` field becomes one `--flag` (and a positional when required); only `Int` (including inline ranges), `Float`, `Bool`, `String`, `Path`, and `T?` of those have a defined shape (nested `#[CLI]` structs and other collection/closure types don't)."
+        }
+
+        fix: fn(self) -> String {
+            "Change the field to a supported type, or drop it from the `#[CLI]` struct"
+        }
+    }
+}
+
+priv DuplicateCLIFlag: struct {
+    flag: String,
+    why_text: String,
+
+    impl Diagnostic {
+        code: "E1306",
+
+        what: fn(self) -> String {
+            "Two `#[CLI]` fields both derive the flag `--{self.flag}`"
+        }
+
+        why: fn(self) -> String { "{self.why_text}" }
+
+        fix: fn(self) -> String {
+            "Rename the colliding field or choose a non-reserved flag name."
+        }
+    }
+}
+
+priv RedundantFlagMarker: struct {
+    field: String,
+
+    impl Diagnostic {
+        code: "E1309",
+
+        what: fn(self) -> String {
+            "`#Arg(flag_only: true)` on `{self.field}` has nothing to opt out of"
+        }
+
+        why: fn(self) -> String {
+            "`flag_only: true` keeps a required value field off bare positional input. Bool fields, optional fields (`T?`), and fields with a `{{expr}}` default already stay flag-only."
+        }
+
+        fix: fn(self) -> String {
+            "Remove `flag_only: true`, or make the field a required scalar without a `{{expr}}` default"
+        }
+    }
+}
+
+priv InvalidShortNameLength: struct {
+    short: String,
+
+    impl Diagnostic {
+        code: "E1318",
+
+        what: fn(self) -> String {
+            "`#Arg(short: \"{self.short}\")` is not a one-letter option"
+        }
+
+        why: fn(self) -> String {
+            "The shared command parser treats a short option as one ASCII letter."
+        }
+
+        fix: fn(self) -> String {
+            "Use one letter, such as `#Arg(short: \"p\")`"
+        }
+    }
+}
+
+priv DuplicateShortName: struct {
+    short: String,
+    first: String,
+    second: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E1318",
+
+        what: fn(self) -> String {
+            "`#Arg(short: \"{self.short}\")` is used by both `{self.first}` and `{self.second}`"
+        }
+
+        why: fn(self) -> String { "{self.why_text}" }
+
+        fix: fn(self) -> String { "{self.fix_text}" }
+    }
+}
+
+priv UnmappedCLIMarker: struct {
+    marker: String,
+    field: String,
+    why_text: String,
+    fix_text: String,
+
+    impl Diagnostic {
+        code: "E1319",
+
+        what: fn(self) -> String {
+            "`{self.marker}` has no CLI mapping for field `{self.field}`"
+        }
+
+        why: fn(self) -> String { "{self.why_text}" }
+
+        fix: fn(self) -> String { "{self.fix_text}" }
+    }
+}
+
+priv CLICommandConflict: struct {
+    cmd_name: String,
+
+    impl Diagnostic {
+        code: "E1344",
+
+        what: fn(self) -> String {
+            "CLI command `{self.cmd_name}` collides with another command or root flag"
+        }
+
+        why: fn(self) -> String {
+            "A program struct has one command namespace and one root flag namespace; a word cannot name both."
+        }
+
+        fix: fn(self) -> String {
+            "Rename the command or the root field so every command word is unique"
+        }
+    }
+}
+
+priv CLIMemberNotCallable: struct {
+    member_name: String,
+    why_text: String,
+
+    impl Diagnostic {
+        code: "E1345",
+
+        what: fn(self) -> String {
+            "CLI command member `{self.member_name}` has no callable shape"
+        }
+
+        why: fn(self) -> String { "{self.why_text}" }
+
+        fix: fn(self) -> String {
+            "Bind a visible function with scalar parameters and, at most, one first read-only parameter of the program-struct type"
+        }
+    }
+}
+
+priv CLIMembersOnCodable: struct {
+    impl Diagnostic {
+        code: "E1346",
+
+        what: fn(self) -> String {
+            "Callable CLI members cannot be declared on a Codable struct"
+        }
+
+        why: fn(self) -> String {
+            "CLI commands are behavior, while Codable structs contain only serializable data fields."
+        }
+
+        fix: fn(self) -> String {
+            "Split the command program struct from the Codable data struct"
+        }
+    }
+}
+
+priv WritableCLIReceiver: struct {
+    impl Diagnostic {
+        code: "E1347",
+
+        what: fn(self) -> String {
+            "A CLI method receiver must be read-only"
+        }
+
+        why: fn(self) -> String {
+            "Shared root flags are parsed into one program value and command dispatch must not mutate that value."
+        }
+
+        fix: fn(self) -> String {
+            "Change the receiver to read-only `self`"
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `#Arg` field marker: describes CLI options on a `#CLI` struct's field.
+
+Arg: struct {
+    flag_only: Bool{false},
+    short: String?{None},
+    env: String?{None},
+
+    impl Marker {
+        sites: [.Field],
+
+        expand: fn(self, target: Target) -[]> {
+            ^cli_has_cli_owner: false
+            loop cli_owner_marker in owner.markers {
+                if cli_owner_marker.name == "CLI" { cli_has_cli_owner = true }
+            }
+            if !cli_has_cli_owner {
+                ^cli_arg_site: target.span
+                loop cli_field_marker in target.markers {
+                    if cli_field_marker.name == "Arg" {
+                        cli_arg_site = cli_field_marker.span
+                        break
+                    }
+                }
+                reject(
+                    UnmappedCLIMarker{
+                        marker: "#Arg",
+                        field: target.name,
+                        why_text: "`#Arg` describes a generated command input, but this struct is not `#CLI`.",
+                        fix_text: "Remove the marker, or mark the command-input struct `#CLI`",
+                    },
+                    at: cli_arg_site,
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `#CLI` type marker: validates CLI fields and commands, emits `EntryArgs`,
+// `EntryDispatch`, `args.CLIDecode`, `T.merge`, and the v8 schema payload.
+
+CLI: struct {
+    pack: Ident?{None},
+
+    impl Marker {
+        sites: [.Type],
+
+        expand: fn(self, target: Target) -[Meta.Generate]> {
+            cli_type_name: target.name
+            cli_pkg_version: #package.version
+            ^cli_standard: false
+            ^cli_codable: false
+            ^cli_type_doc: String?{None}
+            loop cli_tm in target.markers {
+                if cli_tm.name == "CLI" {
+                    loop cli_ta in cli_tm.args {
+                        if cli_ta.value == "Standard" { cli_standard = true }
+                    }
+                }
+                if cli_tm.name == "Codable" { cli_codable = true }
+                if cli_tm.name == "Doc" && cli_tm.args.len() > 0 {
+                    cli_type_doc = Val(cli_tm.args[0].value)
+                }
+            }
+
+            // Collect reserved flag and short names.
+            ^cli_seen_flags: [String]{"help", "allow", "deny"}
+            ^cli_seen_shorts: [String]{}
+            ^cli_seen_short_owners: [String]{}
+            if cli_standard {
+                cli_seen_flags.push("verbose")
+                cli_seen_flags.push("quiet")
+                cli_seen_flags.push("color")
+                cli_seen_flags.push("version")
+                cli_seen_shorts.push("v")
+                cli_seen_short_owners.push("standard --verbose")
+                cli_seen_shorts.push("q")
+                cli_seen_short_owners.push("standard --quiet")
+            }
+
+            ^cli_has_errors: false
+            ^cli_has_float: false
+            ^cli_has_defaulted_value: false
+            ^cli_valid_fields: [FieldInfo]{}
+            ^cli_field_names: [String]{}
+            ^cli_field_flags: [String]{}
+            ^cli_field_shorts: [String]{}
+            ^cli_field_envs: [String]{}
+            ^cli_field_helps: [String]{}
+            ^cli_field_metas: [String]{}
+            ^cli_field_kinds: [Int]{}
+            ^cli_field_is_flag: [Bool]{}
+            ^cli_field_is_opt: [Bool]{}
+            ^cli_field_is_req: [Bool]{}
+            ^cli_field_is_pos: [Bool]{}
+            ^cli_field_is_path: [Bool]{}
+            ^cli_field_defaults: [String?]{}
+            ^cli_field_has_default: [Bool]{}
+            ^cli_field_pos_index: [Int]{}
+            ^cli_ctor_fields: [String]{}
+            ^cli_pos_cursor: 0
+
+            loop cli_field in target.fields {
+                // Inspect type: unwrap T? if optional.
+                cli_raw_type: cli_field.type.name
+                ^cli_is_opt: false
+                ^cli_base_type: cli_raw_type
+                if cli_raw_type.ends_with("?") {
+                    cli_is_opt = true
+                    cli_base_type = cli_raw_type.slice(0, cli_raw_type.len() - 1)
+                }
+                ^cli_kind: -1
+                ^cli_is_path: false
+                if cli_base_type == "Bool" {
+                    cli_kind = 4
+                } else if cli_base_type == "Int" || cli_base_type.starts_with("Int ") || cli_base_type.starts_with("Int(") {
+                    cli_kind = 1
+                } else if cli_base_type == "Float" {
+                    cli_kind = 2
+                } else if cli_base_type == "String" {
+                    cli_kind = 0
+                } else if cli_base_type == "Path" {
+                    cli_kind = 0
+                    cli_is_path = true
+                }
+                if cli_kind < 0 {
+                    cli_has_errors = true
+                    reject(UnmappedCLIFieldType{field: cli_field.name, type_name: cli_raw_type}, at: cli_field.span)
+                    skip
+                }
+
+                // Derive `--flag` name (default kebab-case from field name, unless renamed).
+                ^cli_flag_name: cli_field.name.replace("_", "-")
+                ^cli_flag_only: false
+                ^cli_short_val: ""
+                ^cli_env_val: ""
+                ^cli_field_doc: ""
+                ^cli_has_default_marker: false
+                ^cli_flag_only_span: cli_field.span
+                ^cli_short_span: cli_field.span
+                ^cli_env_span: cli_field.span
+                ^cli_has_short_arg: false
+                ^cli_has_env_arg: false
+
+                loop cli_fm in cli_field.markers {
+                    if cli_fm.name == "Doc" && cli_fm.args.len() > 0 {
+                        cli_field_doc = cli_fm.args[0].value
+                    }
+                    if cli_fm.name == "Rename" && cli_fm.args.len() > 0 {
+                        cli_flag_name = cli_fm.args[0].value
+                    }
+                    if cli_fm.name == "Default" {
+                        cli_has_default_marker = true
+                    }
+                    if cli_fm.name == "Arg" {
+                        loop cli_fa in cli_fm.args {
+                            if cli_fa.name == "flag_only" && cli_fa.value == true {
+                                cli_flag_only = true
+                                cli_flag_only_span = cli_fa.span
+                            }
+                            if cli_fa.name == "short" {
+                                cli_has_short_arg = true
+                                cli_short_val = cli_fa.value
+                                cli_short_span = cli_fa.span
+                            }
+                            if cli_fa.name == "env" {
+                                cli_has_env_arg = true
+                                cli_env_val = cli_fa.value
+                                cli_env_span = cli_fa.span
+                            }
+                        }
+                    }
+                }
+
+                // Check duplicate/reserved `--flag`.
+                if cli_seen_flags.contains(cli_flag_name) {
+                    cli_has_errors = true
+                    reject(
+                        DuplicateCLIFlag{
+                            flag: cli_flag_name,
+                            why_text: "Every field needs a distinct `--flag`; generated commands reserve `--help`, `--allow`, and `--deny`.",
+                        },
+                        at: cli_field.span,
+                    )
+                } else {
+                    cli_seen_flags.push(cli_flag_name)
+                }
+
+                // Classify field shape.
+                cli_is_bool_flag: cli_kind == 4 && !cli_is_opt
+                cli_has_def: cli_field.default != None || cli_has_default_marker
+                cli_is_required: !cli_is_bool_flag && !cli_is_opt && !cli_has_def
+
+                if cli_flag_only && !cli_is_required {
+                    cli_has_errors = true
+                    reject(RedundantFlagMarker{field: cli_field.name}, at: cli_flag_only_span)
+                }
+
+                if cli_has_env_arg && cli_is_bool_flag {
+                    cli_has_errors = true
+                    reject(
+                        UnmappedCLIMarker{
+                            marker: "#Arg(env:)",
+                            field: cli_field.name,
+                            why_text: "A `Bool` command field is a presence flag, while `env:` lowers to a value option.",
+                            fix_text: "Remove `env:`, or use it on an `Int`, `Float`, `String`, `Path`, or optional value field",
+                        },
+                        at: cli_env_span,
+                    )
+                }
+
+                if cli_has_short_arg {
+                    cli_short_bytes: cli_short_val.bytes()
+                    cli_valid_letter: cli_short_bytes.len() == 1 && ((cli_short_bytes[0] >= 65 && cli_short_bytes[0] <= 90) || (cli_short_bytes[0] >= 97 && cli_short_bytes[0] <= 122))
+                    if !cli_valid_letter {
+                        cli_has_errors = true
+                        reject(InvalidShortNameLength{short: cli_short_val}, at: cli_short_span)
+                    } else {
+                        ^cli_prev_owner: ""
+                        loop (cli_si, cli_existing_short) in cli_seen_shorts {
+                            if cli_existing_short == cli_short_val {
+                                cli_prev_owner = cli_seen_short_owners[cli_si]
+                                break
+                            }
+                        }
+                        if cli_prev_owner.len() > 0 {
+                            cli_has_errors = true
+                            reject(
+                                DuplicateShortName{
+                                    short: cli_short_val,
+                                    first: cli_prev_owner,
+                                    second: cli_field.name,
+                                    why_text: "Each short option must select only one `#CLI` field.",
+                                    fix_text: "Give `{cli_prev_owner}` or `{cli_field.name}` a different `short:` value",
+                                },
+                                at: cli_short_span,
+                            )
+                        } else {
+                            cli_seen_shorts.push(cli_short_val)
+                            cli_seen_short_owners.push(cli_field.name)
+                        }
+                    }
+                }
+
+                cli_is_pos: cli_is_required && !cli_flag_only
+                ^cli_def_lit: String?{None}
+                if cli_field.default == .Val(cli_dinfo) {
+                    cli_def_lit = cli_dinfo.literal
+                }
+                if cli_kind == 2 { cli_has_float = true }
+                if cli_has_def && !cli_is_bool_flag && !cli_is_opt {
+                    cli_has_defaulted_value = true
+                } else {
+                    cli_ctor_fields.push("{cli_field.name}:__cli_f_{cli_valid_fields.len()}")
+                }
+
+                cli_help_text: if cli_field_doc.len() > 0 { cli_field_doc } else { "value for --{cli_flag_name}" }
+                cli_meta_text: if cli_is_bool_flag { "" } else { cli_flag_name.replace("-", "_").to_ascii_upper() }
+
+                cli_valid_fields.push(cli_field)
+                cli_field_names.push(cli_field.name)
+                cli_field_flags.push(cli_flag_name)
+                cli_field_shorts.push(cli_short_val)
+                cli_field_envs.push(cli_env_val)
+                cli_field_helps.push(cli_help_text)
+                cli_field_metas.push(cli_meta_text)
+                cli_field_kinds.push(cli_kind)
+                cli_field_is_flag.push(cli_is_bool_flag)
+                cli_field_is_opt.push(cli_is_opt)
+                cli_field_is_req.push(cli_is_required)
+                cli_field_is_pos.push(cli_is_pos)
+                cli_field_is_path.push(cli_is_path)
+                cli_field_defaults.push(cli_def_lit)
+                cli_field_has_default.push(cli_has_def)
+                if cli_is_pos {
+                    cli_field_pos_index.push(cli_pos_cursor)
+                    cli_pos_cursor += 1
+                } else {
+                    cli_field_pos_index.push(-1)
+                }
+            }
+
+            // Collect non-computed methods and validate callable CLI members.
+            ^cli_cmd_methods: [MethodInfo]{}
+            loop cli_m in target.methods {
+                if !cli_m.name.starts_with("__computed_") {
+                    cli_cmd_methods.push(cli_m)
+                }
+            }
+
+            cli_has_callable_members: cli_cmd_methods.len() > 0 || target.bindings.len() > 0
+            if cli_codable && cli_has_callable_members {
+                cli_has_errors = true
+                reject(CLIMembersOnCodable{}, at: target.span)
+            }
+
+            ^cli_command_names: [String]{}
+            ^cli_seen_cmd_words: [String]{}
+            loop cli_rf in cli_seen_flags { cli_seen_cmd_words.push(cli_rf) }
+
+            loop cli_method in cli_cmd_methods {
+                cli_cmd_word: cli_method.name.to_ascii_lower()
+                if cli_seen_cmd_words.contains(cli_cmd_word) {
+                    cli_has_errors = true
+                    reject(CLICommandConflict{cmd_name: cli_cmd_word}, at: cli_method.span)
+                } else {
+                    cli_seen_cmd_words.push(cli_cmd_word)
+                    cli_command_names.push(cli_cmd_word)
+                }
+                loop cli_mp in cli_method.signature.params {
+                    if cli_mp.name == "self" {
+                        if cli_mp.access != ParamAccess.Read {
+                            cli_has_errors = true
+                            reject(WritableCLIReceiver{}, at: cli_mp.span)
+                        }
+                        skip
+                    }
+                    if cli_mp.variadic {
+                        cli_has_errors = true
+                        reject(
+                            CLIMemberNotCallable{
+                                member_name: cli_cmd_word,
+                                why_text: "Command parameters cannot be variadic; use one scalar or optional scalar parameter per input",
+                            },
+                            at: cli_mp.span,
+                        )
+                        skip
+                    }
+                    cli_pt: cli_mp.type.name
+                    cli_pbase: if cli_pt.ends_with("?") { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                    cli_pok: cli_pbase == "Bool" || cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") || cli_pbase == "Float" || cli_pbase == "String" || cli_pbase == "Path"
+                    if cli_pbase == "Float" { cli_has_float = true }
+                    if !cli_pok {
+                        cli_has_errors = true
+                        reject(
+                            CLIMemberNotCallable{
+                                member_name: cli_cmd_word,
+                                why_text: "Every command parameter must be a CLI scalar or optional scalar",
+                            },
+                            at: cli_mp.type_span,
+                        )
+                    }
+                    if cli_mp.default == .Val(cli_mp_def) && cli_mp_def.literal == None {
+                        cli_has_errors = true
+                        reject(
+                            CLIMemberNotCallable{
+                                member_name: cli_cmd_word,
+                                why_text: "A command default must be a CLI compile-time scalar value",
+                            },
+                            at: cli_mp.span,
+                        )
+                    }
+                }
+            }
+
+            loop cli_binding in target.bindings {
+                cli_bword: cli_binding.name.to_ascii_lower()
+                if cli_seen_cmd_words.contains(cli_bword) {
+                    cli_has_errors = true
+                    reject(CLICommandConflict{cmd_name: cli_bword}, at: cli_binding.span)
+                } else {
+                    cli_seen_cmd_words.push(cli_bword)
+                    cli_command_names.push(cli_bword)
+                }
+                ^cli_foreign_marker: false
+                loop cli_bm in cli_binding.markers {
+                    if cli_bm.name != "Doc" { cli_foreign_marker = true }
+                }
+                if cli_foreign_marker {
+                    cli_has_errors = true
+                    reject(
+                        CLIMemberNotCallable{
+                            member_name: cli_binding.name,
+                            why_text: "A callable member accepts `#Doc`, but field-only CLI markers do not apply to bindings",
+                        },
+                        at: cli_binding.span,
+                    )
+                }
+                if cli_binding.target == None {
+                    cli_has_errors = true
+                    reject(
+                        CLIMemberNotCallable{
+                            member_name: cli_binding.name,
+                            why_text: "The binding target must be a function declared in the same program module",
+                        },
+                        at: cli_binding.target_span,
+                    )
+                } else if cli_binding.target == .Val(cli_bfn) {
+                    ^cli_shared_count: 0
+                    ^cli_shared_first: false
+                    loop (cli_bpi, cli_bp) in cli_bfn.signature.params {
+                        if cli_bp.type.name == cli_type_name {
+                            cli_shared_count += 1
+                            if cli_bpi == 0 { cli_shared_first = true }
+                        }
+                    }
+                    if cli_shared_count > 1 || (cli_shared_count == 1 && !cli_shared_first) {
+                        cli_has_errors = true
+                        reject(
+                            CLIMemberNotCallable{
+                                member_name: cli_binding.name,
+                                why_text: "A bound function may receive the shared program struct only once, as its first parameter",
+                            },
+                            at: cli_bfn.span,
+                        )
+                    }
+                    loop (cli_bpi, cli_bp) in cli_bfn.signature.params {
+                        if cli_bp.name == "self" {
+                            cli_has_errors = true
+                            reject(
+                                CLIMemberNotCallable{
+                                    member_name: cli_binding.name,
+                                    why_text: "A bound function receives shared state as an ordinary first program-struct parameter, not as a method receiver",
+                                },
+                                at: cli_bp.span,
+                            )
+                            skip
+                        }
+                        if cli_bp.type.name == cli_type_name {
+                            if cli_bp.access != ParamAccess.Read {
+                                cli_has_errors = true
+                                reject(
+                                    CLIMemberNotCallable{
+                                        member_name: cli_binding.name,
+                                        why_text: "The shared program-struct parameter must be read-only",
+                                    },
+                                    at: cli_bp.span,
+                                )
+                            }
+                            skip
+                        }
+                        if cli_bp.variadic {
+                            cli_has_errors = true
+                            reject(
+                                CLIMemberNotCallable{
+                                    member_name: cli_binding.name,
+                                    why_text: "Command parameters cannot be variadic; use one scalar or optional scalar parameter per input",
+                                },
+                                at: cli_bp.span,
+                            )
+                            skip
+                        }
+                        cli_bpt: cli_bp.type.name
+                        cli_bpbase: if cli_bpt.ends_with("?") { cli_bpt.slice(0, cli_bpt.len() - 1) } else { cli_bpt }
+                        cli_bpok: cli_bpbase == "Bool" || cli_bpbase == "Int" || cli_bpbase.starts_with("Int ") || cli_bpbase.starts_with("Int(") || cli_bpbase == "Float" || cli_bpbase == "String" || cli_bpbase == "Path"
+                        if cli_bpbase == "Float" { cli_has_float = true }
+                        if !cli_bpok {
+                            cli_has_errors = true
+                            reject(
+                                CLIMemberNotCallable{
+                                    member_name: cli_binding.name,
+                                    why_text: "Every command parameter must be a CLI scalar or optional scalar",
+                                },
+                                at: cli_bp.type_span,
+                            )
+                        }
+                        if cli_bp.default == .Val(cli_bp_def) && cli_bp_def.literal == None {
+                            cli_has_errors = true
+                            reject(
+                                CLIMemberNotCallable{
+                                    member_name: cli_binding.name,
+                                    why_text: "A command default must be a CLI compile-time scalar value",
+                                },
+                                at: cli_bp.span,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Build root help text (after program name).
+            ^cli_root_help: ""
+            ^cli_root_pos_count: 0
+            loop (cli_hi, cli_hflag) in cli_field_flags {
+                if cli_field_is_pos[cli_hi] {
+                    cli_root_help = "{cli_root_help} {cli_hflag}"
+                    cli_root_pos_count += 1
+                }
+            }
+            cli_root_help = "{cli_root_help} [options]\n"
+            if cli_type_doc == .Val(cli_desc) {
+                cli_root_help = "{cli_root_help}\n{cli_desc}\n"
+            }
+            if cli_root_pos_count > 0 {
+                cli_root_help = "{cli_root_help}\nArguments:\n"
+                loop (cli_hi, cli_hflag) in cli_field_flags {
+                    if cli_field_is_pos[cli_hi] {
+                        ^cli_pcol: cli_hflag
+                        loop cli_pcol.bytes().len() < 22 { cli_pcol = "{cli_pcol} " }
+                        cli_root_help = "{cli_root_help}  {cli_pcol} {cli_field_helps[cli_hi]}\n"
+                    }
+                }
+            }
+            if cli_standard || cli_valid_fields.len() > 0 || cli_command_names.len() > 0 {
+                cli_root_help = "{cli_root_help}\nOptions:\n"
+                if cli_standard {
+                    cli_root_help = "{cli_root_help}  -v, --verbose            print extra detail\n"
+                    cli_root_help = "{cli_root_help}  -q, --quiet              suppress normal output\n"
+                    cli_root_help = "{cli_root_help}  --color MODE             control terminal color [choices: auto, always, never]\n"
+                }
+                loop (cli_hi, cli_hflag) in cli_field_flags {
+                    ^cli_lbl: if cli_field_shorts[cli_hi].len() > 0 { "-{cli_field_shorts[cli_hi]}, --{cli_hflag}" } else { "--{cli_hflag}" }
+                    if !cli_field_is_flag[cli_hi] { cli_lbl = "{cli_lbl} {cli_field_metas[cli_hi]}" }
+                    loop cli_lbl.bytes().len() < 24 { cli_lbl = "{cli_lbl} " }
+                    if cli_field_is_flag[cli_hi] {
+                        cli_root_help = "{cli_root_help}  {cli_lbl} {cli_field_helps[cli_hi]}\n"
+                    } else {
+                        ^cli_sfx: ""
+                        if cli_field_is_req[cli_hi] { cli_sfx = "{cli_sfx} (required)" }
+                        if cli_field_defaults[cli_hi] == .Val(cli_dv) {
+                            cli_sfx = "{cli_sfx} [default: {cli_dv}]"
+                            if cli_field_envs[cli_hi].len() > 0 {
+                                cli_sfx = "{cli_sfx} [precedence: flag > env > default]"
+                            }
+                        }
+                        if cli_field_envs[cli_hi].len() > 0 {
+                            cli_sfx = "{cli_sfx} [env: {cli_field_envs[cli_hi]}]"
+                        }
+                        cli_root_help = "{cli_root_help}  {cli_lbl} {cli_field_helps[cli_hi]}{cli_sfx}\n"
+                    }
+                }
+                loop cli_m in cli_cmd_methods {
+                    ^cli_clbl: cli_m.name.to_ascii_lower()
+                    loop cli_clbl.bytes().len() < 24 { cli_clbl = "{cli_clbl} " }
+                    ^cli_cdoc: ""
+                    loop cli_mm in cli_m.markers {
+                        if cli_mm.name == "Doc" && cli_mm.args.len() > 0 { cli_cdoc = cli_mm.args[0].value }
+                    }
+                    cli_root_help = "{cli_root_help}  {cli_clbl} {cli_cdoc}\n"
+                }
+                loop cli_b in target.bindings {
+                    ^cli_blbl: cli_b.name.to_ascii_lower()
+                    loop cli_blbl.bytes().len() < 24 { cli_blbl = "{cli_blbl} " }
+                    ^cli_bdoc: ""
+                    loop cli_bm in cli_b.markers {
+                        if cli_bm.name == "Doc" && cli_bm.args.len() > 0 { cli_bdoc = cli_bm.args[0].value }
+                    }
+                    cli_root_help = "{cli_root_help}  {cli_blbl} {cli_bdoc}\n"
+                }
+                cli_root_help = "{cli_root_help}  --help                   show this help\n"
+                if cli_standard {
+                    cli_root_help = "{cli_root_help}  --version                show version\n"
+                }
+            }
+
+            // Build `args.cli_spec` table string (root inputs + commands).
+            ^cli_spec_table: ""
+            if cli_standard {
+                cli_spec_table = "{cli_spec_table}i4f----7:verbose1:vi4f----5:quiet1:qi3-----5:color0:1:34:auto6:always5:never"
+            }
+            loop (cli_ti, cli_tflag) in cli_field_flags {
+                cli_tf: if cli_field_is_flag[cli_ti] { "f" } else { "-" }
+                cli_tr: if cli_field_is_req[cli_ti] { "r" } else { "-" }
+                cli_tp: if cli_field_is_pos[cli_ti] { "p" } else { "-" }
+                cli_td: if cli_field_defaults[cli_ti] != None { "d" } else { "-" }
+                cli_te: if cli_field_envs[cli_ti].len() > 0 { "e" } else { "-" }
+                cli_tshort: cli_field_shorts[cli_ti]
+                cli_spec_table = "{cli_spec_table}i{cli_field_kinds[cli_ti]}{cli_tf}{cli_tr}{cli_tp}{cli_td}{cli_te}{cli_tflag.bytes().len()}:{cli_tflag}{cli_tshort.bytes().len()}:{cli_tshort}"
+                if cli_field_defaults[cli_ti] == .Val(cli_tdv) {
+                    cli_spec_table = "{cli_spec_table}{cli_tdv.bytes().len()}:{cli_tdv}"
+                }
+            }
+
+            // Append method commands to `cli_spec_table`.
+            loop cli_m in cli_cmd_methods {
+                cli_cname: cli_m.name.to_ascii_lower()
+                ^cli_cdoc: String?{None}
+                loop cli_mm in cli_m.markers {
+                    if cli_mm.name == "Doc" && cli_mm.args.len() > 0 { cli_cdoc = Val(cli_mm.args[0].value) }
+                }
+                ^cli_ch_pos: ""
+                ^cli_ch_pos_count: 0
+                ^cli_ch_opts: ""
+                ^cli_ch_local_count: 0
+                ^cli_cinputs_table: ""
+                loop cli_mp in cli_m.signature.params {
+                    if cli_mp.name == "self" { skip }
+                    cli_plabel: if cli_mp.label.len() > 0 && cli_mp.label != "_" { cli_mp.label } else { cli_mp.name }
+                    cli_pflag: cli_plabel.replace("_", "-")
+                    cli_pt: cli_mp.type.name
+                    cli_pis_opt: cli_pt.ends_with("?")
+                    cli_pbase: if cli_pis_opt { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                    cli_pkind: if cli_pbase == "Bool" { 4 } else if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") { 1 } else if cli_pbase == "Float" { 2 } else { 0 }
+                    cli_pis_flag: cli_pkind == 4 && !cli_pis_opt
+                    ^cli_pdef: String?{None}
+                    if cli_mp.default == .Val(cli_pdinfo) { cli_pdef = cli_pdinfo.literal }
+                    cli_preq: !cli_pis_flag && !cli_pis_opt && cli_pdef == None
+                    cli_ppos: cli_preq
+                    cli_pf: if cli_pis_flag { "f" } else { "-" }
+                    cli_pr: if cli_preq { "r" } else { "-" }
+                    cli_pp: if cli_ppos { "p" } else { "-" }
+                    cli_pd: if cli_pdef != None { "d" } else { "-" }
+                    cli_cinputs_table = "{cli_cinputs_table}i{cli_pkind}{cli_pf}{cli_pr}{cli_pp}{cli_pd}-{cli_pflag.bytes().len()}:{cli_pflag}0:"
+                    if cli_pdef == .Val(cli_pdv) {
+                        cli_cinputs_table = "{cli_cinputs_table}{cli_pdv.bytes().len()}:{cli_pdv}"
+                    }
+                    // Skip shadowed inputs in subcommand help.
+                    ^cli_shadowed: false
+                    loop (cli_ri, cli_rflag) in cli_field_flags {
+                        if cli_rflag == cli_pflag && cli_field_is_flag[cli_ri] == cli_pis_flag { cli_shadowed = true }
+                    }
+                    if !cli_shadowed {
+                        cli_ch_local_count += 1
+                        if cli_ppos {
+                            cli_ch_pos = "{cli_ch_pos} {cli_pflag}"
+                            cli_ch_pos_count += 1
+                        }
+                        ^cli_plbl: "--{cli_pflag}"
+                        if !cli_pis_flag { cli_plbl = "{cli_plbl} {cli_pflag.replace("-", "_").to_ascii_upper()}" }
+                        loop cli_plbl.bytes().len() < 24 { cli_plbl = "{cli_plbl} " }
+                        ^cli_psfx: ""
+                        if cli_preq { cli_psfx = "{cli_psfx} (required)" }
+                        if cli_pdef == .Val(cli_pdv) { cli_psfx = "{cli_psfx} [default: {cli_pdv}]" }
+                        cli_ch_opts = "{cli_ch_opts}  {cli_plbl} value for --{cli_pflag}{cli_psfx}\n"
+                    }
+                }
+                ^cli_chelp: " {cli_cname}{cli_ch_pos} [options]\n"
+                if cli_cdoc == .Val(cli_cd) { cli_chelp = "{cli_chelp}\n{cli_cd}\n" }
+                if cli_ch_pos_count > 0 {
+                    cli_chelp = "{cli_chelp}\nArguments:\n"
+                    loop cli_mp in cli_m.signature.params {
+                        if cli_mp.name == "self" { skip }
+                        cli_plabel: if cli_mp.label.len() > 0 && cli_mp.label != "_" { cli_mp.label } else { cli_mp.name }
+                        cli_pflag: cli_plabel.replace("_", "-")
+                        cli_pt: cli_mp.type.name
+                        cli_pis_opt: cli_pt.ends_with("?")
+                        cli_pis_flag: cli_pt == "Bool"
+                        cli_ppos: !cli_pis_flag && !cli_pis_opt && cli_mp.default == None
+                        ^cli_shadowed: false
+                        loop (cli_ri, cli_rflag) in cli_field_flags {
+                            if cli_rflag == cli_pflag && cli_field_is_flag[cli_ri] == cli_pis_flag { cli_shadowed = true }
+                        }
+                        if cli_ppos && !cli_shadowed {
+                            ^cli_pcol: cli_pflag
+                            loop cli_pcol.bytes().len() < 22 { cli_pcol = "{cli_pcol} " }
+                            cli_chelp = "{cli_chelp}  {cli_pcol} value for --{cli_pflag}\n"
+                        }
+                    }
+                }
+                if cli_ch_local_count > 0 {
+                    cli_chelp = "{cli_chelp}\nOptions:\n{cli_ch_opts}  --help                   show this help\n"
+                }
+                cli_spec_table = "{cli_spec_table}c{cli_cname.bytes().len()}:{cli_cname}{cli_chelp.bytes().len()}:{cli_chelp}{cli_cinputs_table}"
+            }
+
+            // Append bound-function commands to `cli_spec_table`.
+            loop cli_b in target.bindings {
+                if cli_b.target == .Val(cli_bfn) {
+                    cli_cname: cli_b.name.to_ascii_lower()
+                    ^cli_cdoc: String?{None}
+                    loop cli_bm in cli_b.markers {
+                        if cli_bm.name == "Doc" && cli_bm.args.len() > 0 { cli_cdoc = Val(cli_bm.args[0].value) }
+                    }
+                    ^cli_ch_pos: ""
+                    ^cli_ch_pos_count: 0
+                    ^cli_ch_opts: ""
+                    ^cli_ch_local_count: 0
+                    ^cli_cinputs_table: ""
+                    loop (cli_bpi, cli_bp) in cli_bfn.signature.params {
+                        if cli_bp.name == "self" || (cli_bpi == 0 && cli_bp.type.name == cli_type_name) { skip }
+                        cli_plabel: if cli_bp.label.len() > 0 && cli_bp.label != "_" { cli_bp.label } else { cli_bp.name }
+                        cli_pflag: cli_plabel.replace("_", "-")
+                        cli_pt: cli_bp.type.name
+                        cli_pis_opt: cli_pt.ends_with("?")
+                        cli_pbase: if cli_pis_opt { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                        cli_pkind: if cli_pbase == "Bool" { 4 } else if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") { 1 } else if cli_pbase == "Float" { 2 } else { 0 }
+                        cli_pis_flag: cli_pkind == 4 && !cli_pis_opt
+                        ^cli_pdef: String?{None}
+                        if cli_bp.default == .Val(cli_pdinfo) { cli_pdef = cli_pdinfo.literal }
+                        cli_preq: !cli_pis_flag && !cli_pis_opt && cli_pdef == None
+                        cli_ppos: cli_preq
+                        cli_pf: if cli_pis_flag { "f" } else { "-" }
+                        cli_pr: if cli_preq { "r" } else { "-" }
+                        cli_pp: if cli_ppos { "p" } else { "-" }
+                        cli_pd: if cli_pdef != None { "d" } else { "-" }
+                        cli_cinputs_table = "{cli_cinputs_table}i{cli_pkind}{cli_pf}{cli_pr}{cli_pp}{cli_pd}-{cli_pflag.bytes().len()}:{cli_pflag}0:"
+                        if cli_pdef == .Val(cli_pdv) {
+                            cli_cinputs_table = "{cli_cinputs_table}{cli_pdv.bytes().len()}:{cli_pdv}"
+                        }
+                        ^cli_shadowed: false
+                        loop (cli_ri, cli_rflag) in cli_field_flags {
+                            if cli_rflag == cli_pflag && cli_field_is_flag[cli_ri] == cli_pis_flag { cli_shadowed = true }
+                        }
+                        if !cli_shadowed {
+                            cli_ch_local_count += 1
+                            if cli_ppos {
+                                cli_ch_pos = "{cli_ch_pos} {cli_pflag}"
+                                cli_ch_pos_count += 1
+                            }
+                            ^cli_plbl: "--{cli_pflag}"
+                            if !cli_pis_flag { cli_plbl = "{cli_plbl} {cli_pflag.replace("-", "_").to_ascii_upper()}" }
+                            loop cli_plbl.bytes().len() < 24 { cli_plbl = "{cli_plbl} " }
+                            ^cli_psfx: ""
+                            if cli_preq { cli_psfx = "{cli_psfx} (required)" }
+                            if cli_pdef == .Val(cli_pdv) { cli_psfx = "{cli_psfx} [default: {cli_pdv}]" }
+                            cli_ch_opts = "{cli_ch_opts}  {cli_plbl} value for --{cli_pflag}{cli_psfx}\n"
+                        }
+                    }
+                    ^cli_chelp: " {cli_cname}{cli_ch_pos} [options]\n"
+                    if cli_cdoc == .Val(cli_cd) { cli_chelp = "{cli_chelp}\n{cli_cd}\n" }
+                    if cli_ch_pos_count > 0 {
+                        cli_chelp = "{cli_chelp}\nArguments:\n"
+                        loop (cli_bpi, cli_bp) in cli_bfn.signature.params {
+                            if cli_bp.name == "self" || (cli_bpi == 0 && cli_bp.type.name == cli_type_name) { skip }
+                            cli_plabel: if cli_bp.label.len() > 0 && cli_bp.label != "_" { cli_bp.label } else { cli_bp.name }
+                            cli_pflag: cli_plabel.replace("_", "-")
+                            cli_pt: cli_bp.type.name
+                            cli_pis_opt: cli_pt.ends_with("?")
+                            cli_pis_flag: cli_pt == "Bool"
+                            cli_ppos: !cli_pis_flag && !cli_pis_opt && cli_bp.default == None
+                            ^cli_shadowed: false
+                            loop (cli_ri, cli_rflag) in cli_field_flags {
+                                if cli_rflag == cli_pflag && cli_field_is_flag[cli_ri] == cli_pis_flag { cli_shadowed = true }
+                            }
+                            if cli_ppos && !cli_shadowed {
+                                ^cli_pcol: cli_pflag
+                                loop cli_pcol.bytes().len() < 22 { cli_pcol = "{cli_pcol} " }
+                                cli_chelp = "{cli_chelp}  {cli_pcol} value for --{cli_pflag}\n"
+                            }
+                        }
+                    }
+                    if cli_ch_local_count > 0 {
+                        cli_chelp = "{cli_chelp}\nOptions:\n{cli_ch_opts}  --help                   show this help\n"
+                    }
+                    cli_spec_table = "{cli_spec_table}c{cli_cname.bytes().len()}:{cli_cname}{cli_chelp.bytes().len()}:{cli_chelp}{cli_cinputs_table}"
+                }
+            }
+
+            // Encode headerless v8 CLI schema payload into `cli_schema_bytes`.
+            ^cli_schema_bytes: "".bytes()
+            if !cli_has_errors {
+                // entry_type
+                cli_et_raw: cli_type_name.bytes()
+                cli_et_n: cli_et_raw.len()
+                cli_schema_bytes.push(cli_et_n & 255)
+                cli_schema_bytes.push((cli_et_n >> 8) & 255)
+                cli_schema_bytes.push((cli_et_n >> 16) & 255)
+                cli_schema_bytes.push((cli_et_n >> 24) & 255)
+                cli_schema_bytes.extend(cli_et_raw)
+                // description
+                if cli_type_doc == .Val(cli_td) {
+                    cli_schema_bytes.push(1)
+                    cli_td_raw: cli_td.bytes()
+                    cli_td_n: cli_td_raw.len()
+                    cli_schema_bytes.push(cli_td_n & 255)
+                    cli_schema_bytes.push((cli_td_n >> 8) & 255)
+                    cli_schema_bytes.push((cli_td_n >> 16) & 255)
+                    cli_schema_bytes.push((cli_td_n >> 24) & 255)
+                    cli_schema_bytes.extend(cli_td_raw)
+                } else {
+                    cli_schema_bytes.push(0)
+                }
+                // standard + version
+                cli_schema_bytes.push(if cli_standard { 1 } else { 0 })
+                if cli_standard {
+                    cli_schema_bytes.push(1)
+                    cli_ver_raw: cli_pkg_version.bytes()
+                    cli_ver_n: cli_ver_raw.len()
+                    cli_schema_bytes.push(cli_ver_n & 255)
+                    cli_schema_bytes.push((cli_ver_n >> 8) & 255)
+                    cli_schema_bytes.push((cli_ver_n >> 16) & 255)
+                    cli_schema_bytes.push((cli_ver_n >> 24) & 255)
+                    cli_schema_bytes.extend(cli_ver_raw)
+                } else {
+                    cli_schema_bytes.push(0)
+                }
+                // inputs count
+                cli_in_cnt: cli_valid_fields.len()
+                cli_schema_bytes.push(cli_in_cnt & 255)
+                cli_schema_bytes.push((cli_in_cnt >> 8) & 255)
+                cli_schema_bytes.push((cli_in_cnt >> 16) & 255)
+                cli_schema_bytes.push((cli_in_cnt >> 24) & 255)
+                loop (cli_si, cli_sname) in cli_field_names {
+                    // field
+                    cli_s1: cli_sname.bytes()
+                    cli_n1: cli_s1.len()
+                    cli_schema_bytes.push(cli_n1 & 255)
+                    cli_schema_bytes.push((cli_n1 >> 8) & 255)
+                    cli_schema_bytes.push((cli_n1 >> 16) & 255)
+                    cli_schema_bytes.push((cli_n1 >> 24) & 255)
+                    cli_schema_bytes.extend(cli_s1)
+                    // flag
+                    cli_s2: cli_field_flags[cli_si].bytes()
+                    cli_n2: cli_s2.len()
+                    cli_schema_bytes.push(cli_n2 & 255)
+                    cli_schema_bytes.push((cli_n2 >> 8) & 255)
+                    cli_schema_bytes.push((cli_n2 >> 16) & 255)
+                    cli_schema_bytes.push((cli_n2 >> 24) & 255)
+                    cli_schema_bytes.extend(cli_s2)
+                    // short
+                    if cli_field_shorts[cli_si].len() > 0 {
+                        cli_schema_bytes.push(1)
+                        cli_s3: cli_field_shorts[cli_si].bytes()
+                        cli_n3: cli_s3.len()
+                        cli_schema_bytes.push(cli_n3 & 255)
+                        cli_schema_bytes.push((cli_n3 >> 8) & 255)
+                        cli_schema_bytes.push((cli_n3 >> 16) & 255)
+                        cli_schema_bytes.push((cli_n3 >> 24) & 255)
+                        cli_schema_bytes.extend(cli_s3)
+                    } else {
+                        cli_schema_bytes.push(0)
+                    }
+                    // env
+                    if cli_field_envs[cli_si].len() > 0 {
+                        cli_schema_bytes.push(1)
+                        cli_s4: cli_field_envs[cli_si].bytes()
+                        cli_n4: cli_s4.len()
+                        cli_schema_bytes.push(cli_n4 & 255)
+                        cli_schema_bytes.push((cli_n4 >> 8) & 255)
+                        cli_schema_bytes.push((cli_n4 >> 16) & 255)
+                        cli_schema_bytes.push((cli_n4 >> 24) & 255)
+                        cli_schema_bytes.extend(cli_s4)
+                    } else {
+                        cli_schema_bytes.push(0)
+                    }
+                    // help
+                    cli_s5: cli_field_helps[cli_si].bytes()
+                    cli_n5: cli_s5.len()
+                    cli_schema_bytes.push(cli_n5 & 255)
+                    cli_schema_bytes.push((cli_n5 >> 8) & 255)
+                    cli_schema_bytes.push((cli_n5 >> 16) & 255)
+                    cli_schema_bytes.push((cli_n5 >> 24) & 255)
+                    cli_schema_bytes.extend(cli_s5)
+                    // metavar
+                    if !cli_field_is_flag[cli_si] {
+                        cli_schema_bytes.push(1)
+                        cli_s6: cli_field_metas[cli_si].bytes()
+                        cli_n6: cli_s6.len()
+                        cli_schema_bytes.push(cli_n6 & 255)
+                        cli_schema_bytes.push((cli_n6 >> 8) & 255)
+                        cli_schema_bytes.push((cli_n6 >> 16) & 255)
+                        cli_schema_bytes.push((cli_n6 >> 24) & 255)
+                        cli_schema_bytes.extend(cli_s6)
+                    } else {
+                        cli_schema_bytes.push(0)
+                    }
+                    // shape
+                    if cli_field_is_flag[cli_si] {
+                        cli_schema_bytes.push(0)
+                    } else {
+                        cli_schema_bytes.push(1)
+                        cli_vkind: if cli_field_kinds[cli_si] == 4 { 0 } else if cli_field_kinds[cli_si] == 1 { 1 } else if cli_field_kinds[cli_si] == 2 { 2 } else if cli_field_is_path[cli_si] { 4 } else { 3 }
+                        cli_schema_bytes.push(cli_vkind)
+                        cli_schema_bytes.push(if cli_field_is_opt[cli_si] { 1 } else { 0 })
+                        if cli_field_is_opt[cli_si] || !cli_field_has_default[cli_si] {
+                            cli_schema_bytes.push(0)
+                        } else if cli_field_defaults[cli_si] == .Val(cli_def_s) {
+                            cli_schema_bytes.push(2)
+                            cli_s7: cli_def_s.bytes()
+                            cli_n7: cli_s7.len()
+                            cli_schema_bytes.push(cli_n7 & 255)
+                            cli_schema_bytes.push((cli_n7 >> 8) & 255)
+                            cli_schema_bytes.push((cli_n7 >> 16) & 255)
+                            cli_schema_bytes.push((cli_n7 >> 24) & 255)
+                            cli_schema_bytes.extend(cli_s7)
+                        } else {
+                            cli_schema_bytes.push(1)
+                        }
+                    }
+                    // positional
+                    if cli_field_pos_index[cli_si] >= 0 {
+                        cli_schema_bytes.push(1)
+                        cli_pidx: cli_field_pos_index[cli_si]
+                        cli_schema_bytes.push(cli_pidx & 255)
+                        cli_schema_bytes.push((cli_pidx >> 8) & 255)
+                        cli_schema_bytes.push((cli_pidx >> 16) & 255)
+                        cli_schema_bytes.push((cli_pidx >> 24) & 255)
+                    } else {
+                        cli_schema_bytes.push(0)
+                    }
+                }
+                // commands count
+                cli_cmd_cnt: cli_cmd_methods.len() + target.bindings.len()
+                cli_schema_bytes.push(cli_cmd_cnt & 255)
+                cli_schema_bytes.push((cli_cmd_cnt >> 8) & 255)
+                cli_schema_bytes.push((cli_cmd_cnt >> 16) & 255)
+                cli_schema_bytes.push((cli_cmd_cnt >> 24) & 255)
+                // method commands
+                loop cli_m in cli_cmd_methods {
+                    cli_cn: cli_m.name.to_ascii_lower().bytes()
+                    cli_cnn: cli_cn.len()
+                    cli_schema_bytes.push(cli_cnn & 255)
+                    cli_schema_bytes.push((cli_cnn >> 8) & 255)
+                    cli_schema_bytes.push((cli_cnn >> 16) & 255)
+                    cli_schema_bytes.push((cli_cnn >> 24) & 255)
+                    cli_schema_bytes.extend(cli_cn)
+                    ^cli_cdoc: String?{None}
+                    loop cli_mm in cli_m.markers {
+                        if cli_mm.name == "Doc" && cli_mm.args.len() > 0 { cli_cdoc = Val(cli_mm.args[0].value) }
+                    }
+                    if cli_cdoc == .Val(cli_cd) {
+                        cli_schema_bytes.push(1)
+                        cli_cdr: cli_cd.bytes()
+                        cli_cdn: cli_cdr.len()
+                        cli_schema_bytes.push(cli_cdn & 255)
+                        cli_schema_bytes.push((cli_cdn >> 8) & 255)
+                        cli_schema_bytes.push((cli_cdn >> 16) & 255)
+                        cli_schema_bytes.push((cli_cdn >> 24) & 255)
+                        cli_schema_bytes.extend(cli_cdr)
+                    } else {
+                        cli_schema_bytes.push(0)
+                    }
+                    ^cli_mp_cnt: 0
+                    loop cli_mp in cli_m.signature.params {
+                        if cli_mp.name != "self" { cli_mp_cnt += 1 }
+                    }
+                    cli_schema_bytes.push(cli_mp_cnt & 255)
+                    cli_schema_bytes.push((cli_mp_cnt >> 8) & 255)
+                    cli_schema_bytes.push((cli_mp_cnt >> 16) & 255)
+                    cli_schema_bytes.push((cli_mp_cnt >> 24) & 255)
+                    ^cli_mp_pos: 0
+                    loop cli_mp in cli_m.signature.params {
+                        if cli_mp.name == "self" { skip }
+                        cli_plabel: if cli_mp.label.len() > 0 && cli_mp.label != "_" { cli_mp.label } else { cli_mp.name }
+                        cli_pflag: cli_plabel.replace("_", "-")
+                        cli_pt: cli_mp.type.name
+                        cli_pis_opt: cli_pt.ends_with("?")
+                        cli_pbase: if cli_pis_opt { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                        cli_pis_flag: cli_pbase == "Bool" && !cli_pis_opt
+                        cli_vkind: if cli_pbase == "Bool" { 0 } else if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") { 1 } else if cli_pbase == "Float" { 2 } else if cli_pbase == "Path" { 4 } else { 3 }
+                        // field
+                        cli_pf1: cli_mp.name.bytes()
+                        cli_pfn1: cli_pf1.len()
+                        cli_schema_bytes.push(cli_pfn1 & 255)
+                        cli_schema_bytes.push((cli_pfn1 >> 8) & 255)
+                        cli_schema_bytes.push((cli_pfn1 >> 16) & 255)
+                        cli_schema_bytes.push((cli_pfn1 >> 24) & 255)
+                        cli_schema_bytes.extend(cli_pf1)
+                        // flag
+                        cli_pf2: cli_pflag.bytes()
+                        cli_pfn2: cli_pf2.len()
+                        cli_schema_bytes.push(cli_pfn2 & 255)
+                        cli_schema_bytes.push((cli_pfn2 >> 8) & 255)
+                        cli_schema_bytes.push((cli_pfn2 >> 16) & 255)
+                        cli_schema_bytes.push((cli_pfn2 >> 24) & 255)
+                        cli_schema_bytes.extend(cli_pf2)
+                        // short: None, env: None
+                        cli_schema_bytes.push(0)
+                        cli_schema_bytes.push(0)
+                        // help
+                        cli_phelp: "value for --{cli_pflag}".bytes()
+                        cli_phn: cli_phelp.len()
+                        cli_schema_bytes.push(cli_phn & 255)
+                        cli_schema_bytes.push((cli_phn >> 8) & 255)
+                        cli_schema_bytes.push((cli_phn >> 16) & 255)
+                        cli_schema_bytes.push((cli_phn >> 24) & 255)
+                        cli_schema_bytes.extend(cli_phelp)
+                        // metavar
+                        if !cli_pis_flag {
+                            cli_schema_bytes.push(1)
+                            cli_pmeta: cli_pflag.replace("-", "_").to_ascii_upper().bytes()
+                            cli_pmn: cli_pmeta.len()
+                            cli_schema_bytes.push(cli_pmn & 255)
+                            cli_schema_bytes.push((cli_pmn >> 8) & 255)
+                            cli_schema_bytes.push((cli_pmn >> 16) & 255)
+                            cli_schema_bytes.push((cli_pmn >> 24) & 255)
+                            cli_schema_bytes.extend(cli_pmeta)
+                        } else {
+                            cli_schema_bytes.push(0)
+                        }
+                        // shape + positional
+                        ^cli_ppos_val: -1
+                        if cli_pis_flag {
+                            cli_schema_bytes.push(0)
+                        } else {
+                            cli_schema_bytes.push(1)
+                            cli_schema_bytes.push(cli_vkind)
+                            cli_schema_bytes.push(if cli_pis_opt { 1 } else { 0 })
+                            if cli_pis_opt {
+                                cli_schema_bytes.push(0)
+                            } else if cli_mp.default == .Val(cli_pdi) && cli_pdi.literal == .Val(cli_pdl) {
+                                cli_schema_bytes.push(2)
+                                cli_pdr: cli_pdl.bytes()
+                                cli_pdn: cli_pdr.len()
+                                cli_schema_bytes.push(cli_pdn & 255)
+                                cli_schema_bytes.push((cli_pdn >> 8) & 255)
+                                cli_schema_bytes.push((cli_pdn >> 16) & 255)
+                                cli_schema_bytes.push((cli_pdn >> 24) & 255)
+                                cli_schema_bytes.extend(cli_pdr)
+                            } else {
+                                cli_schema_bytes.push(0)
+                                cli_ppos_val = cli_mp_pos
+                                cli_mp_pos += 1
+                            }
+                        }
+                        if cli_ppos_val >= 0 {
+                            cli_schema_bytes.push(1)
+                            cli_schema_bytes.push(cli_ppos_val & 255)
+                            cli_schema_bytes.push((cli_ppos_val >> 8) & 255)
+                            cli_schema_bytes.push((cli_ppos_val >> 16) & 255)
+                            cli_schema_bytes.push((cli_ppos_val >> 24) & 255)
+                        } else {
+                            cli_schema_bytes.push(0)
+                        }
+                    }
+                }
+                // bound-function commands
+                loop cli_b in target.bindings {
+                    if cli_b.target == .Val(cli_bfn) {
+                        cli_cn: cli_b.name.to_ascii_lower().bytes()
+                        cli_cnn: cli_cn.len()
+                        cli_schema_bytes.push(cli_cnn & 255)
+                        cli_schema_bytes.push((cli_cnn >> 8) & 255)
+                        cli_schema_bytes.push((cli_cnn >> 16) & 255)
+                        cli_schema_bytes.push((cli_cnn >> 24) & 255)
+                        cli_schema_bytes.extend(cli_cn)
+                        ^cli_cdoc: String?{None}
+                        loop cli_bm in cli_b.markers {
+                            if cli_bm.name == "Doc" && cli_bm.args.len() > 0 { cli_cdoc = Val(cli_bm.args[0].value) }
+                        }
+                        if cli_cdoc == .Val(cli_cd) {
+                            cli_schema_bytes.push(1)
+                            cli_cdr: cli_cd.bytes()
+                            cli_cdn: cli_cdr.len()
+                            cli_schema_bytes.push(cli_cdn & 255)
+                            cli_schema_bytes.push((cli_cdn >> 8) & 255)
+                            cli_schema_bytes.push((cli_cdn >> 16) & 255)
+                            cli_schema_bytes.push((cli_cdn >> 24) & 255)
+                            cli_schema_bytes.extend(cli_cdr)
+                        } else {
+                            cli_schema_bytes.push(0)
+                        }
+                        ^cli_bp_cnt: 0
+                        loop (cli_bpi, cli_bp) in cli_bfn.signature.params {
+                            if cli_bp.name != "self" && !(cli_bpi == 0 && cli_bp.type.name == cli_type_name) { cli_bp_cnt += 1 }
+                        }
+                        cli_schema_bytes.push(cli_bp_cnt & 255)
+                        cli_schema_bytes.push((cli_bp_cnt >> 8) & 255)
+                        cli_schema_bytes.push((cli_bp_cnt >> 16) & 255)
+                        cli_schema_bytes.push((cli_bp_cnt >> 24) & 255)
+                        ^cli_bp_pos: 0
+                        loop (cli_bpi, cli_bp) in cli_bfn.signature.params {
+                            if cli_bp.name == "self" || (cli_bpi == 0 && cli_bp.type.name == cli_type_name) { skip }
+                            cli_plabel: if cli_bp.label.len() > 0 && cli_bp.label != "_" { cli_bp.label } else { cli_bp.name }
+                            cli_pflag: cli_plabel.replace("_", "-")
+                            cli_pt: cli_bp.type.name
+                            cli_pis_opt: cli_pt.ends_with("?")
+                            cli_pbase: if cli_pis_opt { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                            cli_pis_flag: cli_pbase == "Bool" && !cli_pis_opt
+                            cli_vkind: if cli_pbase == "Bool" { 0 } else if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") { 1 } else if cli_pbase == "Float" { 2 } else if cli_pbase == "Path" { 4 } else { 3 }
+                            // field
+                            cli_pf1: cli_bp.name.bytes()
+                            cli_pfn1: cli_pf1.len()
+                            cli_schema_bytes.push(cli_pfn1 & 255)
+                            cli_schema_bytes.push((cli_pfn1 >> 8) & 255)
+                            cli_schema_bytes.push((cli_pfn1 >> 16) & 255)
+                            cli_schema_bytes.push((cli_pfn1 >> 24) & 255)
+                            cli_schema_bytes.extend(cli_pf1)
+                            // flag
+                            cli_pf2: cli_pflag.bytes()
+                            cli_pfn2: cli_pf2.len()
+                            cli_schema_bytes.push(cli_pfn2 & 255)
+                            cli_schema_bytes.push((cli_pfn2 >> 8) & 255)
+                            cli_schema_bytes.push((cli_pfn2 >> 16) & 255)
+                            cli_schema_bytes.push((cli_pfn2 >> 24) & 255)
+                            cli_schema_bytes.extend(cli_pf2)
+                            // short: None, env: None
+                            cli_schema_bytes.push(0)
+                            cli_schema_bytes.push(0)
+                            // help
+                            cli_phelp: "value for --{cli_pflag}".bytes()
+                            cli_phn: cli_phelp.len()
+                            cli_schema_bytes.push(cli_phn & 255)
+                            cli_schema_bytes.push((cli_phn >> 8) & 255)
+                            cli_schema_bytes.push((cli_phn >> 16) & 255)
+                            cli_schema_bytes.push((cli_phn >> 24) & 255)
+                            cli_schema_bytes.extend(cli_phelp)
+                            // metavar
+                            if !cli_pis_flag {
+                                cli_schema_bytes.push(1)
+                                cli_pmeta: cli_pflag.replace("-", "_").to_ascii_upper().bytes()
+                                cli_pmn: cli_pmeta.len()
+                                cli_schema_bytes.push(cli_pmn & 255)
+                                cli_schema_bytes.push((cli_pmn >> 8) & 255)
+                                cli_schema_bytes.push((cli_pmn >> 16) & 255)
+                                cli_schema_bytes.push((cli_pmn >> 24) & 255)
+                                cli_schema_bytes.extend(cli_pmeta)
+                            } else {
+                                cli_schema_bytes.push(0)
+                            }
+                            // shape + positional
+                            ^cli_ppos_val: -1
+                            if cli_pis_flag {
+                                cli_schema_bytes.push(0)
+                            } else {
+                                cli_schema_bytes.push(1)
+                                cli_schema_bytes.push(cli_vkind)
+                                cli_schema_bytes.push(if cli_pis_opt { 1 } else { 0 })
+                                if cli_pis_opt {
+                                    cli_schema_bytes.push(0)
+                                } else if cli_bp.default == .Val(cli_pdi) && cli_pdi.literal == .Val(cli_pdl) {
+                                    cli_schema_bytes.push(2)
+                                    cli_pdr: cli_pdl.bytes()
+                                    cli_pdn: cli_pdr.len()
+                                    cli_schema_bytes.push(cli_pdn & 255)
+                                    cli_schema_bytes.push((cli_pdn >> 8) & 255)
+                                    cli_schema_bytes.push((cli_pdn >> 16) & 255)
+                                    cli_schema_bytes.push((cli_pdn >> 24) & 255)
+                                    cli_schema_bytes.extend(cli_pdr)
+                                } else {
+                                    cli_schema_bytes.push(0)
+                                    cli_ppos_val = cli_bp_pos
+                                    cli_bp_pos += 1
+                                }
+                            }
+                            if cli_ppos_val >= 0 {
+                                cli_schema_bytes.push(1)
+                                cli_schema_bytes.push(cli_ppos_val & 255)
+                                cli_schema_bytes.push((cli_ppos_val >> 8) & 255)
+                                cli_schema_bytes.push((cli_ppos_val >> 16) & 255)
+                                cli_schema_bytes.push((cli_ppos_val >> 24) & 255)
+                            } else {
+                                cli_schema_bytes.push(0)
+                            }
+                        }
+                    }
+                }
+            }
+
+            cli_decode_method: "__jet_cli_decode"
+            cli_entry_argv_method: "__jet_entry_argv"
+            cli_entry_parse_method: "__jet_entry_parse"
+            cli_entry_dispatch_method: "__jet_entry_dispatch"
+            cli_section_const: "__jet_section_command_{cli_type_name}"
+            ^cli_has_user_merge: false
+            loop cli_um in target.methods {
+                if cli_um.name == "merge" { cli_has_user_merge = true }
+            }
+
+            #if cli_has_errors {
+                // Keep `EntryArgs` satisfied on invalid `#CLI` structs so
+                // `run: fn(args: T)` does not cascade into a spurious E1308.
+                impl #{cli_type_name}.EntryArgs {
+                    #{cli_entry_argv_method}: fn() -[Exec.Args]> [String] { args.raw_argv() }
+
+                    #{cli_entry_parse_method}: fn(argv: [String]) -> #{cli_type_name} Err! {
+                        _: argv
+                        panic("invalid #CLI struct")
+                    }
+                }
+            } else {
+                // Headerless v8 command schema section read by JetDriver and PublicAPI.
+                priv #{cli_section_const}: #{cli_schema_bytes}
+
+                // EntryArgs impl for `run: fn(args: T)` entry dispatch.
+                impl #{cli_type_name}.EntryArgs {
+                    #{cli_entry_argv_method}: fn() -[Exec.Args]> [String] { args.raw_argv() }
+
+                    #{cli_entry_parse_method}: fn(argv: [String]) -> #{cli_type_name} Err! {
+                        ^cli_envs: [String?]{}
+                        #loop cli_env_name in cli_field_envs {
+                            #if cli_env_name.len() > 0 {
+                                cli_envs.push(process.env_get(#{cli_env_name}))
+                            }
+                        }
+                        cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
+                        #if cli_has_float {
+                            cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, argv)
+                        } else {
+                            cli_parsed_val: args.cli_parse_spec(cli_spec_val, argv)
+                        }
+                        cli_status_val: args.cli_status(cli_parsed_val)
+                        if cli_status_val == 0 {
+                            print(args.cli_message(cli_parsed_val))
+                            process.exit(0)
+                        }
+                        if cli_status_val > 0 {
+                            term.eprint(args.cli_message(cli_parsed_val))
+                            process.exit(cli_status_val)
+                        }
+                        #loop (cli_fi, cli_ff) in cli_valid_fields {
+                            #run {
+                                cli_fvar: "__cli_f_{cli_fi}"
+                                cli_fflag: cli_field_flags[cli_fi]
+                                cli_fkind: cli_field_kinds[cli_fi]
+                            }
+                            #if cli_field_is_flag[cli_fi] {
+                                #{cli_fvar}: args.cli_flag(cli_parsed_val, #{cli_fflag})
+                            } else #if cli_field_is_opt[cli_fi] {
+                                #if cli_fkind == 1 {
+                                    #{cli_fvar}: args.int_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 2 {
+                                    #{cli_fvar}: args.float_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 4 {
+                                    #{cli_fvar}: args.bool_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_field_is_path[cli_fi] {
+                                    #{cli_fvar}: if args.cli_value(cli_parsed_val, #{cli_fflag}) == .Val(cli_pv) { Path?{Val(Path.from(cli_pv))} } else { Path?{None} }
+                                } else {
+                                    #{cli_fvar}: args.text_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                }
+                            } else #if !cli_field_has_default[cli_fi] {
+                                #if cli_fkind == 1 {
+                                    #{cli_fvar}: args.int_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 2 {
+                                    #{cli_fvar}: args.float_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 4 {
+                                    #{cli_fvar}: args.bool_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_field_is_path[cli_fi] {
+                                    #{cli_fvar}: Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_fflag})))
+                                } else {
+                                    #{cli_fvar}: args.text_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                }
+                            }
+                        }
+                        #if cli_has_defaulted_value {
+                            ^cli_out: #{cli_type_name}{...#{cli_ctor_fields}}
+                            #loop (cli_di, cli_df) in cli_valid_fields {
+                                #if cli_field_has_default[cli_di] && !cli_field_is_flag[cli_di] && !cli_field_is_opt[cli_di] {
+                                    #run {
+                                        cli_dname: cli_df.name
+                                        cli_dflag: cli_field_flags[cli_di]
+                                        cli_dkind: cli_field_kinds[cli_di]
+                                    }
+                                    if args.cli_value(cli_parsed_val, #{cli_dflag}) != None {
+                                        #if cli_dkind == 1 {
+                                            cli_out.#{cli_dname} = args.int_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        } else #if cli_dkind == 2 {
+                                            cli_out.#{cli_dname} = args.float_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        } else #if cli_dkind == 4 {
+                                            cli_out.#{cli_dname} = args.bool_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        } else #if cli_field_is_path[cli_di] {
+                                            cli_out.#{cli_dname} = Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_dflag})))
+                                        } else {
+                                            cli_out.#{cli_dname} = args.text_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(cli_out)
+                        } else {
+                            Ok(#{cli_type_name}{...#{cli_ctor_fields}})
+                        }
+                    }
+                }
+
+                #if cli_command_names.len() > 0 {
+                    // EntryDispatch impl for command-bearing `#CLI` structs.
+                    impl #{cli_type_name}.EntryDispatch {
+                        #{cli_entry_dispatch_method}: fn() Err! {
+                            ^cli_envs: [String?]{}
+                            #loop cli_env_name in cli_field_envs {
+                                #if cli_env_name.len() > 0 {
+                                    cli_envs.push(process.env_get(#{cli_env_name}))
+                                }
+                            }
+                            cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
+                            #if cli_has_float {
+                                cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, args.raw_argv())
+                            } else {
+                                cli_parsed_val: args.cli_parse_spec(cli_spec_val, args.raw_argv())
+                            }
+                            cli_status_val: args.cli_status(cli_parsed_val)
+                            if cli_status_val == 0 {
+                                print(args.cli_message(cli_parsed_val))
+                                return Ok()
+                            }
+                            if cli_status_val > 0 {
+                                term.eprint(args.cli_message(cli_parsed_val))
+                                process.exit(cli_status_val)
+                            }
+                            #loop (cli_fi, cli_ff) in cli_valid_fields {
+                                #run {
+                                    cli_fvar: "__cli_f_{cli_fi}"
+                                    cli_fflag: cli_field_flags[cli_fi]
+                                    cli_fkind: cli_field_kinds[cli_fi]
+                                }
+                                #if cli_field_is_flag[cli_fi] {
+                                    #{cli_fvar}: args.cli_flag(cli_parsed_val, #{cli_fflag})
+                                } else #if cli_field_is_opt[cli_fi] {
+                                    #if cli_fkind == 1 {
+                                        #{cli_fvar}: args.int_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    } else #if cli_fkind == 2 {
+                                        #{cli_fvar}: args.float_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    } else #if cli_fkind == 4 {
+                                        #{cli_fvar}: args.bool_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    } else #if cli_field_is_path[cli_fi] {
+                                        #{cli_fvar}: if args.cli_value(cli_parsed_val, #{cli_fflag}) == .Val(cli_pv) { Path?{Val(Path.from(cli_pv))} } else { Path?{None} }
+                                    } else {
+                                        #{cli_fvar}: args.text_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    }
+                                } else #if !cli_field_has_default[cli_fi] {
+                                    #if cli_fkind == 1 {
+                                        #{cli_fvar}: args.int_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    } else #if cli_fkind == 2 {
+                                        #{cli_fvar}: args.float_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    } else #if cli_fkind == 4 {
+                                        #{cli_fvar}: args.bool_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    } else #if cli_field_is_path[cli_fi] {
+                                        #{cli_fvar}: Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_fflag})))
+                                    } else {
+                                        #{cli_fvar}: args.text_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                    }
+                                }
+                            }
+                            #if cli_has_defaulted_value {
+                                ^cli_recv: #{cli_type_name}{...#{cli_ctor_fields}}
+                                #loop (cli_di, cli_df) in cli_valid_fields {
+                                    #if cli_field_has_default[cli_di] && !cli_field_is_flag[cli_di] && !cli_field_is_opt[cli_di] {
+                                        #run {
+                                            cli_dname: cli_df.name
+                                            cli_dflag: cli_field_flags[cli_di]
+                                            cli_dkind: cli_field_kinds[cli_di]
+                                        }
+                                        if args.cli_value(cli_parsed_val, #{cli_dflag}) != None {
+                                            #if cli_dkind == 1 {
+                                                cli_recv.#{cli_dname} = args.int_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                            } else #if cli_dkind == 2 {
+                                                cli_recv.#{cli_dname} = args.float_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                            } else #if cli_dkind == 4 {
+                                                cli_recv.#{cli_dname} = args.bool_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                            } else #if cli_field_is_path[cli_di] {
+                                                cli_recv.#{cli_dname} = Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_dflag})))
+                                            } else {
+                                                cli_recv.#{cli_dname} = args.text_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                cli_recv: #{cli_type_name}{...#{cli_ctor_fields}}
+                            }
+                            cli_cmd_val: args.cli_command_name(cli_parsed_val)
+                            #loop cli_cm in cli_cmd_methods {
+                                #run {
+                                    cli_cm_word: cli_cm.name.to_ascii_lower()
+                                    cli_cm_fn: cli_cm.name
+                                    cli_cm_fallible: cli_cm.failure_contract.ends_with("!") && !cli_cm.failure_contract.ends_with("Never!")
+                                    ^cli_cm_has_self: false
+                                    ^cli_cm_args: [String]{}
+                                    loop (cli_mpi, cli_mp) in cli_cm.signature.params {
+                                        if cli_mp.name == "self" {
+                                            cli_cm_has_self = true
+                                            skip
+                                        }
+                                        cli_avar: "__cli_a_{cli_mpi}"
+                                        if cli_mp.label.len() > 0 && cli_mp.label != "_" {
+                                            cli_cm_args.push("{cli_mp.label}:{cli_avar}")
+                                        } else {
+                                            cli_cm_args.push(cli_avar)
+                                        }
+                                    }
+                                }
+                                if cli_cmd_val == #{cli_cm_word} {
+                                    #loop (cli_mpi, cli_mp) in cli_cm.signature.params {
+                                        #if cli_mp.name != "self" {
+                                            #run {
+                                                cli_avar: "__cli_a_{cli_mpi}"
+                                                cli_plabel: if cli_mp.label.len() > 0 && cli_mp.label != "_" { cli_mp.label } else { cli_mp.name }
+                                                cli_pflag: cli_plabel.replace("_", "-")
+                                                cli_pt: cli_mp.type.name
+                                                cli_pis_opt: cli_pt.ends_with("?")
+                                                cli_pbase: if cli_pis_opt { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                                            }
+                                            #if cli_pbase == "Bool" && !cli_pis_opt {
+                                                #{cli_avar}: args.cli_flag(cli_parsed_val, #{cli_pflag})
+                                            } else #if cli_pis_opt {
+                                                #if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") {
+                                                    #{cli_avar}: args.int_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                } else #if cli_pbase == "Float" {
+                                                    #{cli_avar}: args.float_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                } else #if cli_pbase == "Bool" {
+                                                    #{cli_avar}: args.bool_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                } else #if cli_pbase == "Path" {
+                                                    #{cli_avar}: if args.cli_value(cli_parsed_val, #{cli_pflag}) == .Val(cli_pv) { Path?{Val(Path.from(cli_pv))} } else { Path?{None} }
+                                                } else {
+                                                    #{cli_avar}: args.text_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                }
+                                            } else {
+                                                #if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") {
+                                                    #{cli_avar}: args.int_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                } else #if cli_pbase == "Float" {
+                                                    #{cli_avar}: args.float_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                } else #if cli_pbase == "Path" {
+                                                    #{cli_avar}: Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_pflag})))
+                                                } else {
+                                                    #{cli_avar}: args.text_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    #if cli_cm_has_self {
+                                        #if cli_cm_fallible {
+                                            _: (cli_recv.#{cli_cm_fn}(...#{cli_cm_args}) !! return Err(err))
+                                        } else {
+                                            cli_recv.#{cli_cm_fn}(...#{cli_cm_args})
+                                        }
+                                    } else {
+                                        #if cli_cm_fallible {
+                                            _: (#{cli_type_name}.#{cli_cm_fn}(...#{cli_cm_args}) !! return Err(err))
+                                        } else {
+                                            #{cli_type_name}.#{cli_cm_fn}(...#{cli_cm_args})
+                                        }
+                                    }
+                                    return Ok()
+                                }
+                            }
+                            #loop cli_cb in target.bindings {
+                                #if cli_cb.target == .Val(cli_cbfn) {
+                                    #run {
+                                        cli_cb_word: cli_cb.name.to_ascii_lower()
+                                        cli_cb_fn: cli_cbfn.name
+                                        cli_cb_fallible: cli_cbfn.failure_contract.ends_with("!") && !cli_cbfn.failure_contract.ends_with("Never!")
+                                        ^cli_cb_args: [String]{}
+                                        loop (cli_bpi, cli_bp) in cli_cbfn.signature.params {
+                                            if cli_bpi == 0 && cli_bp.type.name == cli_type_name {
+                                                cli_cb_args.push("cli_recv")
+                                                skip
+                                            }
+                                            cli_avar: "__cli_b_{cli_bpi}"
+                                            if cli_bp.label.len() > 0 && cli_bp.label != "_" {
+                                                cli_cb_args.push("{cli_bp.label}:{cli_avar}")
+                                            } else {
+                                                cli_cb_args.push(cli_avar)
+                                            }
+                                        }
+                                    }
+                                    if cli_cmd_val == #{cli_cb_word} {
+                                        #loop (cli_bpi, cli_bp) in cli_cbfn.signature.params {
+                                            #if !(cli_bpi == 0 && cli_bp.type.name == cli_type_name) {
+                                                #run {
+                                                    cli_avar: "__cli_b_{cli_bpi}"
+                                                    cli_plabel: if cli_bp.label.len() > 0 && cli_bp.label != "_" { cli_bp.label } else { cli_bp.name }
+                                                    cli_pflag: cli_plabel.replace("_", "-")
+                                                    cli_pt: cli_bp.type.name
+                                                    cli_pis_opt: cli_pt.ends_with("?")
+                                                    cli_pbase: if cli_pis_opt { cli_pt.slice(0, cli_pt.len() - 1) } else { cli_pt }
+                                                }
+                                                #if cli_pbase == "Bool" && !cli_pis_opt {
+                                                    #{cli_avar}: args.cli_flag(cli_parsed_val, #{cli_pflag})
+                                                } else #if cli_pis_opt {
+                                                    #if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") {
+                                                        #{cli_avar}: args.int_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    } else #if cli_pbase == "Float" {
+                                                        #{cli_avar}: args.float_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    } else #if cli_pbase == "Bool" {
+                                                        #{cli_avar}: args.bool_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    } else #if cli_pbase == "Path" {
+                                                        #{cli_avar}: if args.cli_value(cli_parsed_val, #{cli_pflag}) == .Val(cli_pv) { Path?{Val(Path.from(cli_pv))} } else { Path?{None} }
+                                                    } else {
+                                                        #{cli_avar}: args.text_opt_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    }
+                                                } else {
+                                                    #if cli_pbase == "Int" || cli_pbase.starts_with("Int ") || cli_pbase.starts_with("Int(") {
+                                                        #{cli_avar}: args.int_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    } else #if cli_pbase == "Float" {
+                                                        #{cli_avar}: args.float_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    } else #if cli_pbase == "Path" {
+                                                        #{cli_avar}: Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_pflag})))
+                                                    } else {
+                                                        #{cli_avar}: args.text_of(args.cli_value(cli_parsed_val, #{cli_pflag}))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        #if cli_cb_fallible {
+                                            _: (#{cli_cb_fn}(...#{cli_cb_args}) !! return Err(err))
+                                        } else {
+                                            #{cli_cb_fn}(...#{cli_cb_args})
+                                        }
+                                        return Ok()
+                                    }
+                                }
+                            }
+                            Ok()
+                        }
+                    }
+                }
+
+                // `CLIDecode` impl for `args.decode<T>()`.
+                impl #{cli_type_name}.CLIDecode {
+                    #{cli_decode_method}: fn() -> #{cli_type_name} [FieldError]! {
+                        ^cli_envs: [String?]{}
+                        #loop cli_env_name in cli_field_envs {
+                            #if cli_env_name.len() > 0 {
+                                cli_envs.push(process.env_get(#{cli_env_name}))
+                            }
+                        }
+                        cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
+                        #if cli_has_float {
+                            cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, args.raw_argv())
+                        } else {
+                            cli_parsed_val: args.cli_parse_spec(cli_spec_val, args.raw_argv())
+                        }
+                        cli_status_val: args.cli_status(cli_parsed_val)
+                        if cli_status_val == 0 {
+                            print(args.cli_message(cli_parsed_val))
+                            process.exit(0)
+                        }
+                        if cli_status_val > 0 {
+                            return Err([FieldError]{FieldError{path: "", reason: args.cli_message(cli_parsed_val)}})
+                        }
+                        #loop (cli_fi, cli_ff) in cli_valid_fields {
+                            #run {
+                                cli_fvar: "__cli_f_{cli_fi}"
+                                cli_fflag: cli_field_flags[cli_fi]
+                                cli_fkind: cli_field_kinds[cli_fi]
+                            }
+                            #if cli_field_is_flag[cli_fi] {
+                                #{cli_fvar}: args.cli_flag(cli_parsed_val, #{cli_fflag})
+                            } else #if cli_field_is_opt[cli_fi] {
+                                #if cli_fkind == 1 {
+                                    #{cli_fvar}: args.int_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 2 {
+                                    #{cli_fvar}: args.float_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 4 {
+                                    #{cli_fvar}: args.bool_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_field_is_path[cli_fi] {
+                                    #{cli_fvar}: if args.cli_value(cli_parsed_val, #{cli_fflag}) == .Val(cli_pv) { Path?{Val(Path.from(cli_pv))} } else { Path?{None} }
+                                } else {
+                                    #{cli_fvar}: args.text_opt_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                }
+                            } else #if !cli_field_has_default[cli_fi] {
+                                #if cli_fkind == 1 {
+                                    #{cli_fvar}: args.int_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 2 {
+                                    #{cli_fvar}: args.float_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_fkind == 4 {
+                                    #{cli_fvar}: args.bool_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                } else #if cli_field_is_path[cli_fi] {
+                                    #{cli_fvar}: Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_fflag})))
+                                } else {
+                                    #{cli_fvar}: args.text_of(args.cli_value(cli_parsed_val, #{cli_fflag}))
+                                }
+                            }
+                        }
+                        #if cli_has_defaulted_value {
+                            ^cli_out: #{cli_type_name}{...#{cli_ctor_fields}}
+                            #loop (cli_di, cli_df) in cli_valid_fields {
+                                #if cli_field_has_default[cli_di] && !cli_field_is_flag[cli_di] && !cli_field_is_opt[cli_di] {
+                                    #run {
+                                        cli_dname: cli_df.name
+                                        cli_dflag: cli_field_flags[cli_di]
+                                        cli_dkind: cli_field_kinds[cli_di]
+                                    }
+                                    if args.cli_value(cli_parsed_val, #{cli_dflag}) != None {
+                                        #if cli_dkind == 1 {
+                                            cli_out.#{cli_dname} = args.int_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        } else #if cli_dkind == 2 {
+                                            cli_out.#{cli_dname} = args.float_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        } else #if cli_dkind == 4 {
+                                            cli_out.#{cli_dname} = args.bool_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        } else #if cli_field_is_path[cli_di] {
+                                            cli_out.#{cli_dname} = Path.from(args.text_of(args.cli_value(cli_parsed_val, #{cli_dflag})))
+                                        } else {
+                                            cli_out.#{cli_dname} = args.text_of(args.cli_value(cli_parsed_val, #{cli_dflag}))
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(cli_out)
+                        } else {
+                            Ok(#{cli_type_name}{...#{cli_ctor_fields}})
+                        }
+                    }
+                }
+
+                #if !cli_has_user_merge {
+                    // Explicit-flag > settings merge helper (`T.merge(parsed, settings)`).
+                    impl #{cli_type_name} {
+                        merge: fn(parsed: #{cli_type_name}, settings: #{cli_type_name}) -> #{cli_type_name} [FieldError]! {
+                            ^cli_envs: [String?]{}
+                            #loop cli_env_name in cli_field_envs {
+                                #if cli_env_name.len() > 0 {
+                                    cli_envs.push(process.env_get(#{cli_env_name}))
+                                }
+                            }
+                            cli_spec_val: args.cli_spec(#{cli_spec_table}, #{cli_root_help}, #{cli_pkg_version}, #{cli_standard}, cli_envs)
+                            #if cli_has_float {
+                                cli_parsed_val: args.cli_parse_spec_float(cli_spec_val, args.raw_argv())
+                            } else {
+                                cli_parsed_val: args.cli_parse_spec(cli_spec_val, args.raw_argv())
+                            }
+                            cli_status_val: args.cli_status(cli_parsed_val)
+                            if cli_status_val == 0 {
+                                print(args.cli_message(cli_parsed_val))
+                                process.exit(0)
+                            }
+                            if cli_status_val > 0 {
+                                return Err([FieldError]{FieldError{path: "", reason: args.cli_message(cli_parsed_val)}})
+                            }
+                            ^cli_merged: settings
+                            #loop (cli_mi, cli_mf) in cli_valid_fields {
+                                #run {
+                                    cli_mfield: cli_mf.name
+                                    cli_mflag: cli_field_flags[cli_mi]
+                                }
+                                if args.cli_explicit(cli_parsed_val, #{cli_mflag}) {
+                                    cli_merged.#{cli_mfield} = parsed.#{cli_mfield}
+                                }
+                            }
+                            Ok(cli_merged)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#Test("encode_schema_payload encodes headerless v8 CLI schema prefix") {
+    spec: CLISchemaSpec{
+        entry_type: "ServeArgs",
+        description: Val("Start server"),
+        standard: true,
+        version: Val("1.2.3"),
+        inputs: [CLISchemaInput]{
+            CLISchemaInput{
+                field: "port",
+                flag: "port",
+                short: Val("p"),
+                env: Val("PORT"),
+                help: "Port to listen on",
+                metavar: Val("PORT"),
+                shape: CLISchemaShape.Value{
+                    kind: CLIValueKind.Int,
+                    optional: false,
+                    default: Val(CLISchemaDefault.Recorded{value: "8080"}),
+                },
+                positional: None,
+            },
+            CLISchemaInput{
+                field: "verbose",
+                flag: "verbose",
+                short: None,
+                env: None,
+                help: "Enable verbose logs",
+                metavar: None,
+                shape: CLISchemaShape.Flag,
+                positional: None,
+            },
+        },
+        commands: [CLISchemaCommand]{},
+    }
+    payload: encode_schema_payload(spec)
+    // Entry type length (9 = "ServeArgs") as little-endian u32.
+    assert(payload.len() > 16)
+    assert(payload[0] == (U8{9}))
+    assert(payload[1] == (U8{0}))
+    assert(payload[2] == (U8{0}))
+    assert(payload[3] == (U8{0}))
+    // "ServeArgs" starts with 'S' (83).
+    assert(payload[4] == (U8{83}))
+}

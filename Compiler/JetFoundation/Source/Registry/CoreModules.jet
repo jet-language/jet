@@ -270,6 +270,35 @@ core_bare_source_module_in: fn(rows: [CoreBareSourceModule], keys: [String], key
     Val(rows[row].module_name)
 }
 
+// The Core-declared markers a program may spell bare (`#Name`, `#[Name]`),
+// read from Intrinsics.rows `bare_markers MODULE { … }` lines while the
+// compiler builds, in line order.
+CORE_BARE_MARKERS: #run intrinsic_bare_markers(embed_file("toolchain:{INTRINSICS_PATH}"))
+
+// The rows of the `bare_markers MODULE { Name, … }` lines of `text`.
+intrinsic_bare_markers: fn(text: String) -> [CoreBareSourceModule] {
+    ^rows: [CoreBareSourceModule]{}
+    loop line in text.split("\n").to_list() {
+        if !line.starts_with("bare_markers ") { skip }
+        header: line.removeprefix("bare_markers ")
+        loop entry in intrinsic_row_names(line, "bare_markers {header.partition(" ").head}") {
+            rows.push(CoreBareSourceModule{name: entry, module_name: header.partition(" ").head, declared: ""})
+        }
+    }
+    rows
+}
+
+#Test("a bare_markers line maps each bare marker to its Core module") {
+    rows: intrinsic_bare_markers("bare_names core.time {{ Clock }}\nbare_markers core.cli {{ CLI, Arg }}\n")
+    assert_eq(rows.len(), 2)
+    assert(rows[0].name == "CLI" && rows[0].module_name == "core.cli" && rows[0].declared == "")
+    assert(rows[1].name == "Arg" && rows[1].module_name == "core.cli")
+}
+
+core_bare_marker_module: fn(name: String) -> String? {
+    core_bare_source_module_in(CORE_BARE_MARKERS, CORE_BARE_MARKER_KEYS, CORE_BARE_MARKER_KEY_ROWS, name)
+}
+
 // `input.<method>(…)`, a method the ambient `input` (Iter<String>) lacks: the
 // Core function filling the row's jet_builtins role in the row's module
 // (`input.csv<Row>()` is core.encoding.csv's InputCSV). The Loader loads the
@@ -942,6 +971,10 @@ CORE_TYPE_BARE_OWNERS: #run core_type_bare_owners(CORE_MODULE_EXPORTS, CORE_TYPE
 CORE_BARE_SOURCE_KEY_ROWS: #run ir_key_index(core_bare_source_names(CORE_BARE_SOURCE_MODULES))
 
 CORE_BARE_SOURCE_KEYS: #run ir_key_index_keys(core_bare_source_names(CORE_BARE_SOURCE_MODULES), CORE_BARE_SOURCE_KEY_ROWS)
+
+CORE_BARE_MARKER_KEY_ROWS: #run ir_key_index(core_bare_source_names(CORE_BARE_MARKERS))
+
+CORE_BARE_MARKER_KEYS: #run ir_key_index_keys(core_bare_source_names(CORE_BARE_MARKERS), CORE_BARE_MARKER_KEY_ROWS)
 
 core_module_export_names: fn(rows: [CoreModuleExportNames]) -> [String] {
     ^names: [String]{}

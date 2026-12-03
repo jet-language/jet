@@ -25,6 +25,8 @@ REGISTRY_DIR: "Compiler/JetFoundation/Data/Syntax"
 
 MARKERS_PATH: "Compiler/Prelude/Markers.jet"
 
+INTRINSICS_PATH: "Compiler/Prelude/Intrinsics.rows"
+
 DICTIONARY_PATH: "Compiler/JetCLI/Source/CLI/SyntaxDictionaryData.jet"
 
 HIGHLIGHTS_OPEN: "JET_HIGHLIGHT_TOKENS: [HighlightToken]{{"
@@ -149,6 +151,23 @@ read_markers: fn(text: String) -> [String] {
     names
 }
 
+// The Core-declared bare markers listed in Intrinsics.rows `bare_markers MODULE { … }` lines.
+read_bare_markers: fn(intrinsics_text: String) -> [String] {
+    ^names: [String]{}
+    loop line in intrinsics_text.lines() {
+        if !line.starts_with("bare_markers ") { skip }
+        opened: line.partition("{{")
+        if opened.sep == "" { skip }
+        closed: opened.tail.partition("}}")
+        if closed.sep == "" { skip }
+        loop entry in closed.head.split(",").to_list() {
+            name: entry.trim()
+            if name != "" && !names.contains(name) { names.push(name.copy()) }
+        }
+    }
+    names
+}
+
 // The text between the `open` and `close` lines of `dictionary`.
 block_of: fn(dictionary: String, open: String, close: String) -> String SyntaxDictionaryRowsError! {
     before: dictionary.partition("{open}\n")
@@ -227,9 +246,9 @@ drop_moved_rows: fn(dictionary: String, generated: [String:Int]) -> String {
 }
 
 // `dictionary` with its token and marker blocks rendered from `registry`
-// (the texts of the syntax registry's files) and `markers_text` (the Prelude
-// marker file).
-render_dictionary: fn(registry: [String], markers_text: String, dictionary: String) -> String SyntaxDictionaryRowsError! {
+// (the texts of the syntax registry's files), `markers_text` (the Prelude
+// marker file), and `intrinsics_text` (`bare_markers` Core markers).
+render_dictionary: fn(registry: [String], markers_text: String, dictionary: String, intrinsics_text: String{""}) -> String SyntaxDictionaryRowsError! {
     ^spellings: [String:String]{}
     ^highlights: [HighlightRow]{}
     ^lists: 0
@@ -244,6 +263,9 @@ render_dictionary: fn(registry: [String], markers_text: String, dictionary: Stri
         return Err(rows_fail("{REGISTRY_DIR} declares JET_HIGHLIGHT_TOKENS {lists} times, not once"))
     }
     ^markers: read_markers(markers_text)
+    loop bare in read_bare_markers(intrinsics_text) {
+        if !markers.contains(bare) { markers.push(bare) }
+    }
     if markers.len() == 0 { return Err(rows_fail("{MARKERS_PATH} declares no marker structs")) }
     meanings: read_meanings(dictionary)
     ^generated: [String:Int]{}
@@ -283,8 +305,9 @@ generated_dictionary: fn() -[FS]> String SyntaxDictionaryRowsError! {
     ^registry: [String]{}
     loop name in names { registry.push(read_text("{REGISTRY_DIR}/{name}") !! return Err(err)) }
     markers_text: read_text(MARKERS_PATH) !! return Err(err)
+    intrinsics_text: read_text(INTRINSICS_PATH) !! return Err(err)
     dictionary: read_text(DICTIONARY_PATH) !! return Err(err)
-    render_dictionary(registry, markers_text, dictionary)!
+    render_dictionary(registry, markers_text, dictionary, intrinsics_text)!
 }
 
 syntax_dictionary_rows_main: fn(args: [String]) -[FS]> String SyntaxDictionaryRowsError! {

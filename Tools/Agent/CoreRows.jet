@@ -1174,6 +1174,7 @@ intrinsic_type_problems: fn(intrinsics: String, rows: String) -> [String] {
     declared: declared_types(rows)
     ^problems: [String]{}
     ^bare: [String]{}
+    ^bare_markers_seen: [String]{}
     loop line in intrinsics.split("\n").to_list() {
         key: line.partition(" ").head
         ^names: [String]{}
@@ -1182,6 +1183,10 @@ intrinsic_type_problems: fn(intrinsics: String, rows: String) -> [String] {
             key == "bare_words" -> names.push(line.split(" ").to_list()[1].copy())
             key == "bare_names" -> {
                 bare_name_problems(line, rows, ^bare, ^problems)
+                skip
+            }
+            key == "bare_markers" -> {
+                bare_marker_problems(line, rows, ^bare_markers_seen, ^problems)
                 skip
             }
             else -> skip
@@ -1209,6 +1214,25 @@ bare_name_problems: fn(line: String, rows: String, seen: ^[String], problems: ^[
         seen.push(pair.head.copy())
         if pair.sep != "" && !types.contains(pair.tail) {
             problems.push("{INTRINSICS_PATH}: `bare_names {module_name}` spells {pair.tail} as {pair.head}, but {module_name} exports no type {pair.tail}")
+        }
+    }
+}
+
+// The problems of one `bare_markers MODULE { Name, ... }` line of
+// Intrinsics.rows against the Core.rows text `rows`; `seen` holds the marker
+// names earlier lines gave a module.
+bare_marker_problems: fn(line: String, rows: String, seen: ^[String], problems: ^[String]) {
+    module_name: line.split(" ").to_list()[1]
+    module_line: core_module_line(rows, module_name) ?? {
+        problems.push("{INTRINSICS_PATH}: `bare_markers {module_name}` names no Core module")
+        return
+    }
+    exports: split_names(row_block(module_line, "exports") ?? "")
+    loop entry in split_names(row_block(" {line}", "bare_markers {module_name}") ?? "") {
+        if seen.contains(entry) { problems.push("{INTRINSICS_PATH}: `bare_markers` gives {entry} a module twice") }
+        seen.push(entry.copy())
+        if !exports.contains(entry) {
+            problems.push("{INTRINSICS_PATH}: `bare_markers {module_name}` names {entry}, which {module_name} does not export")
         }
     }
 }
@@ -1348,6 +1372,13 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
     assert_eq(intrinsic_type_problems("bare_names core.time {{ Date:LocalDate, Clock, sleep_for }}\n", rows).len(), 0)
     problems: intrinsic_type_problems("bare_names core.time {{ Date:Calendar, Clock }}\nbare_names core.clock {{ Tick }}\nbare_names core.time {{ Clock }}\n", rows)
     assert_eq(problems.join("\n"), "{INTRINSICS_PATH}: `bare_names core.time` spells Calendar as Date, but core.time exports no type Calendar\n{INTRINSICS_PATH}: `bare_names core.clock` names no Core module\n{INTRINSICS_PATH}: `bare_names` gives Clock a module twice")
+}
+
+#Test("a bare_markers line names a Core module, lists only exported markers, and gives each marker one module") {
+    rows: "module core.cli exports {{ CLI, Arg }} types {{ CLI:plain, Arg:plain }} depends_on []\n"
+    assert_eq(intrinsic_type_problems("bare_markers core.cli {{ CLI, Arg }}\n", rows).len(), 0)
+    problems: intrinsic_type_problems("bare_markers core.cli {{ CLI, Missing }}\nbare_markers core.none {{ Ghost }}\nbare_markers core.cli {{ CLI }}\n", rows)
+    assert_eq(problems.join("\n"), "{INTRINSICS_PATH}: `bare_markers core.cli` names Missing, which core.cli does not export\n{INTRINSICS_PATH}: `bare_markers core.none` names no Core module\n{INTRINSICS_PATH}: `bare_markers` gives CLI a module twice")
 }
 
 #Test("an enum's ordinals are its cases' places in its declaration") {

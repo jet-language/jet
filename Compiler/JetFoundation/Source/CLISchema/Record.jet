@@ -453,6 +453,26 @@ cli_schema_encode_job: fn(out: ^[U8], job: JobFact) {
     }
 }
 
+// Wraps headerless v8 CLI schema payload bytes (everything before `jobs`) with
+// the encoded `jobs` list, `CLI_SCHEMA_MAGIC`, `RECORD_VERSION`, payload length,
+// and `sha256_bytes` digest.
+cli_schema_wrap_with_jobs: fn(cli_payload: [U8], jobs: [JobFact]) -> [U8] {
+    ^payload: [U8]{}
+    payload.try_reserve(cli_payload.len() + 4) !! ()
+    loop b in cli_payload { payload.push(b) }
+    cli_schema_put_u32(^payload, jobs.len())
+    loop job in jobs { cli_schema_encode_job(^payload, job) }
+    ^record: [U8]{}
+    record.try_reserve(46 + payload.len()) !! ()
+    record.extend(CLI_SCHEMA_MAGIC)
+    record.push(U8{Int{RECORD_VERSION} & 255})
+    record.push(U8{Int{RECORD_VERSION} >> 8})
+    cli_schema_put_u32(^record, payload.len())
+    record.extend(sha256_bytes(payload))
+    record.extend(payload)
+    record
+}
+
 encode_record: fn(schema: CLICommandSchema) -> [U8] {
     ^payload: [U8]{}
     cli_schema_put_string(^payload, schema.entry_type)
@@ -468,15 +488,5 @@ encode_record: fn(schema: CLICommandSchema) -> [U8] {
         cli_schema_put_u32(^payload, command.inputs.len())
         loop input in command.inputs { cli_schema_encode_input(^payload, input) }
     }
-    cli_schema_put_u32(^payload, schema.jobs.len())
-    loop job in schema.jobs { cli_schema_encode_job(^payload, job) }
-    ^record: [U8]{}
-    record.try_reserve(46 + payload.len()) !! ()
-    record.extend(CLI_SCHEMA_MAGIC)
-    record.push(U8{Int{RECORD_VERSION} & 255})
-    record.push(U8{Int{RECORD_VERSION} >> 8})
-    cli_schema_put_u32(^record, payload.len())
-    record.extend(sha256_bytes(payload))
-    record.extend(payload)
-    record
+    cli_schema_wrap_with_jobs(payload, schema.jobs)
 }

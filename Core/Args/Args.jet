@@ -11,7 +11,6 @@ package: {
 
 use {
     core: core
-    builtin: jet_builtins
     log: core.log
     rt: jet.runtime.process
 }
@@ -19,12 +18,12 @@ use {
 // core.args — argv decoding against a declarative spec.
 //
 // `ArgsSpec` and typed `decode`/`merge` use the one checked native contract.
-// Source helpers below inspect untyped argv trees; the `__cli_*` helpers at
-// the end parse argv for the compiler-generated typed `#CLI` entry.
+// Source helpers below inspect untyped argv trees; the shared `cli_*`
+// primitives support `core.cli`'s `#CLI` marker expansion and `ArgsSpec`.
 
 // Command-line argument decoding for `#CLI` structs.
-// `#CLI` generates `impl T.__jet_cli_args.CLIDecode` for each marked struct so
-// `args.decode<T>()` dispatches through this trait.
+// `core.cli`'s `#CLI` marker generates `impl T.args.CLIDecode` for each marked
+// struct so `args.decode<T>()` dispatches through this trait.
 CLIDecode: trait {
     __jet_cli_decode: fn() -> Self [FieldError]!,
 }
@@ -210,7 +209,7 @@ priv put_entry: fn(entries: ^[{key: String, value: Dyn}], key: String, value: Dy
         {key: "first", value: Dyn.Text("old")},
         {key: "second", value: Dyn.Int(2)},
     }
-    put_entry(entries, "first", Dyn.Text("new"))
+    put_entry(^entries, "first", Dyn.Text("new"))
     assert(entries.len() == 2)
     assert(entries[0].key == "first")
     assert(entries[1].key == "second")
@@ -477,17 +476,10 @@ count_flag: fn(tree: Dyn, key: String) -> Int {
 
 wants_help: fn(tree: Dyn) -> Bool { get_bool(tree, "help") || has(tree, "h") }
 
-// The typed
-// `run: fn(args: T)` entry. For a `#CLI` struct `T` the compiler generates
-// `__jet_cli_run` (JetSema Registration/CliEntry.jet). When `T` declares no
-// commands the compiler writes a parser for exactly the inputs of `T`: help
-// and error texts are literals, and it calls only the small `__cli_*`
-// helpers its inputs need (the Float check only for a Float input). A `T`
-// with commands writes its inputs and commands as one data table and the
-// help text of every level as text; the entry hands both to `__cli_spec`
-// and parses the process argument vector with `__cli_parse` (`__cli_parse_float` when an
-// input is a Float). Help, usage and error texts are the args builder's
-// (`ArgsSpec.help`, `args_parse_level`).
+// Shared low-level helpers used by `core.cli`'s `#CLI` marker expansion
+// (`EntryArgs` / `EntryDispatch` impls) and `core.args` parsing. Value kinds,
+// option parsing, help formatting, and command-table decoding live here so both
+// `#CLI` structs and direct `ArgsSpec` callers share one implementation.
 
 // Value kinds of a non-flag input.
 priv CLI_TEXT: 0
@@ -581,16 +573,15 @@ priv cli_take: fn(cursor: ^CLITableCursor) -> String {
     slice_str(cursor.table, start, start + length)
 }
 
-// The spec the generated entry of a `#CLI` struct with commands wrote as
-// `table` (CliEntry.jet sema_cli_entry_spec_line). Each record opens with one
-// tag byte. `c` starts a command; its name and help text follow. `i` is an
-// input of the root, or of the last command: the kind digit, then `f`, `r`,
-// `p`, `d` and `e` (or `-`) for flag, required, positional, has-default and
-// names-a-variable, then its name, its short name, its default when it has
-// one and, for a choice, the number of choices and each choice. Each text
-// field is its decimal byte length, `:` and the bytes. `envs` holds the
-// environment value of each input that names a variable, in table order.
-#Builtin.Role(.CLISpec) priv __cli_spec: fn(table: String, help: String, version: String, has_version: Bool, envs: [String?]) -> CLISpec {
+// The spec a `#CLI` struct with commands writes as `table` (`core.cli`). Each
+// record opens with one tag byte. `c` starts a command; its name and help text
+// follow. `i` is an input of the root, or of the last command: the kind digit,
+// then `f`, `r`, `p`, `d` and `e` (or `-`) for flag, required, positional,
+// has-default and names-a-variable, then its name, its short name, its default
+// when it has one and, for a choice, the number of choices and each choice.
+// Each text field is its decimal byte length, `:` and the bytes. `envs` holds
+// the environment value of each input that names a variable, in table order.
+cli_spec: fn(table: String, help: String, version: String, has_version: Bool, envs: [String?]) -> CLISpec {
     ^spec: CLISpec{help: help.copy(), version: if has_version { Val(version.copy()) } else { None }, inputs: [CLIInput]{}, commands: [CLICommand]{}}
     ^cursor: CLITableCursor{table: table.copy(), raw: table.bytes(), at: 0}
     ^env_index: 0
@@ -631,7 +622,7 @@ priv cli_take: fn(cursor: ^CLITableCursor) -> String {
 }
 
 // argv[0]'s file name without `.jet`.
-priv cli_program_name: fn(argv0: String) -> String {
+program_name: fn(argv0: String) -> String {
     raw: argv0.bytes()
     ^start: 0
     loop i in 0..<raw.len() {
@@ -645,8 +636,7 @@ priv cli_program_name: fn(argv0: String) -> String {
     name
 }
 
-// The help text; the text after the program name is the compiler's
-// (CliEntry.jet sema_cli_entry_help).
+// The help text; the text after the program name comes from `core.cli`.
 priv cli_usage: fn(level: CLILevel) -> String { "Usage: {level.program}{level.help}" }
 
 priv cli_root_level: fn(spec: CLISpec, program: String) -> CLILevel {
@@ -739,7 +729,7 @@ priv cli_parsed: fn(status: Int, message: String) -> CLIParsed {
 priv cli_failed: fn(message: String) -> CLIParsed { cli_parsed(2, message) }
 
 // `text` padded with spaces to `width` bytes (the ArgsSpec help columns).
-priv cli_pad: fn(text: String, width: Int) -> String {
+pad_column: fn(text: String, width: Int) -> String {
     ^out: text.copy()
     ^count: text.bytes().len()
     loop count < width {
@@ -757,18 +747,18 @@ priv cli_ascii_lower: fn(text: String) -> String {
     String.from_bytes(out) !! ""
 }
 
-#Builtin.Role(.CLIIsInt) priv __cli_is_int: fn(text: String) -> Bool {
+is_int: fn(text: String) -> Bool {
     ^_: Int.parse(text) !! return false
     true
 }
 
-#Builtin.Role(.CLIIsFloat) priv __cli_is_float: fn(text: String) -> Bool {
+is_float: fn(text: String) -> Bool {
     ^_: Float.parse(text) !! return false
     true
 }
 
 // Whether `text` reads as a Bool value: `true` or `false` in any case.
-#Builtin.Role(.CLIIsBool) priv __cli_is_bool: fn(text: String) -> Bool {
+is_bool: fn(text: String) -> Bool {
     lower: cli_ascii_lower(text)
     lower == "true" || lower == "false"
 }
@@ -776,15 +766,15 @@ priv cli_ascii_lower: fn(text: String) -> String {
 // "" when `value` fits the input, else the
 // refusal. `float_ok` checks a Float value.
 priv cli_store_error: fn(input: CLIInput, value: String, float_ok: fn(String) -> Bool) -> String {
-    if input.kind == CLI_INT && !__cli_is_int(value) { return __cli_int_refusal(input.name, value) }
-    if input.kind == CLI_FLOAT && !float_ok(value) { return __cli_float_refusal(input.name, value) }
+    if input.kind == CLI_INT && !is_int(value) { return format_int_refusal(input.name, value) }
+    if input.kind == CLI_FLOAT && !float_ok(value) { return format_float_refusal(input.name, value) }
     if input.kind == CLI_CHOICE && !input.choices.contains(value) {
-        return __cli_choice_refusal(input.name, value, input.choices.join(", "))
+        return format_choice_refusal(input.name, value, input.choices.join(", "))
     }
     ""
 }
 
-priv cli_edit_distance: fn(a: String, b: String) -> Int {
+edit_distance: fn(a: String, b: String) -> Int {
     left: a.bytes()
     right: b.bytes()
     ^previous: [Int]{}
@@ -808,14 +798,14 @@ priv cli_edit_distance: fn(a: String, b: String) -> Int {
 // The unknown-input refusal, with the help text after it.
 priv cli_unknown: fn(name: String, inputs: [CLIInput], help: String) -> String {
     names: [loop input in inputs { input.name.copy() }]
-    "{__cli_unknown(name, names)}\n\n{help}"
+    "{format_unknown_option(name, names)}\n\n{help}"
 }
 
 // The refusal of the unknown option `--name`, with the first of `names`
 // within two edits as a suggestion.
-#Builtin.Role(.CLIUnknown) priv __cli_unknown: fn(name: String, names: [String]) -> String {
+format_unknown_option: fn(name: String, names: [String]) -> String {
     loop known in names {
-        if cli_edit_distance(known, name) <= 2 {
+        if edit_distance(known, name) <= 2 {
             return "unknown option `--{name}`\ndid you mean `--{known}`?"
         }
     }
@@ -983,7 +973,7 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
         } else { missing.push(input.name.copy()) }
     }
     if out.command.bytes().len() == 0 && bare < out.positionals.len() {
-        return cli_failed("{__cli_surplus(out.positionals, bare)}\n\n{cli_usage(level)}")
+        return cli_failed("{format_surplus_refusal(out.positionals, bare)}\n\n{cli_usage(level)}")
     }
     loop input in all {
         if input.flag || filled.contains(input.name) || cli_slot(out.options.names, input.name) >= 0 {
@@ -995,7 +985,7 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
     }
     asked_help: cli_get_flag(out, "help") ?? false
     if missing.len() > 0 && !root_help && !asked_help {
-        return cli_failed("{__cli_missing(missing)}\n\n{cli_usage(level)}")
+        return cli_failed("{format_missing_refusal(missing)}\n\n{cli_usage(level)}")
     }
     loop input in all {
         if input.required && !input.flag && cli_slot(out.options.names, input.name) < 0 && !root_help && !asked_help {
@@ -1009,7 +999,7 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
 // entry prints `--help`, `--version`, the bare command list and every
 // refusal from the returned status.
 priv cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool) -> CLIParsed {
-    program: cli_program_name(if argv.len() > 0 { argv[0].copy() } else { "" })
+    program: program_name(if argv.len() > 0 { argv[0].copy() } else { "" })
     root: cli_root_level(spec, program)
     ^parsed: cli_parse_level(spec, root, argv, 1, float_ok)
     if parsed.status >= 0 { return parsed }
@@ -1043,9 +1033,9 @@ priv cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool) 
         if input.flag { skip }
         value: cli_lookup(parsed.options, input.name) ?? skip
         reason: if {
-            input.kind == CLI_INT && !__cli_is_int(value) -> "is not a whole number"
+            input.kind == CLI_INT && !is_int(value) -> "is not a whole number"
             input.kind == CLI_FLOAT && !float_ok(value) -> "is not a number"
-            input.kind == CLI_BOOL && !__cli_is_bool(value) -> "is not true or false"
+            input.kind == CLI_BOOL && !is_bool(value) -> "is not true or false"
             else -> ""
         }
         if reason.bytes().len() > 0 {
@@ -1055,132 +1045,104 @@ priv cli_parse: fn(spec: CLISpec, argv: [String], float_ok: fn(String) -> Bool) 
     parsed
 }
 
-#Builtin.Role(.CLIParse) priv __cli_parse: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
+cli_parse_spec: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
     cli_parse(spec, argv, fn(text: String) { false })
 }
 
-// The parse of a spec with a Float input.
-#Builtin.Role(.CLIParseFloat) priv __cli_parse_float: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
-    cli_parse(spec, argv, fn(text: String) { __cli_is_float(text) })
+cli_parse_spec_float: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
+    cli_parse(spec, argv, fn(text: String) { is_float(text) })
 }
 
-#Builtin.Role(.CLIStatus) priv __cli_status: fn(parsed: CLIParsed) -> Int { parsed.status }
+cli_status: fn(parsed: CLIParsed) -> Int { parsed.status }
 
-#Builtin.Role(.CLIMessage) priv __cli_message: fn(parsed: CLIParsed) -> String {
-    parsed.message.copy()
-}
+cli_message: fn(parsed: CLIParsed) -> String { parsed.message.copy() }
 
-#Builtin.Role(.CLICommandName) priv __cli_command_name: fn(parsed: CLIParsed) -> String {
-    parsed.command.copy()
-}
+cli_command_name: fn(parsed: CLIParsed) -> String { parsed.command.copy() }
 
-#Builtin.Role(.CLIFlag) priv __cli_flag: fn(parsed: CLIParsed, name: String) -> Bool {
-    cli_get_flag(parsed, name) ?? false
-}
+cli_flag: fn(parsed: CLIParsed, name: String) -> Bool { cli_get_flag(parsed, name) ?? false }
 
-#Builtin.Role(.CLIExplicit) priv __cli_explicit: fn(parsed: CLIParsed, name: String) -> Bool {
-    parsed.explicit.contains(name)
-}
+cli_explicit: fn(parsed: CLIParsed, name: String) -> Bool { parsed.explicit.contains(name) }
 
-#Builtin.Role(.CLIValue) priv __cli_value: fn(parsed: CLIParsed, name: String) -> String? {
-    cli_lookup(parsed.options, name)
-}
+cli_value: fn(parsed: CLIParsed, name: String) -> String? { cli_lookup(parsed.options, name) }
 
 // The decoded value of an input from its text, `value` (None when absent).
-#Builtin.Role(.CLITextOf) priv __cli_text_of: fn(value: String?) -> String {
-    value.copy() ?? ""
-}
+text_of: fn(value: String?) -> String { value.copy() ?? "" }
 
-#Builtin.Role(.CLIIntOf) priv __cli_int_of: fn(value: String?) -> Int {
-    Int.parse(__cli_text_of(value)) !! 0
-}
+int_of: fn(value: String?) -> Int { Int.parse(text_of(value)) !! 0 }
 
-#Builtin.Role(.CLIFloatOf) priv __cli_float_of: fn(value: String?) -> Float {
-    Float.parse(__cli_text_of(value)) !! 0.0
-}
+float_of: fn(value: String?) -> Float { Float.parse(text_of(value)) !! 0.0 }
 
-#Builtin.Role(.CLIBoolOf) priv __cli_bool_of: fn(value: String?) -> Bool {
-    cli_ascii_lower(__cli_text_of(value)) == "true"
-}
+bool_of: fn(value: String?) -> Bool { cli_ascii_lower(text_of(value)) == "true" }
 
-#Builtin.Role(.CLITextOptOf) priv __cli_text_opt_of: fn(value: String?) -> String? {
-    value.copy()
-}
+text_opt_of: fn(value: String?) -> String? { value.copy() }
 
-#Builtin.Role(.CLIIntOptOf) priv __cli_int_opt_of: fn(value: String?) -> Int? {
+int_opt_of: fn(value: String?) -> Int? {
     if value == None { return None }
-    Val(__cli_int_of(value))
+    Val(int_of(value))
 }
 
-#Builtin.Role(.CLIFloatOptOf) priv __cli_float_opt_of: fn(value: String?) -> Float? {
+float_opt_of: fn(value: String?) -> Float? {
     if value == None { return None }
-    Val(__cli_float_of(value))
+    Val(float_of(value))
 }
 
-#Builtin.Role(.CLIBoolOptOf) priv __cli_bool_opt_of: fn(value: String?) -> Bool? {
+bool_opt_of: fn(value: String?) -> Bool? {
     if value == None { return None }
-    Val(__cli_bool_of(value))
+    Val(bool_of(value))
 }
 
-// The start vector the compiler's generated entry parses: the program name,
+// The start vector the `#CLI` entry parses: the program name,
 // then the program's words. User code reads `process.args()` instead.
-#Builtin.Role(.CLIArgv) priv __cli_argv: fn() -[Exec.Args]> [String] { rt.argv() }
+raw_argv: fn() -[Exec.Args]> [String] { rt.argv() }
 
-// The pieces of the parser the compiler writes for a `#CLI` struct without
-// commands. `help` is the root help text after the program name.
-#Builtin.Role(.CLIUsage) priv __cli_usage: fn(argv: [String], help: String) -> String {
-    "Usage: {cli_program_name(if argv.len() > 0 { argv[0].copy() } else { "" })}{help}"
+// Shared formatting and scanning primitives for `#CLI` parsers and `ArgsSpec`.
+format_usage: fn(argv: [String], help: String) -> String {
+    "Usage: {program_name(if argv.len() > 0 { argv[0].copy() } else { "" })}{help}"
 }
 
-#Builtin.Role(.CLIWithUsage) priv __cli_with_usage: fn(message: String, argv: [String], help: String) -> String {
-    "{message}\n\n{__cli_usage(argv, help)}"
+format_with_usage: fn(message: String, argv: [String], help: String) -> String {
+    "{message}\n\n{format_usage(argv, help)}"
 }
 
-#Builtin.Role(.CLILong) priv __cli_long: fn(arg: String) -> Bool { starts(arg, "--") }
+is_long_flag: fn(arg: String) -> Bool { starts(arg, "--") }
 
-#Builtin.Role(.CLIShort) priv __cli_short: fn(arg: String) -> Bool {
-    starts(arg, "-") && arg.bytes().len() > 1
-}
+is_short_flag: fn(arg: String) -> Bool { starts(arg, "-") && arg.bytes().len() > 1 }
 
-#Builtin.Role(.CLIRest) priv __cli_rest: fn(text: String, start: Int) -> String {
-    slice_str(text, start, text.bytes().len())
-}
+rest_bytes: fn(text: String, start: Int) -> String { slice_str(text, start, text.bytes().len()) }
 
-#Builtin.Role(.CLISlice) priv __cli_slice: fn(text: String, start: Int, end: Int) -> String {
-    slice_str(text, start, end)
-}
+slice_bytes: fn(text: String, start: Int, end: Int) -> String { slice_str(text, start, end) }
 
-#Builtin.Role(.CLIEq) priv __cli_eq: fn(text: String) -> Int {
+eq_index: fn(text: String) -> Int {
     loop (at, byte) in text.bytes() {
         if byte == (U8{61}) { return at }
     }
     -1
 }
 
-#Builtin.Role(.CLIIntRefusal) priv __cli_int_refusal: fn(name: String, value: String) -> String {
+format_int_refusal: fn(name: String, value: String) -> String {
     "`--{name}` expects an Int, got `{value}`\n\nfix: pass a whole number to `--{name}`"
 }
 
-#Builtin.Role(.CLIFloatRefusal) priv __cli_float_refusal: fn(name: String, value: String) -> String {
+format_float_refusal: fn(name: String, value: String) -> String {
     "`--{name}` expects a Float, got `{value}`\n\nfix: pass a number to `--{name}`"
 }
 
-#Builtin.Role(.CLIChoiceRefusal) priv __cli_choice_refusal: fn(name: String, value: String, choices: String) -> String {
+format_choice_refusal: fn(name: String, value: String, choices: String) -> String {
     "`--{name}` expects one of: {choices}; got `{value}`"
 }
 
-#Builtin.Role(.CLIFlagValue) priv __cli_flag_value: fn(name: String, value: String) -> String {
+format_flag_value_refusal: fn(name: String, value: String) -> String {
     "--{name} is a flag; it takes no value (got `={value}`)"
 }
 
-#Builtin.Role(.CLISurplus) priv __cli_surplus: fn(positionals: [String], start: Int) -> String {
+format_surplus_refusal: fn(positionals: [String], start: Int) -> String {
     ^surplus: [String]{}
     loop index in start..<positionals.len() { surplus.push("`{positionals[index]}`") }
     plural: if surplus.len() == 1 { "" } else { "s" }
     "unexpected argument{plural}: {surplus.join(", ")}"
 }
 
-#Builtin.Role(.CLIMissing) priv __cli_missing: fn(names: [String]) -> String {
+format_missing_refusal: fn(names: [String]) -> String {
     plural: if names.len() == 1 { "" } else { "s" }
     "missing required argument{plural}: {names.join(", ")}"
 }
@@ -1513,7 +1475,7 @@ priv args_label: fn(entry: ArgEntry) -> String {
 // The help text for one level. Every level names the program argv[0] runs as.
 priv args_help: fn(spec: ArgsSpec, at: Int) -[Exec.Args]> String {
     argv: rt.argv()
-    ^s: "Usage: {cli_program_name(if argv.len() > 0 { argv[0].copy() } else { "" })}"
+    ^s: "Usage: {program_name(if argv.len() > 0 { argv[0].copy() } else { "" })}"
     ^positional_count: 0
     loop entry in spec.levels[at].entries {
         if entry.kind == ARG_POSITIONAL {
@@ -1526,13 +1488,13 @@ priv args_help: fn(spec: ArgsSpec, at: Int) -[Exec.Args]> String {
     if positional_count > 0 {
         s = "{s}\nArguments:\n"
         loop entry in spec.levels[at].entries {
-            if entry.kind == ARG_POSITIONAL { s = "{s}  {cli_pad(entry.name, 22)} {entry.help}\n" }
+            if entry.kind == ARG_POSITIONAL { s = "{s}  {pad_column(entry.name, 22)} {entry.help}\n" }
         }
     }
     if positional_count == spec.levels[at].entries.len() { return s }
     s = "{s}\nOptions:\n"
     loop entry in spec.levels[at].entries {
-        if entry.kind == ARG_FLAG { s = "{s}  {cli_pad(args_label(entry), 24)} {entry.help}\n" } else if entry.kind == ARG_OPTION {
+        if entry.kind == ARG_FLAG { s = "{s}  {pad_column(args_label(entry), 24)} {entry.help}\n" } else if entry.kind == ARG_OPTION {
             ^note: entry.help.copy()
             if entry.required { note = "{note} (required)" }
             if entry.repeat { note = "{note} (repeatable)" }
@@ -1542,11 +1504,11 @@ priv args_help: fn(spec: ArgsSpec, at: Int) -[Exec.Args]> String {
             }
             if entry.env == .Val(key) { note = "{note} [env: {key}]" }
             if entry.value == CLI_CHOICE { note = "{note} [choices: {entry.choices.join(", ")}]" }
-            s = "{s}  {cli_pad(args_label(entry), 24)} {note}\n"
-        } else if entry.kind == ARG_COMMAND { s = "{s}  {cli_pad(entry.name, 24)} {entry.help}\n" }
+            s = "{s}  {pad_column(args_label(entry), 24)} {note}\n"
+        } else if entry.kind == ARG_COMMAND { s = "{s}  {pad_column(entry.name, 24)} {entry.help}\n" }
     }
-    s = "{s}  {cli_pad("--help", 24)} show this help\n"
-    if spec.levels[at].version != None { s = "{s}  {cli_pad("--version", 24)} show version\n" }
+    s = "{s}  {pad_column("--help", 24)} show this help\n"
+    if spec.levels[at].version != None { s = "{s}  {pad_column("--version", 24)} show version\n" }
     s
 }
 
@@ -1579,12 +1541,12 @@ priv args_find_short: fn(all: [ArgEntry], short: String) -> Int {
 // "" after storing `value`, else the refusal.
 // A repeatable option keeps every value; another keeps the last.
 priv args_store: fn(options: ^[String:[String]], entry: ArgEntry, value: String) -> String {
-    if entry.value == CLI_INT && !__cli_is_int(value) { return __cli_int_refusal(entry.name, value) }
-    if entry.value == CLI_FLOAT && !__cli_is_float(value) {
-        return __cli_float_refusal(entry.name, value)
+    if entry.value == CLI_INT && !is_int(value) { return format_int_refusal(entry.name, value) }
+    if entry.value == CLI_FLOAT && !is_float(value) {
+        return format_float_refusal(entry.name, value)
     }
     if entry.value == CLI_CHOICE && !entry.choices.contains(value) {
-        return __cli_choice_refusal(entry.name, value, entry.choices.join(", "))
+        return format_choice_refusal(entry.name, value, entry.choices.join(", "))
     }
     ^values: if entry.repeat { (options.get(entry.name) ?? [String]{}).copy() } else { [String]{} }
     values.push(value.copy())
@@ -1594,14 +1556,11 @@ priv args_store: fn(options: ^[String:[String]], entry: ArgEntry, value: String)
 
 // The unknown-input refusal, with the help text after it.
 priv args_unknown: fn(name: String, all: [ArgEntry], help: String) -> String {
-    ^suggestion: ""
+    ^names: [String]{}
     loop entry in all {
-        if (entry.kind == ARG_FLAG || entry.kind == ARG_OPTION) && cli_edit_distance(entry.name, name) <= 2 {
-            suggestion = "\ndid you mean `--{entry.name}`?"
-            break
-        }
+        if entry.kind == ARG_FLAG || entry.kind == ARG_OPTION { names.push(entry.name.copy()) }
     }
-    "unknown option `--{name}`{suggestion}\n\n{help}"
+    "{format_unknown_option(name, names)}\n\n{help}"
 }
 
 priv args_parsed: fn() -> ParsedArgs {
@@ -1662,7 +1621,7 @@ priv args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, o
                     if refusal.bytes().len() > 0 { return refusal }
                     out.explicit_options[name.copy()] = true
                 } else if args_find(all, ARG_FLAG, name) >= 0 {
-                    return "--{name} is a flag; it takes no value (got `={value}`)\n\n{args_help(spec, at)}"
+                    return "{format_flag_value_refusal(name, value)}\n\n{args_help(spec, at)}"
                 } else { return args_unknown(name, all, args_help(spec, at)) }
             } else if args_find(all, ARG_FLAG, rest) >= 0 {
                 out.flags[rest.copy()] = true
@@ -1770,10 +1729,7 @@ priv args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, o
         } else { missing.push(entry.name.copy()) }
     }
     if out.command == None && bare < out.positionals.len() {
-        ^surplus: [String]{}
-        loop index in bare..<out.positionals.len() { surplus.push("`{out.positionals[index]}`") }
-        plural: if surplus.len() == 1 { "" } else { "s" }
-        return "unexpected argument{plural}: {surplus.join(", ")}\n\n{args_help(spec, at)}"
+        return "{format_surplus_refusal(out.positionals, bare)}\n\n{args_help(spec, at)}"
     }
     loop (name, value) in fallbacks {
         if out.option_values.get(name) == None {
@@ -1782,8 +1738,7 @@ priv args_parse_level: fn(spec: ArgsSpec, at: Int, argv: [String], start: Int, o
     }
     asked_help: out.flags.get("help") ?? false
     if missing.len() > 0 && !root_help && !asked_help {
-        plural: if missing.len() == 1 { "" } else { "s" }
-        return "missing required argument{plural}: {missing.join(", ")}\n\n{args_help(spec, at)}"
+        return "{format_missing_refusal(missing)}\n\n{args_help(spec, at)}"
     }
     loop entry in all {
         if entry.kind == ARG_OPTION && entry.required && out.option_values.get(entry.name) == None && !root_help && !asked_help {

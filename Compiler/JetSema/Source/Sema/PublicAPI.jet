@@ -12,13 +12,16 @@ use jet_foundation.[
     ast_comptime_generated_path,
     CallContractRow,
     CLIInputSchema,
+    cli_schema_wrap_with_jobs,
     compute_shape_dimensions,
+    decode_record,
     dimension_identity,
     EnumDef,
     FnBody,
     Func,
     ImportDecl,
     Item,
+    JobFact,
     MARKER_OPEN,
     measure_expression,
     ModuleCap,
@@ -142,7 +145,7 @@ sema_public_api_scope: fn(type_table: Interner, type_delta: ^[InternerDelta], as
             .Struct(definition) -> {
                 if definition.is_pub {
                     name: sema_public_api_row_name(ast_name_text(ast_names, definition.name), prefix, modules) ?? skip
-                    sema_public_api_struct(type_table, ^type_delta, ast_names, tables, definition, functions, name, spellings, ^rows)
+                    sema_public_api_struct(type_table, ^type_delta, ast_names, tables, items, definition, functions, name, spellings, ^rows)
                 }
             }
             .Enum(definition) -> {
@@ -595,18 +598,31 @@ sema_public_api_cap: fn(cap: ModuleCap?, name: String, rows: ^[PublicAPIItem]) {
     }
 }
 
+// Reads the evaluated `[U8]` command schema payload from the generated
+// `__jet_section_command_<Struct>` constant in `items`, if present.
+priv sema_public_api_command_inputs: fn(ast_names: NameTable, items: [Item], struct_name: String) -> [CLIInputSchema] {
+    const_name: "__jet_section_command_{struct_name}"
+    loop item in items {
+        if item == .Const(definition) && ast_name_text(ast_names, definition.name) == const_name {
+            if definition.ct == .Val(.Bytes(payload)) {
+                record: cli_schema_wrap_with_jobs(payload, [JobFact]{})
+                if decode_record(record[0..<record.len()]) == .Ok(schema) { return schema.inputs }
+            }
+            break
+        }
+    }
+    [CLIInputSchema]{}
+}
+
 // A struct is its row plus one `field` row per public field. The struct row
 // ends in `{ .. }` when it has private or soft-public fields: dependents
 // cannot rely on its literal, so a new field breaks no one. A defaulted field
-// ends in `= _`. A `#CLI` field that fills a bare positional ends in
-// `[positional N]`: declaration order is part of the command interface
-// (spec.md "Field mapping"), the binding the checked CLISchema records.
-sema_public_api_struct: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: StructDef, functions: [FnBody], name: ^^String, units: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
-    ^cli: false
-    loop derive_item in definition.derives {
-        if derive_item.name == Name{id: U32{246}} { cli = true }
-    }
-    cli_fields: if cli { sema_cli_schema_fields(type_table, ^type_delta, ast_names, tables, definition) } else { [CLIInputSchema]{} }
+// ends in `= _`. A command-entry field that fills a bare positional ends in
+// `[positional N]`: declaration order is part of the command interface, read
+// from the struct's `__jet_section_command_<Struct>` metadata section.
+sema_public_api_struct: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, items: [Item], definition: StructDef, functions: [FnBody], name: ^^String, units: SemaPublicAPISpellings, rows: ^[PublicAPIItem]) {
+    _: tables
+    cli_fields: sema_public_api_command_inputs(ast_names, items, ast_name_text(ast_names, definition.name))
     ^hidden: false
     loop field in definition.fields {
         if !field.is_pub || !sema_public_api_named(ast_name_text(ast_names, field.name)) {

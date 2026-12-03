@@ -15,6 +15,7 @@ use {
         AccessConvention,
         CEnumTag,
         CORE_LANGUAGE_ROOTS,
+        core_bare_marker_module,
         ConstDef,
         CtKey,
         CtValue,
@@ -353,10 +354,10 @@ sema_checked_marker_text_label: fn(ast_names: NameTable, tables: ASTTables, own:
     None
 }
 
-// Derive lowering drops the `#CLI` marker; it is a CLI entry fact, not a
-// derived trait.
+// Derive lowering keeps only derived trait names, dropping Core bare markers
+// that expand through marker templates rather than trait derives.
 sema_checked_derive_names: fn(ast_names: NameTable, derives: [NamedSpan]) -> [String] {
-    names: [loop derived in derives if derived.name != Name{id: U32{246}} { ast_name_text(ast_names, derived.name) }]
+    names: [loop derived in derives if core_bare_marker_module(ast_name_text(ast_names, derived.name)) == None { ast_name_text(ast_names, derived.name) }]
     names
 }
 
@@ -449,8 +450,10 @@ sema_checked_field_shape_names: fn(ast_names: NameTable, tables: ASTTables, own:
             layout: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "layout"),
         }
     }
-    // `#Arg(env:)` names the field's environment fallback.
-    if sema_registration_cli_arg_text(ast_names, tables, own, field.serde_markers, "env") == .Val(env) { names.env = env }
+    // An `env:` label on a field marker names the field's environment fallback.
+    loop marker in field.serde_markers {
+        if sema_checked_marker_text_label(ast_names, tables, own, marker, "env") == .Val(env) { names.env = env }
+    }
     names
 }
 

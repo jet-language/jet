@@ -152,7 +152,7 @@ tasks by `#Context(interaction: provider) { ... }`.
 - `core.term.ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`,
   and `progress` all delegate to `context.interaction`.
 - `core.term.prompt_guided(name, help, choices)` (called by `#CLI` parsers in
-  [`CLIEntry.jet`](../../../Compiler/JetSema/Source/Sema/Registration/CLIEntry.jet)
+  [`CLI.jet`](../../../Core/CLI/CLI.jet)
   for missing required non-flag inputs) returns `Ok(None)` when running
   non-interactively on `TerminalInteraction` so piped CI runs keep exit-2
   refusals, and delegates to `context.interaction.choose` / `ask` whenever a

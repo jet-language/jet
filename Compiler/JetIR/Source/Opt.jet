@@ -672,22 +672,21 @@ ir_opt_lend_rows: fn(to_keys: ^NameTable, to: ^[Int], from_keys: ^NameTable, fro
     compiler_transfer_rows<Int>(^to, ^from)
 }
 
-// Cold functions (O2): the generated typed-CLI parser (`__jet_cli_parse`,
-// or `__jet_cli_parse_<binding>` of an Executable Output; JetSema
-// Registration/CliEntry.jet), which runs once, before the program's work,
-// over the command line; then, to a fixed point, each function that has a
-// direct call, only from cold functions, and whose address no function
-// takes. A cold body is optimized for size: O1's inlining (no once-called
-// callee) and no loop or entry copies (OptVersion.jet), whose saved
-// overflow tests never pay back the code a copy adds, each copy repeating
-// the cleanup of every stop edge in it.
+// Cold functions (O2): functions marked cold via `Func.is_cold` (e.g.
+// one-shot entry argument parsers), plus, to a fixed point, each function
+// that has a direct call only from cold functions and whose address no
+// function takes. A cold body is optimized for size: O1's inlining (no
+// once-called callee) and no loop or entry copies (OptVersion.jet), whose
+// saved overflow tests never pay back the code a copy adds, each copy
+// repeating the cleanup of every stop edge in it.
 ir_opt_mark_cold: fn(functions: ^[IRFunction], keys: [String], calls: OptCalls) {
+    _: keys
     count: functions.len()
     ^addressed: [Bool]{}
     loop _ in 0..<count { addressed.push(false) }
     ^seeds: [Int]{}
     loop (id, f) in functions {
-        if keys[id].ends_with(".__jet_cli_parse") || keys[id].contains(".__jet_cli_parse_") {
+        if f.cold {
             seeds.push(id)
         }
         loop at in 0..<f.op.len() {
@@ -2084,14 +2083,15 @@ ir_opt_tarjan_visit: fn(t: ^OptTarjan, calls: OptCalls, root: Int, work: ^[Int],
     assert_eq(f.c[far], IR_OVERFLOW_TRAP)
 }
 
-// parse (the generated CLI parser) calls unknown, shared and callback, and
-// takes callback's address; unknown calls usage; run calls shared. The
-// parser, unknown and usage (only cold callers) are cold; shared (run calls
-// it), callback (its address is taken) and run (no direct caller) are not.
-#Test("Cold functions are the CLI parser and what only cold functions call") {
+// cold_seed (marked cold) calls unknown, shared and callback, and takes
+// callback's address; unknown calls usage; run calls shared. The cold seed,
+// unknown and usage (only cold callers) are cold; shared (run calls it),
+// callback (its address is taken) and run (no direct caller) are not.
+#Test("Cold functions are cold seeds and what only cold functions call") {
     ^m: ir_module_new()
     word: ir_scalar_type_row(^m, TYPE_ID_I64)
-    ^parse: ir_function_new(^m, "__jet_cli_parse", "test:cli.jet.__jet_cli_parse", "", "cli.jet", 1)
+    ^parse: ir_function_new(^m, "cold_seed", "test:cli.jet.cold_seed", "", "cli.jet", 1)
+    parse.cold = true
     address: ir_slot(^parse, word, IRSlotKind.Temp, -1, 0)
     ^_: ir_emit(^parse, IROp.FunctionAddress, address, 5, -1, -1, 1)
     ^functions: [IRFunction]{
