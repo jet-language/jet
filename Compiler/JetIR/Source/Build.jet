@@ -4054,16 +4054,21 @@ IROwnState: struct {
     live: Int{-1},
 }
 
-IROwnSnapshot: struct {
-    bindings: [IROwnState],
-    gaps: [Bool],
+IRGapSnapshot: struct {
+    active: Bool,
+    holder: Int{-1},
 }
 
-// The ownership of the variables bound before `count` and the active flags of
-// every borrowed moved-out gap currently open.
+IROwnSnapshot: struct {
+    bindings: [IROwnState],
+    gaps: [IRGapSnapshot],
+}
+
+// The ownership of the variables bound before `count` and the active flags and
+// holder slots of every borrowed moved-out gap currently open.
 ir_own_states: fn(b: IRBuilder, count: Int) -> IROwnSnapshot {
     bindings: [loop index in 0..<count { IROwnState{owned: b.bindings[index].owned, live: b.bindings[index].live} }]
-    gaps: [loop index in 0..<b.gap_restores.len() { b.gap_restores[index].active }]
+    gaps: [loop index in 0..<b.gap_restores.len() { IRGapSnapshot{active: b.gap_restores[index].active, holder: b.gap_restores[index].holder} }]
     IROwnSnapshot{bindings: bindings, gaps: gaps}
 }
 
@@ -4076,22 +4081,30 @@ ir_set_own_state: fn(b: ^IRBuilder, index: Int, state: IROwnState) {
 }
 
 // Restores the ownership `states` of the variables bound before it and the
-// active flags of borrowed moved-out gaps.
+// active flags and holder slots of borrowed moved-out gaps.
 ir_set_own_states: fn(b: ^IRBuilder, states: IROwnSnapshot) {
     loop index in 0..<states.bindings.len() {
         if index >= b.bindings.len() { break }
         ir_set_own_state(^b, index, states.bindings[index])
     }
     loop index in 0..<b.gap_restores.len() {
-        b.gap_restores[index].active = if index < states.gaps.len() { states.gaps[index] } else { false }
+        if index < states.gaps.len() {
+            b.gap_restores[index].active = states.gaps[index].active
+            b.gap_restores[index].holder = states.gaps[index].holder
+        } else {
+            b.gap_restores[index].active = false
+            b.gap_restores[index].holder = -1
+        }
     }
 }
 
-ir_join_gap_states: fn(b: ^IRBuilder, left: [Bool], right: [Bool]) {
+ir_join_gap_states: fn(b: ^IRBuilder, left: [IRGapSnapshot], right: [IRGapSnapshot]) {
     loop index in 0..<b.gap_restores.len() {
-        left_active: if index < left.len() { left[index] } else { false }
-        right_active: if index < right.len() { right[index] } else { false }
-        b.gap_restores[index].active = left_active && right_active
+        left_snap: if index < left.len() { left[index] } else { IRGapSnapshot{active: false, holder: -1} }
+        right_snap: if index < right.len() { right[index] } else { IRGapSnapshot{active: false, holder: -1} }
+        active: left_snap.active && right_snap.active
+        b.gap_restores[index].active = active
+        b.gap_restores[index].holder = if active && left_snap.holder == right_snap.holder { left_snap.holder } else { -1 }
     }
 }
 
@@ -4208,15 +4221,23 @@ ir_loop_join: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, edge: Int, tested: B
             ir_set_own_state(^b, index, state)
         }
         loop index in 0..<b.gap_restores.len() {
-            active: if index < b.loop_edges[rows[0]].states.gaps.len() { b.loop_edges[rows[0]].states.gaps[index] } else { false }
-            b.gap_restores[index].active = active
+            if index < b.loop_edges[rows[0]].states.gaps.len() {
+                snap: b.loop_edges[rows[0]].states.gaps[index]
+                b.gap_restores[index].active = snap.active
+                b.gap_restores[index].holder = snap.holder
+            } else {
+                b.gap_restores[index].active = false
+                b.gap_restores[index].holder = -1
+            }
         }
         first = 1
     }
     loop at in first..<rows.len() {
         loop index in 0..<b.gap_restores.len() {
-            edge_active: if index < b.loop_edges[rows[at]].states.gaps.len() { b.loop_edges[rows[at]].states.gaps[index] } else { false }
-            b.gap_restores[index].active = b.gap_restores[index].active && edge_active
+            edge_snap: if index < b.loop_edges[rows[at]].states.gaps.len() { b.loop_edges[rows[at]].states.gaps[index] } else { IRGapSnapshot{active: false, holder: -1} }
+            active: b.gap_restores[index].active && edge_snap.active
+            b.gap_restores[index].active = active
+            b.gap_restores[index].holder = if active && b.gap_restores[index].holder == edge_snap.holder { edge_snap.holder } else { -1 }
         }
     }
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
