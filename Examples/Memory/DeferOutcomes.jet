@@ -1,0 +1,55 @@
+// `#Defer(when, scope:) { … }` runs its cleanup when its target scope ends,
+// newest first, on every exit: a normal `return Ok(...)`, a final `Err(...)`,
+// and a failure that a plain fallible call carries out of the function.
+// `.Ok` runs only when the scope succeeds, `.Err` only when it fails, and the
+// default `.Always` on both. `scope: .Fn` aims a cleanup written in an inner
+// block at the function's end instead of that block's end, and a bare loop
+// label such as `scope: rows` aims it at the end of each pass of that loop.
+#Error
+Fail: enum {
+    Bad,
+}
+
+with_cleanup: fn(succeed: Bool) -> Int Fail! {
+    #Defer { print("cleanup 1 runs") }
+    #Defer(.Ok) { print("success only") }
+    #Defer(.Err) { print("failure only") }
+    if succeed {
+        #Defer(scope: .Fn) { print("from the if block, at the function end") }
+        print("if block ends")
+    }
+    print("body")
+    if succeed { return Ok(42) }  // normal early success still cleans up
+    Err(Fail.Bad)  // final failure result also cleans up
+}
+
+propagation_path: fn() -> Int Fail! {
+    #Defer { print("cleanup before fallback") }
+    // A plain fallible call propagates Fail.Bad from with_cleanup. The final
+    // Ok below is reached only on success, so this function's failure exit
+    // still runs its own cleanup.
+    parsed_value: with_cleanup(false)!
+    Ok(parsed_value)
+}
+
+passes: fn() {
+    rows: loop row in 0..<2 {
+        loop col in 0..<2 {
+            if col == 0 {
+                #Defer(scope: rows) { print("row {row} done") }
+            }
+            print("cell {row},{col}")
+        }
+    }
+}
+
+run: fn() {
+    // `!!` is fallback recovery at this boundary. By the time it supplies -1,
+    // the cleanups of `with_cleanup` and `propagation_path` have already run on
+    // their failure exits; recovery does not skip or repeat them.
+    normal_result: with_cleanup(true) !! 0
+    print(normal_result)
+    propagated_result: propagation_path() !! -1
+    print(propagated_result)
+    passes()
+}

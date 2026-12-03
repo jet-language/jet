@@ -1155,8 +1155,20 @@ IR_CLOSE_PARTS: 61
 
 // The selected Close method (a p.functions row) of type row `row`, -1 for none.
 ir_close_method: fn(m: IRModule, p: IRProgram, row: Int) -> Int {
-    key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ir_row_ty(m, p, row))
-    name_column_value(p.close_methods_keys, p.close_methods, key) ?? -1
+    ty: ir_row_ty(m, p, row)
+    key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, ty)
+    if name_column_value(p.close_methods_keys, p.close_methods, key) == .Val(found) { return found }
+    if !ir_foreign_handle_type(m, p, ty) { return -1 }
+    short: ir_short_name(key)
+    if short != key {
+        if name_column_value(p.close_methods_keys, p.close_methods, short) == .Val(found) { return found }
+    }
+    loop index in 1..<p.close_methods_keys.texts.len() {
+        if index < p.close_methods.len() && p.close_methods[index] >= 0 && ir_short_name(p.close_methods_keys.texts[index]) == short {
+            return p.close_methods[index]
+        }
+    }
+    -1
 }
 
 // Whether type row `row` is a value that only moves and has a drop (a
@@ -1961,16 +1973,17 @@ ir_close_is_deferred: fn(b: IRBuilder, slot: Int) -> Bool {
     at >= 0 && b.closes[at].deferred
 }
 
-// Runs the deferred closes of the variables among bindings[mark..], the
-// latest defer first.
-ir_close_deferred: fn(b: ^IRBuilder, mark: Int) {
+// Runs the deferred closes of the variables among bindings[mark..<top], the
+// latest defer first. An unwind walks one scope's range at a time, so a
+// variable outside the range closes with its own scope, once.
+ir_close_deferred: fn(b: ^IRBuilder, mark: Int, top: Int) {
     ^index: b.closes.len() - 1
     loop index >= 0 {
         close: b.closes[index]
         index -= 1
         if !close.deferred { skip }
         ^bound: false
-        loop at in mark..<b.bindings.len() {
+        loop at in mark..<top {
             if b.bindings[at].slot == close.slot && b.bindings[at].indirect < 0 && !ir_binding_is_alias(b, at) {
                 bound = true
             }

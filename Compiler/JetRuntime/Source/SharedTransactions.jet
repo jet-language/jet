@@ -310,15 +310,15 @@ stm_merge: fn(parent: I64, first: I64) {
     if exhausted { shared_revision_stop() }
 }
 
-// #Transact rollback hooks (#5477; JetIR BuildTransact.jet ir_transaction_walk).
-// Each `on_rollback` hook runs under a root control of its own, so it is
-// masked from the cancellation, deadline or stop that is unwinding the frame,
-// and a failure inside it (a panic, a trap, its deadline) stops only the hook:
-// the hook's frames leave by their stop edges and the failure is taken here,
-// never fatal, so the remaining hooks and the frame's cleanup still run. The
-// hook's own deadline is TRANSACTION_HOOK_DEADLINE_MS, observed like any
-// #Deadline at the hook's wait points. Frame56: control save32,
-// deadline save16, control48.
+// Cleanup on a stop edge (JetIR BuildDefer.jet ir_defer_run_body: a `#Defer`
+// body run while a stop unwinds its scope). Each cleanup runs under a root
+// control of its own, so it is masked from the cancellation, deadline or
+// stop that is unwinding the frame, and a failure inside it (a panic, a
+// trap, its deadline) stops only that cleanup: its frames leave by their
+// stop edges and the failure is taken here, never fatal, so the remaining
+// cleanups still run. The cleanup's own deadline is
+// TRANSACTION_HOOK_DEADLINE_MS, observed like any #Deadline at its wait
+// points. Frame56: control save32, deadline save16, control48.
 TRANSACTION_HOOK_DEADLINE_MS: I64{5000}
 
 #Export(c) jet_rt_transaction_hook_enter: fn() -> I64 {
@@ -344,10 +344,10 @@ TRANSACTION_HOOK_DEADLINE_MS: I64{5000}
     if (record != I64{0}) { transaction_hook_failed(record) }
 }
 
-// A hook's failure is a secondary failure: appended to the report of the
-// stop that is unwinding the frame when there is one (the root writes it
-// after that report's own text), else written to stderr now and the program
-// goes on (a propagated error or an early return has no report).
+// A cleanup's failure during a stop is a secondary failure: appended to the
+// report of the stop that is unwinding the frame (the root writes it after
+// that report's own text). Normal-exit cleanup runs unguarded so a panic there
+// becomes the primary stop directly.
 transaction_hook_failed: fn(record: I64) {
     rendered: sync_load(wrapping(record + I64{48})) != I64{0}
     ^report: scheduler_stop_take_message(record)
@@ -358,7 +358,7 @@ transaction_hook_failed: fn(record: I64) {
         jet_rt_string_drop(report)
         report = line
     }
-    text: scheduler_text_concat(rt_static_text("while rolling back, this also failed:\n"), report)
+    text: scheduler_text_concat(rt_static_text("while cleaning up, this also failed:\n"), report)
     jet_rt_string_drop(report)
     control: scheduler_control_current()
     if (control != I64{0}) {

@@ -315,6 +315,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         if !used_names.contains(handle.jet_name) { used_names.push(handle.jet_name) }
     }
 
+    ^close_returns_value: [String:Bool]{}
     loop raw_decl in pkg_opaque_split_declarations(cleaned) {
         decl: raw_decl.trim()
         if decl == "" { skip }
@@ -322,7 +323,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         if pkg_cbind_render_binding(proto, ^used_names, contract, discovery, catalog) == {
             .Ok(line) -> {
                 bound.push(proto.name)
-                // A `#Close(...)` marker line comes first; each line is indented.
+                close_returns_value[pkg_cbind_close_function_name(proto.name)] = pkg_cbind_normalize_type(proto.ret) != "void"
                 loop part in line.split("\n") { lines.push("    {part}\n") }
                 if pkg_cbind_managed_callback_param_index(proto, catalog) != None {
                     lines.push("    {proto.name}: fn(callback: fn(FfiCallbackEvent<I64>)) -> FfiCallbackRegistration = {pkg_cbind_quote(proto.name)}\n")
@@ -372,7 +373,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         ^handle_names: [String]{}
         loop handle in discovery.handles { handle_names.push(handle.jet_name) }
         boundary.ownership = "owned opaque handles: {handle_names.join(",")}"
-        boundary.cleanup = "overlay/conventional close symbol consumes each handle"
+        boundary.cleanup = "generated impl Close invokes declared consuming close symbol"
     }
     boundary.copy_cost = "scalar values copy by value; records retain declared C layout; handles never copy native state"
     ^assumptions: [String]{}
@@ -380,7 +381,18 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
     boundary.assumptions = assumptions
     boundary_stamp: boundary.stamp()
     type_declarations: catalog.render_type_declarations()
-    source: "// jet-ffi-descriptor={descriptor_stamp}\n// jet-ffi-boundary={boundary_stamp}\n{type_declarations}#Bindgen c.{module_lib}.__bindgen__: module {{\n{lines.join("")}}}\n"
+    ^close_impls: [String]{}
+    loop handle in discovery.handles {
+        close_fn: pkg_cbind_close_function_name(handle.close)
+        returns_val: close_returns_value.get(close_fn) ?? false
+        call_line: if returns_val {
+            "{close_fn}(self.move()).drop(\"a native close status is not a Jet failure\")"
+        } else {
+            "{close_fn}(self.move())"
+        }
+        close_impls.push("\nimpl {handle.jet_name}.Close {{\n    close: fn(^^self) Never! {{\n        #Unsafe(\"generated C handle close invokes the declared consuming destructor\") {{\n            {call_line}\n        }}\n        Ok(())\n    }}\n}}\n")
+    }
+    source: "// jet-ffi-descriptor={descriptor_stamp}\n// jet-ffi-boundary={boundary_stamp}\n{type_declarations}#Bindgen c.{module_lib}.__bindgen__: module {{\n{lines.join("")}}}\n{close_impls.join("")}"
     Ok(
         CBindResult{
             source: source,

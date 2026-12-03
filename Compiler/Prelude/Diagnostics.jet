@@ -5751,19 +5751,19 @@ DeferLeavesItsBlock: struct {
     impl Diagnostic {
         code: "E0509",
         safety_class: .Soundness,
-        safety_reason: "A `defer` body runs after its block's exit was chosen, so a second exit from it would give one block two exits.",
+        safety_reason: "A `#Defer` body runs after its scope's exit was chosen, so a second exit from it would give one scope two exits.",
         expert_path: "none: choose the exit in the block itself",
-        meaning: "A `defer` body tries to leave its block",
+        meaning: "A `#Defer` body tries to leave its block",
         detail: true,
 
-        what: fn(self) -> String { "`{self.word}` can't leave a `defer` body" }
+        what: fn(self) -> String { "`{self.word}` can't leave a `#Defer` body" }
 
         why: fn(self) -> String {
-            "A `defer` body runs as its block ends, after the block's own exit was chosen, so it can't choose another."
+            "A `#Defer` body runs as its target scope ends, after that scope's own exit was chosen, so it can't choose another."
         }
 
         fix: fn(self) -> String {
-            "Take the `{self.word}` out of the `defer` body and choose the exit in the block itself."
+            "Take the `{self.word}` out of the `#Defer` body and choose the exit in the enclosing block itself."
         }
     }
 }
@@ -5815,18 +5815,18 @@ DeferPropagatesFailure: struct {
     impl Diagnostic {
         code: "E0512",
         safety_class: .Soundness,
-        safety_reason: "A `defer` body runs after its block's exit was chosen, so a failure passed out of it would have no exit to take.",
+        safety_reason: "A `#Defer` body runs after its scope's exit was chosen, so a failure passed out of it would have no exit to take.",
         expert_path: "none: handle the failure inside the body",
-        meaning: "A `defer` body passes a failure on",
+        meaning: "A `#Defer` body passes a failure on",
         detail: true,
 
-        what: fn(self) -> String { "A failure can't pass out of a `defer` body" }
+        what: fn(self) -> String { "A failure can't pass out of a `#Defer` body" }
 
         why: fn(self) -> String {
-            "A `defer` body runs as its block ends, after the block's own exit was chosen, so a failure can't leave through it."
+            "A `#Defer` body runs as its target scope ends, after that scope's own exit was chosen, so a failure can't leave through it."
         }
 
-        fix: fn(self) -> String { "Handle the failure inside the body, with `!!`." }
+        fix: fn(self) -> String { "Handle the failure inside the body, with `!!`, such as `restore(path) !! print(\"restore failed\")`." }
     }
 }
 
@@ -6005,6 +6005,96 @@ OrBindingTypeMismatch: struct {
         }
 
         fix: fn(self) -> String { "Bind `{self.name}` to values of one type on both sides, or split the test into two branches." }
+    }
+}
+
+DeferTargetInvalid: struct {
+    detail_what: String,
+    detail_why: String,
+    detail_fix: String,
+
+    impl Diagnostic {
+        code: "E0523",
+        safety_class: .Soundness,
+        safety_reason: "A `#Defer` must name a valid condition and an enclosing lexical scope so its cleanup has a defined lifetime and trigger.",
+        expert_path: "none: pick `.Always`, `.Ok`, or `.Err` and `.Block`, `.Fn`, `.Transact`, or an enclosing loop label",
+        meaning: "Invalid `when` or `scope:` argument on `#Defer`",
+        detail: true,
+
+        what: fn(self) -> String { "{self.detail_what}" }
+
+        why: fn(self) -> String { "{self.detail_why}" }
+
+        fix: fn(self) -> String { "{self.detail_fix}" }
+    }
+}
+
+DeferCaptureNotMovable: struct {
+    name: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E0524",
+        safety_class: .Soundness,
+        safety_reason: "A `#Defer` targeting an outer scope outlives the inner block, so an inner local must move into a hand-over slot in the target frame when its block ends.",
+        expert_path: "none: hand over an owned value, copy it, or keep cleanup in `scope: .Block`",
+        meaning: "Inner-block local captured by outer-scope `#Defer` cannot move into a hand-over slot",
+        detail: true,
+
+        what: fn(self) -> String { "`{self.name}` can't be handed over to an outer-scope `#Defer` ({self.reason})" }
+
+        why: fn(self) -> String {
+            "An outer-scope `#Defer` runs after `{self.name}`'s block ends, so `{self.name}` must be an owned value that can move into the target frame's hand-over slot."
+        }
+
+        fix: fn(self) -> String {
+            "Move an owned value, pass a copy, or run this cleanup at the inner block with `#Defer` (`scope: .Block`)."
+        }
+    }
+}
+
+DeferCaptureWriteInner: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "E0525",
+        safety_class: .Soundness,
+        safety_reason: "Writing through `^` into an inner-block local from an outer-scope `#Defer` would mutate a moved-out hand-over slot invisible to the rest of the program.",
+        expert_path: "none: declare the binding in the target scope or use `scope: .Block`",
+        meaning: "Outer-scope `#Defer` writes to a local declared in an inner block",
+        detail: true,
+
+        what: fn(self) -> String { "outer-scope `#Defer` can't write to inner local `{self.name}`" }
+
+        why: fn(self) -> String {
+            "`{self.name}` dies before the `#Defer`'s target scope exits, so a write to it during outer cleanup would only touch a moved-out hand-over slot."
+        }
+
+        fix: fn(self) -> String {
+            "Declare `{self.name}` in the target scope so cleanup reads and writes it live, or use `scope: .Block`."
+        }
+    }
+}
+
+DeferCaptureTakenAfterHandOff: struct {
+    name: String,
+    detail_what: String,
+    detail_why: String,
+    detail_fix: String,
+
+    impl Diagnostic {
+        code: "E0526",
+        safety_class: .Soundness,
+        safety_reason: "An inner local handed over to an outer-scope `#Defer` lives in one shared slot used in reverse registration order; taking it earlier would leave later cleanup reading moved memory.",
+        expert_path: "none: remove the conflicting cleanup or pass a copy",
+        meaning: "Inner local handed over to an outer-scope `#Defer` is taken before the last cleanup uses it",
+        detail: true,
+
+        what: fn(self) -> String { "{self.detail_what}" }
+
+        why: fn(self) -> String { "{self.detail_why}" }
+
+        fix: fn(self) -> String { "{self.detail_fix}" }
     }
 }
 
@@ -8357,7 +8447,7 @@ IrreversibleEffectInTransaction: struct {
         code: "E0746",
         safety_class: .Soundness,
         safety_reason: "A rollback undoes the block's own work, but a network, file, subprocess or foreign effect leaves outside state it cannot take back.",
-        expert_path: "`#Undo(inverse)` on the foreign binding, or `on_commit` to run the effect after the block",
+        expert_path: "`#Undo(inverse)` on the foreign binding, or `#Defer(.Ok, scope: .Transact)` to run the effect after commit",
         meaning: "An irreversible effect (Net/FS/Exec/FFI) used inside a `#Transact {{ … }}` block, directly or through a call — can't be rolled back",
         detail: true,
 
@@ -8370,7 +8460,7 @@ IrreversibleEffectInTransaction: struct {
         }
 
         fix: fn(self) -> String {
-            "Move the call after the block, register it with `<handle>.on_commit(fn() {{ … }})`, or declare `#Undo(inverse)` on the foreign binding."
+            "Move the call after the block, register it with `#Defer(.Ok, scope: .Transact) {{ … }}`, or declare `#Undo(inverse)` on the foreign binding."
         }
     }
 }
@@ -19625,6 +19715,56 @@ HiddenCopyInLoop: struct {
         why: fn(self) -> String { "{self.why_text}" }
 
         fix: fn(self) -> String { "{self.fix_text}" }
+    }
+}
+
+DeferUnboundedLoopAlloc: struct {
+    scope_name: String,
+
+    impl Diagnostic {
+        code: "L2512",
+        meaning: "An outer-scope `#Defer` inside an unbounded loop allocates one cleanup record per turn",
+        severity: .Lint,
+        lint_name: "defer_unbounded_loop_alloc",
+        stage: [.Compile],
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Use a per-iteration `#Defer` (`scope: .Block`), or collect resources into an owned list and register one `#Defer(scope: .Fn)` over the list.",
+
+        what: fn(self) -> String { "outer-scope `#Defer(scope: {self.scope_name})` inside an unbounded loop allocates per iteration" }
+
+        why: fn(self) -> String {
+            "Each iteration registers a cleanup record on a dynamic stack charged to the active allocator (`Mem.Alloc`) and retains captured resources until `{self.scope_name}` exits."
+        }
+
+        fix: fn(self) -> String {
+            "Use a per-iteration `#Defer` (`scope: .Block`), or collect resources into an owned list and register one `#Defer(scope: .Fn)` over the list."
+        }
+    }
+}
+
+DeferFnOutcomeInTransact: struct {
+    when_name: String,
+
+    impl Diagnostic {
+        code: "L2513",
+        meaning: "An outcome-filtered `#Defer(..., scope: .Fn)` declared inside `#Transact` follows function outcome rather than transaction outcome",
+        severity: .Lint,
+        lint_name: "defer_fn_outcome_in_transact",
+        stage: [.Compile],
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Use `scope: .Transact` for cleanup coupled to transaction commit or rollback.",
+
+        what: fn(self) -> String { "`#Defer({self.when_name}, scope: .Fn)` inside `#Transact` runs on function outcome, not transaction outcome" }
+
+        why: fn(self) -> String {
+            "A `#Transact` can commit while the enclosing function later returns a failure, or roll back while the function still succeeds."
+        }
+
+        fix: fn(self) -> String {
+            "Use `#Defer({self.when_name}, scope: .Transact)` if this cleanup should follow transaction commit or rollback."
+        }
     }
 }
 

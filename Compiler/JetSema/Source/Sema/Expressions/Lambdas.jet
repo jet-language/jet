@@ -2678,7 +2678,7 @@ sema_expression_lambda_collect_tree_statements: fn(statements: [TStmt], frame: I
                 sema_expression_lambda_collect_tree_optional_expr(args.stack, frame, ^scopes, ^keys)
                 sema_expression_lambda_collect_tree_statements(body, frame, ^scopes, ^keys)
             }
-            .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> {
+            .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) -> {
                 sema_expression_lambda_collect_tree_statements(body, frame, ^scopes, ^keys)
             }
             .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Impure(body, _) | .ScopeMember(_, body, _) -> {
@@ -2780,7 +2780,7 @@ sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Typ
                 }
             }
             .ExprStmt(value, _) -> return value.ty
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
         }
         index -= 1
     }
@@ -3186,9 +3186,21 @@ priv sema_expression_lambda_rewrite_loop_label_statement: fn(tables: ASTTables, 
             statement
         }
         .Defer -> {
-            ^body: ast_view_owned(ast_over_stmt_defer(tables, own, statement).body)
-            span: ast_over_stmt_defer(tables, own, statement).span
-            if sema_expression_lambda_rewrite_loop_label(tables, ^own, ^body, old_label, new_label) { return ast_add_stmt_defer(^own, body, span) }
+            defer_view: ast_over_stmt_defer(tables, own, statement)
+            ^body: ast_view_owned(defer_view.body)
+            w: defer_view.when
+            ws: defer_view.when_span
+            ^sc: defer_view.scope
+            sic: defer_view.scope_is_case
+            scs: defer_view.scope_span
+            span: defer_view.span
+            ^changed: false
+            if !sic && sc == old_label {
+                sc = new_label
+                changed = true
+            }
+            if sema_expression_lambda_rewrite_loop_label(tables, ^own, ^body, old_label, new_label) { changed = true }
+            if changed { return ast_add_stmt_defer(^own, w, ws, sc, sic, scs, body, span) }
             statement
         }
         .Switched -> {
@@ -3815,7 +3827,14 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 lambda_context.value_tail_span = sema_stmt_value_tail_marker(tables, check.tables_own, statements)
             }
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
+            // The lambda's `#Defer` targets are its own body's; its site and
+            // slot ids continue the enclosing function's.
+            check.context.defers.fn_depth = check.state.scope_depth
+            check.context.defers.next_site = lambda_context.defers.next_site
+            check.context.defers.next_slot = lambda_context.defers.next_slot
             checked_block: sema_check_statements_before(^type_delta, tables, statement_body, tail_source, statement_return, program, environment, ^check, 0)
+            lambda_context.defers.next_site = check.context.defers.next_site
+            lambda_context.defers.next_slot = check.context.defers.next_slot
             sema_body_check_swap(^check, ^lambda_state, ^lambda_context)
             lambda_context.value_tail_span = saved_value_tail
             sema_ownership_keep_share_found(^check.state, lambda_state)
@@ -4631,7 +4650,7 @@ priv sema_expression_lambda_lift_statement: fn(type_table: Interner, type_delta:
         .Region(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .Live(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .Shield(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
-        .Defer(body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
+        .Defer(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .ScopeMember(_, body, _) -> { sema_expression_lambda_lift_block(type_table, type_delta, ^body, carrier) }
         .If(_, then_body, else_body, _, _) -> {
             sema_expression_lambda_lift_block(type_table, type_delta, ^then_body, carrier)

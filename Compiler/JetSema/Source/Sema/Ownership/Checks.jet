@@ -263,10 +263,13 @@ SemaOwnershipMoveOrigin: struct {
     // Calling a `#Once fn(...)` value moves its place; a second call or a loop
     // back-edge reports E0121 naming the one-call contract.
     once_fn: Bool{false},
-    // The scope depth of the `defer close(name)` that made this move. The
+    // The scope depth of the `#Defer` that made this move. The
     // value leaves when that scope exits: until then later statements still
     // read it and only another move is refused.
     deferred_depth: Int?{None},
+    // When this deferred move is a Law C hand-over to an outer-scope `#Defer`,
+    // the `#Defer` statement's span so a later move reports E0526 naming it.
+    handover_defer_span: Span?{None},
     // The moved binding's type when the move names a plain binding, so the
     // later use can say why a one-pass source has no copy to give.
     moved_ty: TypeID{TypeID{id: U32{0}}},
@@ -3141,12 +3144,44 @@ sema_ownership_place_deferred: fn(state: SemaOwnershipState, place: SemaOwnershi
     None
 }
 
-// The moves a `defer close(name)` or a `defer` body just recorded from
-// `moved_before` on happen when the current scope exits.
+// The moves a `#Defer` body just recorded from `moved_before` on happen when
+// the current scope exits.
 sema_ownership_defer_moves: fn(state: ^SemaOwnershipState, moved_before: Int) {
+    sema_ownership_defer_moves_at(^state, moved_before, state.scope_depth)
+}
+
+// The moves a `#Defer` body just recorded from `moved_before` on happen when
+// the target scope at `target_depth` exits.
+sema_ownership_defer_moves_at: fn(state: ^SemaOwnershipState, moved_before: Int, target_depth: Int) {
     loop index in moved_before..<state.moved.len() {
-        state.moved[index].origin.deferred_depth = Val(state.scope_depth)
+        state.moved[index].origin.deferred_depth = Val(target_depth)
     }
+}
+
+// Records that inner-block local `symbol` will move into a Law C hand-over slot
+// when its declaring block (`decl_depth`) ends, committed to the `#Defer` at
+// `defer_span`. Reads/borrows stay legal until block end; any later move/take
+// in the block reports E0526 naming the cleanup. The row is matched by id and
+// reported only by the move that hits it, which names its own place, so the
+// row keeps no name.
+sema_ownership_record_handover: fn(state: ^SemaOwnershipState, symbol: Symbol, ty: TypeID, decl_depth: Int, defer_span: Span) {
+    place: SemaOwnershipPlace{root: "", root_id: symbol.id, root_span: symbol.span, projections: [String]{}, typed_projections: [SemaOwnershipProjection]{}}
+    loop existing in state.moved {
+        if existing.origin.handover_defer_span != None && existing.place.root_id.id == symbol.id.id && existing.place.projections.len() == 0 {
+            return
+        }
+    }
+    state.moved.push(SemaOwnershipMovedPlace{
+        place: place,
+        origin: SemaOwnershipMoveOrigin{
+            span: defer_span,
+            consumer: "an outer-scope `#Defer` cleanup",
+            share_ty: type_none(),
+            deferred_depth: Val(decl_depth),
+            handover_defer_span: Val(defer_span),
+            moved_ty: ty,
+        },
+    })
 }
 
 // An unmarked move site that a later use reached checks
@@ -4448,6 +4483,20 @@ sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTT
             return false
         }
         if sema_ownership_place_deferred(state, place) == .Val(deferred) {
+            if deferred.origin.handover_defer_span == .Val(defer_span) {
+                name: sema_ownership_place_name(place)
+                move_span: ast_over_expr_span(tables, own, expr)
+                ^diag: sema_error(
+                    "E0526",
+                    move_span,
+                    "`{name}` is already handed over to an outer-scope `#Defer` cleanup and can't be moved here",
+                    "An outer-scope `#Defer` takes `{name}` into its hand-over slot when this block ends; moving `{name}` before block end would leave that cleanup with no value.",
+                    "Remove the `#Defer` cleanup that captures `{name}`, or pass a copy with `{name}.copy()` here.",
+                )
+                diag = diagnostic_with_label(diag, defer_span, "cleanup capturing `{name}` is registered here")
+                diagnostics.push(diag)
+                return false
+            }
             diagnostics.push(sema_ownership_diag_moved(program.registration_graph.interner, type_delta, sema_ownership_place_name(deferred.place), deferred.origin, ast_over_expr_span(tables, own, expr)))
             return false
         }

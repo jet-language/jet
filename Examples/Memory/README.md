@@ -10,6 +10,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [ComputedField](ComputedField.jet) — A marked computed field keeps its answer until a stored sibling in its dependency graph changes.
 - [CopyVerb](CopyVerb.jet) — `x.copy()` — the one copy sigil.
 - [DeferConsume](DeferConsume.jet) — `defer close(resource)` consumes its resource when the scope exits.
+- [DeferOutcomes](DeferOutcomes.jet) — `#Defer(.Ok/.Err, scope: .Fn)` outcome filters and target scopes, including a bare loop label.
 - [DoublyLinkedList](DoublyLinkedList.jet) — Doubly linked list with generational `Slots<Node>` and checked `ID<Node>?` prev/next links.
 - [EffectDenials](EffectDenials.jet) — Memory floors are effect denials.
 - [EntityTree](EntityTree.jet)

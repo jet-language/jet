@@ -1,0 +1,1279 @@
+// Unified `#Defer(when:, scope:)` lowering, strict single LIFO unwinding,
+// Law C inner-local hand-over slots, unified cleanup-failure masking on the
+// stop path (`jet_rt_transaction_hook_enter`/`_leave`), and `#Undo` rollback
+// records for foreign calls inside `#Transact`.
+use jet_foundation.[
+    BodyCallArg,
+    Span,
+    StmtKind,
+    SymbolID,
+    symbol_is_none,
+    symbol_none,
+    TDeferHandover,
+    TDeferMultiplicity,
+    TDeferSpec,
+    TDeferWhen,
+    TLocal,
+    TYPE_ID_BOOL,
+    TYPE_ID_I64,
+    TypeID,
+    type_is_none,
+]
+
+IRScopeKind: enum {
+    Plain,
+    Fn,
+    Loop,
+    Transact,
+}
+
+// A cleanup running on the stop path: a stop inside it unwinds only what the
+// cleanup opened (bindings from `mark`, scopes from `scopes`, transactions
+// from `tx`) and leaves to `exit`.
+IRDeferStopFrame: struct {
+    exit: Int,
+    mark: Int,
+    scopes: Int,
+    tx: Int,
+}
+
+IRCleanupSkip: struct {
+    from: Int,
+    to: Int,
+}
+
+// A `#Defer` statement being lowered: its spec and body stay in the body
+// tree under `stmt`, read again where the cleanup runs.
+IRDeferEntry: struct {
+    stmt: Int,
+    // Target scope index in `b.scopes` (-1: inline .Block).
+    target_scope: Int{-1},
+    // Stack Bool slot for outer `Once` defer (-1 otherwise).
+    armed: Int{-1},
+    // Indices into `b.handovers` parallel to `spec.handovers`.
+    handover_rows: [Int]{[Int]{}},
+    // Whether this entry has already been anchored in its target scope's
+    // `outer_defers` / `bindings`.
+    anchored: Bool{false},
+}
+
+// A Law C hand-over slot: the handed-over local is
+// `TDeferSpec.handovers[at]` of the `#Defer` statement `stmt`.
+IRHandoverSlot: struct {
+    slot_id: Int,
+    stmt: Int,
+    at: Int,
+    row: Int,
+    target_scope: Int,
+    multi: TDeferMultiplicity{.Once},
+    bound: Int,
+    // For Once: stack value slot, stack Bool live flag, stack Bool armed flag.
+    val_slot: Int{-1},
+    live_slot: Int{-1},
+    armed_slot: Int{-1},
+    // For Bounded: stack array ptr, len slot, current-iteration idx slot, stride.
+    // For Unbounded: linked-list head ptr (`arr_ptr`), current-iteration box ptr (`cur_idx`), node size.
+    arr_ptr: Int{-1},
+    arr_len: Int{-1},
+    cur_idx: Int{-1},
+    entry_size: Int{0},
+}
+
+IRUndoEntry: struct {
+    undo_id: Int,
+    // The inverse's function row (-1: not found, so nothing runs).
+    callee_row: Int,
+    arg_rows: [Int],
+    arg_offsets: [Int],
+    node_size: Int,
+}
+
+IRScopeMeta: struct {
+    kind: IRScopeKind{.Plain},
+    tx_index: Int{-1},
+    // Outer `Once` defers anchored at statement boundaries in this scope:
+    // `(anchor_binding, defer_row)`.
+    outer_once_anchors: [Int]{[Int]{}},
+    outer_once_rows: [Int]{[Int]{}},
+    // Bounded record stack for this target scope (`[site_id: 8, h0_idx: 8, ...]`).
+    bounded_buf: Int{-1},
+    bounded_len: Int{-1},
+    bounded_cap: Int{0},
+    bounded_stride: Int{16},
+    bounded_defer_rows: [Int]{[Int]{}},
+    // Unbounded linked list head for this target scope (`[next: 8, site_id: 8, h0_ptr: 8, ...]`).
+    unbounded_head: Int{-1},
+    unbounded_stride: Int{16},
+    unbounded_defer_rows: [Int]{[Int]{}},
+    // Handover rows in `b.handovers` owned by this target scope (dropped if live at exit).
+    owned_handovers: [Int]{[Int]{}},
+    // `#Undo` rollback records registered on this `.Transact` scope.
+    undo_head: Int{-1},
+    undo_entries: [IRUndoEntry]{[IRUndoEntry]{}},
+}
+
+// Alignment helper: rounds `size` up to a multiple of 8 bytes.
+ir_defer_align8: fn(size: Int) -> Int {
+    if size <= 0 { return 8 }
+    ((size + 7) /% 8) * 8
+}
+
+// Opens a `.Plain` scope with transaction index `tx_index`; a caller opening
+// another kind sets the new top's `kind` (ir_scope_set_kind).
+ir_scope_open_meta: fn(b: ^IRBuilder, tx_index: Int) {
+    b.scopes.push(b.bindings.len())
+    b.scope_meta.push(IRScopeMeta{tx_index: tx_index})
+}
+
+
+// Ensures `b.scope_meta` stays synchronized with `b.scopes` even if a
+// caller pushed or popped `b.scopes` directly (ir_scope_open).
+ir_scope_sync_meta: fn(b: ^IRBuilder) {
+    loop b.scope_meta.len() < b.scopes.len() {
+        b.scope_meta.push(IRScopeMeta{})
+    }
+    loop b.scope_meta.len() > b.scopes.len() {
+        _: b.scope_meta.pop()
+    }
+}
+
+// Returns the innermost active `.Transact` scope index in `b.scopes`, or -1.
+ir_active_transact_scope: fn(b: IRBuilder) -> Int {
+    ^index: b.scope_meta.len() - 1
+    loop index >= 0 {
+        if b.scope_meta[index].kind == .Transact { return index }
+        index -= 1
+    }
+    -1
+}
+
+// Finds the target scope index in `b.scope_meta` for `spec`.
+ir_defer_find_target_scope: fn(b: IRBuilder, spec: TDeferSpec) -> Int {
+    if spec.label != "" {
+        frame: ir_defer_label_frame(b, spec.label)
+        if frame >= 0 { return b.loops[frame].scope_stop }
+        return b.scope_meta.len() - 1
+    }
+    if spec.scope == {
+        .Block -> b.scope_meta.len() - 1
+        .Fn -> {
+            ^index: b.scope_meta.len() - 1
+            loop index >= 0 {
+                if b.scope_meta[index].kind == .Fn { return index }
+                index -= 1
+            }
+            0
+        }
+        .Transact -> {
+            tx: ir_active_transact_scope(b)
+            if tx >= 0 { tx } else { b.scope_meta.len() - 1 }
+        }
+    }
+}
+
+// The innermost loop labeled `label` whose pass scope is open (its
+// `scope_stop` names a `.Loop` scope), or -1.
+ir_defer_label_frame: fn(b: IRBuilder, label: String) -> Int {
+    ^index: b.loops.len() - 1
+    loop index >= 0 {
+        stop: b.loops[index].scope_stop
+        if ir_defer_loop_labeled(b, index, label) && stop < b.scope_meta.len() && b.scope_meta[stop].kind == .Loop {
+            return index
+        }
+        index -= 1
+    }
+    -1
+}
+
+// Whether `b.loops[frame]` is labeled `label`.
+ir_defer_loop_labeled: fn(b: IRBuilder, frame: Int, label: String) -> Bool {
+    if frame >= 0 && frame < b.loops.len() && b.loops[frame].label == .Val(name) { return name == label }
+    false
+}
+
+// The loop whose pass scope is scope `scope_idx`, or -1.
+ir_defer_pass_frame: fn(b: IRBuilder, scope_idx: Int) -> Int {
+    ^index: b.loops.len() - 1
+    loop index >= 0 {
+        if b.loops[index].scope_stop == scope_idx && b.loops[index].label != None { return index }
+        index -= 1
+    }
+    -1
+}
+
+// Pre-scans `stmts` for outer-scope `#Defer` statements targeting `scope_idx`
+// (`.Fn`, `.Transact`, or labeled `.Loop`) and allocates/initializes their
+// armed flags, bounded stack arrays, unbounded heads, and Law C handover slots
+// right at the target scope's entry.
+ir_defer_prepare_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, stmts: [Int]) {
+    ir_scope_sync_meta(^b)
+    if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
+    target_kind: b.scope_meta[scope_idx].kind
+    label_frame: if target_kind == .Loop { ir_defer_pass_frame(b, scope_idx) } else { -1 }
+    ^found: [Int]{}
+    ir_defer_collect_targeting(p, b, stmts, target_kind, label_frame, ^found)
+    if found.len() == 0 { return }
+    ir_builder_keep_program(p, ^b)
+
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    word_row: ir_word_row(^m)
+    ptr_row: ir_pointer_row(^m)
+
+    ^bounded_total: 0
+    ^bounded_max_h: 0
+    ^has_unbounded: false
+    ^unbounded_max_h: 0
+
+    loop stmt_id in found {
+        stmt: ir_body_stmt(p, b, stmt_id)
+        if stmt == .Defer(spec, _, _) {
+            if spec.multiplicity == .Bounded {
+                bounded_total += spec.bound
+                if spec.handovers.len() > bounded_max_h { bounded_max_h = spec.handovers.len() }
+            } else if spec.multiplicity == .Unbounded {
+                has_unbounded = true
+                if spec.handovers.len() > unbounded_max_h { unbounded_max_h = spec.handovers.len() }
+            }
+            // Pre-allocate Law C handover slots for this defer.
+            ^h_rows: [Int]{}
+            loop (k, h) in spec.handovers {
+                h_row: ir_defer_ensure_handover(^m, p, ^b, scope_idx, stmt_id, k, h, spec.multiplicity, spec.bound)
+                h_rows.push(h_row)
+            }
+            ^armed: -1
+            if spec.multiplicity == .Once {
+                armed = ir_temp(m, ^b, bool_row)
+                ir_emit(^b.f, IROp.Const, armed, 0, -1, -1, b.line)
+            }
+            entry_row: b.defer_entries.len()
+            b.defer_entries.push(IRDeferEntry{stmt: stmt_id, target_scope: scope_idx, armed: armed, handover_rows: h_rows})
+            if spec.multiplicity == .Bounded {
+                b.scope_meta[scope_idx].bounded_defer_rows.push(entry_row)
+            } else if spec.multiplicity == .Unbounded {
+                b.scope_meta[scope_idx].unbounded_defer_rows.push(entry_row)
+            }
+        }
+    }
+
+    if bounded_total > 0 {
+        stride: 8 + bounded_max_h * 8
+        buf: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.StackAddress, buf, bounded_total * stride, 8, -1, b.line)
+        len_slot: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Const, len_slot, 0, -1, -1, b.line)
+        b.scope_meta[scope_idx].bounded_buf = buf
+        b.scope_meta[scope_idx].bounded_len = len_slot
+        b.scope_meta[scope_idx].bounded_cap = bounded_total
+        b.scope_meta[scope_idx].bounded_stride = stride
+    }
+    if has_unbounded {
+        stride: 16 + unbounded_max_h * 8
+        head: ir_temp(m, ^b, ptr_row)
+        ir_emit(^b.f, IROp.Const, head, 0, -1, -1, b.line)
+        b.scope_meta[scope_idx].unbounded_head = head
+        b.scope_meta[scope_idx].unbounded_stride = stride
+    }
+}
+
+// Recursively finds all `StmtKind.Defer` node ids in `stmts` whose target is
+// a scope of `target_kind` (for `.Loop`, the loop `b.loops[label_frame]`).
+// Does not cross nested lambdas or nested matching scopes.
+ir_defer_collect_targeting: fn(p: IRProgram, b: IRBuilder, stmts: [Int], target_kind: IRScopeKind, label_frame: Int, out: ^[Int]) {
+    loop stmt_id in stmts {
+        stmt: ir_body_stmt(p, b, stmt_id)
+        if stmt == {
+            .Defer(spec, _, _) -> {
+                matches: if {
+                    target_kind == .Fn -> spec.scope == .Fn
+                    target_kind == .Transact -> spec.scope == .Transact
+                    target_kind == .Loop -> spec.label != "" && ir_defer_loop_labeled(b, label_frame, spec.label)
+                    else -> false
+                }
+                if matches { out.push(stmt_id) }
+            }
+            .If(_, then_body, else_body, _, _) -> {
+                ir_defer_collect_targeting(p, b, then_body, target_kind, label_frame, ^out)
+                if else_body == .Val(eb) { ir_defer_collect_targeting(p, b, eb, target_kind, label_frame, ^out) }
+            }
+            .Loop(_, body, _) | .While(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .SentryPolicy(_, body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .ScopeMember(_, body, _) | .TaskGroup(_, _, body, _) | .ContractScope(_, body, _, _, _) -> {
+                ir_defer_collect_targeting(p, b, body, target_kind, label_frame, ^out)
+            }
+            .Transact(_, _, _, body, _) -> {
+                // Only descend into a nested `#Transact` for `.Fn` or outer `.Label`;
+                // `.Transact` defers inside it belong to THAT transaction wall.
+                if target_kind != .Transact {
+                    ir_defer_collect_targeting(p, b, body, target_kind, label_frame, ^out)
+                }
+            }
+            .Match(_, arms, _, _) | .EnumMatch(_, arms, _, _, _) -> {
+                loop arm in arms { ir_defer_collect_targeting(p, b, arm.body, target_kind, label_frame, ^out) }
+            }
+            .RangeSwitch(_, arms, else_body, _) -> {
+                loop arm in arms { ir_defer_collect_targeting(p, b, arm.body, target_kind, label_frame, ^out) }
+                ir_defer_collect_targeting(p, b, else_body, target_kind, label_frame, ^out)
+            }
+            .MixedSwitch(_, _, arms, else_body, _) -> {
+                loop arm in arms { ir_defer_collect_targeting(p, b, arm.body, target_kind, label_frame, ^out) }
+                if else_body == .Val(eb) { ir_defer_collect_targeting(p, b, eb, target_kind, label_frame, ^out) }
+            }
+            .RefutableBind(_, _, fallback, _) -> {
+                ir_defer_collect_targeting(p, b, fallback, target_kind, label_frame, ^out)
+            }
+            .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Reactive(_, _) -> {}
+        }
+    }
+}
+
+// Ensures a Law C `IRHandoverSlot` exists in `b.handovers` for `(h.slot_id, target_scope)`.
+ir_defer_ensure_handover: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, target_scope: Int, stmt: Int, at: Int, h: TDeferHandover, multi: TDeferMultiplicity, bound: Int) -> Int {
+    loop i in 0..<b.handovers.len() {
+        if b.handovers[i].slot_id == h.slot_id && b.handovers[i].target_scope == target_scope {
+            return i
+        }
+    }
+    row: ir_value_type(^m, p, h.ty) ?? ir_word_row(^m)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    word_row: ir_word_row(^m)
+    ptr_row: ir_pointer_row(^m)
+    val_size: ir_defer_align8(m.types[row].size)
+
+    ^slot: IRHandoverSlot{slot_id: h.slot_id, stmt: stmt, at: at, row: row, target_scope: target_scope, bound: bound}
+    if multi == {
+        .Once -> {
+            v: ir_temp(m, ^b, row)
+            live: ir_temp(m, ^b, bool_row)
+            armed: ir_temp(m, ^b, bool_row)
+            ir_emit(^b.f, IROp.Const, live, 0, -1, -1, b.line)
+            ir_emit(^b.f, IROp.Const, armed, 0, -1, -1, b.line)
+            slot.val_slot = v
+            slot.live_slot = live
+            slot.armed_slot = armed
+        }
+        .Bounded -> {
+            slot.multi = TDeferMultiplicity.Bounded
+            entry_size: 8 + val_size
+            cap: if bound > 0 { bound } else { 1 }
+            arr: ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.StackAddress, arr, cap * entry_size, 8, -1, b.line)
+            len_slot: ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Const, len_slot, 0, -1, -1, b.line)
+            cur: ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Const, cur, -1, -1, -1, b.line)
+            slot.arr_ptr = arr
+            slot.arr_len = len_slot
+            slot.cur_idx = cur
+            slot.entry_size = entry_size
+        }
+        .Unbounded -> {
+            // Node layout: [next: 8, live: 8, val: val_size]
+            slot.multi = TDeferMultiplicity.Unbounded
+            entry_size: 16 + val_size
+            head: ir_temp(m, ^b, ptr_row)
+            ir_emit(^b.f, IROp.Const, head, 0, -1, -1, b.line)
+            cur: ir_temp(m, ^b, ptr_row)
+            ir_emit(^b.f, IROp.Const, cur, 0, -1, -1, b.line)
+            slot.arr_ptr = head
+            slot.cur_idx = cur
+            slot.entry_size = entry_size
+        }
+    }
+    idx: b.handovers.len()
+    b.handovers.push(slot)
+    b.scope_meta[target_scope].owned_handovers.push(idx)
+    idx
+}
+
+// Allocates `size` bytes via the active `#Context(allocator:)` (or heap) with stop check.
+ir_defer_alloc_node: fn(m: ^IRModule, b: ^IRBuilder, size: Int) -> Int {
+    ptr_row: ir_pointer_row(^m)
+    sz: ir_word_const(^m, ^b, size)
+    align: ir_word_const(^m, ^b, 8)
+    alloc_fn: if m.user_values { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
+    node: ir_runtime(^m, ^b, alloc_fn, [Int]{sz, align}, ptr_row)
+    ir_stop_check(^m, ^b)
+    node
+}
+
+// Lowers `#Defer` statement `statement` (`spec`) at its declaration site.
+ir_defer_stmt: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, spec: TDeferSpec) {
+    ir_builder_keep_program(p, ^b)
+    ir_scope_sync_meta(^b)
+
+    // 1. Plain block defer (`scope: .Block`): zero-cost inline entry in `b.bindings`.
+    if spec.scope == .Block && spec.label == "" {
+        row: b.defer_entries.len()
+        b.defer_entries.push(IRDeferEntry{stmt: statement, target_scope: b.scope_meta.len() - 1})
+        b.bindings.push(IRBinding{name: "", slot: -1, cleanup: row})
+        return
+    }
+
+    // 2. Outer-scope defer (`.Fn`, `.Transact`, or labeled `.Loop`): the
+    // `IRDeferEntry` its target scope's entry prepared.
+    ^entry_row: -1
+    loop i in 0..<b.defer_entries.len() {
+        if b.defer_entries[i].stmt == statement && b.defer_entries[i].target_scope >= 0 {
+            entry_row = i
+            break
+        }
+    }
+    if entry_row < 0 {
+        // Its target scope wasn't pre-scanned: it runs as a block defer.
+        row: b.defer_entries.len()
+        b.defer_entries.push(IRDeferEntry{stmt: statement, target_scope: ir_defer_find_target_scope(b, spec)})
+        b.bindings.push(IRBinding{name: "", slot: -1, cleanup: row})
+        return
+    }
+    entry: b.defer_entries[entry_row]
+    target: entry.target_scope
+
+    // 2a. Outer `Once`: set armed bit = true (and handover armed bits = true).
+    if spec.multiplicity == .Once {
+        ir_emit(^b.f, IROp.Const, entry.armed, 1, -1, -1, b.line)
+        loop hi in entry.handover_rows {
+            h: b.handovers[hi]
+            if h.armed_slot >= 0 {
+                ir_emit(^b.f, IROp.Const, h.armed_slot, 1, -1, -1, b.line)
+            }
+        }
+        // Anchor in target scope if not yet anchored.
+        if !b.defer_entries[entry_row].anchored {
+            b.defer_entries[entry_row].anchored = true
+            if target == b.scope_meta.len() - 1 {
+                b.bindings.push(IRBinding{name: "", slot: -1, cleanup: entry_row})
+            } else {
+                anchor: b.scopes[target + 1]
+                b.scope_meta[target].outer_once_anchors.push(anchor)
+                b.scope_meta[target].outer_once_rows.push(entry_row)
+            }
+        }
+        return
+    }
+
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+
+    // 2b. Outer `Bounded(n)`: allocate per-iteration handover indices if needed,
+    // then push `[entry_row, h0_idx, ...]` onto `target`'s stack buffer.
+    if spec.multiplicity == .Bounded {
+        ^h_indices: [Int]{}
+        loop hi in entry.handover_rows {
+            h: b.handovers[hi]
+            need_alloc: ir_bool_op(p, ^m, ^b, IROp.Lt, h.cur_idx, zero)
+            ir_open_if(^b.f, need_alloc, b.line)
+            ir_emit(^b.f, IROp.Copy, h.cur_idx, h.arr_len, -1, -1, b.line)
+            next_len: ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Add, next_len, h.arr_len, one, -1, b.line)
+            ir_emit(^b.f, IROp.Copy, h.arr_len, next_len, -1, -1, b.line)
+            // Zero live word at arr_ptr + cur_idx * entry_size.
+            stride_w: ir_word_const(^m, ^b, h.entry_size)
+            off: ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Mul, off, h.cur_idx, stride_w, -1, b.line)
+            elem_ptr: ir_temp(m, ^b, word_row)
+            ir_emit(^b.f, IROp.Add, elem_ptr, h.arr_ptr, off, -1, b.line)
+            ir_emit(^b.f, IROp.Store, -1, elem_ptr, 0, zero, b.line)
+            ir_end(^b.f, b.line)
+            h_indices.push(h.cur_idx)
+        }
+        meta: b.scope_meta[target]
+        rec_stride: ir_word_const(^m, ^b, meta.bounded_stride)
+        rec_off: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Mul, rec_off, meta.bounded_len, rec_stride, -1, b.line)
+        rec_ptr: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Add, rec_ptr, meta.bounded_buf, rec_off, -1, b.line)
+        tag: ir_word_const(^m, ^b, entry_row)
+        ir_emit(^b.f, IROp.Store, -1, rec_ptr, 0, tag, b.line)
+        loop k in 0..<h_indices.len() {
+            ir_emit(^b.f, IROp.Store, -1, rec_ptr, 8 + k * 8, h_indices[k], b.line)
+        }
+        new_len: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Add, new_len, meta.bounded_len, one, -1, b.line)
+        ir_emit(^b.f, IROp.Copy, meta.bounded_len, new_len, -1, -1, b.line)
+        return
+    }
+
+    // 2c. Outer `Unbounded`: allocate per-iteration handover box(es) + defer
+    // record node through the active allocator (`Mem.Alloc`), preserving all
+    // previously registered cleanup on allocation failure.
+    ^h_ptrs: [Int]{}
+    loop hi in entry.handover_rows {
+        h: b.handovers[hi]
+        need_box: ir_bool_op(p, ^m, ^b, IROp.Eq, h.cur_idx, zero)
+        ir_open_if(^b.f, need_box, b.line)
+        box: ir_defer_alloc_node(^m, ^b, h.entry_size)
+        ir_emit(^b.f, IROp.Store, -1, box, 0, h.arr_ptr, b.line)
+        ir_emit(^b.f, IROp.Store, -1, box, 8, zero, b.line)
+        ir_emit(^b.f, IROp.Copy, h.arr_ptr, box, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Copy, h.cur_idx, box, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        h_ptrs.push(h.cur_idx)
+    }
+    meta: b.scope_meta[target]
+    node: ir_defer_alloc_node(^m, ^b, meta.unbounded_stride)
+    ir_emit(^b.f, IROp.Store, -1, node, 0, meta.unbounded_head, b.line)
+    tag: ir_word_const(^m, ^b, entry_row)
+    ir_emit(^b.f, IROp.Store, -1, node, 8, tag, b.line)
+    loop k in 0..<h_ptrs.len() {
+        ir_emit(^b.f, IROp.Store, -1, node, 16 + k * 8, h_ptrs[k], b.line)
+    }
+    _: ir_emit(^b.f, IROp.Copy, meta.unbounded_head, node, -1, -1, b.line)
+}
+
+// The lowest binding index whose locals the close of scope `scope_idx`
+// hands over to their Law C slots: a loop's header variables (its counter
+// or item, bound below its per-pass scope) end with each pass, so a pass
+// scope (an IRLoopFrame's `scope_stop`) also hands over those of the scope
+// just outside it.
+ir_defer_handover_mark: fn(b: IRBuilder, scope_idx: Int) -> Int {
+    loop frame in b.loops {
+        if frame.scope_stop == scope_idx && scope_idx > 0 { return b.scopes[scope_idx - 1] }
+    }
+    b.scopes[scope_idx]
+}
+
+// The binding of the local hand-over slot `b.handovers[row]` takes, at or
+// above binding index `mark` (by symbol, else by name), or -1.
+ir_defer_handover_source: fn(p: IRProgram, b: IRBuilder, row: Int, mark: Int) -> Int {
+    decoded: ir_body_stmt(p, b, b.handovers[row].stmt)
+    if decoded == .Defer(spec, _, _) {
+        at: b.handovers[row].at
+        if at < spec.handovers.len() { return ir_defer_binding_of(b, spec.handovers[at].local, mark) }
+    }
+    -1
+}
+
+// The binding of `local` at or above binding index `mark` (by symbol, else
+// by name), or -1.
+ir_defer_binding_of: fn(b: IRBuilder, local: TLocal, mark: Int) -> Int {
+    ^index: b.bindings.len() - 1
+    loop index >= mark {
+        binding: b.bindings[index]
+        if binding.slot >= 0 && binding.indirect < 0 {
+            if local.symbol_id == .Val(symbol) && binding.symbol == symbol { return index }
+            if symbol_is_none(binding.symbol) && binding.name == local.name { return index }
+        }
+        index -= 1
+    }
+    -1
+}
+
+// Moves armed inner-block locals ending with scope `scope_idx` into their
+// target scope's Law C hand-over slots and disarms their original bindings
+// so the inner scope doesn't close or drop them.
+ir_defer_handover_outgoing: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int) {
+    if scope_idx < 0 || scope_idx >= b.scope_meta.len() || b.handovers.len() == 0 { return }
+    mark: ir_defer_handover_mark(b, scope_idx)
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    loop hi in 0..<b.handovers.len() {
+        h: b.handovers[hi]
+        if h.target_scope >= scope_idx || (h.multi == .Once && h.armed_slot < 0) { skip }
+        source_index: ir_defer_handover_source(p, b, hi, mark)
+        if source_index < 0 { skip }
+        source: b.bindings[source_index].slot
+        // Disarm the source binding's automatic close/drop only on the armed path.
+        ^src_live: b.bindings[source_index].live
+        if src_live < 0 && b.bindings[source_index].owned {
+            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+            flag: ir_temp(m, ^b, bool_row)
+            ir_emit(^b.f, IROp.Const, flag, 1, -1, -1, b.line)
+            b.bindings[source_index].live = flag
+            src_live = flag
+        }
+        if h.multi == {
+            .Once -> {
+                ir_open_if(^b.f, h.armed_slot, b.line)
+                ir_emit(^b.f, IROp.Copy, h.val_slot, source, -1, -1, b.line)
+                ir_emit(^b.f, IROp.Const, h.live_slot, 1, -1, -1, b.line)
+                ir_emit(^b.f, IROp.Const, h.armed_slot, 0, -1, -1, b.line)
+            }
+            .Bounded -> {
+                active: ir_bool_op(p, ^m, ^b, IROp.Ge, h.cur_idx, zero)
+                ir_open_if(^b.f, active, b.line)
+                stride_w: ir_word_const(^m, ^b, h.entry_size)
+                off: ir_temp(m, ^b, word_row)
+                ir_emit(^b.f, IROp.Mul, off, h.cur_idx, stride_w, -1, b.line)
+                elem_ptr: ir_temp(m, ^b, word_row)
+                ir_emit(^b.f, IROp.Add, elem_ptr, h.arr_ptr, off, -1, b.line)
+                ir_store_at(^m, p, ^b, elem_ptr, 8, source)
+                ir_emit(^b.f, IROp.Store, -1, elem_ptr, 0, one, b.line)
+                ir_emit(^b.f, IROp.Const, h.cur_idx, -1, -1, -1, b.line)
+            }
+            .Unbounded -> {
+                active: ir_bool_op(p, ^m, ^b, IROp.Ne, h.cur_idx, zero)
+                ir_open_if(^b.f, active, b.line)
+                ir_store_at(^m, p, ^b, h.cur_idx, 16, source)
+                ir_emit(^b.f, IROp.Store, -1, h.cur_idx, 8, one, b.line)
+                ir_emit(^b.f, IROp.Const, h.cur_idx, 0, -1, -1, b.line)
+            }
+        }
+        if src_live >= 0 { ir_emit(^b.f, IROp.Const, src_live, 0, -1, -1, b.line) }
+        ir_close_disarm(^b, source)
+        ir_end(^b.f, b.line)
+    }
+}
+
+// Tests whether `when` should run given static `outcome_ok` (0=Err, 1=Ok, -1=dynamic Bool slot `dyn_ok`).
+ir_defer_when_matches: fn(when: TDeferWhen, outcome_ok: Int) -> Int {
+    if when == {
+        .Always -> 1
+        .Ok -> if outcome_ok == 1 { 1 } else if outcome_ok == 0 { 0 } else { -1 }
+        .Err -> if outcome_ok == 0 { 1 } else if outcome_ok == 1 { 0 } else { -2 }
+    }
+}
+
+// Opens the guard of a cleanup whose `when` gave `match_kind`
+// (ir_defer_when_matches) against the dynamic outcome `dyn_ok`; the number
+// of `if`s it opened.
+ir_defer_open_when: fn(m: ^IRModule, b: ^IRBuilder, match_kind: Int, dyn_ok: Int) -> Int {
+    if dyn_ok < 0 { return 0 }
+    if match_kind == -1 {
+        ir_open_if(^b.f, dyn_ok, b.line)
+        return 1
+    }
+    if match_kind == -2 {
+        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+        is_err: ir_temp(m, ^b, bool_row)
+        ir_emit(^b.f, IROp.Not, is_err, dyn_ok, -1, -1, b.line)
+        ir_open_if(^b.f, is_err, b.line)
+        return 1
+    }
+    0
+}
+
+// Runs a `#Defer` body under the cleanup-failure law:
+// - On the stop path (`b.stopping == true`), wraps the body in
+//   `jet_rt_transaction_hook_enter` / `_leave` (masked, 5s cooperative deadline)
+//   and catches stops inside the defer body via `b.defer_stops` so a failing
+//   cleanup appends under the first failure and remaining cleanup continues.
+// - On a normal exit (`b.stopping == false`), runs directly with zero runtime
+//   hook overhead: if the defer panics, that panic becomes the primary stop
+//   and `ir_stop_return` runs all remaining cleanup on the stop path.
+// `handed[k]` is the value read from the hand-over slot of `spec.handovers[k]`
+// (-1: none). A value the body takes is a variable of the body's scope, so
+// the body's end closes and drops it when no path consumed it; any other is
+// a read-only alias of the slot.
+ir_defer_run_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, spec: TDeferSpec, body: [Int], handed: [Int]) {
+    mark: b.bindings.len()
+    loop (k, h) in spec.handovers {
+        if k < handed.len() && handed[k] >= 0 && !h.takes { ir_bind_alias(^b, h.local, handed[k]) }
+    }
+    ^frame: -1
+    if b.stopping {
+        word_row: ir_word_row(^m)
+        frame = ir_runtime(^m, ^b, "jet_rt_transaction_hook_enter", [Int]{}, word_row)
+        done: ir_open(^b.f, IROp.Block, b.line)
+        b.defer_stops.push(IRDeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+        b.stopping = false
+    }
+    ir_scope_open(^b)
+    loop (k, h) in spec.handovers {
+        if k >= handed.len() || handed[k] < 0 || !h.takes { skip }
+        bound_at: b.bindings.len()
+        ir_bind_local(^m, p, ^b, h.local, handed[k], h.local.span)
+        if b.bindings.len() > bound_at { ir_close_arm(^m, p, ^b, b.bindings[bound_at].slot, false, h.local.span) }
+    }
+    ir_stmts(^m, p, ^b, body)
+    if !ir_failed(b) { ir_scope_close(^m, ^b) }
+    if frame >= 0 {
+        b.stopping = true
+        _: b.defer_stops.pop()
+        ir_end(^b.f, b.line)
+        _: ir_runtime(^m, ^b, "jet_rt_transaction_hook_leave", [Int]{frame}, -1)
+    }
+    loop b.bindings.len() > mark { _: b.bindings.pop() }
+}
+
+// Runs `b.defer_entries[row]` for a `.Block` or outer `Once` defer.
+// `outcome_ok`: 1 = statically Ok, 0 = statically Err, -1 = check dynamic `dyn_ok` Bool slot.
+ir_defer_run_entry: fn(m: ^IRModule, b: ^IRBuilder, row: Int, outcome_ok: Int, dyn_ok: Int) {
+    if row < 0 || row >= b.defer_entries.len() { return }
+    held: b.program
+    if held == .Val(program) {
+        decoded: ir_body_stmt(program, b, b.defer_entries[row].stmt)
+        if decoded == .Defer(spec, body, _) { ir_defer_run_entry_as(^m, program, ^b, row, spec, body, outcome_ok, dyn_ok) }
+    }
+}
+
+// Runs `b.defer_entries[row]`, the `#Defer` statement `spec` / `body`.
+ir_defer_run_entry_as: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, spec: TDeferSpec, body: [Int], outcome_ok: Int, dyn_ok: Int) {
+    match_kind: ir_defer_when_matches(spec.when, outcome_ok)
+    if match_kind == 0 { return }
+
+    // Guard on `armed` (outer Once) and/or dynamic `when` outcome.
+    ^opened_ifs: 0
+    armed: b.defer_entries[row].armed
+    if armed >= 0 {
+        ir_open_if(^b.f, armed, b.line)
+        opened_ifs += 1
+        // Disarm immediately so a panic inside this cleanup can never re-run it.
+        ir_emit(^b.f, IROp.Const, armed, 0, -1, -1, b.line)
+    }
+    opened_ifs += ir_defer_open_when(^m, ^b, match_kind, dyn_ok)
+
+    // The handed-over inner locals' Law C slots.
+    ^handed: [Int]{}
+    loop k in 0..<b.defer_entries[row].handover_rows.len() {
+        h: b.handovers[b.defer_entries[row].handover_rows[k]]
+        if h.val_slot >= 0 && spec.handovers[k].takes && h.live_slot >= 0 {
+            ir_emit(^b.f, IROp.Const, h.live_slot, 0, -1, -1, b.line)
+        }
+        handed.push(h.val_slot)
+    }
+    ir_defer_run_body(^m, p, ^b, spec, body, handed)
+    loop opened_ifs > 0 {
+        ir_end(^b.f, b.line)
+        opened_ifs -= 1
+    }
+}
+
+// Drains `Bounded(n)` stack records, `Unbounded` linked-list records, untaken
+// Law C handover slots, and `#Undo` rollback records owned by `scope_idx`.
+ir_defer_drain_scope: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, outcome_ok: Int, dyn_ok: Int) {
+    if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
+    held: b.program
+    meta: b.scope_meta[scope_idx]
+    word_row: ir_word_row(^m)
+    ptr_row: ir_pointer_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+
+    // 1. Drain `Bounded(n)` stack array in reverse order (`len - 1` down to `0`).
+    if meta.bounded_buf >= 0 && meta.bounded_len >= 0 && held == .Val(program) {
+        count: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Copy, count, meta.bounded_len, -1, -1, b.line)
+        // Clear count before draining so a panic inside cleanup won't re-drain.
+        ir_emit(^b.f, IROp.Const, meta.bounded_len, 0, -1, -1, b.line)
+        exit: ir_open(^b.f, IROp.Block, b.line)
+        _: ir_open(^b.f, IROp.Loop, b.line)
+        more: ir_bool_op(program, ^m, ^b, IROp.Gt, count, zero)
+        ir_exit_unless(m, ^b, more, exit)
+        next_i: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Sub, next_i, count, one, -1, b.line)
+        ir_emit(^b.f, IROp.Copy, count, next_i, -1, -1, b.line)
+        rec_stride: ir_word_const(^m, ^b, meta.bounded_stride)
+        rec_off: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Mul, rec_off, count, rec_stride, -1, b.line)
+        rec_ptr: ir_temp(m, ^b, word_row)
+        ir_emit(^b.f, IROp.Add, rec_ptr, meta.bounded_buf, rec_off, -1, b.line)
+        tag: ir_load_word(program, ^m, ^b, rec_ptr, 0)
+        loop entry_row in meta.bounded_defer_rows {
+            ir_defer_run_record(^m, program, ^b, entry_row, tag, rec_ptr, true, outcome_ok, dyn_ok)
+        }
+        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+
+    // 2. Drain `Unbounded` linked list in reverse registration order (head -> tail).
+    if meta.unbounded_head >= 0 && held == .Val(program) {
+        node: ir_temp(m, ^b, ptr_row)
+        ir_emit(^b.f, IROp.Copy, node, meta.unbounded_head, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Const, meta.unbounded_head, 0, -1, -1, b.line)
+        exit: ir_open(^b.f, IROp.Block, b.line)
+        _: ir_open(^b.f, IROp.Loop, b.line)
+        more: ir_bool_op(program, ^m, ^b, IROp.Ne, node, zero)
+        ir_exit_unless(m, ^b, more, exit)
+        next_node: ir_load_word(program, ^m, ^b, node, 0)
+        tag: ir_load_word(program, ^m, ^b, node, 8)
+        loop entry_row in meta.unbounded_defer_rows {
+            ir_defer_run_record(^m, program, ^b, entry_row, tag, node, false, outcome_ok, dyn_ok)
+        }
+        node_sz: ir_word_const(^m, ^b, meta.unbounded_stride)
+        ir_free(program, ^m, ^b, node, node_sz)
+        ir_emit(^b.f, IROp.Copy, node, next_node, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+
+    // 3. Drain `#Undo` rollback records owned by this `.Transact` scope.
+    if meta.undo_head >= 0 && held == .Val(program) {
+        ir_undo_drain(^m, program, ^b, scope_idx, outcome_ok == 0)
+    }
+
+    // 4. Drop/close any untaken Law C handover slots owned by this scope.
+    if held == .Val(program) {
+        ^ohi: meta.owned_handovers.len() - 1
+        loop ohi >= 0 {
+            h: b.handovers[meta.owned_handovers[ohi]]
+            ohi -= 1
+            if h.multi == {
+                .Once -> {
+                    if h.live_slot >= 0 && h.val_slot >= 0 {
+                        ir_open_if(^b.f, h.live_slot, b.line)
+                        ir_emit(^b.f, IROp.Const, h.live_slot, 0, -1, -1, b.line)
+                        ir_defer_close_and_drop_slot(^m, program, ^b, h.val_slot, h.row)
+                        ir_end(^b.f, b.line)
+                    }
+                }
+                .Bounded -> {
+                    if h.arr_ptr >= 0 && h.arr_len >= 0 {
+                        cnt: ir_temp(m, ^b, word_row)
+                        ir_emit(^b.f, IROp.Copy, cnt, h.arr_len, -1, -1, b.line)
+                        ir_emit(^b.f, IROp.Const, h.arr_len, 0, -1, -1, b.line)
+                        exit: ir_open(^b.f, IROp.Block, b.line)
+                        _: ir_open(^b.f, IROp.Loop, b.line)
+                        more: ir_bool_op(program, ^m, ^b, IROp.Gt, cnt, zero)
+                        ir_exit_unless(m, ^b, more, exit)
+                        next_c: ir_temp(m, ^b, word_row)
+                        ir_emit(^b.f, IROp.Sub, next_c, cnt, one, -1, b.line)
+                        ir_emit(^b.f, IROp.Copy, cnt, next_c, -1, -1, b.line)
+                        h_stride: ir_word_const(^m, ^b, h.entry_size)
+                        h_off: ir_temp(m, ^b, word_row)
+                        ir_emit(^b.f, IROp.Mul, h_off, cnt, h_stride, -1, b.line)
+                        h_elem: ir_temp(m, ^b, word_row)
+                        ir_emit(^b.f, IROp.Add, h_elem, h.arr_ptr, h_off, -1, b.line)
+                        live_w: ir_load_word(program, ^m, ^b, h_elem, 0)
+                        is_live: ir_bool_op(program, ^m, ^b, IROp.Ne, live_w, zero)
+                        ir_open_if(^b.f, is_live, b.line)
+                        ir_emit(^b.f, IROp.Store, -1, h_elem, 0, zero, b.line)
+                        val: ir_load_at(m, ^b, h_elem, 8, h.row)
+                        ir_defer_close_and_drop_slot(^m, program, ^b, val, h.row)
+                        ir_end(^b.f, b.line)
+                        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+                        ir_end(^b.f, b.line)
+                        ir_end(^b.f, b.line)
+                    }
+                }
+                .Unbounded -> {
+                    if h.arr_ptr >= 0 {
+                        box: ir_temp(m, ^b, ptr_row)
+                        ir_emit(^b.f, IROp.Copy, box, h.arr_ptr, -1, -1, b.line)
+                        ir_emit(^b.f, IROp.Const, h.arr_ptr, 0, -1, -1, b.line)
+                        exit: ir_open(^b.f, IROp.Block, b.line)
+                        _: ir_open(^b.f, IROp.Loop, b.line)
+                        more: ir_bool_op(program, ^m, ^b, IROp.Ne, box, zero)
+                        ir_exit_unless(m, ^b, more, exit)
+                        next_box: ir_load_word(program, ^m, ^b, box, 0)
+                        live_w: ir_load_word(program, ^m, ^b, box, 8)
+                        is_live: ir_bool_op(program, ^m, ^b, IROp.Ne, live_w, zero)
+                        ir_open_if(^b.f, is_live, b.line)
+                        ir_emit(^b.f, IROp.Store, -1, box, 8, zero, b.line)
+                        val: ir_load_at(m, ^b, box, 16, h.row)
+                        ir_defer_close_and_drop_slot(^m, program, ^b, val, h.row)
+                        ir_end(^b.f, b.line)
+                        box_sz: ir_word_const(^m, ^b, h.entry_size)
+                        ir_free(program, ^m, ^b, box, box_sz)
+                        ir_emit(^b.f, IROp.Copy, box, next_box, -1, -1, b.line)
+                        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+                        ir_end(^b.f, b.line)
+                        ir_end(^b.f, b.line)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Runs the cleanup `b.defer_entries[entry_row]` of a dynamic stack record
+// whose tag is `tag`, when the tag names it: `rec` is the `Bounded` record
+// (`[tag, h0_idx, ...]`) or the `Unbounded` node (`[next, tag, h0_box, ...]`).
+ir_defer_run_record: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, entry_row: Int, tag: Int, rec: Int, bounded: Bool, outcome_ok: Int, dyn_ok: Int) {
+    decoded: ir_body_stmt(p, b, b.defer_entries[entry_row].stmt)
+    if decoded == .Defer(spec, body, _) {
+        match_kind: ir_defer_when_matches(spec.when, outcome_ok)
+        if match_kind == 0 { return }
+        word_row: ir_word_row(^m)
+        zero: ir_word_const(^m, ^b, 0)
+        want: ir_word_const(^m, ^b, entry_row)
+        is_this: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, want)
+        ir_open_if(^b.f, is_this, b.line)
+        ^opened_ifs: 1 + ir_defer_open_when(^m, ^b, match_kind, dyn_ok)
+        ^handed: [Int]{}
+        loop k in 0..<b.defer_entries[entry_row].handover_rows.len() {
+            h: b.handovers[b.defer_entries[entry_row].handover_rows[k]]
+            takes: spec.handovers[k].takes
+            ^loaded: -1
+            if bounded {
+                h_idx: ir_load_word(p, ^m, ^b, rec, 8 + k * 8)
+                h_stride: ir_word_const(^m, ^b, h.entry_size)
+                h_off: ir_temp(m, ^b, word_row)
+                ir_emit(^b.f, IROp.Mul, h_off, h_idx, h_stride, -1, b.line)
+                h_elem: ir_temp(m, ^b, word_row)
+                ir_emit(^b.f, IROp.Add, h_elem, h.arr_ptr, h_off, -1, b.line)
+                loaded = ir_load_at(m, ^b, h_elem, 8, h.row)
+                if takes { ir_emit(^b.f, IROp.Store, -1, h_elem, 0, zero, b.line) }
+            } else {
+                hbox: ir_load_word(p, ^m, ^b, rec, 16 + k * 8)
+                loaded = ir_load_at(m, ^b, hbox, 16, h.row)
+                if takes { ir_emit(^b.f, IROp.Store, -1, hbox, 8, zero, b.line) }
+            }
+            handed.push(loaded)
+        }
+        ir_defer_run_body(^m, p, ^b, spec, body, handed)
+        loop opened_ifs > 0 {
+            ir_end(^b.f, b.line)
+            opened_ifs -= 1
+        }
+    }
+}
+
+// Closes (if `Close`) and drops an untaken handed-over value `slot` of type `row`.
+ir_defer_close_and_drop_slot: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, row: Int) {
+    glue: ir_close_glue(^m, p, ^b, row, false, Span{start: 0, end: 0})
+    if glue >= 0 { ir_close_call(^b, glue, slot) }
+    if m.types[row].drop.id != U32{0} {
+        ir_emit(^b.f, IROp.Drop, -1, slot, -1, -1, b.line)
+    }
+}
+
+// Whether binding index `idx` is inside any active `cleanup_skips` range (already
+// dropped or currently running on an enclosing normal-exit cleanup loop).
+ir_cleanup_is_skipped: fn(b: IRBuilder, idx: Int) -> Bool {
+    loop skip_range in b.cleanup_skips {
+        if idx >= skip_range.from && idx < skip_range.to { return true }
+    }
+    false
+}
+
+// Runs binding drops, closes, and `#Defer` bodies for bindings in `[mark ..< top)`
+// in strict reverse order, honoring `cleanup_skips` and `outcome_ok` / `dyn_ok`.
+ir_drop_bindings_outcome: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, top: Int, outcome_ok: Int, dyn_ok: Int) {
+    ir_close_deferred(^b, mark, top)
+    ^index: top - 1
+    loop index >= mark {
+        current: index
+        index -= 1
+        if ir_cleanup_is_skipped(b, current) { skip }
+        binding: b.bindings[current]
+        if binding.cleanup >= 0 {
+            b.cleanup_skips.push(IRCleanupSkip{from: current, to: b.bindings.len()})
+            ir_defer_run_entry(^m, ^b, binding.cleanup, outcome_ok, dyn_ok)
+            _: b.cleanup_skips.pop()
+            skip
+        }
+        if b.closes.len() > 0 && binding.indirect < 0 && binding.slot >= 0 {
+            close_at: ir_close_index(b, binding.slot)
+            if close_at >= 0 && !b.closes[close_at].deferred && !ir_binding_is_alias(b, current) {
+                b.cleanup_skips.push(IRCleanupSkip{from: current, to: b.bindings.len()})
+                ir_close_now(^b, binding.slot)
+                _: b.cleanup_skips.pop()
+            }
+        }
+        if !binding.owned { skip }
+        ir_drop_binding(m, ^b, binding)
+    }
+}
+
+// Closes the innermost scope with explicit outcome (`1 = Ok`, `0 = Err`).
+// Hands over outgoing Law C inner locals FIRST, then runs any anchored outer
+// `Once` defers + bounded/unbounded stacks + bindings in strict LIFO order.
+ir_scope_close_outcome: fn(m: ^IRModule, b: ^IRBuilder, outcome_ok: Int) {
+    ir_scope_sync_meta(^b)
+    scope_idx: b.scopes.len() - 1
+    if scope_idx < 0 { return }
+    held: b.program
+    if held == .Val(p) { ir_defer_handover_outgoing(^m, p, ^b, scope_idx) }
+    mark: b.scopes[scope_idx]
+    // Run any outer `Once` defers anchored at statements inside this scope, plus
+    // bounded/unbounded stacks, then bindings in `[mark..)` in reverse order.
+    ir_defer_drain_scope(^m, ^b, scope_idx, outcome_ok, -1)
+    ir_scope_run_anchored_once(^m, ^b, scope_idx, mark, b.bindings.len(), outcome_ok, -1)
+    // If this scope is closing into a parent scope, promote any outer `Once`
+    // defers anchored at this child scope's boundary into the parent's `bindings`
+    // so they interleave strictly LIFO with subsequent parent statements!
+    _: b.scopes.pop()
+    _: b.scope_meta.pop()
+    loop b.bindings.len() > mark { _: b.bindings.pop() }
+    parent_idx: b.scope_meta.len() - 1
+    if parent_idx >= 0 {
+        ^kept_anchors: [Int]{}
+        ^kept_rows: [Int]{}
+        anchors: b.scope_meta[parent_idx].outer_once_anchors
+        rows: b.scope_meta[parent_idx].outer_once_rows
+        loop i in 0..<anchors.len() {
+            if anchors[i] == mark {
+                b.bindings.push(IRBinding{name: "", slot: -1, cleanup: rows[i]})
+            } else {
+                kept_anchors.push(anchors[i])
+                kept_rows.push(rows[i])
+            }
+        }
+        b.scope_meta[parent_idx].outer_once_anchors = kept_anchors
+        b.scope_meta[parent_idx].outer_once_rows = kept_rows
+    }
+}
+
+// Runs bindings in `[mark ..< top)` interleaved with any `outer_once` defers
+// anchored at binding positions inside `[mark ..= top]` in strict reverse order.
+ir_scope_run_anchored_once: fn(m: ^IRModule, b: ^IRBuilder, scope_idx: Int, mark: Int, top: Int, outcome_ok: Int, dyn_ok: Int) {
+    // Run any anchored defers at `>= top` first (e.g., during early exit from a
+    // child block whose anchor is `top`), then walk `[mark ..< top)`. A
+    // cleanup run here anchors nothing in this scope, so the rows stay put.
+    ^ai: b.scope_meta[scope_idx].outer_once_anchors.len() - 1
+    loop ai >= 0 {
+        if b.scope_meta[scope_idx].outer_once_anchors[ai] >= top {
+            ir_defer_run_entry(^m, ^b, b.scope_meta[scope_idx].outer_once_rows[ai], outcome_ok, dyn_ok)
+        }
+        ai -= 1
+    }
+    ir_drop_bindings_outcome(^m, ^b, mark, top, outcome_ok, dyn_ok)
+}
+
+// Unwinds scopes from innermost out down to binding index `mark` and scope
+// index `stop_scope`, preserving strict LIFO exit ordering:
+// - Inner scopes unwind first (handing over Law C inner locals before closing).
+// - `#Transact` scopes restore snapshots & rollback Stm BEFORE running their
+//   own `#Defer`s/drops with `.Err` outcome.
+// - Non-`#Transact` runtime scopes attached to a scope (`tx_index >= 0`) leave
+//   at their exact lexical scope boundary.
+// - Any remaining unleft runtime scopes with `frame.loops >= leave_loops` (when
+//   `leave_loops >= 0`) leave after the scope walk.
+ir_unwind_scopes_to: fn(m: ^IRModule, b: ^IRBuilder, mark: Int, stop_scope: Int, plain_outcome_ok: Int, fn_outcome_ok: Int, fn_dyn_ok: Int, leave_loops: Int, span: Span) {
+    ir_scope_sync_meta(^b)
+    ^left: [Bool]{}
+    loop _ in 0..<b.transactions.len() { left.push(false) }
+    ^cur_top: b.bindings.len()
+    ^si: b.scopes.len() - 1
+    loop si >= stop_scope && cur_top >= mark {
+        scope_mark: b.scopes[si]
+        if scope_mark < mark {
+            ir_drop_bindings_outcome(^m, ^b, mark, cur_top, plain_outcome_ok, -1)
+            cur_top = mark
+            break
+        }
+        meta_kind: b.scope_meta[si].kind
+        tx_index: b.scope_meta[si].tx_index
+        // Hand over any inner locals declared in this scope before dropping it.
+        held: b.program
+        if held == .Val(p) { ir_defer_handover_outgoing(^m, p, ^b, si) }
+        // Step 3: If this scope is a `#Transact`, restore snapshots & rollback
+        // Stm BEFORE running this transaction's cleanup (`outcome = .Err`).
+        if meta_kind == .Transact && tx_index >= 0 && tx_index < b.transactions.len() {
+            open: b.transactions.move()
+            b.transactions = [IRTxFrame]{}
+            frame: open[tx_index]
+            if frame.snapshots.len() > 0 {
+                restoring: b.program
+                if restoring == .Val(p) {
+                    ^pos: frame.snapshots.len() - 1
+                    loop pos >= 0 {
+                        ir_tx_restore(^m, p, ^b, frame.snapshots[pos], span)
+                        pos -= 1
+                    }
+                }
+            }
+            if frame.stm >= 0 {
+                ir_emit(^b.f, IROp.Drop, -1, frame.stm, -1, -1, b.line)
+                ir_emit(^b.f, IROp.Const, frame.stm, 0, -1, -1, b.line)
+            }
+            if frame.handle >= 0 {
+                ir_emit(^b.f, IROp.Drop, -1, frame.handle, -1, -1, b.line)
+                ir_emit(^b.f, IROp.Const, frame.handle, 0, -1, -1, b.line)
+            }
+            b.transactions = open
+            if tx_index < left.len() { left[tx_index] = true }
+        }
+        // Step 4: Run this scope's cleanup filtered by its exact outcome.
+        s_outcome: if {
+            meta_kind == .Transact -> 0
+            meta_kind == .Fn -> fn_outcome_ok
+            else -> plain_outcome_ok
+        }
+        s_dyn: if meta_kind == .Fn { fn_dyn_ok } else { -1 }
+        ir_defer_drain_scope(^m, ^b, si, s_outcome, s_dyn)
+        ir_scope_run_anchored_once(^m, ^b, si, scope_mark, cur_top, s_outcome, s_dyn)
+        if meta_kind != .Transact && tx_index >= 0 && tx_index < left.len() && !left[tx_index] {
+            open_s: b.transactions.move()
+            b.transactions = [IRTxFrame]{}
+            ir_tx_leave_scopes(^m, ^b, open_s[tx_index])
+            b.transactions = open_s
+            left[tx_index] = true
+        }
+        cur_top = scope_mark
+        si -= 1
+    }
+    if cur_top > mark {
+        ir_drop_bindings_outcome(^m, ^b, mark, cur_top, plain_outcome_ok, -1)
+    }
+    if leave_loops >= 0 {
+        open_rem: b.transactions.move()
+        b.transactions = [IRTxFrame]{}
+        ^ti: left.len() - 1
+        loop ti >= 0 {
+            if !left[ti] && open_rem[ti].loops >= leave_loops {
+                ir_tx_leave_scopes(^m, ^b, open_rem[ti])
+            }
+            ti -= 1
+        }
+        b.transactions = open_rem
+    }
+}
+
+// Notes a labeled loop whose per-pass scope opens next (ir_defer_open_pass_scope)
+// and returns the `scope_stop` index for `IRLoopFrame`: scopes at or above it
+// unwind on a `break`/`next` targeting this loop. The pass body is known by
+// its first statement (statement ids are unique in a body tree).
+ir_defer_open_loop_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, body: [Int]) -> Int {
+    if label != None && body.len() > 0 {
+        b.pass_first = body[0]
+        b.pass_len = body.len()
+    }
+    b.scopes.len()
+}
+
+// Whether `body` is the pass body of the labeled loop being lowered.
+ir_defer_is_pass_body: fn(b: IRBuilder, body: [Int]) -> Bool {
+    b.pass_first >= 0 && body.len() == b.pass_len && body[0] == b.pass_first
+}
+
+// Opens a loop's per-pass scope `body` runs in, once the loop's frame is on
+// `b.loops`: for a labeled loop, the `.Loop` target scope of
+// `#Defer(scope: label)`, which runs that cleanup as each pass ends.
+ir_defer_open_pass_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int]) {
+    if !ir_defer_is_pass_body(b, body) {
+        ir_scope_open(^b)
+        return
+    }
+    b.pass_first = -1
+    b.pass_len = 0
+    ir_scope_open_meta(^b, -1)
+    b.scope_meta[b.scope_meta.len() - 1].kind = IRScopeKind.Loop
+    ir_defer_prepare_scope(^m, p, ^b, b.scopes.len() - 1, body)
+}
+
+// Drops a labeled loop's pending pass scope once the loop is lowered.
+ir_defer_close_loop_scope: fn(m: ^IRModule, b: ^IRBuilder, label: String?) {
+    if label != None {
+        b.pass_first = -1
+        b.pass_len = 0
+    }
+}
+
+// Whether any open scope has `#Defer` entries, dynamic stacks, `#Undo` records,
+// or Law C handovers that require cleanup on a stop edge or return copy.
+ir_defer_has_any_open: fn(b: IRBuilder) -> Bool {
+    if b.defer_entries.len() > 0 { return true }
+    loop meta in b.scope_meta {
+        if meta.bounded_buf >= 0 || meta.unbounded_head >= 0 || meta.undo_entries.len() > 0 || meta.owned_handovers.len() > 0 || meta.outer_once_rows.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+// Handles a stop occurring INSIDE a `#Defer` body running on the stop path:
+// unwinds the defer body's own inner scopes/transactions and branches to the
+// enclosing `defer_stop.exit` block so `jet_rt_transaction_hook_leave` records
+// the secondary failure and remaining cleanup continues.
+ir_defer_stop_handle: fn(m: ^IRModule, b: ^IRBuilder) {
+    frame: b.defer_stops[b.defer_stops.len() - 1]
+    b.stopping = true
+    states: ir_own_states(b, b.bindings.len())
+    ir_unwind_scopes_to(^m, ^b, frame.mark, frame.scopes, 0, 0, -1, -1, Span{start: 0, end: 0})
+    open_d: b.transactions.move()
+    b.transactions = [IRTxFrame]{}
+    ^ti: open_d.len() - 1
+    loop ti >= frame.tx {
+        ir_tx_leave_scopes(^m, ^b, open_d[ti])
+        ti -= 1
+    }
+    b.transactions = open_d
+    ir_set_own_states(^b, states)
+    b.stopping = false
+    depth: ir_depth(b.f, frame.exit)
+    _: ir_emit(^b.f, IROp.Br, -1, depth, -1, -1, b.line)
+}
+
+// Registers a `#Undo(inverse)` call with captured arguments on the nearest
+// enclosing `.Transact` scope. On rollback, `inverse(saved_args...)` runs in
+// reverse registration order; on commit, saved arguments are dropped un-run.
+ir_undo_register: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, callee_key: String, arg_slots: [Int], span: Span) {
+    tx_scope: ir_active_transact_scope(b)
+    if tx_scope < 0 { return }
+    ir_builder_keep_program(p, ^b)
+    ptr_row: ir_pointer_row(^m)
+    if b.scope_meta[tx_scope].undo_head < 0 {
+        // Note: `ir_transact` pre-initializes `undo_head = 0` at transaction entry.
+        head: ir_temp(m, ^b, ptr_row)
+        ir_emit(^b.f, IROp.Const, head, 0, -1, -1, b.line)
+        b.scope_meta[tx_scope].undo_head = head
+    }
+    ^arg_rows: [Int]{}
+    ^arg_offsets: [Int]{}
+    ^offset: 16
+    loop s in arg_slots {
+        r: b.f.slot_type[s]
+        arg_rows.push(r)
+        arg_offsets.push(offset)
+        offset += ir_defer_align8(m.types[r].size)
+    }
+    undo_id: b.scope_meta[tx_scope].undo_entries.len()
+    node: ir_defer_alloc_node(^m, ^b, offset)
+    ir_emit(^b.f, IROp.Store, -1, node, 0, b.scope_meta[tx_scope].undo_head, b.line)
+    id_w: ir_word_const(^m, ^b, undo_id)
+    ir_emit(^b.f, IROp.Store, -1, node, 8, id_w, b.line)
+    loop i in 0..<arg_slots.len() {
+        copied: ir_copy_value(^m, p, ^b, arg_slots[i], span)
+        ir_store_at(^m, p, ^b, node, arg_offsets[i], copied)
+        if copied >= 0 { b.fresh[copied] = false }
+    }
+    ir_emit(^b.f, IROp.Copy, b.scope_meta[tx_scope].undo_head, node, -1, -1, b.line)
+    callee_row: ir_function_row(p, callee_key) ?? -1
+    b.scope_meta[tx_scope].undo_entries.push(IRUndoEntry{undo_id: undo_id, callee_row: callee_row, arg_rows: arg_rows, arg_offsets: arg_offsets, node_size: offset})
+}
+
+// Drains `#Undo` records of `scope_idx`: runs each inverse if `run_inverses`
+// (rollback), drops captured arguments, and frees each node.
+ir_undo_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, scope_idx: Int, run_inverses: Bool) {
+    meta: b.scope_meta[scope_idx]
+    if meta.undo_head < 0 || meta.undo_entries.len() == 0 { return }
+    ptr_row: ir_pointer_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    node: ir_temp(m, ^b, ptr_row)
+    ir_emit(^b.f, IROp.Copy, node, meta.undo_head, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Const, meta.undo_head, 0, -1, -1, b.line)
+    exit: ir_open(^b.f, IROp.Block, b.line)
+    _: ir_open(^b.f, IROp.Loop, b.line)
+    more: ir_bool_op(p, ^m, ^b, IROp.Ne, node, zero)
+    ir_exit_unless(m, ^b, more, exit)
+    next_node: ir_load_word(p, ^m, ^b, node, 0)
+    tag: ir_load_word(p, ^m, ^b, node, 8)
+    loop entry in meta.undo_entries {
+        want: ir_word_const(^m, ^b, entry.undo_id)
+        is_this: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, want)
+        ir_open_if(^b.f, is_this, b.line)
+        ^loaded_args: [Int]{}
+        loop i in 0..<entry.arg_rows.len() {
+            loaded_args.push(ir_load_at(m, ^b, node, entry.arg_offsets[i], entry.arg_rows[i]))
+        }
+        if run_inverses {
+            if entry.callee_row >= 0 {
+                if ir_function_row_id(^m, p, entry.callee_row, [TypeID]{}) == .Val(callee_id) {
+                    if b.stopping {
+                        word_row: ir_word_row(^m)
+                        frame: ir_runtime(^m, ^b, "jet_rt_transaction_hook_enter", [Int]{}, word_row)
+                        done: ir_open(^b.f, IROp.Block, b.line)
+                        b.defer_stops.push(IRDeferStopFrame{exit: done, mark: b.bindings.len(), scopes: b.scopes.len(), tx: b.transactions.len()})
+                        b.stopping = false
+                        start: ir_args(^b.f, loaded_args)
+                        ir_emit(^b.f, IROp.Call, -1, callee_id, start, loaded_args.len(), b.line)
+                        ir_stop_check(^m, ^b)
+                        b.stopping = true
+                        _: b.defer_stops.pop()
+                        ir_end(^b.f, b.line)
+                        _: ir_runtime(^m, ^b, "jet_rt_transaction_hook_leave", [Int]{frame}, -1)
+                    } else {
+                        start: ir_args(^b.f, loaded_args)
+                        ir_emit(^b.f, IROp.Call, -1, callee_id, start, loaded_args.len(), b.line)
+                        ir_stop_check(^m, ^b)
+                    }
+                }
+            }
+        }
+        loop i in 0..<loaded_args.len() {
+            if m.types[entry.arg_rows[i]].drop.id != U32{0} {
+                ir_emit(^b.f, IROp.Drop, -1, loaded_args[i], -1, -1, b.line)
+            }
+        }
+        sz: ir_word_const(^m, ^b, entry.node_size)
+        ir_free(p, ^m, ^b, node, sz)
+        ir_end(^b.f, b.line)
+    }
+    ir_emit(^b.f, IROp.Copy, node, next_node, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+}

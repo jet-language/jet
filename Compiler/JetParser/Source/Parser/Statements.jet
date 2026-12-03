@@ -48,6 +48,7 @@ use {
         ast_add_expr_bool,
         ast_add_expr_call,
         ast_add_expr_field,
+        ast_expr_enum_lit,
         ast_add_expr_ident,
         ast_add_expr_index,
         ast_add_expr_int,
@@ -2697,7 +2698,7 @@ parser_parse_defer_statement: fn(state: ^JetParserState) -> StmtNode {
     start: parser_bump(^state)
     if parser_current_kind(^state) == TOKEN_LBRACE {
         block: parser_parse_block(^state)
-        return ast_add_stmt_defer(^state.ast[0], block.statements.move(), parser_cover(start.span, block.span))
+        return ast_add_stmt_defer(^state.ast[0], name_empty(), None, name_empty(), false, None, block.statements.move(), parser_cover(start.span, block.span))
     }
     statement: parser_parse_statement(^state)
     span: Span{start: start.span.start, end: parser_previous_end(state)}
@@ -2707,7 +2708,7 @@ parser_parse_defer_statement: fn(state: ^JetParserState) -> StmtNode {
             return ast_add_stmt_defer_close(^state.ast[0], expr_view.expr.move(), span)
         }
     }
-    ast_add_stmt_defer(^state.ast[0], [StmtNode]{statement}, span)
+    ast_add_stmt_defer(^state.ast[0], name_empty(), None, name_empty(), false, None, [StmtNode]{statement}, span)
 }
 
 // The closed resource when `statements` is the one line `close(resource)`.
@@ -3431,7 +3432,44 @@ parser_parse_marked_statement: fn(state: ^JetParserState) -> StmtNode {
         "Reactive" -> ast_add_stmt_reactive(^state.ast[0], body.statements.move(), span)
         "Shield" -> ast_add_stmt_shield(^state.ast[0], body.statements.move(), span)
         "Defer" -> {
-            if parser_defer_close_body(state.ast[0], body.statements) == .Val(close) { ast_add_stmt_defer_close(^state.ast[0], close, span) } else { ast_add_stmt_defer(^state.ast[0], body.statements.move(), span) }
+            ^when_name: name_empty()
+            ^when_span: Span?{None}
+            ^scope_name: name_empty()
+            ^scope_is_case: false
+            ^scope_span: Span?{None}
+            loop index in 0..<args.len() {
+                arg: args[index]
+                label_text: if arg.label == .Val(lbl) { parser_name_text(state, lbl.name) } else { "" }
+                arg_expr: arg.expr
+                arg_span: ast_expr_span(state.ast[0], arg_expr)
+                arg_kind: ast_expr_kind(state.ast[0], arg_expr)
+                if label_text == "scope" {
+                    scope_span = Val(arg_span)
+                    if {
+                        arg_kind == .EnumLit -> {
+                            scope_name = ast_expr_enum_lit(state.ast[0], arg_expr).variant
+                            scope_is_case = true
+                        }
+                        arg_kind == .Ident -> {
+                            scope_name = ast_expr_ident(state.ast[0], arg_expr).name
+                            scope_is_case = false
+                        }
+                        else -> {}
+                    }
+                } else if label_text == "when" || (label_text == "" && index == 0) {
+                    when_span = Val(arg_span)
+                    if {
+                        arg_kind == .EnumLit -> { when_name = ast_expr_enum_lit(state.ast[0], arg_expr).variant }
+                        arg_kind == .Ident -> { when_name = ast_expr_ident(state.ast[0], arg_expr).name }
+                        else -> {}
+                    }
+                }
+            }
+            if args.len() == 0 && parser_defer_close_body(state.ast[0], body.statements) == .Val(close) {
+                ast_add_stmt_defer_close(^state.ast[0], close, span)
+            } else {
+                ast_add_stmt_defer(^state.ast[0], when_name, when_span, scope_name, scope_is_case, scope_span, body.statements.move(), span)
+            }
         }
         "Off" | "On" -> ast_add_stmt_switched(^state.ast[0], marker, body.statements.move(), span)
         // A marker the block forms refuse reads as a unit statement, built only then.

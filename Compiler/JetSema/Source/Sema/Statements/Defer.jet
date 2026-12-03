@@ -1,0 +1,520 @@
+// Unified `#Defer(when?, scope:?) { … }` semantic checking: lexical target
+// resolution (E0523), static multiplicity classification (`Once`, `Bounded(n)`,
+// `Unbounded` with L2512), `.Fn`-in-`#Transact` warning (L2513), E0746
+// transaction-wall attribution, and Law C lifetime-partitioned capture
+// enforcement (E0524, E0525, E0526).
+use jet_foundation.[
+    ASTTables,
+    AccessConvention,
+    Diagnostic,
+    ExprNode,
+    InternerDelta,
+    Name,
+    Span,
+    StmtNode,
+    Symbol,
+    SymbolID,
+    SymbolKind,
+    TDeferHandover,
+    TDeferMultiplicity,
+    TDeferScope,
+    TDeferSpec,
+    TDeferWhen,
+    TLocal,
+    Type,
+    TypeID,
+    TypeView,
+    ast_over_expr_int,
+    ast_over_expr_kind,
+    ast_over_expr_unary,
+    ast_over_stmt_defer,
+    ast_view_owned,
+    checked_symbol_local,
+    diagnostic_with_label,
+    name_empty,
+    type_is_none,
+    type_none,
+    types_intern_syntax,
+    types_view,
+    UnOp,
+]
+
+// Maximum static trip bound lowered to a fixed stack array (`Bounded(n)`).
+// Loops above this bound use the dynamic allocator-backed stack (`Unbounded`).
+SEMA_DEFER_BOUNDED_MAX: Int{64}
+
+// Evaluates a constant integer literal (with optional unary minus) for loop
+// trip-bound classification.
+sema_defer_const_int: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Int? {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Int {
+        return Val(ast_over_expr_int(tables, own, expr).value)
+    }
+    if kind == .Unary {
+        u: ast_over_expr_unary(tables, own, expr)
+        if u.op == UnOp.Neg {
+            if ast_over_expr_kind(tables, own, u.operand) == .Int {
+                return Val(0 - ast_over_expr_int(tables, own, u.operand).value)
+            }
+        }
+    }
+    None
+}
+
+// Static trip bound of `loop i in start..<end` / `start..=end` (with optional
+// constant step) when both endpoints are integer literals and the count fits
+// within `SEMA_DEFER_BOUNDED_MAX`.
+sema_defer_range_trip_bound: fn(tables: ASTTables, own: ASTTables, start_expr: ExprNode, end_expr: ExprNode, step_expr: ExprNode?, exclusive: Bool) -> Int? {
+    s: sema_defer_const_int(tables, own, start_expr) ?? return None
+    e: sema_defer_const_int(tables, own, end_expr) ?? return None
+    ^step: 1
+    if step_expr == .Val(st) {
+        step = sema_defer_const_int(tables, own, st) ?? return None
+    }
+    if step <= 0 { return None }
+    span_len: if exclusive { e - s } else { e - s + 1 }
+    if span_len <= 0 { return Val(0) }
+    trips: (span_len + step - 1) /% step
+    if trips > SEMA_DEFER_BOUNDED_MAX { return None }
+    Val(trips)
+}
+
+// Checks whether a type name is a non-movable borrowed view or lock/cell guard.
+sema_defer_type_unmovable_reason: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
+    if type_is_none(ty) { return None }
+    view: types_view(type_table, type_delta, ty)
+    if view == {
+        .Tagged(_, inner) -> return sema_defer_type_unmovable_reason(type_table, type_delta, inner)
+        .Named(name) | .Apply(name, _) -> {
+            if sema_defer_type_named(name, [String]{"CellGuard", "SharedGuard", "ReadGuard", "EditGuard", "WriteGuard", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Guard"}) {
+                return Val("an active guard cannot outlive its lock scope")
+            }
+            if sema_defer_type_named(name, [String]{"View", "Slice", "StrView", "BytesView", "ListView"}) {
+                return Val("a borrowed view cannot outlive the owner it borrows from")
+            }
+            if sema_defer_type_named(name, [String]{"Arena", "Bump", "Allocator"}) {
+                return Val("an allocator handle is tied to its declaring scope")
+            }
+            return None
+        }
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> return None
+    }
+}
+
+// Exchanges the context's `#Defer` body frame with `frame`.
+sema_defer_swap_frame: fn(context: ^SemaCheckContext, frame: ^SemaDeferFrame?) {
+    held: context.defer_frame.move()
+    context.defer_frame = frame.move()
+    frame = held
+}
+
+// Whether type name `name` is one of `leaves`, bare or module-qualified.
+sema_defer_type_named: fn(name: String, leaves: [String]) -> Bool {
+    loop leaf in leaves {
+        if name == leaf || name.ends_with(".{leaf}") { return true }
+    }
+    false
+}
+
+// The row of the most recent scope binding of `symbol_id`, if any.
+sema_defer_find_binding: fn(scopes: SemaScopeTable, symbol_id: SymbolID) -> Int? {
+    ^index: scopes.bindings.len() - 1
+    loop index >= 0 {
+        if scopes.bindings[index].symbol.id.id == symbol_id.id { return Val(index) }
+        index -= 1
+    }
+    None
+}
+
+// Whether `symbol_id` is recorded as a borrowed view carrier in `state.views`.
+sema_defer_is_tracked_view: fn(state: SemaOwnershipState, symbol_id: SymbolID) -> Bool {
+    loop view in state.views {
+        if view.carrier_id.id == symbol_id.id { return true }
+    }
+    false
+}
+
+// Whether `decl_depth` lies inside a `#Region` or `#Context(allocator:)` that
+// closes before `target_depth` exits.
+sema_defer_in_inner_region: fn(regions: [Int], decl_depth: Int, target_depth: Int) -> Bool {
+    loop rdepth in regions {
+        if rdepth > target_depth && decl_depth >= rdepth {
+            return true
+        }
+    }
+    false
+}
+
+// Checks `#Defer(when?, scope:?) { body }`: resolves condition and target scope,
+// classifies multiplicity, enforces Law C capture rules, and builds `TStmt.Defer`.
+sema_stmt_check_defer: fn(type_delta: ^[InternerDelta], tables: ASTTables, statement: StmtNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, loop_depth: Int) -> TStmt? {
+    view: ast_over_stmt_defer(tables, check.tables_own, statement)
+    body: ast_view_owned(view.body)
+    when_name: view.when
+    when_span: view.when_span
+    scope_name: view.scope
+    scope_is_case: view.scope_is_case
+    scope_span: view.scope_span
+    span: view.span
+
+    ^valid: true
+    // 1. Resolve `when` (.Always default | .Ok | .Err).
+    ^when_kind: TDeferWhen.Always
+    ^when_text: ".Always"
+    if when_name != name_empty() {
+        wt: sema_name_text(program, check.context, when_name)
+        if wt == {
+            "Always" -> {
+                when_kind = TDeferWhen.Always
+                when_text = ".Always"
+            }
+            "Ok" -> {
+                when_kind = TDeferWhen.Ok
+                when_text = ".Ok"
+            }
+            "Err" -> {
+                when_kind = TDeferWhen.Err
+                when_text = ".Err"
+            }
+            else -> {
+                check.diagnostics.push(sema_error(
+                    "E0523",
+                    when_span ?? span,
+                    "unknown `#Defer` condition `.{wt}`",
+                    "`#Defer` accepts `.Always` (default), `.Ok`, or `.Err` as its condition.",
+                    "Write `#Defer`, `#Defer(.Always)`, `#Defer(.Ok)`, or `#Defer(.Err)`.",
+                ))
+                valid = false
+            }
+        }
+    }
+
+    // 2. Resolve `scope:` (.Block default | .Fn | .Transact | bare loop label).
+    current_depth: check.state.scope_depth
+    ^scope: TDeferScope.Block
+    // A bare loop label targets the pass block of that loop: `scope` stays
+    // `.Block` and `labeled` is set.
+    ^labeled: false
+    ^target_depth: current_depth
+    ^scope_display: ".Block"
+    // For `scope: label`, the index of the labeled loop in `loop_entries`: the
+    // cleanup runs when that loop's pass ends, so only loops nested inside it
+    // multiply registrations.
+    ^label_index: -1
+    if scope_name != name_empty() {
+        st: sema_name_text(program, check.context, scope_name)
+        if scope_is_case {
+            if st == {
+                "Block" -> {
+                    scope = TDeferScope.Block
+                    target_depth = current_depth
+                    scope_display = ".Block"
+                }
+                "Fn" -> {
+                    scope = TDeferScope.Fn
+                    target_depth = check.context.defers.fn_depth
+                    scope_display = ".Fn"
+                }
+                "Transact" -> {
+                    scope = TDeferScope.Transact
+                    scope_display = ".Transact"
+                    if check.context.defers.transacts.len() == 0 {
+                        check.diagnostics.push(sema_error(
+                            "E0523",
+                            scope_span ?? span,
+                            "`#Defer(scope: .Transact)` can only be written inside a `#Transact` block",
+                            "`scope: .Transact` attaches cleanup to the nearest enclosing `#Transact` wall, and none encloses this statement.",
+                            "Move this `#Defer` inside a `#Transact {{ … }}` block, or use `scope: .Block` or `scope: .Fn`.",
+                        ))
+                        valid = false
+                    } else {
+                        target_depth = check.context.defers.transacts[check.context.defers.transacts.len() - 1]
+                    }
+                }
+                else -> {
+                    check.diagnostics.push(sema_error(
+                        "E0523",
+                        scope_span ?? span,
+                        "unknown `#Defer` scope `.{st}`",
+                        "`scope:` accepts `.Block` (default), `.Fn`, `.Transact`, or a bare enclosing loop label.",
+                        "Use `scope: .Block`, `scope: .Fn`, `scope: .Transact`, or an enclosing loop label without a leading dot.",
+                    ))
+                    valid = false
+                }
+            }
+        } else {
+            // Bare identifier: must match an enclosing loop label lexically.
+            ^found_depth: Int?{None}
+            ^li: check.context.defers.loops.len() - 1
+            loop li >= 0 {
+                if check.context.defers.loops[li].label == st {
+                    found_depth = Val(check.context.defers.loops[li].scope_depth)
+                    label_index = li
+                    break
+                }
+                li -= 1
+            }
+            if found_depth == .Val(d) {
+                labeled = true
+                target_depth = d
+                scope_display = st
+            } else {
+                ^available: [String]{}
+                loop le in check.context.defers.loops {
+                    if le.label != "" { available.push("`{le.label}`") }
+                }
+                hint: if available.len() > 0 {
+                    "Use an enclosing loop label ({available.join(", ")}), or `scope: .Block`, `scope: .Fn`, or `scope: .Transact`."
+                } else {
+                    "Label an enclosing loop (`{st}: loop …`), or use `scope: .Block`, `scope: .Fn`, or `scope: .Transact`."
+                }
+                check.diagnostics.push(sema_error(
+                    "E0523",
+                    scope_span ?? span,
+                    "`#Defer(scope: {st})` names no enclosing loop label",
+                    "`#Defer` resolves loop labels lexically against enclosing loops only.",
+                    hint,
+                ))
+                valid = false
+            }
+        }
+    }
+
+    // 3. Lint L2513: outcome-filtered `.Fn` defer declared inside `#Transact`.
+    if valid && scope == .Fn && when_kind != .Always && check.context.defers.transacts.len() > 0 {
+        check.diagnostics.push(sema_lint(
+            "L2513",
+            span,
+            "`#Defer({when_text}, scope: .Fn)` inside `#Transact` runs on function outcome, not transaction outcome",
+            "A `#Transact` can commit while the enclosing function later returns a failure, or roll back while the function still succeeds.",
+            "Use `#Defer({when_text}, scope: .Transact)` if this cleanup should follow transaction commit or rollback.",
+        ))
+    }
+
+    // 4. E0746 transaction-wall attribution: cleanup targeting the transaction
+    // wall itself or any scope outside it runs after the transaction settles.
+    ^exits_transaction: false
+    if check.context.defers.transacts.len() > 0 {
+        tx_depth: check.context.defers.transacts[check.context.defers.transacts.len() - 1]
+        if scope == .Transact || scope == .Fn || (labeled && target_depth < tx_depth) {
+            exits_transaction = true
+        }
+    }
+
+    // 5. Static multiplicity classification (`Once` / `Bounded(n)` / `Unbounded`).
+    ^multiplicity: TDeferMultiplicity.Once
+    ^bound: 0
+    if valid && (scope != .Block || labeled) {
+        ^intervening: 0
+        ^all_bounded: true
+        ^product: 1
+        loop (index, entry) in check.context.defers.loops {
+            // A loop between D and S multiplies registrations: one nested in
+            // the labeled loop's pass, or one at or inside the target depth.
+            between: if labeled { index > label_index } else { entry.scope_depth >= target_depth }
+            if between {
+                intervening += 1
+                if entry.trip_bound == .Val(trips) {
+                    if product * trips <= SEMA_DEFER_BOUNDED_MAX {
+                        product = product * trips
+                    } else {
+                        all_bounded = false
+                    }
+                } else {
+                    all_bounded = false
+                }
+            }
+        }
+        if intervening == 0 {
+            multiplicity = TDeferMultiplicity.Once
+            bound = 0
+        } else if all_bounded {
+            multiplicity = TDeferMultiplicity.Bounded
+            bound = product
+        } else {
+            multiplicity = TDeferMultiplicity.Unbounded
+            bound = 0
+            check.diagnostics.push(sema_lint(
+                "L2512",
+                span,
+                "outer-scope `#Defer(scope: {scope_display})` inside an unbounded loop allocates per iteration",
+                "Each iteration registers a cleanup record on a dynamic stack charged to the active allocator (`Mem.Alloc`) and retains captured resources until `{scope_display}` exits.",
+                "Use a per-iteration `#Defer` (`scope: .Block`), or collect resources into an owned list and register one `#Defer(scope: .Fn)` over the list.",
+            ))
+        }
+    }
+
+    // 6. Snapshot ownership declaration counts before checking body.
+    decl_count_before: check.state.declarations.len()
+    ^refs_before: [Int]{}
+    ^writes_before: [Int]{}
+    loop i in 0..<decl_count_before {
+        refs_before.push(check.state.declarations[i].references)
+        writes_before.push(check.state.declarations[i].writes)
+    }
+    moved_before: check.state.moved.len()
+
+    // 7. Check defer body with `defer_frame` set (enforcing E0509 and E0512)
+    // and transaction wall lifted when `exits_transaction` holds.
+    ^frame: SemaDeferFrame?{Val(SemaDeferFrame{loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})}
+    saved_tx_wall: check.scopes.transaction_wall_depth
+    sema_defer_swap_frame(^check.context, ^frame)
+    if exits_transaction { check.scopes.transaction_wall_depth = 0 }
+    nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "defer@{span.start}", loop_depth)
+    check.scopes.transaction_wall_depth = saved_tx_wall
+    sema_defer_swap_frame(^check.context, ^frame)
+
+    // 8. Enforce Law C capture rules for outer-scope `#Defer` (not the enclosing block).
+    ^handovers: [TDeferHandover]{}
+    if (scope == .Block && !labeled) || !valid {
+        sema_ownership_defer_moves(^check.state, moved_before)
+    } else {
+        // Partition moves made by the defer body: outer-or-target locals defer
+        // to `target_depth`; strictly inner locals are handled by Law C hand-over.
+        // The body's moves of inner locals leave in place, from the back, so
+        // the rows that stay are never copied.
+        ^inner_moved_ids: [U32]{}
+        ^mi: check.state.moved.len()
+        loop mi > moved_before {
+            mi -= 1
+            root_id: check.state.moved[mi].place.root_id.id
+            ^m_decl_depth: -1
+            loop di in 0..<decl_count_before {
+                if check.state.declarations[di].id.id == root_id {
+                    m_decl_depth = check.state.declarations[di].scope_depth
+                    break
+                }
+            }
+            if m_decl_depth > target_depth {
+                if !inner_moved_ids.contains(root_id) { inner_moved_ids.push(root_id) }
+                ^_: check.state.moved.remove(mi, .Slot)
+            } else {
+                check.state.moved[mi].origin.deferred_depth = Val(target_depth)
+            }
+        }
+
+        // Inspect every binding declared before the `#Defer` that was touched.
+        loop di in 0..<decl_count_before {
+            decl: check.state.declarations[di]
+            if !decl.active { skip }
+            if decl.scope_depth <= target_depth { skip }
+            was_read: decl.references > refs_before[di]
+            was_written: decl.writes > writes_before[di]
+            was_taken: inner_moved_ids.contains(decl.id.id)
+            if !was_read && !was_written && !was_taken { skip }
+
+            // Strictly inner local (`decl.scope_depth > target_depth`)!
+            // 8a. Reject `^` writes to inner locals (E0525).
+            if was_written {
+                check.diagnostics.push(sema_error(
+                    "E0525",
+                    span,
+                    "outer-scope `#Defer` can't write to inner local `{decl.name}`",
+                    "`{decl.name}` dies before the `#Defer`'s target scope exits, so a write to it during outer cleanup would only touch a moved-out hand-over slot.",
+                    "Declare `{decl.name}` in the target scope so cleanup reads and writes it live, or use `scope: .Block`.",
+                ))
+                valid = false
+                skip
+            }
+
+            // 8b. Check movability (E0524): write param, borrowed view, guard, or inner region/arena.
+            binding_at: sema_defer_find_binding(check.scopes, decl.id)
+            ^unmovable: String?{None}
+            ^local_ty: type_none()
+            if binding_at == .Val(bi) {
+                b: check.scopes.bindings[bi]
+                if b.symbol.ty == .Val(written_ty) {
+                    local_ty = types_intern_syntax(program.registration_graph.interner, ^type_delta, written_ty)
+                }
+                if sema_ownership_binding_lends(b) {
+                    unmovable = Val("borrowed parameter or write window cannot move out of its scope")
+                } else if b.string_view || sema_defer_is_tracked_view(check.state, decl.id) {
+                    unmovable = Val("borrowed view cannot outlive its source")
+                } else if sema_ownership_binding_is_edit_shared_guard(b) {
+                    unmovable = Val("active guard cannot outlive its lock scope")
+                } else if sema_defer_in_inner_region(check.context.defers.regions, decl.scope_depth, target_depth) {
+                    unmovable = Val("value lives in an inner region or allocator scope")
+                } else {
+                    unmovable = sema_defer_type_unmovable_reason(program.registration_graph.interner, type_delta, local_ty)
+                }
+            }
+            if unmovable == .Val(reason) {
+                check.diagnostics.push(sema_error(
+                    "E0524",
+                    span,
+                    "`{decl.name}` can't be handed over to an outer-scope `#Defer` ({reason})",
+                    "An outer-scope `#Defer` runs after `{decl.name}`'s block ends, so `{decl.name}` must be an owned value that can move into the target frame's hand-over slot.",
+                    "Move an owned value, pass a copy, or run this cleanup at the inner block with `#Defer` (`scope: .Block`).",
+                ))
+                valid = false
+                skip
+            }
+
+            // 8c. Shared hand-over slot + reverse-order take check (E0526).
+            ^existing_index: -1
+            loop hi in 0..<check.context.defers.handovers.len() {
+                h: check.context.defers.handovers[hi]
+                if h.symbol_id.id == decl.id.id && h.target_scope_depth == target_depth {
+                    existing_index = hi
+                    break
+                }
+            }
+            ^slot_id: -1
+            if existing_index >= 0 {
+                earlier: check.context.defers.handovers[existing_index]
+                slot_id = earlier.slot_id
+                if was_taken {
+                    ^diag: sema_error(
+                        "E0526",
+                        span,
+                        "`{decl.name}` can't be taken by this `#Defer` because an earlier `#Defer` still uses it",
+                        "Cleanups run in reverse registration order over one shared hand-over slot, so only the earliest-registered cleanup (which runs last) may take `{decl.name}`.",
+                        "Remove the conflicting `#Defer` cleanup, reorder them so the taking `#Defer` is registered first, or pass `{decl.name}.copy()`.",
+                    )
+                    diag = diagnostic_with_label(diag, earlier.first_defer_span, "earlier `#Defer` using `{decl.name}` runs after this one")
+                    check.diagnostics.push(diag)
+                    valid = false
+                    skip
+                }
+            } else {
+                slot_id = check.context.defers.next_slot
+                check.context.defers.next_slot += 1
+                check.context.defers.handovers.push(SemaDeferHandoverEntry{
+                    symbol_id: decl.id,
+                    target_scope_depth: target_depth,
+                    slot_id: slot_id,
+                    first_defer_span: span,
+                })
+            }
+
+            // 8d. Record Law C hand-over on ownership state so later moves in
+            // the local's declaring block report E0526 naming this cleanup.
+            if binding_at == .Val(bi) {
+                sema_ownership_record_handover(^check.state, check.scopes.bindings[bi].symbol, local_ty, decl.scope_depth, span)
+            }
+            local: checked_symbol_local(decl.name, decl.span, decl.id, local_ty)
+            handovers.push(TDeferHandover{
+                local: local,
+                ty: local_ty,
+                slot_id: slot_id,
+                takes: was_taken,
+                decl_scope_depth: decl.scope_depth,
+            })
+        }
+    }
+
+    if !nested.complete || !valid { return None }
+    site_id: check.context.defers.next_site
+    check.context.defers.next_site += 1
+    spec: TDeferSpec{
+        when: when_kind,
+        scope: scope,
+        label: if labeled { scope_display } else { "" },
+        multiplicity: multiplicity,
+        bound: bound,
+        exits_transaction: exits_transaction,
+        handovers: handovers,
+        site_id: site_id,
+    }
+    Val(TStmt.Defer{spec: spec, body: nested.value, span: span})
+}

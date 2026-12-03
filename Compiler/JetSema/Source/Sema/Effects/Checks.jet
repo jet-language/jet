@@ -1618,7 +1618,7 @@ sema_effect_is_irreversible: fn(environment: SemaScopeEnvironment, program: Sema
 
 sema_effect_transaction_wall_diagnostic: fn(api: String, effect_name: String, span: Span) -> Diagnostic {
     effect_root: sema_effect_root(effect_name)
-    diagnostic: if effect_root == "FFI" { sema_error("E0746", span, "`{api}` has the `FFI` effect, which can't be rolled back inside a `#Transact` block", "a foreign function can change external state that the compiler cannot undo automatically", "move this call after the block, or declare `#Undo(inverse)` on the foreign binding so rollback can call the inverse") } else { sema_error("E0746", span, "`{api}` has the `{effect_root}` effect, which can't be rolled back inside a `#Transact` block", "a `#Transact` block undoes its work on a `!`-failure; a network, file, or subprocess effect (`{effect_root}`) leaves committed external state a rollback can't take back", "move this call after the block, or register it with `<handle>.on_commit(fn() {{ … }})` so it runs only on a clean commit") }
+    diagnostic: if effect_root == "FFI" { sema_error("E0746", span, "`{api}` has the `FFI` effect, which can't be rolled back inside a `#Transact` block", "a foreign function can change external state that the compiler cannot undo automatically", "move this call after the block, or declare `#Undo(inverse)` on the foreign binding so rollback can call the inverse") } else { sema_error("E0746", span, "`{api}` has the `{effect_root}` effect, which can't be rolled back inside a `#Transact` block", "a `#Transact` block undoes its work on a `!`-failure; a network, file, or subprocess effect (`{effect_root}`) leaves committed external state a rollback can't take back", "move this call after the block, or register it with `#Defer(.Ok, scope: .Transact) {{ … }}` so it runs only on a clean commit") }
     diagnostic_with_rights(diagnostic, "transaction", [String]{api}, [String]{}, None)
 }
 
@@ -2701,7 +2701,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
             .ExprStmt(value, _) -> {
                 sema_effect_group_check_opener_expr(tree, group_name, value, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, None, ^out)
             }
-            .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) | .ContractScope(_, body, _, _, _) -> {
+            .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, _, body, _) | .ContractScope(_, body, _, _, _) -> {
                 sema_effect_group_check_stmts(tree, group_name, body, tracked, nodes, calls, raw_words, ^seen, ^visited, ^children, in_loop, ^out)
             }
             .Contract(_) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) -> {
@@ -6402,7 +6402,7 @@ sema_effect_check_unsafe_statements_tree: fn(type_table: Interner, type_delta: ^
                 }
                 sema_effect_check_unsafe_statements_tree(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, body, audited, ^diagnostics)
             }
-            .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> {
+            .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) -> {
                 sema_effect_check_unsafe_statements_tree(type_table, ^type_delta, ^nodes, facts, module_facts, caller, tree, body, audited, ^diagnostics)
             }
             .MixedSwitch(subject, _, arms, else_body, _) -> {
@@ -10563,8 +10563,21 @@ sema_effect_walk_stmt_children: fn(type_table: Interner, type_delta: ^[InternerD
             }
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
         }
-        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> {
+        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) -> {
             sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
+        }
+        .Defer(spec, body, span) -> {
+            if spec.multiplicity == .Unbounded {
+                if sema_effect_walk_node_index(walk) == .Val(node_index) {
+                    sema_effect_push_memory_event(^nodes, node_index, span, "loop-nested `#Defer` cleanup stack allocates registration storage", "alloc", None)
+                }
+            }
+            if walk == .TransactCollect(_) && spec.exits_transaction {
+                // Cleanup targeting the transaction wall or an enclosing scope runs
+                // after the transaction settles, so it is exempt from E0746.
+            } else {
+                sema_effect_walk_stmt_list_children(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, body)
+            }
         }
         .MixedSwitch(subject, _, arms, else_body, _) -> {
             sema_effect_walk_visit(type_table, ^type_delta, walk, ^nodes, facts, module_facts, ^diagnostics, caller, tree, subject)

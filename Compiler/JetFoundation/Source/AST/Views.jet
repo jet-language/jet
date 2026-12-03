@@ -1229,6 +1229,11 @@ ast_stmt_defer_close: fn(tables: ASTTables, node: StmtNode) -> StmtDeferCloseVie
 }
 
 StmtDeferView: struct {
+    when: Name,
+    when_span: Span?,
+    scope: Name,
+    scope_is_case: Bool,
+    scope_span: Span?,
     body: View<StmtNode>,
     span: Span,
 }
@@ -1237,7 +1242,7 @@ ast_stmt_defer: fn(tables: ASTTables, node: StmtNode) -> StmtDeferView from tabl
     row: Int{node.id - tables.stmt_base}
     if tables.stmt_tag[row] != .Defer { ast_view_kind_mismatch("ast_stmt_defer", "Defer") }
     base: Int{tables.stmt_a[row]}
-    StmtDeferView{body: tables.list_stmt[Int{tables.extra[base + 0]}..<Int{tables.extra[base + 0] + tables.extra[base + 1]}], span: Span{start: Int{tables.extra[base + 2]}, end: Int{tables.extra[base + 3]}}}
+    StmtDeferView{when: Name{id: tables.extra[base + 0]}, when_span: ast_dec_opt_span(tables.extra[base + 1], tables.extra[base + 2]), scope: Name{id: tables.extra[base + 3]}, scope_is_case: ast_dec_bool(tables.extra[base + 4]), scope_span: ast_dec_opt_span(tables.extra[base + 5], tables.extra[base + 6]), body: tables.list_stmt[Int{tables.extra[base + 7]}..<Int{tables.extra[base + 7] + tables.extra[base + 8]}], span: Span{start: Int{tables.extra[base + 9]}, end: Int{tables.extra[base + 10]}}}
 }
 
 PatternVariantView: struct {
@@ -2475,18 +2480,32 @@ ast_add_stmt_defer_close: fn(tables: ^ASTTables, close: ExprNode, span: Span) ->
     ast_push_stmt_row(^tables, ASTStmtKind.DeferClose, extra_base, U32{3})
 }
 
-ast_add_stmt_defer: fn(tables: ^ASTTables, body: ^^[StmtNode], span: Span) -> StmtNode {
-    r0: ast_push_list_stmt(^tables, body)
-    w0: r0.start
-    w1: r0.len
-    w2: ast_enc_span_start(span)
-    w3: ast_enc_span_end(span)
+ast_add_stmt_defer: fn(tables: ^ASTTables, when: Name, when_span: Span?, scope: Name, scope_is_case: Bool, scope_span: Span?, body: ^^[StmtNode], span: Span) -> StmtNode {
+    r5: ast_push_list_stmt(^tables, body)
+    w0: when.id
+    w1: ast_enc_opt_span_start(when_span)
+    w2: ast_enc_opt_span_end(when_span)
+    w3: scope.id
+    w4: ast_enc_bool(scope_is_case)
+    w5: ast_enc_opt_span_start(scope_span)
+    w6: ast_enc_opt_span_end(scope_span)
+    w7: r5.start
+    w8: r5.len
+    w9: ast_enc_span_start(span)
+    w10: ast_enc_span_end(span)
     extra_base: U32{tables.extra.len()}
     tables.extra.push(w0)
     tables.extra.push(w1)
     tables.extra.push(w2)
     tables.extra.push(w3)
-    ast_push_stmt_row(^tables, ASTStmtKind.Defer, extra_base, U32{4})
+    tables.extra.push(w4)
+    tables.extra.push(w5)
+    tables.extra.push(w6)
+    tables.extra.push(w7)
+    tables.extra.push(w8)
+    tables.extra.push(w9)
+    tables.extra.push(w10)
+    ast_push_stmt_row(^tables, ASTStmtKind.Defer, extra_base, U32{11})
 }
 
 ast_add_pattern_variant: fn(tables: ^ASTTables, variant: Name, bindings: ^^[PatSlot], leading_dot: Bool, span: Span) -> PatternNode {
@@ -3384,9 +3403,14 @@ ast_copy_stmt: fn(src: ASTTables, own: ASTTables, node: StmtNode, dst: ^ASTTable
         }
         .Defer -> {
             v: ast_over_stmt_defer(src, own, node)
-            c0: [loop item in v.body { ast_copy_stmt(src, own, item, ^dst) }]
-            c1: v.span
-            ast_add_stmt_defer(^dst, c0, c1)
+            c0: v.when
+            c1: v.when_span
+            c2: v.scope
+            c3: v.scope_is_case
+            c4: v.scope_span
+            c5: [loop item in v.body { ast_copy_stmt(src, own, item, ^dst) }]
+            c6: v.span
+            ast_add_stmt_defer(^dst, c0, c1, c2, c3, c4, c5, c6)
         }
     }
 }
@@ -4263,6 +4287,11 @@ ast_stmt_equal: fn(t1: ASTTables, a: StmtNode, t2: ASTTables, b: StmtNode) -> Bo
         .Defer -> {
             va: ast_stmt_defer(t1, a)
             vb: ast_stmt_defer(t2, b)
+            if !(va.when == vb.when) { return false }
+            if !(va.when_span == vb.when_span) { return false }
+            if !(va.scope == vb.scope) { return false }
+            if !(va.scope_is_case == vb.scope_is_case) { return false }
+            if !(va.scope_span == vb.scope_span) { return false }
             if va.body.len() != vb.body.len() { return false }
             loop i in 0..<va.body.len() { if !ast_stmt_equal(t1, va.body[i], t2, vb.body[i]) { return false } }
             if !(va.span == vb.span) { return false }
@@ -4736,7 +4765,7 @@ ast_stmt_debug: fn(t: ASTTables, node: StmtNode) -> String {
         }
         .Defer -> {
             v: ast_stmt_defer(t, node)
-            "Defer {{ body: {ast_view_owned(v.body):Debug}, span: {v.span:Debug} }}"
+            "Defer {{ when: {v.when:Debug}, when_span: {v.when_span:Debug}, scope: {v.scope:Debug}, scope_is_case: {v.scope_is_case:Debug}, scope_span: {v.scope_span:Debug}, body: {ast_view_owned(v.body):Debug}, span: {v.span:Debug} }}"
         }
     }
 }
@@ -4908,7 +4937,12 @@ ast_tables_remap_node_names: fn(tables: ^ASTTables, base: Int, remap: [Name]) {
                 slot_base: Int{tables.stmt_a[row]}
                 tables.extra[slot_base + 0] = ast_remap_name(Name{id: tables.extra[slot_base + 0]}, base, remap).id
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose | .Defer -> {}
+            .Defer -> {
+                slot_base: Int{tables.stmt_a[row]}
+                tables.extra[slot_base + 0] = ast_remap_name(Name{id: tables.extra[slot_base + 0]}, base, remap).id
+                tables.extra[slot_base + 3] = ast_remap_name(Name{id: tables.extra[slot_base + 3]}, base, remap).id
+            }
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose -> {}
         }
     }
     loop row in 0..<tables.pattern_tag.len() {
@@ -5047,7 +5081,12 @@ ast_tables_collect_node_names: fn(source: ASTTables, out: ^[Name]) {
                 slot_base: Int{source.stmt_a[row]}
                 if Int{source.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 0]}) }
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose | .Defer -> {}
+            .Defer -> {
+                slot_base: Int{source.stmt_a[row]}
+                if Int{source.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 0]}) }
+                if Int{source.extra[slot_base + 3]} >= NAME_WELL_KNOWN_COUNT { out.push(Name{id: source.extra[slot_base + 3]}) }
+            }
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose -> {}
         }
     }
     loop row in 0..<source.pattern_tag.len() {
@@ -5185,7 +5224,12 @@ ast_tables_apply_node_names: fn(tables: ^ASTTables, names: [Name]) -> Bool {
                 slot_base: Int{tables.stmt_a[row]}
                 if Int{tables.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 0] = names[k].id; k += 1 }
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose | .Defer -> {}
+            .Defer -> {
+                slot_base: Int{tables.stmt_a[row]}
+                if Int{tables.extra[slot_base + 0]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 0] = names[k].id; k += 1 }
+                if Int{tables.extra[slot_base + 3]} >= NAME_WELL_KNOWN_COUNT { if k >= names.len() { return false }; tables.extra[slot_base + 3] = names[k].id; k += 1 }
+            }
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Reactive | .Shield | .Switched | .Policy | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Yield | .DeferClose -> {}
         }
     }
     loop row in 0..<tables.pattern_tag.len() {

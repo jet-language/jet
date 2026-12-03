@@ -1145,9 +1145,12 @@ SemaCheckContext: struct {
     // first propagated call. Set by Calls/Collections.jet for one argument;
     // the lambda it is set for reads and clears it on entry.
     callback_failure_open: Bool{false},
-    // The `defer` body being checked: an exit or a propagated failure in it
+    // The `#Defer` body being checked: an exit or a propagated failure in it
     // would leave a block that is already ending.
     defer_frame: SemaDeferFrame?{None},
+    // The `#Defer` targets around the statement being checked. A lambda body
+    // starts its own (the context a lambda checks under is a fresh snapshot).
+    defers: SemaDeferScopes{SemaDeferScopes{}},
     // The enclosing callable's written failure contract, for E2404 provenance.
     failure_contract_source: String,
     // Where E2404's repair edits go: the caller's written `T E!` return and
@@ -1448,6 +1451,41 @@ SemaScopeTable: struct {
     // each function body pass and returned afterward (never copied by marks or
     // snapshots).
     type_delta: [InternerDelta]{[InternerDelta]{}},
+}
+
+SemaScopeLoopEntry: struct {
+    label: String,
+    scope_depth: Int,
+    trip_bound: Int?,
+}
+
+// What `#Defer(scope: …)` resolves against. Each list is pushed on entering
+// its construct and popped on leaving it.
+SemaDeferScopes: struct {
+    // Enclosing loops, labeled or not: label targets and multiplicity
+    // (Once/Bounded/Unbounded).
+    loops: [SemaScopeLoopEntry]{[SemaScopeLoopEntry]{}},
+    // Scope depths of the enclosing `#Transact` bodies (`scope: .Transact`).
+    transacts: [Int]{[Int]{}},
+    // Scope depths of the enclosing `#Region` / `#Context(allocator:)` bodies:
+    // a value inside one can't be handed over past it.
+    regions: [Int]{[Int]{}},
+    // Scope depth of the enclosing function or lambda body (`scope: .Fn`).
+    fn_depth: Int{0},
+    // The function's next `#Defer` site id and hand-over slot id.
+    next_site: Int{0},
+    next_slot: Int{0},
+    // The hand-over slots registered so far, one per (local, target).
+    handovers: [SemaDeferHandoverEntry]{[SemaDeferHandoverEntry]{}},
+}
+
+// A Law C hand-over slot: `symbol_id` moves into slot `slot_id` of the scope
+// at `target_scope_depth`; `first_defer_span` is the cleanup that registered it.
+SemaDeferHandoverEntry: struct {
+    symbol_id: SymbolID,
+    target_scope_depth: Int,
+    slot_id: Int,
+    first_defer_span: Span,
 }
 
 // A scope table's handle on the graph's counters. It shows as its name:
@@ -2208,6 +2246,7 @@ SemaCheckContextMark: struct {
     local_obligations_truncated: Bool,
     filed_expr_ids: Int,
     next_expr_id: Int,
+    defer_handovers: Int,
     saved: SemaCheckContextSaved,
 }
 
@@ -2313,6 +2352,7 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
         local_obligations_truncated: context.local_obligations_truncated,
         filed_expr_ids: context.filed_expr_ids.len(),
         next_expr_id: context.next_expr_id,
+        defer_handovers: context.defers.handovers.len(),
         saved: SemaCheckContextSaved{
             exact_int_reachable: context.exact_int_reachable,
             unsafe_depth: context.unsafe_depth,
@@ -2419,6 +2459,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     loop context.index_proofs.len() > mark.index_proofs { ^_: context.index_proofs.pop() }
     loop context.local_obligations.len() > mark.local_obligations { ^_: context.local_obligations.pop() }
     context.local_obligations_truncated = mark.local_obligations_truncated
+    loop context.defers.handovers.len() > mark.defer_handovers { ^_: context.defers.handovers.pop() }
     loop context.filed_expr_ids.len() > mark.filed_expr_ids {
         dropped: context.filed_expr_ids.pop()
         if dropped == .Val(id) { ^_: context.filed_expr_id_set.remove(id) }

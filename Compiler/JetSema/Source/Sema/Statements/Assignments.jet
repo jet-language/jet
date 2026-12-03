@@ -668,7 +668,7 @@ sema_stmt_tree_statement_touches_shared: fn(type_delta: [InternerDelta], stateme
             }
             sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         }
-        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
+        .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) -> sema_stmt_tree_statements_touch_shared(type_delta, body, program, environment, check)
         .MixedSwitch(subject, _, arms, else_body, _) -> {
             if sema_stmt_tree_expr_touches_shared(type_delta, subject, program, environment, check) { return true }
             loop arm in arms {
@@ -858,7 +858,7 @@ sema_stmt_row_statement_touches_shared: fn(type_delta: [InternerDelta], program:
             if step == .Val(nested) && sema_stmt_row_touches_shared(type_delta, program, environment, check, nested) { return true }
             return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         }
-        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Layout(_, _, body, _) -> return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
+        .Loop(_, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Impure(body, _) | .Region(body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Layout(_, _, body, _) -> return sema_stmt_rows_touch_shared(type_delta, program, environment, check, body)
         .MixedSwitch(subject, _, arms, else_body, _) -> {
             if sema_stmt_row_touches_shared(type_delta, program, environment, check, subject) { return true }
             loop arm in arms {
@@ -926,9 +926,16 @@ sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     previous_transaction_depth: check.scopes.transaction_depth
     previous_transaction_wall_depth: check.scopes.transaction_wall_depth
+    tx_entry_pushed: !inside_transaction
     check.scopes.transaction_depth += 1
     if !implicit { check.scopes.transaction_wall_depth += 1 }
+    if tx_entry_pushed {
+        check.context.defers.transacts.push(check.state.scope_depth)
+    }
     nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth)
+    if tx_entry_pushed && check.context.defers.transacts.len() > 0 {
+        ^_: check.context.defers.transacts.pop()
+    }
     check.scopes.transaction_depth = previous_transaction_depth
     check.scopes.transaction_wall_depth = previous_transaction_wall_depth
     sema_linear_leave_scope(^check)
@@ -1083,7 +1090,7 @@ sema_body_exit_leaves: fn(context: SemaCheckContext, scopes: SemaScopeTable, wor
     }
     if context.defer_frame == .Val(frame) {
         if sema_body_frame_left(scopes, word, label, frame.loop_depth, frame.labels) {
-            diagnostics.push(sema_error("E0509", span, "`{word}` can't leave a `defer` body", "A `defer` body runs as its block ends, after the block's own exit was chosen, so it can't choose another.", "Take the `{word}` out of the `defer` body and choose the exit in the block itself."))
+            diagnostics.push(sema_error("E0509", span, "`{word}` can't leave a `#Defer` body", "A `#Defer` body runs as its target scope ends, after that scope's own exit was chosen, so it can't choose another.", "Take the `{word}` out of the `#Defer` body and choose the exit in the enclosing block itself."))
             return true
         }
     }
@@ -1109,7 +1116,7 @@ sema_body_label_outside: fn(scopes: SemaScopeTable, name: String, labels: Int) -
     false
 }
 
-// A `!` or a propagating call in the `#On(.Deep)`, sealed or `defer` body
+// A `!` or a propagating call in the `#On(.Deep)`, sealed or `#Defer` body
 // being checked: its failure would leave the body (E0516, E0519, E0512).
 sema_body_propagates: fn(context: SemaCheckContext, scopes: SemaScopeTable, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     if scopes.deep_check == .Val(deep) {
@@ -1123,7 +1130,7 @@ sema_body_propagates: fn(context: SemaCheckContext, scopes: SemaScopeTable, span
         return true
     }
     if context.defer_frame == .None { return false }
-    diagnostics.push(sema_error("E0512", span, "A failure can't pass out of a `defer` body", "A `defer` body runs as its block ends, after the block's own exit was chosen, so a failure can't leave through it.", "Handle the failure inside the body, with `!!`."))
+    diagnostics.push(sema_error("E0512", span, "A failure can't pass out of a `#Defer` body", "A `#Defer` body runs as its target scope ends, after that scope's own exit was chosen, so a failure can't leave through it.", "Handle the failure inside the body, with `!!`, such as `restore(path) !! print(\"restore failed\")`."))
     true
 }
 

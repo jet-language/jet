@@ -334,8 +334,16 @@ ir_stmts: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int]) {
     // it had before the block.
     leaves: ir_stmts_leave(^m, p, b, body)
     states: ir_own_states(b, if leaves { b.bindings.len() } else { 0 })
-    ir_scope_open(^b)
-    outermost: b.scopes.len() == 1
+    outermost: b.scopes.len() == 0
+    if outermost {
+        ir_scope_open_meta(^b, -1)
+        b.scope_meta[0].kind = IRScopeKind.Fn
+        ir_defer_prepare_scope(^m, p, ^b, 0, body)
+    } else if ir_defer_is_pass_body(b, body) {
+        ir_defer_open_pass_scope(^m, p, ^b, body)
+    } else {
+        ir_scope_open(^b)
+    }
     loop (at, statement) in body {
         if ir_failed(b) { break }
         b.map_take = -1
@@ -417,7 +425,7 @@ ir_poison_binders: fn(p: IRProgram, b: ^IRBuilder, statement: Int) {
         .RefutableBind(pattern, _, _, _) -> {
             loop binding in pattern.bindings { b.poisoned.push(binding.name) }
         }
-        .Contract(_) | .ContractScope(_, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
+        .Contract(_) | .ContractScope(_, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> {}
     }
 }
 
@@ -428,7 +436,7 @@ ir_stmts_leave: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, body: [Int]) -> Boo
         if ir_body_stmt(p, b, body[index]) == {
             .Return(_, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> return true
             .ExprStmt(value, _) -> return ir_never_type(m, p, ir_ty(^m, p, b, value))
-            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> return false
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _, _) -> return false
         }
     }
     false
@@ -798,10 +806,11 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             ir_masked_loop(^b)
             ir_stmt_line(m, p, ^b, span)
             head: b.line
+            scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
             edge: ir_loop_edge(p, ^m, ^b)
             exit: ir_open(^b.f, IROp.Block, b.line)
             top: ir_open(^b.f, IROp.Loop, b.line)
-            b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+            b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
             ir_loop_check(^m, ^b)
             ir_stmts(^m, p, ^b, body)
             _: b.loops.pop()
@@ -810,11 +819,13 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             ir_end(^b.f, b.line)
             ir_end(^b.f, b.line)
             ir_loop_join(p, ^m, ^b, edge, false)
+            ir_defer_close_loop_scope(^m, ^b, label)
         }
         .While(label, condition, body, span) -> {
             ir_masked_loop(^b)
             ir_stmt_line(m, p, ^b, span)
             head: b.line
+            scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
             edge: ir_loop_edge(p, ^m, ^b)
             exit: ir_open(^b.f, IROp.Block, b.line)
             top: ir_open(^b.f, IROp.Loop, b.line)
@@ -823,7 +834,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 return
             }
             ir_exit_unless(m, ^b, test, exit)
-            b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+            b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
             ir_loop_check(^m, ^b)
             ir_stmts(^m, p, ^b, body)
             _: b.loops.pop()
@@ -832,6 +843,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             ir_end(^b.f, b.line)
             ir_end(^b.f, b.line)
             ir_loop_join(p, ^m, ^b, edge, true)
+            ir_defer_close_loop_scope(^m, ^b, label)
         }
         .ForRange(label, local, start, end, step, exclusive, body, vectorization, span) -> {
             ir_masked_loop(^b)
@@ -879,6 +891,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 return
             }
             b.line = head
+            scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
             edge: ir_loop_edge(p, ^m, ^b)
             exit: ir_open(^b.f, IROp.Block, b.line)
             _: ir_open(^b.f, IROp.Loop, b.line)
@@ -888,7 +901,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             }
             ir_exit_unless(m, ^b, test, exit)
             step_block: ir_open(^b.f, IROp.Block, b.line)
-            b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+            b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
             ir_loop_check(^m, ^b)
             ir_stmts(^m, p, ^b, body)
             _: b.loops.pop()
@@ -899,6 +912,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             ir_end(^b.f, b.line)
             ir_end(^b.f, b.line)
             ir_loop_join(p, ^m, ^b, edge, true)
+            ir_defer_close_loop_scope(^m, ^b, label)
             ir_scope_close(^m, ^b)
         }
         .TaskGroup(group, args, body, span) -> {
@@ -1016,7 +1030,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
         }
         .ContextBlock(guards, body, _) -> { ir_context_block(^m, p, ^b, guards, body) }
         .Shield(body, _) -> { ir_shield(^m, p, ^b, body) }
-        .Defer(body, _) -> { ir_defer(p, ^b, body) }
+        .Defer(spec, _, _) -> { ir_defer_stmt(^m, p, ^b, statement, spec) }
         .ScopeMember(kind, body, span) -> { ir_scope_member(^m, p, ^b, statement, kind, body, span) }
         .Transact(handle, snapshots, stm, body, span) -> {
             ir_transact(^m, p, ^b, handle, snapshots, stm, body, span)
@@ -2176,6 +2190,7 @@ ir_range_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, loc
     counter: ir_new_slot(^b, counter_ty, IRSlotKind.Local, ir_intern_name(^m, local.name))
     ir_emit(^b.f, IROp.Copy, counter, first, -1, -1, b.line)
     b.bindings.push(IRBinding{name: local.name, slot: counter})
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
@@ -2192,7 +2207,7 @@ ir_range_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, loc
     } else { ir_emit(^b.f, if descending { down } else { up }, test, counter, last, -1, b.line) }
     ir_exit_unless(m, ^b, test, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     ir_loop_check(^m, ^b)
     if vectorization == .Val(facts) {
         proof: b.f.loop_proofs.len()
@@ -2213,6 +2228,7 @@ ir_range_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, loc
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(p, ^m, ^b, edge, true)
+    ir_defer_close_loop_scope(^m, ^b, label)
     ir_scope_close(^m, ^b)
 }
 
@@ -2255,13 +2271,14 @@ ir_range_value_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     counter: ir_new_slot(^b, counter_ty, IRSlotKind.Local, ir_intern_name(^m, local.name))
     ir_emit(^b.f, IROp.Copy, counter, first, -1, -1, b.line)
     b.bindings.push(IRBinding{name: local.name, slot: counter})
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
     more: ir_bool_op(p, ^m, ^b, IROp.Lt, counter, bound)
     ir_exit_unless(m, ^b, more, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
     ir_loop_check(^m, ^b)
     ir_stmts(^m, p, ^b, body)
     _: b.loops.pop()
@@ -2272,6 +2289,7 @@ ir_range_value_loop: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(p, ^m, ^b, edge, true)
+    ir_defer_close_loop_scope(^m, ^b, label)
     ir_scope_close(^m, ^b)
     ir_release(m, ^b, range)
 }
@@ -4307,10 +4325,11 @@ ir_branch_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], valu
 ir_loop_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, label: String?, body: [Int], span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
     result: ir_temp(m, ^b, row)
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     top: ir_open(^b.f, IROp.Loop, b.line)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), value: result, edge: edge})
+    b.loops.push(IRLoopFrame{label: label, exit: exit, next: top, mark: b.bindings.len(), guards: b.statement_guards.len(), value: result, edge: edge, scope_stop: scope_stop})
     ir_loop_check(^m, ^b)
     ir_stmts(^m, p, ^b, body)
     _: b.loops.pop()
@@ -4318,6 +4337,7 @@ ir_loop_value: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, label: 
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(p, ^m, ^b, edge, false)
+    ir_defer_close_loop_scope(^m, ^b, label)
     b.fresh[result] = ir_has_drop(m, b, result)
     result
 }
@@ -7790,7 +7810,10 @@ ir_try_failure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, is_r
         }
         // An Err box another holder keeps leaves with one more owner.
         owned_error: ir_own(^m, p, ^b, returned)
+        prev_prop: b.propagating
+        b.propagating = true
         ir_return_slot(^m, p, ^b, owned_error, span)
+        b.propagating = prev_prop
         return
     }
     ^optional: b.failure == .Optional(_)
@@ -7813,7 +7836,10 @@ ir_try_failure: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, is_r
         result_row: b.f.result
         null: ir_temp(m, ^b, result_row)
         ir_option_none(m, ^b, null)
+        prev_prop: b.propagating
+        b.propagating = true
         ir_return_slot(^m, p, ^b, null, span)
+        b.propagating = prev_prop
         return
     }
     // A comptime item (ir_comptime_item_shell) checks under the build's
@@ -8308,9 +8334,12 @@ ir_fallback_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, fallback: BodyO
 // other exits after it (ir_loop_join).
 ir_loop_jump: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, exit: Bool, span: Span) {
     frame: ir_loop_frame(b, label) ?? return ir_fail(^b, span, "break or next outside a loop")
-    ir_tx_unwind_loop(^m, p, ^b, frame.exit, span)
+    ^leave_loops: -1
+    loop (index, open) in b.loops {
+        if open.exit == frame.exit { leave_loops = index + 1 }
+    }
     ir_exit_statement_guards(^b, frame.guards)
-    ir_drop_bindings(^m, ^b, frame.mark)
+    ir_unwind_scopes_to(^m, ^b, frame.mark, frame.scope_stop, 1, 1, -1, leave_loops, span)
     if exit && frame.edge >= 0 {
         ^id: 1
         loop row in b.loop_edges {
@@ -8554,6 +8583,7 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     data: if fixed_data >= 0 { fixed_data } else { ir_list_data(p, ^m, ^b, walked) }
     index: ir_word_const(^m, ^b, 0)
     countdown: ir_walk_countdown(p, ^m, ^b, walk_stride)
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
@@ -8562,8 +8592,8 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     step_block: ir_open(^b.f, IROp.Block, b.line)
     // A step of a walk that takes the Map's entries owns the one it binds:
     // the body may move its parts out, and the step's scope ends the rest.
-    if takes_parts { ir_scope_open(^b) }
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    if takes_parts { ir_defer_open_pass_scope(^m, p, ^b, body) }
     ir_loop_check(^m, ^b)
     address: if takes_parts { ir_map_walk_entry(p, ^m, ^b, walked, data, length, index, stride) } else { ir_element_address(p, ^m, ^b, data, index, stride) }
     if item_mutable {
@@ -8641,6 +8671,7 @@ ir_list_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, vari
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(p, ^m, ^b, edge, true)
+    ir_defer_close_loop_scope(^m, ^b, label)
     ir_scope_close(^m, ^b)
     if ends_after {
         b.fresh[list] = true
@@ -8719,6 +8750,7 @@ ir_iterable_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, 
     iterator_ty: ir_row_ty(m, p, b.f.slot_type[iterator])
     next_args: ir_owner_args(^m, p, p.functions[next_row], iterator_ty) ?? return ir_fail(^b, span, "iterator {ir_type_name(m, p, iterator_ty)}, which does not spell its owner's type arguments")
     countdown: ir_walk_countdown(p, ^m, ^b, stride)
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
@@ -8751,8 +8783,8 @@ ir_iterable_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, 
     present: ir_option_is_some(p, ^m, ^b, option)
     ir_exit_unless(m, ^b, present, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    ir_scope_open(^b)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    ir_defer_open_pass_scope(^m, p, ^b, body)
     ir_loop_check(^m, ^b)
     item: ir_box_take(^m, p, ^b, option, 0, item_row)
     if item >= 0 {
@@ -8772,6 +8804,7 @@ ir_iterable_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, 
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(p, ^m, ^b, edge, true)
+    ir_defer_close_loop_scope(^m, ^b, label)
     ir_scope_close(^m, ^b)
 }
 
@@ -8801,6 +8834,7 @@ ir_encoding_reader_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: St
         b.bindings.push(IRBinding{name: "", slot: source, owned: true})
     }
     countdown: ir_walk_countdown(p, ^m, ^b, stride)
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
     edge: ir_loop_edge(p, ^m, ^b)
     exit: ir_open(^b.f, IROp.Block, b.line)
     _: ir_open(^b.f, IROp.Loop, b.line)
@@ -8852,8 +8886,8 @@ ir_encoding_reader_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: St
     present: ir_option_is_some(p, ^m, ^b, option)
     ir_exit_unless(m, ^b, present, exit)
     step_block: ir_open(^b.f, IROp.Block, b.line)
-    ir_scope_open(^b)
-    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge})
+    b.loops.push(IRLoopFrame{label: label, exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    ir_defer_open_pass_scope(^m, p, ^b, body)
     ir_loop_check(^m, ^b)
     item: ir_box_take(^m, p, ^b, option, 0, item_row)
     if item >= 0 {
@@ -8873,6 +8907,7 @@ ir_encoding_reader_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: St
     ir_end(^b.f, b.line)
     ir_end(^b.f, b.line)
     ir_loop_join(p, ^m, ^b, edge, true)
+    ir_defer_close_loop_scope(^m, ^b, label)
     ir_scope_close(^m, ^b)
 }
 

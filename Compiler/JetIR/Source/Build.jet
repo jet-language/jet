@@ -82,6 +82,7 @@ IRLoopFrame: struct {
     guards: Int,
     value: Int{-1},
     edge: Int{-1},
+    scope_stop: Int{0},
 }
 
 // A `break` out of the loop whose edge word is `edge`: the id it set that
@@ -187,6 +188,18 @@ IRBuilder: struct {
     transactions: [IRTxFrame],
     // The `defer` bodies built so far, by IRBinding.cleanup row.
     defers: [[Int]]{[[Int]]{}},
+    // Unified `#Defer(when:, scope:)` metadata parallel to `scopes` (BuildDefer.jet).
+    scope_meta: [IRScopeMeta]{[IRScopeMeta]{}},
+    defer_entries: [IRDeferEntry]{[IRDeferEntry]{}},
+    handovers: [IRHandoverSlot]{[IRHandoverSlot]{}},
+    // A labeled loop whose per-pass scope is not open yet: the body's first
+    // per-pass scope becomes the `.Loop` target of `#Defer(scope: label)`.
+    pass_first: Int{-1},
+    pass_len: Int{0},
+    defer_stops: [IRDeferStopFrame]{[IRDeferStopFrame]{}},
+    cleanup_skips: [IRCleanupSkip]{[IRCleanupSkip]{}},
+    // True while emitting a `!` / `?` error-propagation return.
+    propagating: Bool{false},
     // The handle slots of the open task groups (innermost last): a return on
     // a failing `E!` rail marks each of them failed (ir_groups_failure_exit).
     groups: [Int]{[Int]{}},
@@ -3415,13 +3428,22 @@ ir_emit_return: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int) {
         result = ir_temp(m, ^b, b.f.slot_type[slot])
         ir_emit(^b.f, IROp.Copy, result, slot, -1, -1, b.line)
     }
-    ir_drop_bindings(^m, ^b, 0)
+    ^fn_dyn_ok: -1
+    if !b.propagating && b.failure == .Result(_, _) && result >= 0 {
+        if ir_is_result(m, p, ir_row_ty(m, p, b.f.slot_type[result])) {
+            fn_dyn_ok = ir_result_is_ok(p, ^m, ^b, result)
+        }
+    }
+    plain_ok: if b.propagating { 0 } else { 1 }
+    fn_ok: if b.propagating { 0 } else if fn_dyn_ok >= 0 { -1 } else { 1 }
+    ir_unwind_scopes_to(^m, ^b, 0, 0, plain_ok, fn_ok, fn_dyn_ok, 0, Span{start: 0, end: 0})
     ir_emit(^b.f, IROp.Return, -1, result, -1, -1, b.line)
     ir_set_own_states(^b, states)
 }
 
-// Whether a `defer` body is registered in an open block.
+// Whether a `#Defer` body is registered in an open scope.
 ir_defers_open: fn(b: IRBuilder) -> Bool {
+    if ir_defer_has_any_open(b) { return true }
     loop binding in b.bindings {
         if binding.cleanup >= 0 { return true }
     }
@@ -3474,27 +3496,9 @@ ir_statement_guard_held: fn(f: IRFunction, guard: IRStatementGuard) -> Bool {
 // variables a `defer close` closes close before all of them, the latest
 // defer first (ir_close_deferred). An alias of a variable (a pinned
 // argument, a place read in place) closes nothing: its variable does. A
-// `defer` body runs in its entry's place among the drops (ir_run_defer).
+// `#Defer` body runs in its entry's place among the drops.
 ir_drop_bindings: fn(m: ^IRModule, b: ^IRBuilder, mark: Int) {
-    ir_close_deferred(^b, mark)
-    ^index: b.bindings.len() - 1
-    loop index >= mark {
-        binding: b.bindings[index]
-        current: index
-        index -= 1
-        if binding.cleanup >= 0 {
-            ir_run_defer(^m, ^b, binding.cleanup)
-            skip
-        }
-        if b.closes.len() > 0 && binding.indirect < 0 && binding.slot >= 0 {
-            close_at: ir_close_index(b, binding.slot)
-            if close_at >= 0 && !b.closes[close_at].deferred && !ir_binding_is_alias(b, current) {
-                ir_close_now(^b, binding.slot)
-            }
-        }
-        if !binding.owned { skip }
-        ir_drop_binding(m, ^b, binding)
-    }
+    ir_drop_bindings_outcome(^m, ^b, mark, b.bindings.len(), 1, -1)
 }
 
 // Whether bindings[index] names the slot of an earlier variable: an alias
@@ -4370,13 +4374,17 @@ ir_write_backs: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, backs: [IRWriteBac
 // ---------------------------------------------------------------------------
 // Names and scopes.
 
-ir_scope_open: fn(b: ^IRBuilder) { b.scopes.push(b.bindings.len()) }
+ir_scope_open: fn(b: ^IRBuilder) { ir_scope_open_meta(^b, -1) }
+
+// Binds `local` to `slot`, a value it reads and does not own.
+ir_bind_alias: fn(b: ^IRBuilder, local: TLocal, slot: Int) {
+    symbol: if local.symbol_id == .Val(id) { id } else { symbol_none() }
+    b.bindings.push(IRBinding{name: local.name, slot: slot, owned: false, symbol: symbol})
+}
 
 // Closes the innermost scope: its owned variables are dropped, latest first.
 ir_scope_close: fn(m: ^IRModule, b: ^IRBuilder) {
-    mark: b.scopes.pop() ?? 0
-    ir_drop_bindings(^m, ^b, mark)
-    loop b.bindings.len() > mark { _: b.bindings.pop() }
+    ir_scope_close_outcome(^m, ^b, 1)
 }
 
 ir_lookup_binding: fn(b: IRBuilder, name: String) -> IRBinding? {
@@ -5161,8 +5169,12 @@ ir_stop_point: fn(m: ^IRModule, b: ^IRBuilder, key: String) {
     start: ir_args(^b.f, [Int]{})
     ir_emit(^b.f, IROp.Call, stopped, poll, start, 0, line)
     ir_open_if(^b.f, stopped, line)
-    ir_stop_catches(^m, ^b)
-    ir_stop_return(^m, ^b)
+    if b.defer_stops.len() > 0 {
+        ir_defer_stop_handle(^m, ^b)
+    } else {
+        ir_stop_catches(^m, ^b)
+        ir_stop_return(^m, ^b)
+    }
     b.line = line
     ir_end(^b.f, line)
 }
@@ -5194,7 +5206,7 @@ ir_stop_catches: fn(m: ^IRModule, b: ^IRBuilder) {
         saved: ir_runtime(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         states: ir_own_states(b, b.bindings.len())
         ir_restore_gaps_from(^m, ^b, catch_index + 1)
-        ir_drop_bindings(^m, ^b, frame.mark)
+        ir_unwind_scopes_to(^m, ^b, frame.mark, 0, 0, 0, -1, -1, Span{start: 0, end: 0})
         ir_set_own_states(^b, states)
         _: ir_runtime(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         depth: ir_depth(b.f, frame.exit)
@@ -5265,14 +5277,12 @@ ir_stack_mark: fn(p: IRProgram, m: ^IRModule) -> Int {
     id
 }
 
-// The stop edge: the cleanup of a return from here (open borrowed-place gaps
-// restored first, then each open transaction's snapshots restored, latest
-// first, then its Stm and handle dropped, whose rollback hooks run, as
-// ir_tx_unwind does; then the guards and temporaries the statements being
-// built hold, as a return ends them (ir_exit_statement_guards); then every
-// owned variable's close and drop), inside one runtime cleanup scope, then a
-// return with no result written (no caller reads it: its own stop check
-// comes first), or -1 from a stop_status body.
+// The stop edge: ends the guards and temporaries the statements being built
+// hold, as a return ends them (ir_exit_statement_guards), then unwinds every
+// open scope in strict LIFO order (inner scopes, then `#Transact` restores &
+// Stm rollback, then `.Err`/`.Always` `#Defer` bodies, `#Undo` inverses, closes
+// and drops) inside one runtime cleanup scope, then returns with no result (or
+// -1 from a stop_status body).
 ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
     if ir_stop_cleans(b) {
         b.stopping = true
@@ -5280,38 +5290,8 @@ ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
         saved: ir_runtime(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         states: ir_own_states(b, b.bindings.len())
         ir_restore_gaps_from(^m, ^b, 0)
-        // A restore's own code must not unwind again.
-        open: b.transactions
-        b.transactions = [IRTxFrame]{}
-        program: b.program
-        b.program = None
-        ^index: open.len() - 1
-        loop index >= 0 {
-            frame: open[index]
-            index -= 1
-            if frame.snapshots.len() > 0 && program == .Val(p) {
-                ^position: frame.snapshots.len() - 1
-                loop position >= 0 {
-                    ir_tx_restore(^m, p, ^b, frame.snapshots[position], Span{start: 0, end: 0})
-                    position -= 1
-                }
-            }
-            // Cleared, as ir_tx_unwind does, so the binding drops below find
-            // null: a second drop of the handle ran the rollback hooks again.
-            if frame.stm >= 0 {
-                ir_emit(^b.f, IROp.Drop, -1, frame.stm, -1, -1, b.line)
-                ir_emit(^b.f, IROp.Const, frame.stm, 0, -1, -1, b.line)
-            }
-            if frame.handle >= 0 {
-                ir_emit(^b.f, IROp.Drop, -1, frame.handle, -1, -1, b.line)
-                ir_emit(^b.f, IROp.Const, frame.handle, 0, -1, -1, b.line)
-            }
-            ir_tx_leave_scopes(^m, ^b, frame)
-        }
-        b.program = program
-        b.transactions = open
         ir_exit_statement_guards(^b, 0)
-        ir_drop_bindings(^m, ^b, 0)
+        ir_unwind_scopes_to(^m, ^b, 0, 0, 0, 0, -1, 0, Span{start: 0, end: 0})
         ir_set_own_states(^b, states)
         _: ir_runtime(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         b.stopping = false
@@ -5326,7 +5306,7 @@ ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
 
 // Whether a stop edge from here has cleanup to run.
 ir_stop_cleans: fn(b: IRBuilder) -> Bool {
-    if b.transactions.len() > 0 || b.closes.len() > 0 || ir_has_active_gaps(b) { return true }
+    if b.transactions.len() > 0 || b.closes.len() > 0 || ir_has_active_gaps(b) || ir_defer_has_any_open(b) { return true }
     loop guard in b.statement_guards {
         if ir_statement_guard_held(b.f, guard) { return true }
     }
