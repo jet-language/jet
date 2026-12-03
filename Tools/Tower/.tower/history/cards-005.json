@@ -53753,6 +53753,157 @@
       "completedAt": "2026-11-30T12:41:30.765Z",
       "questions": [],
       "retiredAt": "2026-12-03T12:49:08.202Z"
+    },
+    {
+      "id": "c0tcufgj",
+      "num": 7067,
+      "title": "Honest Pool<T>/ID<T>: reused slots, stale-ID safety, and indices sized and checked at compile time",
+      "body": "Split from #7059.",
+      "kind": "task",
+      "track": "epoch",
+      "epoch": "G1",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P0",
+      "plan": null,
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-11-30",
+          "by": "Orchestrator",
+          "text": "All 8 criteria met. Landed on dev: c3a018fa698, 4ec5260b74b, cdd35f4b7c0, 4e9a517afff, 20f107f7e3d. Verified on the batch29 compiler: goldens and cases on o0/o1/o2, web identical, O2 asm. Design reviews in Docs/Audits (2026-11-29 pool-capacity-width, 2026-11-30 pool-one-lineage, 2026-11-30 pool-reflected-layout). Follow-on: none."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "Honest Pool<T>/ID<T>: clean Pool<T> indexing & optional stale-ID safety through the one optional place get (people.get(bob)?.name, people.get(bob)?.hp -= 1; plain people[bob] still stops) with zero ambient pool-guessing magic, O0/O1/O2 goldens + UI snapshots + targeted close gate (AGENTS.md: feature proof on every named tier + repo-wide check sweep + guards, zero new failures vs the last full-suite baseline; full-suite health owned by #7071)",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed in dev c3a018fa698 (11-29 00:39). The design review is Docs/Audits/2026-11-28-honest-pool-id-review.md. That commit is in batch 18, whose land gate is GREEN (guards 247/0; the repo sweep of all 448 packages, $JET_SCRATCH_ROOT/sweep18, has no package worse than the earlier dev sweep). Re-run tonight on the batch-18 compiler (land-batch18 D):\n- goldens PoolCopies, OptionalGet, PoolForeignID, PoolHandles, EntityWorld and EntityTree each PASS on O0/O1/O2 (18/18). people.get(bob)?.name and people.get(bob)?.hp -= 1 work; plain [] on a foreign or removed ID stops (PoolForeignID stderr golden).\n- UI get_place 5/5, pool_id_has_no_ambient_store 1/1 (no ambient pool guessing), opt_chain 2/2, slots 3/3.\n- web (jet build --target web + node): OptionalGet, PoolCopies and PoolHandles stdout identical to the golden; PoolForeignID stops rc 70 with the same message.",
+          "at": "2026-11-30T01:05:50.605Z",
+          "movedFrom": {
+            "card": 7059,
+            "n": 4
+          }
+        },
+        {
+          "n": 2,
+          "text": "Pool index width follows capacity: a Pool<T> whose capacity is known at compile time stores ID<T> in the narrowest unsigned index that holds it (capacity 1024 gives a U16 index), proven by T.reflect().layout.size and O0/O1/O2 goldens",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed: dev 4ec5260b74b (width) and 4e9a517afff (reflected layouts), plus goldens in 20f107f7e3d. On the batch29 compiler (dev 20f107f7e3d, which includes 4e9a517afff). Its C and D builds are byte-identical (SHA256.C == SHA256.D, jet e43a99f7…). The lane's only RED row was a jet repl case timeout at load ~145; rerun alone it PASSes (94 s).\n- golden Tests/Run/CopyBorrow/PoolIDLayoutFollowsTheProgram PASS o0/o1/o2: Link is 24 bytes, the ID<Hero> of a Slots<Hero, 1024> store is 8 bytes (U16 index) at offset 0, the unbounded ID<Rune> is 16 bytes at offset 8, read through info: T.reflect() and info.layout.size.\n- PoolIDLayoutPinnedByCompileTimeRead PASS o0/o1/o2: the compile-time read and the run-time read agree at 32.\n- The web build (jet build --target web, run under node) prints output byte-identical to the .out for all three new goldens.\n- cases PoolLayout 4/0.",
+          "at": "2026-11-30T18:24:14.819Z",
+          "movedFrom": {
+            "card": 7059,
+            "n": 5
+          }
+        },
+        {
+          "n": 3,
+          "text": "Append-only pools carry no generation: a Pool<T> that the program never removes from stores no generation in its slots or IDs and emits no generation check, proven by layout size and jet inspect code on O2",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed in dev cdd35f4b7c0. An element type that no remove takes from, including through generic code, lays out entries as {tag: U32, value: T?} and IDs as {index, tag: U32}, with no generation word.\n- Layout size: ID<Hero> drops from 16 bytes to 8. The Layout report rows and the snapshot in Tests/Cases/PoolLayout/addonly_ids_carry_no_generation.case show it. Both PoolLayout cases PASS on the batch27 compiler (lane GREEN 11:04).\n- jet emit --asm -O2 --symbol hp_of over Slots<Hero, 1024>: a U16 index load (movzx WORD), a U32 tag load, the length and data loads, a bounds compare and a 32-bit tag compare. No generation load or compare.\n- Goldens PASS on O0/O1/O2: Pool 27, Slots 12, Entity 7, Serde 36, StoreHistory, SyncCRDT, OptionalGet and PoolIDShows; web output identical.\n- Evidence: $JET_SCRATCH_ROOT/close/Card7067-c3.md.",
+          "at": "2026-11-30T16:25:22.882Z",
+          "movedFrom": {
+            "card": 7059,
+            "n": 6
+          }
+        },
+        {
+          "n": 4,
+          "text": "Pool reads drop the bounds check when the ID's index range fits inside the pool's compile-time capacity, so pool[id] lowers to one address computation and load on O2, proven by jet inspect code; any ID that can fall outside keeps the check",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed: dev 4e9a517afff. On the batch29 compiler (dev 20f107f7e3d, which includes 4e9a517afff). Its C and D builds are byte-identical (SHA256.C == SHA256.D, jet e43a99f7…). The lane's only RED row was a jet repl case timeout at load ~145; rerun alone it PASSes (94 s). jet emit --asm -O2 Tests/Cases/PoolLayout/OneLineage.fixture/main.jet --fn hp_of (heroes[id].hp over Slots<Hero, 1024>, one lineage) gives movzx r12,WORD PTR [r12] (the U16 index), then mov rbx,[rbx+0x18] (entries), mov rbx,[rbx+r12*8] and mov rbx,[rbx+0x18] (.hp). One address computation and the loads; no compare or branch before the load. The only jo is the Int add after it.\nAn ID that can fall outside keeps the check: the add-only type of AddOnly.fixture keeps cmp/jae plus the tag compare (worker evidence g3-asm-addonly-hp_of).\njet inspect code is not a jet command on this compiler (Jet.UnknownCommand; jet inspect help lists none); jet emit --asm is the shipped code inspection.\ncases PoolLayout 4/0 (one_lineage_drops_stamp_and_bounds_check).",
+          "at": "2026-11-30T18:24:17.954Z"
+        },
+        {
+          "n": 5,
+          "text": "Copying a pool (Slots) never lets two copies mint the same fresh ID for different values: after copying a pool and adding a different value to each copy, an ID minted by one copy is refused or reported stale by the other (has(id) is false and the IDs compare unequal), on O0, O1 and O2. Found by the ballot review: today both has(otherID) and ai == ci are true. Proof: a case that forks a pool, adds in each branch and checks both directions.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed in dev c3a018fa698 (11-29 00:39). The design review is Docs/Audits/2026-11-28-honest-pool-id-review.md. That commit is in batch 18, whose land gate is GREEN (guards 247/0; the repo sweep of all 448 packages, $JET_SCRATCH_ROOT/sweep18, has no package worse than the earlier dev sweep). Re-run tonight on the batch-18 compiler (land-batch18 D): the golden Examples/Collections/PoolCopies forks a store, adds a different value in each copy and checks both directions: an ID minted after the fork reads as missing in the other copy (has false, get None) and the IDs compare unequal; an ID from before the fork reads in both. It also covers a copy of a copy and a compile-time store. PASS on O0/O1/O2, and the web stdout is identical to the golden. A foreign ID used with [] stops naming another store (PoolForeignID PASS on O0/O1/O2, web rc 70 with the same message).",
+          "at": "2026-11-30T01:05:53.147Z"
+        },
+        {
+          "n": 6,
+          "text": "D-POOL-CROSS-ID1 ratified option \"Tag bytes only with several lineages\": Every store and copy mints a lineage; a foreign lineage's ID reads as missing. The tag's bytes are carried only when an element type can have more than one lineage. One lineage means no tag, no compare and the card's smallest ID. Build: Per-slot tags; copies re-tag new entries. Conservative whole-program lineage count per element type picks the layout. Index width per element type. Stop path names a foreign store. Goldens include a fork that adds on both sides. Ships with the ballot's promised support: Give it its own element type for its own width; a proposed layout report names each type's width and cause. `T.reflect().layout` and the layout goldens show the size. Proven by goldens on O0/O1/O2 (and web where applicable), UI snapshots for every new or reworded diagnostic, and the targeted close gate.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed: dev 4e9a517afff, plus goldens in 20f107f7e3d. Design reviews: Docs/Audits/2026-11-30-pool-one-lineage-review.md and 2026-11-30-pool-reflected-layout-review.md. On the batch29 compiler (dev 20f107f7e3d, which includes 4e9a517afff). Its C and D builds are byte-identical (SHA256.C == SHA256.D, jet e43a99f7…). The lane's only RED row was a jet repl case timeout at load ~145; rerun alone it PASSes (94 s).\n- Per-slot tags, and copies re-tag new entries.\n- Golden Examples/Collections/PoolCopies, a fork that adds on both sides, PASS o0/o1/o2.\n- Golden Examples/Memory/Allocation/PoolForeignID (the stop path names a foreign store) PASS.\n- Conservative whole-program lineage count: case one_lineage_drops_stamp_and_bounds_check. Layout rows name each type's width and cause (one lineage gives no stamp and an 8-byte ID). causes.jet keeps the tag on every route to a second lineage, and its Layout row names the cause.\n- Golden PoolIDOneLineageReadsRemovedAsMissing PASS o0/o1/o2 and web-identical.\n- T.reflect().layout shows the size: PoolIDLayoutFollowsTheProgram (24) and PoolIDLayoutPinnedByCompileTimeRead (32), o0/o1/o2 and web.\n- No new or reworded diagnostic.\n- Worker close gate gate-h: C==D, guards 246/1 (known_failing_owner reads the live board), UI the same six standing rows, repo sweep 448 packages with 0 newly failing (JetSema/Tests is base-broken, #7071 c17).\n- Golden Tests/Run/Ownership 186/0 and Pool 9+6/0 on batch29.",
+          "at": "2026-11-30T18:24:21.369Z"
+        },
+        {
+          "n": 7,
+          "text": "D-POOL-STALE-GET1 ratified option \"One get, for reads and writes\": `c.get(k)` is the one optional lookup on lists, maps, views and `Slots`. It is a place: `?.` reads through it, and on a writable collection writes through it after one lookup. Plain `c[k]` still stops. The card's `slots[id]?.` gets a fix to `get`. Build: Add the `Slots.get` row; make `get` an optional place on writable receivers; lower on `ir_pool_find`'s live flag, a bounds test or map presence. Fix on OptionalChainOnNonOptional after an index. Goldens on every tier. Ships with the ballot's promised support: It stays an error whose fix rewrites it to `get`, safe since it never compiled. Proven by goldens on O0/O1/O2 (and web where applicable), UI snapshots for every new or reworded diagnostic, and the targeted close gate.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed in dev c3a018fa698 (11-29 00:39). The design review is Docs/Audits/2026-11-28-honest-pool-id-review.md. That commit is in batch 18, whose land gate is GREEN (guards 247/0; the repo sweep of all 448 packages, $JET_SCRATCH_ROOT/sweep18, has no package worse than the earlier dev sweep). Re-run tonight on the batch-18 compiler (land-batch18 D):\n- c.get(k) is the one optional lookup on lists, maps, views and Slots (a new Slots.get row). It is an optional place: ?. reads through it, and on a writable collection writes after one lookup. Plain c[k] still stops.\n- c[k]?. keeps E0047 OptionalChainOnNonOptional (reworded), with a fix-it to c.get(k)?.; new E0176 GetPlaceReceiver and E0177 GetPlaceValueWritesCollection.\n- Goldens: OptionalGet, PoolCopies and PoolHandles PASS on O0/O1/O2, and web output is identical to the golden.\n- UI snapshots for every new or reworded diagnostic: get_place_* 5/5 and opt_chain 2/2.",
+          "at": "2026-11-30T01:05:58.745Z"
+        },
+        {
+          "n": 8,
+          "text": "A compile-time ID<T> constant never crashes the compiler (I2): FAR: #run far(), where far() adds to a local Slots<Hero> and returns the last ID, passes sema but IR build stops with an internal error 'ir.build unlowered: struct constant field index' (found 2026-11-30 on the J0 compiler during the c4 lineage probes). It either lowers with defined meaning (a foreign-lineage ID that reads as missing in any runtime store) or sema refuses it with a registered diagnostic; a case proves it on O0/O1/O2.",
+          "status": "met",
+          "metBy": "Orchestrator",
+          "verifiedBy": null,
+          "evidence": "Landed: dev 4e9a517afff. A compile-time ID<T> constant (FAR: #run far(), far adds to a local Slots<Hero> and returns the last ID) lowers as its index under lineage tag 0, which no running store mints, so it reads as missing in every runtime store.\n- Case Tests/Cases/PoolLayout/one_lineage_drops_stamp_and_bounds_check, steps comptime_o0, comptime_o1 and comptime_o2: each prints 'false true false true 2 / missing'. PASS on the batch29 compiler (dev 20f107f7e3d, which includes 4e9a517afff). Its C and D builds are byte-identical (SHA256.C == SHA256.D, jet e43a99f7…). The lane's only RED row was a jet repl case timeout at load ~145; rerun alone it PASSes (94 s).\n- The base compiler (batch25) exits 101 with an ICE 'ir.build unlowered: … struct constant field index' on the same file.",
+          "at": "2026-11-30T18:24:23.452Z"
+        }
+      ],
+      "refs": [
+        "7059"
+      ],
+      "tags": [],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-11-28T01:52:46.426Z",
+      "updated": "2026-11-30T18:24:34.054Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 8,
+      "completedAt": "2026-11-30T18:24:34.054Z",
+      "questions": [
+        {
+          "id": "qcsdbbvt",
+          "cardId": "c0tcufgj",
+          "decisionId": "D-POOL-CAPACITY1",
+          "by": "owner",
+          "kind": "question",
+          "text": "This ballot does not mean anything to me. It sounds like a bunch of slop nonsense. I told you to give me a best of all worlds solution with all downsides engineered away",
+          "status": "answered",
+          "answer": "Redone in plain terms. A store says its limit once, when created: Slots<Enemy>.new(capacity: 1024). Helpers keep taking ordinary Slots<Enemy>. The limit lets IDs use a two-byte index; checks are dropped only where the compiler proves them unnecessary. Adding to a full store stops the program. C instead makes every add return an option, so a full store is recoverable, and B puts the limit in the type.",
+          "created": "2026-11-29T12:08:46.798Z",
+          "answeredAt": "2026-11-29",
+          "answeredBy": "Orchestrator"
+        },
+        {
+          "id": "qftqg168",
+          "cardId": "c0tcufgj",
+          "decisionId": "D-POOL-CAPACITY1",
+          "by": "owner",
+          "kind": "question",
+          "text": "Holy fucking shit youre retarded. I will not accept a ballot recommendation that has downsides. are you fucking stupid? Engineer them away. If there are any left unfixed then you arent done engineering. fuck you",
+          "status": "answered",
+          "answer": "Revised and reposted. Engineered away: the stale is_full precheck. It is replaced by a lazy add helper that builds the value only once a slot is known free; a probe showed it never runs the factory on a full store. Option C now hands a rejected value back instead of destroying it, and a new option D prepays the storage. Two costs remain, and no option removes them without changing what you are choosing. First, a plain add that returns a new ID has no ID to give when a capped store is full, so it must stop. Making it recoverable is C. Second, storage that grows on demand can allocate or fail when it grows. Prepaying it is D, which costs memory up front. My first draft claimed a universal 8-byte ID, cheap reservation on web and unlimited churn. The adversarial review disproved all three: one hot slot wears out after about 208 days at a billion reuses per second. So I removed those claims instead of hiding the costs. Wider IDs when T has several stores, and finite identity space, are ratified laws (D-POOL-CROSS-ID1) that every option pays, and they are now in the lesson. Your choice is A, C or D, and that choice decides which cost you accept.",
+          "created": "2026-11-29T15:13:04.934Z",
+          "answeredAt": "2026-11-29",
+          "answeredBy": "Orchestrator"
+        }
+      ],
+      "retiredAt": "2026-12-03T18:40:12.198Z"
     }
   ]
 }
