@@ -1,0 +1,101 @@
+/// `swap` and `replace` move values out of and into borrowed write places
+/// without extra copies, while keeping every resource closed once.
+mem: core.mem
+
+Token: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.name}") }
+    }
+}
+
+Pair: struct {
+    left: String,
+    right: String,
+}
+
+RowBuilder: struct {
+    fields: [String],
+
+    take_fields: fn(^self) -> [String] { replace(^self.fields, [String]{}) }
+}
+
+Slot: struct {
+    item: Token?,
+
+    take_item: fn(^self) -> Token? { replace(^self.item, None) }
+}
+
+non_stopping_tag: fn(s: String) -[!Panic]> Int { s.len() }
+
+manual_rotate: fn(p: ^Pair) {
+    held: p.left.move()
+    tag: non_stopping_tag(held)
+    p.left = p.right.move()
+    p.right = held.move()
+    print("rotated {tag} -> {p.left}/{p.right}")
+}
+
+test_close_resources: fn() {
+    ^t1: Token{name: "one"}
+    ^t2: Token{name: "two"}
+    swap(^t1, ^t2)
+    print("tokens {t1.name} {t2.name}")
+
+    ^slot: Slot{item: Val(Token{name: "slot_a"})}
+    old_opt: slot.take_item()
+    if old_opt == .Val(tok) { print("slot_old {tok.name}") }
+    replaced: replace(^t1, Token{name: "three"})
+    print("replaced {replaced.name} now {t1.name}")
+}
+
+test_shadowing: fn() {
+    replace: fn(x: Int) -> Int { x + 10 }
+    ^name: "old"
+    prev: mem.replace(^name, "new")
+    print("shadow {replace(5)} {prev}->{name}")
+}
+
+run: fn() {
+    // Ambient swap on scalars, strings, structs, and Close resources.
+    ^a: 10
+    ^b: 20
+    swap(^a, ^b)
+    print("ints {a} {b}")
+
+    ^s1: "alpha"
+    ^s2: "beta"
+    swap(^s1, ^s2)
+    print("strings {s1} {s2}")
+
+    ^p: Pair{left: "first", right: "second"}
+    swap(^p.left, ^p.right)
+    print("pair {p.left} {p.right}")
+    manual_rotate(^p)
+
+    // Ambient replace on fields of ^self and Option fields.
+    ^builder: RowBuilder{fields: ["a", "b", "c"]}
+    taken_rows: builder.take_fields()
+    print("rows {taken_rows.len()} left {builder.fields.len()}")
+
+    // Ambient swap and replace on Close resources (each closes exactly once).
+    test_close_resources()
+
+    // List.swap including same-index no-op.
+    ^xs: ["x", "y", "z"]
+    xs.swap(0, 2)
+    xs.swap(1, 1)
+    print("list {xs[0]} {xs[1]} {xs[2]}")
+
+    // Map.swap including same-key no-op.
+    ^m: ["k1": "v1", "k2": "v2"]
+    m.swap("k1", "k2")
+    m.swap("k1", "k1")
+    v1: m["k1"]
+    v2: m["k2"]
+    print("map {v1} {v2}")
+
+    // User-defined binding shadows ambient replace while core.mem still works.
+    test_shadowing()
+}

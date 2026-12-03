@@ -326,6 +326,9 @@ SemaOwnershipShareSite: struct {
 SemaOwnershipMovedPlace: struct {
     place: SemaOwnershipPlace,
     origin: SemaOwnershipMoveOrigin,
+    borrowed_gap: Bool{false},
+    holder_id: SymbolID?{None},
+    unbalanced_gap: Bool{false},
 }
 
 SemaOwnershipLoan: struct {
@@ -429,6 +432,9 @@ SemaOwnershipState: struct {
     // moves into a consuming parameter; the call ownership check records the
     // move, so a later use of the field is E0121.
     exact_field_takes: [Span]{[Span]{}},
+    // Unmarked take-parameter argument spans promoted to Move by
+    // NeedsImplicitClone; these do not open borrowed-place gaps.
+    promoted_take_spans: [Span]{[Span]{}},
     // Run-once lambdas found in this function, and the bindings holding them.
     once_lambdas: [SemaOwnershipOnceLambda]{[SemaOwnershipOnceLambda]{}},
     // Lambda bindings that write a capture, by binding key.
@@ -781,6 +787,9 @@ sema_ownership_moved_snapshot: fn(source: SemaOwnershipMovedPlace) -> SemaOwners
     SemaOwnershipMovedPlace{
         place: sema_ownership_place_snapshot(source.place),
         origin: source.origin,
+        borrowed_gap: source.borrowed_gap,
+        holder_id: if source.holder_id == .Val(id) { Val(SymbolID{id: id.id}) } else { None },
+        unbalanced_gap: source.unbalanced_gap,
     }
 }
 
@@ -4315,12 +4324,16 @@ sema_ownership_unmarked_moves_name: fn(tables: ASTTables, own: ASTTables, expr: 
 }
 
 sema_ownership_mark_move_as: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, consumer: String, unmarked: Bool, diagnostics: ^[Diagnostic]) -> Bool {
+    sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, expr, scopes, consumer, unmarked, false, ^diagnostics)
+}
+
+sema_ownership_mark_move_with_gap: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, state: ^SemaOwnershipState, expr: ExprNode, scopes: SemaScopeTable, consumer: String, unmarked: Bool, allow_borrowed_gap: Bool, diagnostics: ^[Diagnostic]) -> Bool {
     // A `#SingleUse` name an owning position wraps in `Val`, `Ok` or `Err`
     // (`return Ok(block)`) moves into the wrapper with its duty; it never
     // copies, so the wrapper's move is the name's own.
     wrapped: if ast_over_expr_kind(tables, own, expr) == .Ident { false } else { true }
     if unmarked && wrapped && sema_ownership_moved_name(program.registration_graph.interner.names, tables, own, expr) == .Val(inner) && sema_single_use_argument(program.registration_graph.interner.names, tables, own, state, inner, scopes) != None {
-        return sema_ownership_mark_move_as(^type_delta, tables, own, program, environment, ^state, inner, scopes, consumer, unmarked, ^diagnostics)
+        return sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, inner, scopes, consumer, unmarked, allow_borrowed_gap, ^diagnostics)
     }
     // A share site copies; the source stays usable.
     if unmarked && sema_ownership_is_share_site(state, ast_over_expr_span(tables, own, expr)) { return true }
@@ -4369,19 +4382,27 @@ sema_ownership_mark_move_as: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // consuming receiver, a task or a capture arrives here as a bare name and
     // is refused the same way (E0201): a read or write parameter, a `:` name
     // that reads a field or element through a view, or a loop name over a
-    // borrowed collection. An unmarked last use (`implicit_take_ok`) is not an
-    // exact mark and keeps the share-or-move rule.
+    // borrowed collection. An explicit `.move()` on a `^` write parameter or
+    // named write window opens a tracked moved-out gap that must be refilled.
+    ^opens_borrowed_gap: false
     if !unmarked && binding != None && sema_ownership_unmarked_moves_name(tables, own, expr) && !sema_ownership_expr_site_listed(tables, own, state.implicit_take_ok, expr) {
         info: binding
         if sema_ownership_binding_is_borrowed_param(info) {
-            param_type: type_name(info.symbol.ty ?? Type.Named{name: "T"})
-            diagnostics.push(sema_error("E0201", ast_over_expr_span(tables, own, expr), "`{info.symbol.name}` cannot be moved from borrowed storage", "`{info.symbol.name}` is a read or write parameter, so its caller keeps the value; moving it here would copy it", "write `{info.symbol.name}.copy()` when {consumer} should receive a copy, or declare the parameter `{info.symbol.name}: ^^{param_type}` so the caller hands the value over"))
-            return false
+            if allow_borrowed_gap && info.access == AccessConvention.Write {
+                opens_borrowed_gap = true
+            } else {
+                param_type: type_name(info.symbol.ty ?? Type.Named{name: "T"})
+                diagnostics.push(sema_error("E0201", ast_over_expr_span(tables, own, expr), "`{info.symbol.name}` cannot be moved from borrowed storage", "`{info.symbol.name}` is a read or write parameter, so its caller keeps the value; moving it here would copy it", "write `{info.symbol.name}.copy()` when {consumer} should receive a copy, or declare the parameter `{info.symbol.name}: ^^{param_type}` so the caller hands the value over"))
+                return false
+            }
         }
         if info.place_alias {
             diagnostics.push(sema_ownership_diag_place_alias_move(info.symbol.name, consumer, ast_over_expr_span(tables, own, expr)))
             return false
         }
+    }
+    if !unmarked && allow_borrowed_gap && binding == .Val(info) && info.symbol.kind == SymbolKind.Parameter && info.access == AccessConvention.Write {
+        opens_borrowed_gap = true
     }
     // Named write windows keep ownership with their source. A read payload or
     // view binding is an ordinary local, so moving it is no E0201. A borrowed
@@ -4398,6 +4419,9 @@ sema_ownership_mark_move_as: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         }
     }
     borrowed: !carrier && sema_ownership_write_view_exists_for_expr(program.registration_graph.interner.names, tables, own, state, expr, scopes)
+    if borrowed && !unmarked && allow_borrowed_gap {
+        opens_borrowed_gap = true
+    }
     loop place in places {
         if !unmarked && sema_ownership_reject_partial_static_move(tables, own, state, place, expr, ^diagnostics) {
             return false
@@ -4410,7 +4434,7 @@ sema_ownership_mark_move_as: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             diagnostics.push(sema_ownership_diag_moved(program.registration_graph.interner, type_delta, sema_ownership_place_name(deferred.place), deferred.origin, ast_over_expr_span(tables, own, expr)))
             return false
         }
-        if borrowed {
+        if borrowed && !opens_borrowed_gap {
             diagnostics.push(sema_error("E0201", ast_over_expr_span(tables, own, expr), "`{sema_ownership_place_name(place)}` cannot be moved from borrowed storage", "read and write parameters and named windows keep ownership with their source", "copy the value, or declare the parameter `^^T` to take ownership"))
             return false
         }
@@ -4439,7 +4463,13 @@ sema_ownership_mark_move_as: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         ^origin: sema_ownership_move_origin(program.registration_graph.interner, ^type_delta, tables, own, expr, move_ty, consumer, unmarked, scopes.copies_explicit)
         // A `#SingleUse` value keeps its exact move; it never copies.
         if sema_single_use_key(state, places[0].root_id) { origin.share_ty = type_none() }
+        before_count: state.moved.len()
         sema_ownership_record_moved_places(program.registration_graph.interner.names, tables, own, ^state, expr, places, scopes, unmarked, origin)
+        if opens_borrowed_gap {
+            loop gap_index in before_count..<state.moved.len() {
+                state.moved[gap_index].borrowed_gap = true
+            }
+        }
     }
     // An exact move out of a part of a `^` parameter empties that part, a
     // write the mark allowed.
@@ -4582,7 +4612,7 @@ sema_ownership_consume_expression: fn(type_delta: ^[InternerDelta], tables: ASTT
             if !sema_ownership_check_expression(^type_delta, tables, ^own, program, environment, ^state, value, scopes, ^diagnostics) { return false }
             // Exact projected takes enter the same recorder as whole roots.
             if sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, own, value, scopes, state).len() > 0 {
-                if !sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, value, scopes, consumer, ^diagnostics) {
+                if !sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, value, scopes, consumer, false, true, ^diagnostics) {
                     return false
                 }
                 sema_ownership_label_moves(^state, ast_over_expr_span(tables, own, value), mark_span)
@@ -4917,7 +4947,8 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
                 diagnostics.push(sema_ownership_diag_take_while_lent(sema_ownership_taken_name(program.registration_graph.interner.names, tables, own, arg, places), callee, ast_over_expr_source_span(tables, own, arg.expr)))
                 skip
             }
-            if !sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, sema_ownership_callee_text(callee), ^diagnostics) {
+            explicit_gap: !sema_ownership_promoted_take(tables, own, state, arg.expr)
+            if !sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, sema_ownership_callee_text(callee), false, explicit_gap, ^diagnostics) {
                 accepted = false
             }
         }
@@ -4928,7 +4959,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
                 if sema_ownership_place_moved(state, place) != None { moved_before = true }
             }
             if !moved_before {
-                if sema_ownership_mark_move(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, "`{sema_expression_move_mark_text(program.registration_graph.interner.names, tables, own, arg.expr)}.move()`", ^diagnostics) {
+                if sema_ownership_mark_move_with_gap(^type_delta, tables, own, program, environment, ^state, arg.expr, scopes, "`{sema_expression_move_mark_text(program.registration_graph.interner.names, tables, own, arg.expr)}.move()`", false, true, ^diagnostics) {
                     sema_ownership_label_moves(^state, ast_over_expr_span(tables, own, arg.expr), ast_over_expr_source_span(tables, own, arg.expr))
                 } else { accepted = false }
             }
@@ -5044,6 +5075,155 @@ sema_ownership_exact_field_take: fn(tables: ASTTables, own: ASTTables, state: Se
         }
     }
     false
+}
+
+sema_ownership_promoted_take: fn(tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode) -> Bool {
+    span: ast_over_expr_span(tables, own, expr)
+    loop site in state.promoted_take_spans {
+        if sema_ownership_span_same(site, span) { return true }
+    }
+    false
+}
+
+sema_ownership_effects_deny_panic: fn(effects: [EffectRowEntry]?) -> Bool {
+    if effects == .Val(entries) {
+        loop entry in entries {
+            if entry.name.starts_with("!") && sema_effect_root(entry.name.slice(1, entry.name.len())) == "Panic" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+sema_ownership_signature_denies_panic: fn(type_table: Interner, type_delta: [InternerDelta], signature: TypeID) -> Bool {
+    if types_view(type_table, type_delta, signature) == .Fn(_, _, effect_bound, _, _, _) {
+        return sema_ownership_effects_deny_panic(effect_bound)
+    }
+    false
+}
+
+sema_ownership_callable_denies_panic: fn(type_table: Interner, type_delta: [InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, symbol_id: SymbolID, signature: TypeID) -> Bool {
+    if sema_ownership_signature_denies_panic(type_table, type_delta, signature) { return true }
+    graph: program.registration_graph
+    if sema_registration_callable_row_of(graph, symbol_id) == .Val(row) {
+        return if row == {
+            .Function(module_index, index) -> sema_ownership_effects_deny_panic(graph.modules[module_index].functions[index].declaration.declared_effects)
+            .NominalMethod(module_index, owner, index) -> sema_ownership_effects_deny_panic(graph.modules[module_index].nominals[owner].methods[index].declaration.declared_effects)
+            .ImplMethod(module_index, owner, index) -> sema_ownership_effects_deny_panic(graph.modules[module_index].impls[owner].methods[index].declaration.declared_effects)
+            .Foreign(_, _) -> false
+        }
+    }
+    if sema_scope_resolve_declaration(environment, program, symbol_id) == .Val(.Func(func)) {
+        return sema_ownership_effects_deny_panic(func.declared_effects)
+    }
+    false
+}
+
+sema_ownership_gap_reported: fn(diagnostics: [Diagnostic], span: Span) -> Bool {
+    loop existing in diagnostics {
+        if existing.code != "E0201" { skip }
+        if existing.span == .Val(known) {
+            if sema_ownership_span_same(known, span) { return true }
+        }
+    }
+    false
+}
+
+sema_ownership_diag_borrowed_gap: fn(place_name: String, move_span: Span, span: Span, reason: String, scopes: SemaScopeTable) -> Diagnostic {
+    swap_name: if sema_call_gate_is_unshadowed("swap", scopes) { "swap" } else { "mem.swap" }
+    replace_name: if sema_call_gate_is_unshadowed("replace", scopes) { "replace" } else { "mem.replace" }
+    what: "borrowed place `{place_name}` is moved out and not refilled before {reason}"
+    why: "the caller still owns `{place_name}`, so leaving a moved-out gap across {reason} would leave borrowed storage empty"
+    fix: "refill `{place_name}` before {reason}, or use `{replace_name}(^{place_name}, replacement)` or `{swap_name}(^{place_name}, ^other)` so the place is never empty"
+    ^diagnostic: sema_error("E0201", span, what, why, fix)
+    if move_span.start != span.start || move_span.end != span.end {
+        diagnostic = diagnostic_with_label(^^diagnostic, move_span, "value moved out here")
+    }
+    diagnostic
+}
+
+sema_ownership_origin_span: fn(origin: SemaOwnershipMoveOrigin) -> Span {
+    if origin.label_span == .Val(s) { s } else { origin.span }
+}
+
+sema_ownership_has_overlapping_gap: fn(list: [SemaOwnershipMovedPlace], place: SemaOwnershipPlace) -> Bool {
+    loop candidate in list {
+        if candidate.borrowed_gap && sema_ownership_places_overlap(candidate.place, place) {
+            return true
+        }
+    }
+    false
+}
+
+sema_ownership_attach_gap_holder: fn(state: ^SemaOwnershipState, init_span: Span, holder: SymbolID) {
+    loop index in 0..<state.moved.len() {
+        if !state.moved[index].borrowed_gap || state.moved[index].holder_id != None { skip }
+        label: sema_ownership_origin_span(state.moved[index].origin)
+        if (label.start >= init_span.start && label.end <= init_span.end) || (state.moved[index].origin.span.start >= init_span.start && state.moved[index].origin.span.end <= init_span.end) {
+            state.moved[index].holder_id = Val(SymbolID{id: holder.id})
+        }
+    }
+}
+
+sema_ownership_check_borrowed_gaps_exit: fn(state: SemaOwnershipState, reason: String, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    loop entry in state.moved {
+        if !entry.borrowed_gap { skip }
+        move_span: sema_ownership_origin_span(entry.origin)
+        report_span: if span.end > span.start { span } else { move_span }
+        if sema_ownership_gap_reported(diagnostics, report_span) { skip }
+        diagnostics.push(sema_ownership_diag_borrowed_gap(sema_ownership_place_name(entry.place), move_span, report_span, reason, scopes))
+    }
+}
+
+sema_ownership_check_borrowed_gaps_loop_exit: fn(state: SemaOwnershipState, body_depth: Int, reason: String, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    loop entry in state.moved {
+        if !entry.borrowed_gap { skip }
+        holder_inside: if entry.holder_id == .Val(holder) { sema_ownership_key_declared_from(state, holder, body_depth) } else { true }
+        if !holder_inside { skip }
+        move_span: sema_ownership_origin_span(entry.origin)
+        report_span: if span.end > span.start { span } else { move_span }
+        if sema_ownership_gap_reported(diagnostics, report_span) { skip }
+        diagnostics.push(sema_ownership_diag_borrowed_gap(sema_ownership_place_name(entry.place), move_span, report_span, reason, scopes))
+    }
+}
+
+sema_ownership_check_borrowed_gaps_call: fn(state: SemaOwnershipState, callee: String, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    loop entry in state.moved {
+        if !entry.borrowed_gap { skip }
+        if sema_ownership_gap_reported(diagnostics, span) { skip }
+        diagnostics.push(sema_ownership_diag_borrowed_gap(sema_ownership_place_name(entry.place), sema_ownership_origin_span(entry.origin), span, "calling `{callee}`, which can stop", scopes))
+    }
+}
+
+sema_ownership_check_borrowed_gaps_scope_end: fn(state: SemaOwnershipState, duty_depth: Int, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    depth: state.scope_depth
+    loop entry in state.moved {
+        if !entry.borrowed_gap { skip }
+        move_span: sema_ownership_origin_span(entry.origin)
+        if depth <= 1 || depth <= duty_depth {
+            if !sema_ownership_gap_reported(diagnostics, move_span) {
+                diagnostics.push(sema_ownership_diag_borrowed_gap(sema_ownership_place_name(entry.place), move_span, move_span, "the function returns", scopes))
+            }
+            skip
+        }
+        if entry.holder_id == .Val(holder) && sema_ownership_key_declared_from(state, holder, depth) {
+            if !sema_ownership_gap_reported(diagnostics, move_span) {
+                diagnostics.push(sema_ownership_diag_borrowed_gap(sema_ownership_place_name(entry.place), move_span, move_span, "this scope ends", scopes))
+            }
+        }
+    }
+}
+
+sema_ownership_check_unbalanced_gaps: fn(state: ^SemaOwnershipState, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) {
+    loop index in 0..<state.moved.len() {
+        if !state.moved[index].borrowed_gap || !state.moved[index].unbalanced_gap { skip }
+        move_span: sema_ownership_origin_span(state.moved[index].origin)
+        if !sema_ownership_gap_reported(diagnostics, move_span) {
+            diagnostics.push(sema_ownership_diag_borrowed_gap(sema_ownership_place_name(state.moved[index].place), move_span, move_span, "branches merge", scopes))
+        }
+        state.moved[index].unbalanced_gap = false
+    }
 }
 
 // The move of an eligible unmarked take argument: an exact move whose origin
@@ -8598,20 +8778,37 @@ sema_ownership_path_join: fn(index: SemaOwnershipState, fork: SemaOwnershipFork,
     loop moved in then_path.moved {
         if !sema_ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
             sema_ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
-            merged_moves.push(moved.copy())
+            ^entry: moved.copy()
+            if entry.borrowed_gap {
+                on_other: if has_else {
+                    sema_ownership_has_overlapping_gap(else_path.moved, entry.place)
+                } else {
+                    sema_ownership_has_overlapping_gap(fork.moved, entry.place)
+                }
+                if !on_other { entry.unbalanced_gap = true }
+            }
+            merged_moves.push(^^entry)
         }
     }
     loop moved in else_path.moved {
         if !sema_ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
             sema_ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
-            merged_moves.push(moved.copy())
+            ^entry: moved.copy()
+            if entry.borrowed_gap && !sema_ownership_has_overlapping_gap(then_path.moved, entry.place) {
+                entry.unbalanced_gap = true
+            }
+            merged_moves.push(^^entry)
         }
     }
     if !has_else {
         loop moved in fork.moved {
             if !sema_ownership_moved_covered(merged_moves, move_slots, move_rows, moved) {
                 sema_ownership_id_bucket_add(^move_slots, ^move_rows, moved.place.root_id, merged_moves.len())
-                merged_moves.push(sema_ownership_moved_snapshot(moved))
+                ^entry: sema_ownership_moved_snapshot(moved)
+                if entry.borrowed_gap && !sema_ownership_has_overlapping_gap(then_path.moved, entry.place) {
+                    entry.unbalanced_gap = true
+                }
+                merged_moves.push(^^entry)
             }
         }
     }
@@ -8837,6 +9034,14 @@ sema_ownership_check_loop_move_backedge: fn(type_table: Interner, type_delta: [I
     ^remove_indices: [Int]{}
     loop index in 0..<state.moved.len() {
         if !sema_ownership_loop_move_repeats(state, frame, state.moved[index]) { skip }
+        if state.moved[index].borrowed_gap {
+            move_span: sema_ownership_origin_span(state.moved[index].origin)
+            if !sema_ownership_gap_reported(diagnostics, move_span) {
+                place_name: sema_ownership_place_name(state.moved[index].place)
+                diagnostics.push(sema_error("E0201", move_span, "borrowed place `{place_name}` is moved out and not refilled before the next loop iteration", "the caller still owns `{place_name}`, so leaving a moved-out gap across a loop backedge would leave borrowed storage empty", "refill `{place_name}` before the loop repeats, or use `replace(^{place_name}, replacement)` or `swap(^{place_name}, ^other)` so the place is never empty"))
+            }
+            skip
+        }
         if !sema_ownership_moved_reported(diagnostics, state.moved[index].origin.span) {
             sema_ownership_report_moved_into(type_table, type_delta, ^state.share_found, state.moved[index], state.moved[index].place, state.moved[index].origin.span, ^diagnostics)
         }

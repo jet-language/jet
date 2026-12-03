@@ -2496,6 +2496,33 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, symbol
         ir_end(^b.f, b.line)
         return Val(result)
     }
+    // `swap(a, b)`: both keys must be present (a missing key stops, as
+    // `m[key]` does); their values trade places in storage with no clone,
+    // drop, or allocation. Swapping a key with itself is a safe no-op.
+    if symbol == "jet_map_swap" {
+        if operands.len() != 3 || operands[1] < 0 || operands[2] < 0 {
+            return Val(ir_fail_slot(^b, span, "Map swap without two keys"))
+        }
+        first_key: ir_adapt(^m, p, ^b, operands[1], shape.key.ty, span)
+        second_key: ir_adapt(^m, p, ^b, operands[2], shape.key.ty, span)
+        if ir_failed(b) { return Val(-1) }
+        ir_make_unique(^m, p, ^b, subject)
+        left: ir_map_value_address(^m, p, ^b, row, subject, first_key)
+        right: ir_map_value_address(^m, p, ^b, row, subject, second_key)
+        ir_release(m, ^b, first_key)
+        ir_release(m, ^b, second_key)
+        if ir_failed(b) || left < 0 || right < 0 { return Val(-1) }
+        val_size: m.types[shape.value.ty].size
+        if val_size > 0 {
+            diff: ir_bool_op(p, ^m, ^b, IROp.Ne, left, right)
+            ir_open_if(^b.f, diff, b.line)
+            width: ir_word_const(^m, ^b, val_size)
+            held: ir_out_slot(p, ^m, ^b, (val_size + 7) /% 8)
+            ir_list_swap_bytes(p, ^m, ^b, left, right, held, width)
+            ir_end(^b.f, b.line)
+        }
+        return Val(-1)
+    }
     // `slice(keys)`: a new Map of copies of the entries under the listed keys.
     if symbol == "jet_map_slice_keys_kernel" {
         if operands.len() != 2 || operands[1] < 0 {

@@ -553,6 +553,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             if ir_body_node_is_int_lit(p, b, init) { b.fresh[value] = true }
             ir_bind_local(^m, p, ^b, local, value, span)
             bound: b.bindings[b.bindings.len() - 1].slot
+            ir_gap_bind_holder(^b, value, bound)
             ir_close_arm(^m, p, ^b, bound, false, span)
         }
         .Assign(place, op, value, line, span) -> {
@@ -575,7 +576,8 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                     return ir_fail(^b, span, "assignment place")
                 }
             }
-            if op == None {
+            open_gap: op == None && binding.write && ir_gap_has_open(b, binding.slot, "")
+            if op == None && !open_gap {
                 if ir_self_append(^m, p, ^b, binding, value, span) {
                     return
                 }
@@ -645,17 +647,20 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             // The variable's old value ends here when it owns it (a write
             // parameter's or cell's holder owns the value behind the address).
             owned: ir_own(^m, p, ^b, result)
+            had_gap: op == None && binding.write && ir_gap_clear(^b, binding.slot, "")
             if binding.write && ir_kind_of(m, b, binding.slot) == .Aggregate {
-                // The caller's value is replaced in place: its old value
-                // closes and ends here, the new one's bytes move into its
-                // storage. Nothing moves out of a write parameter (E0201),
-                // so the old value is whole.
-                if !ir_close_fresh(^m, p, ^b, binding.slot, span) {
-                    return
+                // The caller's value is replaced in place: unless this write
+                // refills a moved-out gap, its old value closes and ends here,
+                // and the new one's bytes move into its storage.
+                if !had_gap {
+                    if !ir_close_fresh(^m, p, ^b, binding.slot, span) {
+                        return
+                    }
+                    if ir_has_drop(m, b, binding.slot) {
+                        ir_emit(^b.f, IROp.Drop, -1, binding.slot, -1, -1, b.line)
+                    }
                 }
-                if ir_has_drop(m, b, binding.slot) {
-                    ir_emit(^b.f, IROp.Drop, -1, binding.slot, -1, -1, b.line)
-                }
+                ir_close_disarm(^b, owned)
                 size: m.types[b.f.slot_type[binding.slot]].size
                 ir_emit(^b.f, IROp.CopyBytes, -1, binding.slot, owned, size, b.line)
                 b.fresh[owned] = false
@@ -666,17 +671,17 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             // A variable that closes its value closes the old one first,
             // while it is still whole, as its scope end does: its drop
             // follows. So does a write parameter's old value behind its
-            // address, which is whole.
+            // address unless this write refills a moved-out gap.
             if binding.indirect < 0 { ir_close_now(^b, binding.slot) }
-            if binding.indirect >= 0 && binding.write && !ir_close_fresh(^m, p, ^b, current, span) {
+            if !had_gap && binding.indirect >= 0 && binding.write && !ir_close_fresh(^m, p, ^b, current, span) {
                 return
             }
             // The right side may have moved the old value out (`x = f(x)`,
             // `x = [T]{T{part: x}}`): only a value the variable still owns ends.
             still: ir_owned_binding(b, binding.slot)
-            if (still || binding.indirect >= 0) && ir_has_drop(m, b, current) {
+            if !had_gap && (still || binding.indirect >= 0) && ir_has_drop(m, b, current) {
                 ir_emit(^b.f, IROp.Drop, -1, current, -1, -1, b.line)
-            } else if ir_live_flag(b, binding.slot) >= 0 && ir_has_drop(m, b, current) {
+            } else if !had_gap && ir_live_flag(b, binding.slot) >= 0 && ir_has_drop(m, b, current) {
                 // Some paths moved it: the old value ends where it was kept.
                 live: ir_live_flag(b, binding.slot)
                 ir_open_if(^b.f, live, b.line)
@@ -684,14 +689,17 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 ir_end(^b.f, b.line)
             }
             if binding.indirect >= 0 {
+                ir_close_disarm(^b, owned)
                 ir_emit(^b.f, IROp.Store, -1, binding.slot, 0, owned, b.line)
                 b.fresh[owned] = false
                 ir_move_stored(^m, p, ^b, b.f.slot_type[owned], binding.slot, 0)
+                if !binding.write && op == None { ir_gap_bind_holder(^b, right, binding.slot) }
                 return
             }
             if ir_kind_of(m, b, binding.slot) == .Aggregate {
                 ir_assign_aggregate(m, ^b, binding.slot, owned, still)
             } else { ir_store(^m, p, ^b, binding.slot, owned) }
+            if !binding.write && op == None { ir_gap_bind_holder(^b, right, binding.slot) }
             // A variable bound before an open `#Context(allocator: a)` block
             // holds its values where it was bound (BuildMove.jet).
             ir_move_binding(^m, p, ^b, binding.slot)
@@ -1747,8 +1755,11 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
         }
         // An emptying write (`= ""`, `= [T]{}`) has no effects of its own,
         // so the place may come first: a field holding the String or List
-        // inline is emptied in place (ir_clear_member).
-        emptying: op == None && (ir_empty_string_literal(^m, p, b, value) || ir_empty_list_literal(^m, p, b, value))
+        // inline is emptied in place (ir_clear_member), unless the field
+        // currently holds an open moved-out gap.
+        gap_key: if op == None { ir_gap_place_key(p, b, place) } else { None }
+        has_open_gap: if gap_key == .Val(gk) { ir_gap_has_open(b, gk.root, gk.path) } else { false }
+        emptying: op == None && !has_open_gap && (ir_empty_string_literal(^m, p, b, value) || ir_empty_list_literal(^m, p, b, value))
         ^right: -1
         if !emptying {
             right = ir_expr(^m, p, ^b, value)
@@ -1820,16 +1831,20 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
             }
         }
         // The old value closes before it ends, unless it moved out
-        // (ir_close_overwritten). A recursive edge's old value drops with
-        // its wrapper box, the aggregate's own; the write gives it a new one.
-        ir_close_overwritten(^m, p, ^b, base, member, span)
-        if {
-            member.boxed -> ir_wrapper_drop(p, ^m, ^b, base, member)
-            m.types[member.ty].drop.id != U32{0} -> {
-                old: ir_member_read(^m, ^b, base, member)
-                ir_drop_part(p, ^m, ^b, old)
+        // (ir_close_overwritten) or this write refills a moved-out gap.
+        // A recursive edge's old value drops with its wrapper box, the
+        // aggregate's own; the write gives it a new one.
+        had_gap: if gap_key == .Val(gk) { ir_gap_clear(^b, gk.root, gk.path) } else { false }
+        if !had_gap {
+            ir_close_overwritten(^m, p, ^b, base, member, span)
+            if {
+                member.boxed -> ir_wrapper_drop(p, ^m, ^b, base, member)
+                m.types[member.ty].drop.id != U32{0} -> {
+                    old: ir_member_read(^m, ^b, base, member)
+                    ir_drop_part(p, ^m, ^b, old)
+                }
+                else -> {}
             }
-            else -> {}
         }
         ir_member_write(^m, p, ^b, base, member, result, base)
         ir_move_member_stored(^m, p, ^b, base, member)
@@ -2402,6 +2417,8 @@ ir_expr_slot_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, expression: Int, 
         .Move(value) -> {
             taken: ir_move_member(^m, p, ^b, value, span)
             if taken != -2 { return taken }
+            param_taken: ir_move_write_param(^m, p, ^b, value, span)
+            if param_taken != -2 { return param_taken }
             slot: ir_expr(^m, p, ^b, value)
             b.moving = slot
             return slot

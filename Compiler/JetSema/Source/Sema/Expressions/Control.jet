@@ -1864,6 +1864,8 @@ sema_expression_try: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: 
     // Explicit `?` owns its operand's carrier: the call root must not
     // propagate a second time before this check sees it.
     inner: sema_check_expression_carrier(^type_delta, tables, value, type_none(), program, environment, ^check) ?? return None
+    try_reason: if is_option { "early exit through `?`" } else { "early exit through `!`" }
+    sema_ownership_check_borrowed_gaps_exit(check.state, try_reason, span, check.scopes, ^check.diagnostics)
     if !is_option && try_id != AST_NODE_GENERATED && types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, inner.ty)) == .Option(_) {
         sema_expression_bang_on_optional(type_delta, tables, "!", inner.ty, span, value, span.end, program, environment, ^check)
         return None
@@ -2249,6 +2251,7 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
         sema_ownership_fork_rollback(^check.state, fork)
         joined: sema_ownership_path_join(check.state, fork, sema_ownership_fork_base(fork), fallback_path, true, check.state.share_found)
         sema_ownership_fork_apply(^check.state, joined)
+    sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
         sema_ownership_fork_close(^check.state, fork)
     } else {
         // A diverging fallback still reads what it names: its references
@@ -2546,9 +2549,12 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             // E0140: this route leaves like a `return` statement (the
             // returned value was moved above).
-            sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", Span{start: return_span.start, end: return_span.start + "return".len()}, ^check.diagnostics)
+            or_ret_span: Span{start: return_span.start, end: return_span.start + "return".len()}
+            sema_single_use_check_exit(^check.state, check.context.duty_scope_depth, "return", or_ret_span, ^check.diagnostics)
+            sema_ownership_check_borrowed_gaps_exit(check.state, "`return`", or_ret_span, check.scopes, ^check.diagnostics)
         }
         .Panic(name_span, args) -> {
+            sema_ownership_check_borrowed_gaps_call(check.state, "panic", name_span, check.scopes, ^check.diagnostics)
             if args.len() != 1 {
                 check.diagnostics.push(sema_error("E0103", name_span, "`panic` needs exactly one message", "a panic report needs something to show the user", "write `or panic(\"message\")`"))
                 return None
@@ -4194,6 +4200,7 @@ sema_expression_if: fn(type_delta: ^[InternerDelta], tables: ASTTables, conditio
     sema_single_use_check_paths(^check, single_use_moves)
     joined: sema_ownership_branch_join(check.state, fork, then_path, else_path, then_reaches_merge, else_reaches_merge, check.state.share_found)
     sema_ownership_fork_apply(^check.state, joined)
+    sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
     sema_ownership_fork_close(^check.state, fork)
     // A share site found on an arm that leaves is still found.
     loop site in then_path.share_found { sema_ownership_note_share_found(^check.state, site) }
@@ -4368,6 +4375,7 @@ sema_expression_type_table: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     base: sema_ownership_fork_base(fork)
     joined: if sema_ownership_paths_join(check.state, fork, ^reaching) == .Val(merged) { sema_ownership_path_join(check.state, fork, merged, merged, true, check.state.share_found) } else { sema_ownership_path_join(check.state, fork, base, base, false, check.state.share_found) }
     sema_ownership_fork_apply(^check.state, joined)
+    sema_ownership_check_unbalanced_gaps(^check.state, check.scopes, ^check.diagnostics)
     sema_ownership_fork_close(^check.state, fork)
     loop site in arm_found { sema_ownership_note_share_found(^check.state, site) }
     // Types are an open set, so a type table ends in `else`.

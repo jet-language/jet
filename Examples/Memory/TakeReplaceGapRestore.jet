@@ -1,0 +1,36 @@
+/// When a runtime stop fires while a borrowed write place has an open
+/// moved-out gap, the stop path restores the moved value back into the
+/// borrowed place and disarms the local holder before unwind runs.
+Token: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.name}") }
+    }
+}
+
+Holder: struct {
+    token: Token,
+}
+
+fail_during_gap: fn(h: ^Holder, nums: [Int], idx: Int) {
+    held: h.token.move()
+    v: nums[idx]
+    h.token = Token{name: "new-{v}"}
+    print("unreachable {held.name}")
+}
+
+run: fn() {
+    ^h: Holder{token: Token{name: "original"}}
+    defer print("caller_sees {h.token.name}")
+    print("before {h.token.name}")
+    fail_during_gap(^h, [10, 20], 5)
+}
+
+#Test("gap restore leaves borrowed place intact across expect_fail") {
+    ^h: Holder{token: Token{name: "original"}}
+    .expect_fail {
+        fail_during_gap(^h, [10, 20], 5)
+    }
+    assert_eq(h.token.name, "original")
+}

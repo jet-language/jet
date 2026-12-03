@@ -1222,6 +1222,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         required_is_copy: sema_copy_is_copy(^type_delta, required, environment, program, check.context.generic_params)
         if !noted_take && decision == SemaCallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner && !parameter.variadic && !value_is_copy && !required_is_copy && !sema_ownership_argument_is_function_item(program.registration_graph.interner.names, tables, check.tables_own, args[index], check.scopes) {
             args[index].convention = AccessConvention.Move
+            check.state.promoted_take_spans.push(ast_over_expr_span(tables, check.tables_own, args[index].expr))
             if !sema_pin_check_move(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, args[index].expr) {
                 complete = false
                 skip
@@ -1234,8 +1235,8 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // that only a last-use proof turns into a move. A plain name noted as
         // the call's implicit take moves the same way: a call never copies on
         // its own. A read parameter or its field has no storage to give up:
-        // E0201, never a silent copy. A write parameter's field keeps the
-        // refill move the last-use pass proves.
+        // E0201, never a silent copy. A write parameter or its field keeps the
+        // explicit move for gap tracking.
         taken_convention: args[index].convention == AccessConvention.Move || noted_take
         consuming_mark: !default_in_owner && parameter.convention == AccessConvention.Move && !parameter.variadic && taken_convention && !value_is_copy
         marked_place: consuming_mark && sema_call_marked_move_place(program.registration_graph.interner, ^type_delta, tables, check.tables_own, args[index].expr, value)
@@ -1251,7 +1252,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         }
         ^taken_place: marked_place
         if taken_place && sema_ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, args[index].expr, check.scopes) == .Val(root) {
-            taken_place = !sema_ownership_binding_is_borrowed_param(root)
+            taken_place = root.symbol.kind != SymbolKind.Parameter || root.access != AccessConvention.Read
         }
         if taken_place && ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Field {
             check.state.exact_field_takes.push(ast_over_expr_span(tables, check.tables_own, args[index].expr))

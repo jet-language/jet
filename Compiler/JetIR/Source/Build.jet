@@ -341,6 +341,21 @@ IRBuilder: struct {
     // (JetSema PlaceBorrows.jet; -1: none): ir_or_fallback lends the payload
     // where its place holds it instead of copying it into a value of its own.
     or_lend: Int{-1},
+    // Open moved-out gaps in borrowed writable places (`^` params and write
+    // windows): stop edges restore each active gap from `holder` back into
+    // `address` before any rollback, close, or drop runs.
+    gap_restores: [IRGapRestore]{[IRGapRestore]{}},
+}
+
+// One open moved-out gap in a borrowed writable place.
+IRGapRestore: struct {
+    root_slot: Int,
+    field_path: String,
+    address: Int,
+    row: Int,
+    holder: Int,
+    catch_depth: Int,
+    active: Bool,
 }
 
 // One failure of a body: its message and the span it names.
@@ -3600,25 +3615,199 @@ ir_payload_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) -> Int
 ir_move_member: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, span: Span) -> Int {
     node: ir_body_node(p, b, place).kind
     if node == .Field(receiver, field) {
-        member: ir_owned_member(^m, p, b, receiver, field.name) ?? return -2
-        row: member.ty
-        if m.types[row].drop.id == U32{0} || !ir_zeroable(^m, p, row) { return -2 }
-        base: ir_expr(^m, p, ^b, receiver)
-        if ir_failed(b) || base < 0 { return -1 }
-        read: ir_member_read(^m, ^b, base, member)
-        ir_close_note(^m, p, ^b, read, base, IRPartStep{selector: -1, offset: member.offset})
-        ir_close_disarm(^b, read)
-        ^taken: read
-        if m.types[row].kind == .Aggregate {
-            taken = ir_temp(m, ^b, row)
-            ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
-            ir_emit(^b.f, IROp.CopyBytes, -1, taken, read, m.types[row].size, b.line)
+        if ir_owned_member(^m, p, b, receiver, field.name) == .Val(member) {
+            row: member.ty
+            if m.types[row].drop.id == U32{0} || !ir_zeroable(^m, p, row) { return -2 }
+            base: ir_expr(^m, p, ^b, receiver)
+            if ir_failed(b) || base < 0 { return -1 }
+            read: ir_member_read(^m, ^b, base, member)
+            ir_close_note(^m, p, ^b, read, base, IRPartStep{selector: -1, offset: member.offset})
+            ir_close_disarm(^b, read)
+            ^taken: read
+            if m.types[row].kind == .Aggregate {
+                taken = ir_temp(m, ^b, row)
+                ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
+                ir_emit(^b.f, IROp.CopyBytes, -1, taken, read, m.types[row].size, b.line)
+            }
+            ir_zero_drops(^m, p, ^b, base, member.offset, row)
+            b.fresh[taken] = true
+            return taken
         }
-        ir_zero_drops(^m, p, ^b, base, member.offset, row)
-        b.fresh[taken] = true
-        return taken
+        if ir_write_param_member(^m, p, b, receiver, field.name) == .Val(member) {
+            gap_key: ir_gap_place_key(p, b, place) ?? return -2
+            row: member.ty
+            base: ir_expr(^m, p, ^b, receiver)
+            if ir_failed(b) || base < 0 { return -1 }
+            field_addr: ir_address_at(^m, ^b, base, member.offset)
+            ^taken: -1
+            if m.types[row].kind == .Aggregate {
+                taken = ir_temp(m, ^b, row)
+                ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
+                if m.types[row].size > 0 {
+                    ir_emit(^b.f, IROp.CopyBytes, -1, taken, field_addr, m.types[row].size, b.line)
+                }
+            } else {
+                taken = ir_load_at(m, ^b, field_addr, 0, row)
+            }
+            b.fresh[taken] = true
+            ir_gap_open(^b, gap_key.root, gap_key.path.move(), field_addr, row, taken)
+            return taken
+        }
     }
     -2
+}
+
+// Moves out of a whole write parameter (`a.move()` where `a: ^T`): copies the
+// bytes/word into a fresh slot without cloning and opens a borrowed-gap entry
+// so any stop path before refill moves the value back.
+ir_move_write_param: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, span: Span) -> Int {
+    if ir_body_node(p, b, place).kind == .Local(local) {
+        if local.persist_key != None { return -2 }
+        binding: ir_lookup_local(b, local) ?? return -2
+        if !binding.write { return -2 }
+        if ir_kind_of(m, b, binding.slot) == .Aggregate {
+            row: b.f.slot_type[binding.slot]
+            taken: ir_temp(m, ^b, row)
+            ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, 8, -1, b.line)
+            if m.types[row].size > 0 {
+                ir_emit(^b.f, IROp.CopyBytes, -1, taken, binding.slot, m.types[row].size, b.line)
+            }
+            b.fresh[taken] = true
+            ir_gap_open(^b, binding.slot, "", binding.slot, row, taken)
+            return taken
+        }
+        if binding.indirect >= 0 {
+            row: binding.indirect
+            taken: ir_load_at(m, ^b, binding.slot, 0, row)
+            b.fresh[taken] = true
+            ir_gap_open(^b, binding.slot, "", binding.slot, row, taken)
+            return taken
+        }
+    }
+    -2
+}
+
+// The inline member `name` of a borrowed writable parameter or window
+// (`h.item` where `h: ^Holder`, or nested `h.a.b`).
+ir_write_param_member: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, receiver: Int, name: String) -> IRMember? {
+    ty: ir_ty(^m, p, b, receiver)
+    if ir_reactive_type(m, p, ty) || ir_default_err(m, p, ty) || !type_is_none(ir_pin_target(m, p, ty)) {
+        return None
+    }
+    row: ir_value_type(^m, p, ty) ?? return None
+    if m.types[row].kind != .Aggregate { return None }
+    member: ir_member_of_row(^m, p, row, name) ?? return None
+    if member.boxed { return None }
+    node: ir_body_node(p, b, receiver).kind
+    if node == .Local(local) {
+        if local.persist_key != None { return None }
+        binding: ir_lookup_local(b, local) ?? return None
+        if !binding.write { return None }
+        return Val(member)
+    }
+    if node == .Field(inner, field) {
+        _: ir_write_param_member(^m, p, b, inner, field.name) ?? return None
+        return Val(member)
+    }
+    None
+}
+
+ir_gap_place_key: fn(p: IRProgram, b: IRBuilder, place: Int) -> {root: Int, path: String}? {
+    node: ir_body_node(p, b, place).kind
+    if node == .Local(local) {
+        if local.persist_key != None { return None }
+        binding: ir_lookup_local(b, local) ?? return None
+        if !binding.write { return None }
+        return Val({root: binding.slot, path: ""})
+    }
+    if node == .Field(receiver, field) {
+        parent: ir_gap_place_key(p, b, receiver) ?? return None
+        joined: if parent.path == "" { field.name } else { "{parent.path}.{field.name}" }
+        return Val({root: parent.root, path: joined})
+    }
+    None
+}
+
+ir_gap_open: fn(b: ^IRBuilder, root: Int, path: ^^String, address: Int, row: Int, holder: Int) {
+    b.gap_restores.push(IRGapRestore{
+        root_slot: root,
+        field_path: path.move(),
+        address: address,
+        row: row,
+        holder: holder,
+        catch_depth: b.catches.len(),
+        active: true,
+    })
+}
+
+ir_gap_bind_holder: fn(b: ^IRBuilder, old_holder: Int, new_holder: Int) {
+    if old_holder < 0 || new_holder < 0 || old_holder == new_holder { return }
+    loop index in 0..<b.gap_restores.len() {
+        if b.gap_restores[index].active && b.gap_restores[index].holder == old_holder {
+            b.gap_restores[index].holder = new_holder
+        }
+    }
+}
+
+ir_gap_has_open: fn(b: IRBuilder, root: Int, path: String) -> Bool {
+    loop gap in b.gap_restores {
+        if !gap.active || gap.root_slot != root { skip }
+        if path == "" || gap.field_path == path { return true }
+    }
+    false
+}
+
+ir_gap_clear: fn(b: ^IRBuilder, root: Int, path: String) -> Bool {
+    ^exact: false
+    loop index in 0..<b.gap_restores.len() {
+        if !b.gap_restores[index].active || b.gap_restores[index].root_slot != root { skip }
+        if b.gap_restores[index].field_path == path {
+            b.gap_restores[index].active = false
+            exact = true
+        } else if path == "" {
+            b.gap_restores[index].active = false
+        }
+    }
+    exact
+}
+
+ir_has_active_gaps: fn(b: IRBuilder) -> Bool {
+    loop gap in b.gap_restores {
+        if gap.active { return true }
+    }
+    false
+}
+
+ir_restore_gaps_from: fn(m: ^IRModule, b: ^IRBuilder, min_catch_depth: Int) {
+    if b.gap_restores.len() == 0 { return }
+    ^index: b.gap_restores.len()
+    loop index > 0 {
+        index -= 1
+        gap: b.gap_restores[index]
+        if !gap.active || gap.catch_depth < min_catch_depth { skip }
+        if m.types[gap.row].kind == .Aggregate {
+            size: m.types[gap.row].size
+            if size > 0 {
+                ir_emit(^b.f, IROp.CopyBytes, -1, gap.address, gap.holder, size, b.line)
+            }
+        } else {
+            ^val: gap.holder
+            loop bind in b.bindings {
+                if bind.slot == gap.holder && bind.indirect >= 0 {
+                    val = ir_load_at(m, ^b, gap.holder, 0, gap.row)
+                    break
+                }
+            }
+            ir_emit(^b.f, IROp.Store, -1, gap.address, 0, val, b.line)
+        }
+        ir_close_disarm(^b, gap.holder)
+        loop bind_index in 0..<b.bindings.len() {
+            if b.bindings[bind_index].slot == gap.holder {
+                b.bindings[bind_index].owned = false
+                b.bindings[bind_index].live = -1
+            }
+        }
+    }
 }
 
 // The receiver of a `^^self` method call, which consumes it: a member of a
@@ -4854,6 +5043,7 @@ ir_stop_catches: fn(m: ^IRModule, b: ^IRBuilder) {
     word_row: ir_word_row(^m)
     ^index: b.catches.len() - 1
     loop index >= 0 {
+        catch_index: index
         frame: b.catches[index]
         index -= 1
         if ir_tx_frames_hold_state(b.transactions, frame.transactions) {
@@ -4865,6 +5055,7 @@ ir_stop_catches: fn(m: ^IRModule, b: ^IRBuilder) {
         ir_tx_leave_sentries(^m, ^b, frame.transactions)
         saved: ir_runtime(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         states: ir_own_states(b, b.bindings.len())
+        ir_restore_gaps_from(^m, ^b, catch_index + 1)
         ir_drop_bindings(^m, ^b, frame.mark)
         ir_set_own_states(^b, states)
         _: ir_runtime(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
@@ -4936,18 +5127,19 @@ ir_stack_mark: fn(p: IRProgram, m: ^IRModule) -> Int {
     id
 }
 
-// The stop edge: the cleanup of a return from here (each open
-// transaction's snapshots restored, latest first, then its Stm and handle
-// dropped, whose rollback hooks run, as ir_tx_unwind does; then every owned
-// variable's close and drop), inside one runtime cleanup scope, then a
-// return with no result written (no caller reads it: its own stop check
-// comes first), or -1 from a stop_status body.
+// The stop edge: the cleanup of a return from here (open borrowed-place gaps
+// restored first, then each open transaction's snapshots restored, latest
+// first, then its Stm and handle dropped, whose rollback hooks run, as
+// ir_tx_unwind does; then every owned variable's close and drop), inside one
+// runtime cleanup scope, then a return with no result written (no caller
+// reads it: its own stop check comes first), or -1 from a stop_status body.
 ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
     if ir_stop_cleans(b) {
         b.stopping = true
         word_row: ir_word_row(^m)
         saved: ir_runtime(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         states: ir_own_states(b, b.bindings.len())
+        ir_restore_gaps_from(^m, ^b, 0)
         // A restore's own code must not unwind again.
         open: b.transactions
         b.transactions = [IRTxFrame]{}
@@ -4993,7 +5185,7 @@ ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
 
 // Whether a stop edge from here has cleanup to run.
 ir_stop_cleans: fn(b: IRBuilder) -> Bool {
-    if b.transactions.len() > 0 || b.closes.len() > 0 { return true }
+    if b.transactions.len() > 0 || b.closes.len() > 0 || ir_has_active_gaps(b) { return true }
     loop binding in b.bindings {
         if binding.owned || binding.cleanup >= 0 { return true }
     }

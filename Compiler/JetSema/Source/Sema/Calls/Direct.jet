@@ -440,12 +440,24 @@ sema_call_try_ambient_prelude: fn(type_delta: ^[InternerDelta], tables: ASTTable
         "emit" -> sema_call_check_emit(^type_delta, tables, call, expected, program, environment, ^check)
         "channel" -> sema_call_check_channel(^type_delta, tables, call, expected, program, environment, ^check)
         "freeze" -> sema_call_check_freeze(^type_delta, tables, call, expected, program, environment, ^check)
-        "print" -> sema_call_check_ambient_print(^type_delta, tables, call, program, environment, ^check)
+        "print" -> {
+            sema_ownership_check_borrowed_gaps_call(check.state, "print", call.name_span, check.scopes, ^check.diagnostics)
+            sema_call_check_ambient_print(^type_delta, tables, call, program, environment, ^check)
+        }
         "__jet_eval_show" -> sema_call_check_eval_show(^type_delta, tables, call, program, environment, ^check)
         "input" -> sema_call_check_ambient_input_call(^type_delta, tables, call, program, environment, ^check)
-        "panic" -> sema_call_check_ambient_panic(^type_delta, tables, call, program, environment, ^check)
-        "assert" -> sema_call_check_ambient_assert(^type_delta, tables, call, program, environment, ^check)
-        "assert_eq" -> sema_call_check_ambient_assert_eq(^type_delta, tables, call, program, environment, ^check)
+        "panic" -> {
+            sema_ownership_check_borrowed_gaps_call(check.state, "panic", call.name_span, check.scopes, ^check.diagnostics)
+            sema_call_check_ambient_panic(^type_delta, tables, call, program, environment, ^check)
+        }
+        "assert" -> {
+            sema_ownership_check_borrowed_gaps_call(check.state, "assert", call.name_span, check.scopes, ^check.diagnostics)
+            sema_call_check_ambient_assert(^type_delta, tables, call, program, environment, ^check)
+        }
+        "assert_eq" -> {
+            sema_ownership_check_borrowed_gaps_call(check.state, "assert_eq", call.name_span, check.scopes, ^check.diagnostics)
+            sema_call_check_ambient_assert_eq(^type_delta, tables, call, program, environment, ^check)
+        }
         // The readable prelude's `eprint: core.term.eprint`.
         "eprint" -> {
             if sema_module_no_prelude(environment, program) {
@@ -477,6 +489,13 @@ sema_call_try_ambient_prelude: fn(type_delta: ^[InternerDelta], tables: ASTTable
                 return SemaDirectSpecialCheck{handled: false, value: None}
             }
             sema_call_ambient_source_alias(^type_delta, tables, call, "core.prelude", sema_name_text(program, check.context, call.name), expected, program, environment, ^check)
+        }
+        // The readable prelude's `swap` and `replace` call `core.mem`.
+        "swap" | "replace" -> {
+            if sema_module_no_prelude(environment, program) {
+                return SemaDirectSpecialCheck{handled: false, value: None}
+            }
+            sema_call_ambient_source_alias(^type_delta, tables, call, "core.mem", sema_name_text(program, check.context, call.name), expected, program, environment, ^check)
         }
         "Decimal" | "Complex" | "Quaternion" -> {
             if sema_call_value_type_args_refused(program.registration_graph.interner.names, call, ^check.diagnostics) {
@@ -2345,6 +2364,9 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
     {^lowered, ^pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, sema_name_text(program, check.context, call.name), params, abi, true, binding, ^args, call.name_span) ?? {
         sema_call_direct_rejected_propagation(^type_delta, tables, candidate, call, root_mark, expected, program, environment, ^check)
         return None
+    }
+    if !sema_ownership_callable_denies_panic(program.registration_graph.interner, type_delta, program, environment, candidate.symbol.id, candidate.signature) {
+        sema_ownership_check_borrowed_gaps_call(check.state, sema_name_text(program, check.context, call.name), call.name_span, check.scopes, ^check.diagnostics)
     }
     sema_call_lint_shared_loop_arguments(^type_delta, tables, call.args, program, environment, ^check)
     if !callee_facts_resolved {

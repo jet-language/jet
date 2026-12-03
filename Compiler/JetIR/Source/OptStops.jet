@@ -34,6 +34,7 @@ ir_opt_stops_after_calls: fn(f: ^IRFunction, m: IRModule, keys: [String]) {
         loop k < count && f.op[k] == .Drop && ir_opt_stops_plain(m, f, f.a[k]) { k += 1 }
         if k == site + 1 || !ir_opt_stops_any_poll(f, poll, turn, k) { skip }
         if ir_opt_dead_end(f, k + 1) < 0 { skip }
+        if ir_opt_edge_restores_gap(f, k + 2, f.c[k + 1]) { skip }
         if !moved {
             poll_of.try_reserve(count) !! ()
             after.try_reserve(count) !! ()
@@ -520,6 +521,13 @@ ir_opt_stops_unreported: fn(f: ^IRFunction, keys: [String], bodies: [Bool], repo
 // and a zone site's arguments around it may be skipped (X64Select.jet
 // ir_x64_zone_regions). The stop points' and the widening's ids are the
 // module's, found by key and by name.
+ir_opt_edge_restores_gap: fn(f: IRFunction, start: Int, end: Int) -> Bool {
+    loop k in start..<end {
+        if f.op[k] == .Store || f.op[k] == .CopyBytes { return true }
+    }
+    false
+}
+
 ir_opt_fold_polls: fn(f: ^IRFunction, m: IRModule) {
     poll: ir_keyed_function(m, IR_STOP_POLL_KEY) ?? -1
     turn: ir_keyed_function(m, IR_STOP_TURN_KEY) ?? -1
@@ -535,6 +543,7 @@ ir_opt_fold_polls: fn(f: ^IRFunction, m: IRModule) {
             skip
         }
         end: f.c[at + 1]
+        if ir_opt_edge_restores_gap(f, at + 2, end) { skip }
         later: ir_opt_polls_reach(f, poll, trap, turn, end + 1)
         if later < 0 { skip }
         if f.a[at] == turn { f.a[later] = turn }

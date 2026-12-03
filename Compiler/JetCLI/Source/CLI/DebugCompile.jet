@@ -47,7 +47,7 @@ use {
     jet_debug.[NATIVE_EVAL_CAPTURES, NativeEval, NativeEvalBinder, NativeEvalPart, NativeEvalRefused, NativeEvaluator, NativeFixEdit, native_eval_name_byte, native_eval_names]
     jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverCompileResult, JetDriverEvalAsk, JetDriverHeldEval, JetDriverIceRow, JetDriverLoweringInputs, JetDriverSourceDocument, jet_driver_check_failures, jet_driver_checked_declarations, jet_driver_declares_workspace, jet_driver_entry_root_path, jet_driver_held_eval_answer, jet_driver_held_eval_append, jet_driver_held_eval_check, jet_driver_held_eval_open, jet_driver_inline_package, jet_driver_is_project_configuration]
     jet_eval.[jet_eval_native_add, jet_eval_native_wrapper]
-    jet_foundation.[COMMENT_PREFIX, MODULE_CORE_PREFIX, BuildOptions, CompilerThreads, DeclTable, DeepChecks, FnBody, Interner, InternerDelta, TypeID, interner, type_is_none, type_syntax, type_view, types_intern_syntax, Name, StmtKind, TTypeDef, Type, body_type, deep_checks_flags, foundation_named_type, name_count, name_text, type_failure_name, type_name, type_unqualified_nominals]
+    jet_foundation.[COMMENT_PREFIX, MODULE_CORE_PREFIX, BuildOptions, CompilerThreads, DeclTable, DeepChecks, FnBody, Interner, InternerDelta, TypeID, interner, symbol_table, type_is_none, type_syntax, type_view, types_intern_syntax, Name, StmtKind, TTypeDef, Type, body_type, deep_checks_flags, foundation_named_type, name_count, name_text, type_failure_name, type_name, type_unqualified_nominals]
     jet_ir.[IRBuildResult, IRModule, IROptOptions, IRProgram, IRTypeKind, ir_build_held_root, ir_cell_drop, ir_eval_place_refusal, ir_held_append, ir_held_program, ir_keyed_function, ir_module_new, ir_module_row_ty, ir_module_untag, ir_pointer_row, ir_program_new, ir_untag, ir_x64_compile_module_logged, ir_x64_debug_program]
     jet_parser.[parse_type_text]
     jet_sema.[SemaEvalProbeAnswer, sema_eval_held_set, sema_eval_probe_function, sema_eval_probe_parse, sema_ownership_type_is_copy]
@@ -1385,8 +1385,7 @@ jet_cli_debug_eval_held_in: fn(slot: ^JetCLIDebugEvalHeldSlot, running: [String:
     if slot.opening || slot.held == None || !jet_cli_debug_eval_image_same(running, slot.read) {
         return Ok(None)
     }
-    taken: jet_cli_debug_eval_held_take(slot.held.move())
-    slot.held = None
+    taken: replace(^slot.held, None)
     run: if params == .Val(locals) { jet_cli_debug_eval_held_run(^^taken, path, text, locals) } else { jet_cli_debug_eval_held_asked_run(^^taken, path, line, column, text) }
     slot.held = run.held.move()
     if run.refusal.move() == .Val(refusal) { return Err(refusal) }
@@ -1442,8 +1441,7 @@ jet_cli_debug_eval_held_cut_wait: fn(held: JetCLIDebugEvalHeldShared) {
 
 jet_cli_debug_eval_held_cut_in: fn(slot: ^JetCLIDebugEvalHeldSlot, entry: String, running: [String:[U8]], path: String, text: String, params: [NativeEvalBinder]) -[FS, Env, Time, Exec.Args]> NativeEval? NativeEvalRefused! {
     if slot.cut_opening || slot.cut == None { return Ok(None) }
-    ^taken: jet_cli_debug_eval_held_take(slot.cut.move())
-    slot.cut = None
+    ^taken: replace(^slot.cut, None)
     ^gained: false
     if taken.in_place() == .Val(current) {
         gained = jet_cli_debug_eval_held_append(^current, running, path, text, params)
@@ -1503,7 +1501,7 @@ jet_cli_debug_eval_held_append: fn(held: ^JetCLIDebugEvalHeld, running: [String:
     display: jet_cli_debug_eval_held_module(held.eval, source)
     if display == "" { return false }
     loop (at, code) in codes {
-        done: jet_driver_held_eval_append(^held.eval, display, held.ir.program.functions, held.ir.program.symbols.move(), held.ir.program.interner.move(), held.ir.program.types.move(), code)
+        done: jet_driver_held_eval_append(^held.eval, display, held.ir.program.functions, replace(^held.ir.program.symbols, symbol_table()), replace(^held.ir.program.interner, interner()), replace(^held.ir.program.types, [TTypeDef]{}), code)
         held.ir.program.symbols = done.symbols.move()
         held.ir.program.interner = done.interner.move()
         held.ir.program.types = done.types.move()
@@ -1864,8 +1862,7 @@ jet_cli_debug_eval_unchanged_in: fn(slot: ^JetCLIDebugEvalHeldSlot, entry: Strin
         slot.asked = true
         if slot.seed == .Val(read) {
             if jet_cli_debug_eval_held_change(read) == None {
-                slot.kept = jet_cli_debug_eval_stamp_take(slot.seed.move())
-                slot.seed = None
+                slot.kept = replace(^slot.seed, None)
                 return true
             }
         }
