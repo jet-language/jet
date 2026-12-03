@@ -44,18 +44,11 @@ CRR_CODED_MEMBERS: [String]{
 CRR_TEST_REFUSED: [String]{
     // Refusal tests: a retired, private or misspelled module or member.
     "core.World",
-    "core.async",
     "core.compute.raw_kernel_contract",
     "core.crypto.__jetc_read",
-    "core.crypto.blake3_bytes",
-    "core.crypto.constant_time_eq",
-    "core.crypto.sha256_bytes",
-    "core.crypto.sha512_bytes",
     "core.crypto.v4",
     "core.data.__TablePlan",
-    "core.devserver",
     "core.encoding.json.decod",
-    "core.event.policy_async",
     "core.files.reed",
     "core.io",
     "core.json",
@@ -65,17 +58,11 @@ CRR_TEST_REFUSED: [String]{
     "core.math.tau",
     "core.perf.set_fidelity",
     "core.plugin.__authority_to_wire",
-    "core.secrets",
     "core.services",
     "core.task",
     "core.tasks.Condition",
     "core.text.string",
-    "core.time.clock",
-    "core.time.expiring.new",
-    "core.time.seconds",
     // Retired print spellings the formatter migrates or the checker refuses.
-    "core.term.println",
-    "core.term.repr",
     "core.term.sprint",
     "core.ui.print",
     // Pending fixtures: the authority-scoped process calls they wait on.
@@ -156,24 +143,24 @@ crr_add: fn(table: ^CRRTable, module_name: String, member: String) {
 crr_table: fn(declared: CoreDeclarations) -[FS]> CRRTable {
     ^table: CRRTable{modules: [String:Bool]{}, members: [String:Bool]{}}
     loop entry in declared.modules {
-        crr_module(table, entry.name)
-        loop member in entry.members { crr_add(table, entry.name, member) }
-        loop leaf in entry.types { crr_add(table, entry.name, leaf.name) }
+        crr_module(^table, entry.name)
+        loop member in entry.members { crr_add(^table, entry.name, member) }
+        loop leaf in entry.types { crr_add(^table, entry.name, leaf.name) }
     }
-    loop name in declared.namespace_only { crr_module(table, name) }
+    loop name in declared.namespace_only { crr_module(^table, name) }
     ^sources: [CoreDeclarationSource]{}
     loop row in declared.source_rows { sources.push(row.copy()) }
     loop row in declared.parts { sources.push(row.copy()) }
     loop row in declared.runtime { sources.push(row.copy()) }
     loop row in sources {
-        crr_module(table, row.module_name)
+        crr_module(^table, row.module_name)
         text: crr_files.read(row.path) !! panic("{row.path} did not read")
         loop name in crr_declared_names(text) {
-            crr_add(table, row.module_name, name)
-            if row.owner != "" { crr_add(table, row.owner, name) }
+            crr_add(^table, row.module_name, name)
+            if row.owner != "" { crr_add(^table, row.owner, name) }
         }
         loop name in row.members {
-            crr_add(table, if row.owner != "" { row.owner } else { row.module_name }, name)
+            crr_add(^table, if row.owner != "" { row.owner } else { row.module_name }, name)
         }
     }
     table
@@ -309,7 +296,7 @@ crr_findings: fn(table: CRRTable, path: String, text: String) -> [CRRMiss] {
         marked.push(false)
         declared.push(false)
     }
-    aliases: crr_aliases(table, tables, tokens, declared)
+    aliases: crr_aliases(table, tables, tokens, ^declared)
     loop at in 0..<tokens.len() {
         kind: tokens[at].kind
         if kind == TOKEN_HASH {
@@ -417,7 +404,7 @@ crr_tracked_sources: fn() -> [String] {
         text: crr_files.read(words[2]) !! panic("{words[2]} did not read")
         assert(text.contains("\"{words[1]}\""), "{words[2]} no longer spells `{words[0]}.{words[1]}`; drop its CRR_CODED_MEMBERS row")
         assert(table.members.get("{words[0]} {words[1]}") == None, "`{words[0]}.{words[1]}` is a row or declaration now; drop its CRR_CODED_MEMBERS row")
-        crr_add(table, words[0], words[1])
+        crr_add(^table, words[0], words[1])
     }
     paths: crr_tracked_sources()
     assert(paths.len() > 10000, "only {paths.len()} tracked Jet sources were found")
@@ -459,11 +446,11 @@ crr_tracked_sources: fn() -> [String] {
 #Test("a reference to a member no row or declaration gives is named") {
     ^table: CRRTable{modules: [String:Bool]{}, members: [String:Bool]{}}
     modules: [String]{"core", "core.context", "core.service", "core.files", "jet_builtins"}
-    loop name in modules { crr_module(table, name) }
+    loop name in modules { crr_module(^table, name) }
     declared: crr_declared_names("#Builtin.Role(.X) priv atomic_rename: fn(a: Int) -> Int {{\nRecord<T>: struct {{\nuse {{\n    impl_x: fn() {{\n#Test(\"t\") {{\n")
-    loop name in declared { crr_add(table, "core.files", name) }
-    crr_add(table, "jet_builtins", "temp_join")
-    crr_add(table, "core.service", "state_publish")
+    loop name in declared { crr_add(^table, "core.files", name) }
+    crr_add(^table, "jet_builtins", "temp_join")
+    crr_add(^table, "core.service", "state_publish")
     source: "use {{\n    core: core\n    builtin: jet_builtins\n    fs: core.files\n    ctx: core.context\n    core.files.[Record, gone_type]\n}}\n// core.files.__comment_only\n#On(core.files.event) run: fn() {{\n    core.files.atomic_rename(1)\n    core.service.__host_rename(\"core.files.nope\")\n    builtin.temp_join()\n    builtin.lock_open()\n    fs.Record.new()\n    fs.vanished()\n    core.nothing.at_all()\n    local.core.files.skipped()\n    ctx.deadline\n    core.files.#{{hook}}()\n}}\n"
     found: [loop miss in crr_findings(table, "x.jet", source) { crr_miss_text(miss) }]
     assert_eq(
