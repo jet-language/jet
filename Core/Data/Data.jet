@@ -359,7 +359,7 @@ DataStream: struct<T> {
 // early. `limits` are the reader's: they bound `collect` and a query over the
 // stream.
 priv StreamSource: struct<T> {
-    pull: fn() -[FS.Read]> T? DataError!,
+    pull: fn() -> T? DataError!,
     limits: DataLimits,
     ahead: [T],
     ahead_index: Int,
@@ -417,9 +417,13 @@ Group: struct<K, V> {
 // filter still applies its predicate to the rows it gets, so a condition
 // only ever narrows what is read. Every other step reads every row of its
 // query and ignores the condition.
+priv QueryCountCell: struct {
+    run: fn(String, String, [String]) -> [{key: String, count: Int}]? DataError!,
+}
+
 priv QueryCell: struct<T> {
-    run: fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!,
-    count_by: (fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?,
+    run: fn(String, [String]) -> [T] DataError!,
+    count_by: QueryCountCell?,
 }
 
 priv QueryState: struct {
@@ -502,7 +506,7 @@ Query: struct<T> {
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
     // when `column` names a table's field column and the source supports SQL
     // grouping, otherwise reads the query's rows and counts in memory.
-    __count_by_int: fn(self, column: String, key: ^^fn(T) -[]> Int Err!) -[DB.Read, FS.Read]> [Int:Int] DataError! {
+    __count_by_int: fn(self, column: String, key: ^^fn(T) -[]> Int Err!) -> [Int:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -539,7 +543,7 @@ Query: struct<T> {
         Ok(out)
     }
 
-    __count_by_string: fn(self, column: String, key: ^^fn(T) -[]> String Err!) -[DB.Read, FS.Read]> [String:Int] DataError! {
+    __count_by_string: fn(self, column: String, key: ^^fn(T) -[]> String Err!) -> [String:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -570,7 +574,7 @@ Query: struct<T> {
         Ok(out)
     }
 
-    __count_by_bool: fn(self, column: String, key: ^^fn(T) -[]> Bool Err!) -[DB.Read, FS.Read]> [Bool:Int] DataError! {
+    __count_by_bool: fn(self, column: String, key: ^^fn(T) -[]> Bool Err!) -> [Bool:Int] DataError! {
         if column != "" {
             if query_count_by_sql<T>(self, column, "", [String]{}) == {
                 .Ok(found) -> {
@@ -1274,16 +1278,20 @@ priv tracked_changes: fn<T, K>(table: Shared<TrackedTable<T, K>>, since: Int) ->
     Ok(TrackedDelta<T>{revision: revision, retained_rows: held.value.rows.len(), complete: complete, changes: changes})
 }
 
-priv query_make: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn() -[DB.Read, FS.Read]> [T] DataError!) -> Query<T> {
+priv query_make: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn() -> [T] DataError!) -> Query<T> {
     query_narrowing<T>(steps, one_shot, limits, fn(_condition: String, _values: [String]) { run()! })
 }
 
-priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!) -> Query<T> {
+priv query_narrowing: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -> [T] DataError!) -> Query<T> {
     query_narrowing_grouped<T>(steps, one_shot, limits, ^^run, None)
 }
 
-priv query_narrowing_grouped: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!, count_by: ^^(fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?) -> Query<T> {
-    Query<T>{__steps: steps, __one_shot: one_shot, __limits: limits, __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: run.move(), count_by: count_by.move()}}, __take: None, __live: None}
+priv query_narrowing_grouped: fn<T>(steps: [String], one_shot: Bool, limits: DataLimits, run: ^^fn(String, [String]) -> [T] DataError!, count_by: ^^(fn(String, String, [String]) -> [{key: String, count: Int}]? DataError!)?) -> Query<T> {
+    wrapped: if count_by.move() == {
+        .Val(cb) -> Val(QueryCountCell{run: cb.move()})
+        .None -> None
+    }
+    Query<T>{__steps: steps, __one_shot: one_shot, __limits: limits, __state: Shared{QueryState{consumed: false}}, __cell: Shared{QueryCell<T>{run: run.move(), count_by: wrapped.move()}}, __take: None, __live: None}
 }
 
 // `query` maintained by watches as `live` says (QueryLive).
@@ -1329,7 +1337,7 @@ priv query_read: fn<T>(query: Query<T>, condition: String, values: [String]) -> 
 // Grouped row counts over `column` narrowed by SQL `condition` and `values`,
 // or None when the query's source cannot run a SQL `GROUP BY` (for example a
 // non-table query, a limited query, or a non-joinable row policy).
-priv query_count_by_sql: fn<T>(query: Query<T>, column: String, condition: String, values: [String]) -[DB.Read]> [{key: String, count: Int}]? DataError! {
+priv query_count_by_sql: fn<T>(query: Query<T>, column: String, condition: String, values: [String]) -> [{key: String, count: Int}]? DataError! {
     if query.__take != None { return Ok(None) }
     cell: query.__cell.guard_read()
     counter: cell.value.count_by ?? return Ok(None)
@@ -1340,12 +1348,12 @@ priv query_count_by_sql: fn<T>(query: Query<T>, column: String, condition: Strin
         }
         state.value.consumed = true
     }
-    counter(column, condition, values)!
+    counter.run(column, condition, values)!
 }
 
 // A reusable query over a source that reads its rows narrowed by a SQL
 // condition (QueryCell): a database table's `query()`.
-priv __query_narrowed: fn<T>(step: String, read: ^^fn(String, [String]) -[DB.Read, FS.Read]> [T] DataError!, count_by: ^^(fn(String, String, [String]) -[DB.Read]> [{key: String, count: Int}]? DataError!)?{None}) -> Query<T> {
+priv __query_narrowed: fn<T>(step: String, read: ^^fn(String, [String]) -> [T] DataError!, count_by: ^^(fn(String, String, [String]) -> [{key: String, count: Int}]? DataError!)?{None}) -> Query<T> {
     query_narrowing_grouped<T>([String]{step}, false, DataLimits.safe(), ^^read, ^^count_by)
 }
 
@@ -1385,7 +1393,7 @@ query: fn<T>(rows: [T]) -> Query<T> {
 
 // A stream over a pull source (the file readers of core.files.data): `pull`
 // reads and decodes one row, `None` at the end of input.
-priv __stream_from: fn<T>(pull: ^^fn() -[FS.Read]> T? DataError!, limits: DataLimits) -> DataStream<T> {
+priv __stream_from: fn<T>(pull: ^^fn() -> T? DataError!, limits: DataLimits) -> DataStream<T> {
     source: Shared{StreamSource<T>{pull: pull, limits: limits, ahead: [T]{}, ahead_index: 0, terminal: None, done: false}}
     DataStream<T>{items: [T]{}, index: 0, canceled: false, __source: Val(source)}
 }
@@ -1709,7 +1717,7 @@ priv __query_collect: fn<T>(query: Query<T>) -> [T] DataError! {
         source: query.copy()
         filter_condition: condition.copy()
         filter_values: values.copy()
-        Val(fn(column: String, outer: String, bound: [String]) -[DB.Read]> [{key: String, count: Int}]? DataError! {
+        Val(fn(column: String, outer: String, bound: [String]) -> [{key: String, count: Int}]? DataError! {
             ^joined: filter_values.copy()
             joined.extend(bound.copy())
             narrowed: if outer == "" { filter_condition.copy() } else { "({filter_condition}) AND ({outer})" }
