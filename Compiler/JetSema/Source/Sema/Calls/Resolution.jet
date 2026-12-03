@@ -364,7 +364,8 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
 
     // Only the callee's type parameters: its declaration is never copied.
     generic_params_source: sema_scope_declaration_function_type_params(program, environment, check, symbol.id)
-    generic_params: sema_inference_type_params(program.registration_graph.interner.names, generic_params_source)
+    callee_bound_module: sema_call_direct_bound_module(program, environment, symbol)
+    generic_params: sema_inference_type_params(program.registration_graph.interner.names, generic_params_source, callee_bound_module)
     if generic_params.len() == 0 {
         if type_args.len() > 0 {
             check.diagnostics.push(sema_call_not_generic_diagnostic(name, span))
@@ -392,6 +393,29 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
     SemaCallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
 }
 
+priv sema_call_direct_bound_module: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, symbol: Symbol) -> ModuleID {
+    graph: program.registration_graph
+    if sema_scope_declaration_site(environment, program, symbol.id) == .Val(site) {
+        if site == {
+            .Function(module_index, function_row) -> {
+                if module_index >= 0 && module_index < graph.modules.len() && function_row >= 0 && function_row < graph.modules[module_index].functions.len() {
+                    def_mod: graph.modules[module_index].functions[function_row].declaration.definition_module
+                    return sema_definition_module_id(graph, def_mod, graph.modules[module_index].module_identity)
+                }
+            }
+            .Local(decl_index) -> {
+                if decl_index >= 0 && decl_index < environment.declarations.len() {
+                    if environment.declarations[decl_index].item == .Func(func) {
+                        return sema_definition_module_id(graph, func.definition_module, symbol.module_identity)
+                    }
+                }
+            }
+            .Nominal(_, _) -> {}
+        }
+    }
+    symbol.module_identity
+}
+
 // Whether the function `id`'s declared signature writes a type that names
 // nothing in its own module (sema_type_names_nothing), or a generic bound that
 // names no trait (sema_type_bound_names_nothing): its header already failed,
@@ -400,15 +424,34 @@ sema_call_header_poisoned: fn(type_delta: ^[InternerDelta], program: SemaProgram
     graph: program.registration_graph
     site: sema_scope_declaration_site(environment, program, id) ?? return false
     ^row: -1
+    ^has_def_mod: false
     if site == .Function(module_index, _) { row = module_index }
     if site == .Local(_) { row = sema_scope_caller_row(environment, graph) }
     if row < 0 || row >= graph.modules.len() { return false }
+    ^bound_mod: graph.modules[row].module_identity
+    if site == .Function(module_index, function_row) {
+        if module_index >= 0 && module_index < graph.modules.len() && function_row >= 0 && function_row < graph.modules[module_index].functions.len() {
+            if graph.modules[module_index].functions[function_row].declaration.definition_module != "" {
+                has_def_mod = true
+                bound_mod = sema_definition_module_id(graph, graph.modules[module_index].functions[function_row].declaration.definition_module, bound_mod)
+            }
+        }
+    }
+    if site == .Local(decl_index) {
+        if decl_index >= 0 && decl_index < environment.declarations.len() {
+            if environment.declarations[decl_index].item == .Func(func) && func.definition_module != "" {
+                has_def_mod = true
+                bound_mod = sema_definition_module_id(graph, func.definition_module, bound_mod)
+            }
+        }
+    }
     type_params: sema_scope_declaration_function_type_params(program, environment, check, id)
     loop param in type_params {
         loop bound in param.bounds {
-            if sema_type_bound_names_nothing(^type_delta, graph, graph.modules[row].module_identity, bound) { return true }
+            if sema_type_bound_names_nothing(^type_delta, graph, bound_mod, bound) { return true }
         }
     }
+    if has_def_mod { return false }
     generic_names: [loop param in type_params { param.name.copy() }]
     sema_type_names_nothing(^type_delta, graph, row, signature, [loop _n in generic_names { sema_name_text(program, check.context, _n) }])
 }
@@ -422,7 +465,7 @@ sema_call_direct_type_arg_mismatch_signature: fn(type_delta: ^[InternerDelta], n
     nearest: sema_scope_resolve_index(check.scopes, name) ?? return type_none()
     symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
     if symbol.kind != SymbolKind.Function { return type_none() }
-    generic_params: sema_inference_type_params(program.registration_graph.interner.names, sema_scope_declaration_function_type_params(program, environment, check, symbol.id))
+    generic_params: sema_inference_type_params(program.registration_graph.interner.names, sema_scope_declaration_function_type_params(program, environment, check, symbol.id), sema_call_direct_bound_module(program, environment, symbol))
     if generic_params.len() == 0 || generic_params.len() == type_args.len() { return type_none() }
     if symbol.ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
 }

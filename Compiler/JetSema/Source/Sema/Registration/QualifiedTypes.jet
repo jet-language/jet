@@ -14,11 +14,15 @@ use jet_foundation.[
     ModuleID,
     NameTable,
     Symbol,
+    SymbolID,
+    SymbolKind,
+    TGenericParam,
     Type,
     compiler_threads_admit,
     compiler_threads_heaviest_first,
     compiler_threads_slot_taken,
     module_is_core,
+    module_text,
     name_column,
     name_column_get,
     name_column_set,
@@ -75,7 +79,45 @@ sema_registration_canonicalize_qualified_types: fn(type_delta: ^[InternerDelta],
         move_id: found.types.move()
         sema_registration_qualified_apply(^owned, rewritten.rows[rewrites.len()], move_id)
     }
+    sema_registration_bind_definition_generic_modules(^owned)
     owned
+}
+
+priv sema_registration_bind_definition_generic_modules: fn(graph: ^SemaRegistrationGraph) {
+    ^def_names: [String]{}
+    ^def_ids: [ModuleID]{}
+    loop m in graph.modules {
+        def_names.push(module_text(graph.module_table, m.module_identity))
+        def_ids.push(m.module_identity)
+    }
+    loop mi in 0..<graph.modules.len() {
+        loop fi in 0..<graph.modules[mi].functions.len() {
+            def_mod: graph.modules[mi].functions[fi].declaration.definition_module
+            if def_mod == "" || graph.modules[mi].functions[fi].generic_params.len() == 0 { skip }
+            loop di in 0..<def_names.len() {
+                if def_names[di] == def_mod {
+                    loop gi in 0..<graph.modules[mi].functions[fi].generic_params.len() {
+                        graph.modules[mi].functions[fi].generic_params[gi].module_identity = def_ids[di]
+                    }
+                    break
+                }
+            }
+        }
+        loop ni in 0..<graph.modules[mi].nominals.len() {
+            loop fi in 0..<graph.modules[mi].nominals[ni].methods.len() {
+                def_mod: graph.modules[mi].nominals[ni].methods[fi].declaration.definition_module
+                if def_mod == "" || graph.modules[mi].nominals[ni].methods[fi].generic_params.len() == 0 { skip }
+                loop di in 0..<def_names.len() {
+                    if def_names[di] == def_mod {
+                        loop gi in 0..<graph.modules[mi].nominals[ni].methods[fi].generic_params.len() {
+                            graph.modules[mi].nominals[ni].methods[fi].generic_params[gi].module_identity = def_ids[di]
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
 }
 
 // A program with less source per admitted thread finds its keys and types on
@@ -132,15 +174,26 @@ sema_registration_qualified_take: fn(found: ^^[SemaGraphScanFound?]) -> [SemaQua
 // declaring module's symbol, written in that module's names.
 sema_registration_qualified_types: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, jobs: SemaQualifiedJobs) -> [TypeID] {
     ^slots: [TypeID]{}
-    sema_registration_qualified_function_types(graph.interner, ^type_delta, graph.modules[module_index].functions, jobs, module_index, ^slots)
+    sema_registration_qualified_function_types(graph, ^type_delta, graph.modules[module_index].functions, jobs, module_index, ^slots)
     loop nominal in graph.modules[module_index].nominals {
-        sema_registration_qualified_function_types(graph.interner, ^type_delta, nominal.methods, jobs, module_index, ^slots)
+        sema_registration_qualified_function_types(graph, ^type_delta, nominal.methods, jobs, module_index, ^slots)
     }
     loop implementation in graph.modules[module_index].impls {
-        sema_registration_qualified_function_types(graph.interner, ^type_delta, implementation.methods, jobs, module_index, ^slots)
+        sema_registration_qualified_function_types(graph, ^type_delta, implementation.methods, jobs, module_index, ^slots)
     }
     loop symbol in graph.modules[module_index].symbols {
-        slots.push(sema_registration_qualified_symbol_type(graph.interner, ^type_delta, symbol, jobs, module_index))
+        ^resolved: sema_registration_qualified_symbol_type(graph.interner, ^type_delta, symbol, jobs, module_index)
+        if type_is_none(resolved) && symbol.kind == SymbolKind.Constant && symbol.ty == .Val(ty) {
+            loop constant in graph.modules[module_index].constants {
+                if constant.symbol.id == symbol.id && constant.declaration.definition_module != "" {
+                    interned: types_intern_syntax(graph.interner, ^type_delta, ty)
+                    cand: sema_type_resolve_declared(^type_delta, graph, interned, graph.modules[module_index].module_identity, constant.declaration.definition_module, constant.declaration.site_names)
+                    if !type_identity_equal(types_syntax(graph.interner, type_delta, cand), ty) { resolved = cand }
+                    break
+                }
+            }
+        }
+        slots.push(resolved)
     }
     loop import in graph.modules[module_index].imports {
         loop binding in import.bindings {
@@ -152,11 +205,24 @@ sema_registration_qualified_types: fn(type_delta: ^[InternerDelta], graph: SemaR
     slots
 }
 
-sema_registration_qualified_function_types: fn(type_table: Interner, type_delta: ^[InternerDelta], functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, source: Int, slots: ^[TypeID]) {
+sema_registration_qualified_function_types: fn(graph: SemaRegistrationGraph, type_delta: ^[InternerDelta], functions: [SemaRegistrationFunction], jobs: SemaQualifiedJobs, source: Int, slots: ^[TypeID]) {
+    type_table: graph.interner
+    identity: graph.modules[source].module_identity
     loop function in functions {
-        slots.push(sema_registration_canonical_type(type_table, ^type_delta, function.signature, jobs.keys[source]))
-        loop parameter in function.parameters {
-            slots.push(sema_registration_canonical_type(type_table, ^type_delta, parameter.ty, jobs.keys[source]))
+        def_mod: function.declaration.definition_module
+        if def_mod != "" {
+            gparams: [loop tp in function.declaration.type_params { TGenericParam{name: ast_name_text(type_table.names, tp.name), bounds: [SymbolID]{}} }]
+            sig_res: sema_type_resolve_declared_with_generics(^type_delta, graph, function.signature, identity, gparams, def_mod, function.declaration.site_names)
+            slots.push(if !type_identity_equal(types_syntax(type_table, type_delta, sig_res), types_syntax(type_table, type_delta, function.signature)) { sig_res } else { type_none() })
+            loop parameter in function.parameters {
+                p_res: sema_type_resolve_declared_with_generics(^type_delta, graph, parameter.ty, identity, gparams, def_mod, function.declaration.site_names)
+                slots.push(if !type_identity_equal(types_syntax(type_table, type_delta, p_res), types_syntax(type_table, type_delta, parameter.ty)) { p_res } else { type_none() })
+            }
+        } else {
+            slots.push(sema_registration_canonical_type(type_table, ^type_delta, function.signature, jobs.keys[source]))
+            loop parameter in function.parameters {
+                slots.push(sema_registration_canonical_type(type_table, ^type_delta, parameter.ty, jobs.keys[source]))
+            }
         }
     }
 }
@@ -191,7 +257,18 @@ sema_registration_qualified_apply: fn(graph: ^SemaRegistrationGraph, module_inde
     loop position in 0..<graph.modules[module_index].symbols.len() {
         ty2: sema_registration_qualified_next(^slots)
         if !type_is_none(ty2) {
-            graph.modules[module_index].symbols[position].ty = Val(type_syntax(graph.interner, ty2))
+            rewritten_ty: type_syntax(graph.interner, ty2)
+            graph.modules[module_index].symbols[position].ty = Val(rewritten_ty)
+            if graph.modules[module_index].symbols[position].kind == SymbolKind.Constant {
+                sym_id: graph.modules[module_index].symbols[position].id
+                loop c_idx in 0..<graph.modules[module_index].constants.len() {
+                    if graph.modules[module_index].constants[c_idx].symbol.id == sym_id {
+                        graph.modules[module_index].constants[c_idx].ty = ty2
+                        graph.modules[module_index].constants[c_idx].symbol.ty = Val(type_syntax(graph.interner, ty2))
+                        break
+                    }
+                }
+            }
         }
     }
     loop import_index in 0..<graph.modules[module_index].imports.len() {

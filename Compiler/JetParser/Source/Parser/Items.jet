@@ -54,6 +54,7 @@ use {
         StateDecl,
         StmtNode,
         StructDef,
+        StructFieldLoop,
         TestDef,
         TextEdit,
         TraitConstDecl,
@@ -143,6 +144,8 @@ use {
         TOKEN_KW_FN,
         TOKEN_KW_IF,
         TOKEN_KW_IMPL,
+        TOKEN_KW_IN,
+        TOKEN_KW_LOOP,
         TOKEN_KW_MODULE,
         TOKEN_KW_PRIV,
         TOKEN_KW_STRUCT,
@@ -2544,6 +2547,10 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
             if parser_parse_inbody_marker(^state) == .Val(line) { inside.push(line) }
             skip
         }
+        if parser_template_loop_ahead(^state) {
+            value.field_loops.push(parser_parse_struct_field_loop(^state))
+            skip
+        }
         member_start: state.position
         ^member_modifiers: parser_parse_item_modifiers(^state, false)
         if parser_state_section_ahead(^state) {
@@ -2599,51 +2606,7 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
                 }
             }
             else -> {
-                field_markers: member_modifiers.markers
-                field_pub: member_modifiers.is_pub
-                field_package_pub: member_modifiers.is_package_pub
-                field_name: parser_field_name(^state, "in a struct field")
-                if parser_current_kind(^state) == TOKEN_IDENT {
-                    // I47: `x Int` is the field `x` missing its `:`; reading
-                    // the type keeps the struct whole, so its uses never
-                    // cascade into an unknown type.
-                    type_token: parser_current(^state)
-                    type_text: parser_text(state, type_token)
-                    field_text: parser_text(state, field_name)
-                    parser_add_error_code(^state, "E0003", type_token.span, "expected `:` between the struct field `{field_text}` and its type `{type_text}`", "a struct field is written `name: Type`", "write `{field_text}: {type_text}`")
-                } else {
-                    parser_expect(^state, TOKEN_COLON, "`:` after a struct field name")
-                }
-                field_type: parser_parse_type(^state, 0)
-                ^computed: ExprNode?{None}
-                ^default: ExprNode?{None}
-                default_kind: parser_current_kind(^state)
-                if {
-                    // `name: T -> expr` is a computed field;
-                    // sema rewrites sibling field names to `self.<field>`.
-                    parser_at_unified_arrow(^state) -> {
-                        parser_bump(^state)
-                        parsed_value: parser_parse_expression(^state, 1, 0)
-                        computed = Val(parsed_value.expr)
-                    }
-                    default_kind == TOKEN_EQ -> {
-                        parser_bump(^state)
-                        parsed_value: parser_parse_expression(^state, 1, 0)
-                        default = Val(parsed_value.expr)
-                    }
-                    parser_current_kind(^state) == TOKEN_LBRACE -> {
-                        default = Val(parser_parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after a struct field default").expr)
-                    }
-                }
-                ^redact: false
-                ^marker_index: 0
-                loop marker_index < field_markers.len() {
-                    if parser_marker_is_hook(state, field_markers[marker_index], MarkerHook.Redact) {
-                        redact = true
-                    }
-                    marker_index += 1
-                }
-                value.fields.push(Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded, name_span: field_name.span, ty: field_type.ty, ty_span: field_type.span, serde_markers: field_markers, redact: redact, computed: computed.move(), default: default.move(), default_ct: None, effect_edit_span: field_type.fn_effect_span, effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow})
+                value.fields.push(parser_parse_struct_field(^state, member_modifiers))
                 parser_finish_data_member(^state, "field")
             }
         }
@@ -2664,6 +2627,78 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
     parser_finish_fact_struct(^state, ^value)
     value.effect_impl = parser_finish_effect_type(^state, parser_name_text(state, value.name), value.name_span, value.effect_impl, [Variant]{})
     value
+}
+
+parser_parse_struct_field: fn(state: ^JetParserState, member_modifiers: ParsedItemModifiers) -> Field {
+    field_markers: member_modifiers.markers
+    field_pub: member_modifiers.is_pub
+    field_package_pub: member_modifiers.is_package_pub
+    field_name: parser_field_name(^state, "in a struct field")
+    if parser_current_kind(^state) == TOKEN_IDENT {
+        // I47: `x Int` is the field `x` missing its `:`; reading
+        // the type keeps the struct whole, so its uses never
+        // cascade into an unknown type.
+        type_token: parser_current(^state)
+        type_text: parser_text(state, type_token)
+        field_text: parser_text(state, field_name)
+        parser_add_error_code(^state, "E0003", type_token.span, "expected `:` between the struct field `{field_text}` and its type `{type_text}`", "a struct field is written `name: Type`", "write `{field_text}: {type_text}`")
+    } else {
+        parser_expect(^state, TOKEN_COLON, "`:` after a struct field name")
+    }
+    field_type: parser_parse_type(^state, 0)
+    ^computed: ExprNode?{None}
+    ^default: ExprNode?{None}
+    default_kind: parser_current_kind(^state)
+    if {
+        // `name: T -> expr` is a computed field;
+        // sema rewrites sibling field names to `self.<field>`.
+        parser_at_unified_arrow(^state) -> {
+            parser_bump(^state)
+            parsed_value: parser_parse_expression(^state, 1, 0)
+            computed = Val(parsed_value.expr)
+        }
+        default_kind == TOKEN_EQ -> {
+            parser_bump(^state)
+            parsed_value: parser_parse_expression(^state, 1, 0)
+            default = Val(parsed_value.expr)
+        }
+        parser_current_kind(^state) == TOKEN_LBRACE -> {
+            default = Val(parser_parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after a struct field default").expr)
+        }
+    }
+    ^redact: false
+    ^marker_index: 0
+    loop marker_index < field_markers.len() {
+        if parser_marker_is_hook(state, field_markers[marker_index], MarkerHook.Redact) {
+            redact = true
+        }
+        marker_index += 1
+    }
+    Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded, name_span: field_name.span, ty: field_type.ty, ty_span: field_type.span, serde_markers: field_markers, redact: redact, computed: computed.move(), default: default.move(), default_ct: None, effect_edit_span: field_type.fn_effect_span, effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
+}
+
+parser_parse_struct_field_loop: fn(state: ^JetParserState) -> StructFieldLoop {
+    start: parser_bump(^state)
+    parser_expect(^state, TOKEN_KW_LOOP, "after `#` in a struct field loop")
+    variable: parser_expect_name(^state, "for a struct field loop binding")
+    parser_expect(^state, TOKEN_KW_IN, "between a struct field loop binding and source")
+    source: parser_parse_expression_no_struct_lit(^state, 0)
+    parser_expect(^state, TOKEN_LBRACE, "`{{` before struct field loop body")
+    ^fields: [Field]{}
+    loop parser_current_kind(^state) != TOKEN_RBRACE && parser_current_kind(^state) != TOKEN_EOF && !parser_aborting(^state) {
+        parser_skip_semicolons(^state)
+        if parser_current_kind(^state) == TOKEN_RBRACE { break }
+        member_start: state.position
+        member_modifiers: parser_parse_item_modifiers(^state, false)
+        fields.push(parser_parse_struct_field(^state, member_modifiers))
+        parser_finish_data_member(^state, "field")
+        if state.position == member_start && !parser_aborting(^state) {
+            parser_add_error_here(^state, "expected a separator between struct fields", "struct fields are separated by commas or statement terminators", "add a separator or close the field loop")
+            parser_recover_statement(^state)
+        }
+    }
+    close: parser_expect(^state, TOKEN_RBRACE, "`}}` after struct field loop body")
+    StructFieldLoop{var: variable.decoded, var_span: variable.span, source: source.expr, fields: fields, span: parser_cover(start.span, close.span)}
 }
 
 // The markers, the derives and serde markers they request, the package

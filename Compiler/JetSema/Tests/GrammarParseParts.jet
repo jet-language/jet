@@ -1,142 +1,97 @@
-// Generated grammar items:
-// - hole-bearing grammars emit `parse_parts(parts: [String]) -> T GrammarError!`
-//   alongside `check_parts`, while hole-free grammars omit both;
-// - generated print and walk helpers return `Bool Never!` (infallible);
-// - generated enum parse helpers end with an explicit `return None` after their
-//   branch switch so Jet does not reject them with `Jet.MissingBlockValue`.
+// General `ExpandItems` application in registration:
+// - replaces the declaring binding with parsed items stamped with
+//   `definition_module`, `site_names`, visibility, and distinct function spans;
+// - attaches a private comptime data constant when `Data` is non-empty;
+// - keeps the binding and reports structured diagnostics when `errors` is non-empty.
 use {
-    jet_sema.[sema_grammar_items_expand]
+    jet_sema.[sema_expand_items_apply, sema_expand_items_data_constant, sema_expand_items_pack]
     jet_parser.[parse_source]
-    jet_foundation.[CtEnumArg, CtValue, Diagnostic, Item, NamedCtValue, Stmt, Type]
+    jet_foundation.[CtValue, Diagnostic, Item, NamedCtValue, ast_name_text]
 }
 
-priv make_node: fn(kind: String, children: [Int], label: String, rule: Int, token: Int) -> CtValue {
-    CtValue.Struct{type_name: "GrammarNode", fields: [NamedCtValue]{
-        NamedCtValue{name: "kind", value: CtValue.Enum{type_name: "GrammarNodeKind", variant: kind, args: [CtEnumArg]{}}},
-        NamedCtValue{name: "children", value: CtValue.List{values: [loop c in children { CtValue.Int{value: c} }]}},
-        NamedCtValue{name: "label", value: CtValue.Str{value: label}},
-        NamedCtValue{name: "rule", value: CtValue.Int{value: rule}},
-        NamedCtValue{name: "token", value: CtValue.Int{value: token}},
+priv make_result: fn(source: String, errors: [CtValue]) -> CtValue {
+    CtValue.Struct{type_name: "ExpandItemsResult", fields: [NamedCtValue]{
+        NamedCtValue{name: "source", value: CtValue.Str{value: source}},
+        NamedCtValue{name: "errors", value: CtValue.List{values: errors}},
     }}
 }
 
-priv make_plan: fn(with_hole: Bool, is_enum: Bool) -> CtValue {
-    // Rule 0 (`item`): node 0 = Choice[1], node 1 = Alt[2], node 2 = Ref(token=1)
-    rule0: CtValue.Struct{type_name: "GrammarRule", fields: [NamedCtValue]{
-        NamedCtValue{name: "name", value: CtValue.Str{value: "item"}},
-        NamedCtValue{name: "kind", value: CtValue.Enum{type_name: "GrammarRuleKind", variant: "Parser", args: [CtEnumArg]{}}},
-        NamedCtValue{name: "body", value: CtValue.Int{value: 0}},
-    }}
-    tree: CtValue.Struct{type_name: "RuleTree", fields: [NamedCtValue]{
-        NamedCtValue{name: "rules", value: CtValue.List{values: [CtValue]{rule0}}},
-        NamedCtValue{name: "nodes", value: CtValue.List{values: [CtValue]{
-            make_node("Choice", [Int]{1}, "", -1, -1),
-            make_node("Alt", [Int]{2}, "", -1, -1),
-            make_node("Ref", [Int]{}, "", -1, 1),
-        }}},
-    }}
-    case0: CtValue.Struct{type_name: "GrammarCase", fields: [NamedCtValue]{
-        NamedCtValue{name: "name", value: CtValue.Str{value: "Only"}},
-        NamedCtValue{name: "alt", value: CtValue.Int{value: 1}},
-        NamedCtValue{name: "fields", value: CtValue.List{values: [CtValue]{}}},
-        NamedCtValue{name: "wraps", value: CtValue.Int{value: -1}},
-    }}
-    cases: if is_enum { [CtValue]{case0} } else { [CtValue]{} }
-    shape: CtValue.Struct{type_name: "GrammarShape", fields: [NamedCtValue]{
-        NamedCtValue{name: "rule", value: CtValue.Int{value: 0}},
-        NamedCtValue{name: "name", value: CtValue.Str{value: "Item"}},
-        NamedCtValue{name: "is_enum", value: CtValue.Bool{value: is_enum}},
-        NamedCtValue{name: "fields", value: CtValue.List{values: [CtValue]{}}},
-        NamedCtValue{name: "cases", value: CtValue.List{values: cases}},
-    }}
-    hole_slot: if with_hole { "Val" } else { "" }
-    token_name: if with_hole { "HoleVal" } else { "Word" }
-    tokens: [CtValue]{
-        CtValue.Struct{type_name: "GrammarToken", fields: [NamedCtValue]{NamedCtValue{name: "hole", value: CtValue.Str{value: ""}}}},
-        CtValue.Struct{type_name: "GrammarToken", fields: [NamedCtValue]{NamedCtValue{name: "hole", value: CtValue.Str{value: hole_slot}}}},
-    }
-    printer: CtValue.Struct{type_name: "GrammarPrinter", fields: [NamedCtValue]{
-        NamedCtValue{name: "groups", value: CtValue.List{values: [CtValue]{CtValue.Int{value: -1}}}},
-    }}
-    CtValue.Struct{type_name: "GrammarPlan", fields: [NamedCtValue]{
-        NamedCtValue{name: "tree", value: tree},
-        NamedCtValue{name: "shapes", value: CtValue.List{values: [CtValue]{shape}}},
-        NamedCtValue{name: "kind_names", value: CtValue.List{values: [CtValue]{CtValue.Str{value: "Eof"}, CtValue.Str{value: token_name}}}},
-        NamedCtValue{name: "tokens", value: CtValue.List{values: tokens}},
-        NamedCtValue{name: "decision_of", value: CtValue.List{values: [CtValue]{CtValue.Int{value: 0}, CtValue.Int{value: -1}, CtValue.Int{value: -1}}}},
-        NamedCtValue{name: "operators", value: CtValue.List{values: [CtValue]{}}},
-        NamedCtValue{name: "printer", value: printer},
-    }}
-}
-
-priv expand_items: fn(with_hole: Bool, is_enum: Bool) -> [Item] {
-    src: "Item: Grammar{{\"\"\"\n    item : WORD ;\n    WORD : [a-z]+ ;\n    \"\"\"}}\n"
+#Test("sema_expand_items_apply stamps definition_module, data const, and distinct function spans") {
+    src: "priv Item: SomeExpander{{ raw }}\n"
     parsed: parse_source(src.bytes())
     assert_eq(parsed.diagnostics.len(), 0)
     ^program: parsed.program
+    ^names: parsed.names
+    generated_src: "Item: struct {{\n    parse: fn(text: String) -> Int {{ 1 }}\n    print: fn(self) -> String {{ \"\" }}\n}}\npriv helper: fn() -> Bool Never! {{ return true }}\n"
+    data_ct: CtValue.Int{value: 42}
+    packed: sema_expand_items_pack("core.example", "ExampleData", make_result(generated_src, [CtValue]{}), Val(data_ct)) ?? panic("pack failed")
     ^diagnostics: [Diagnostic]{}
-    sema_grammar_items_expand(^program, [NamedCtValue]{NamedCtValue{name: "Item", value: make_plan(with_hole, is_enum)}}, ^diagnostics)
+    sema_expand_items_apply(^names, ^program, [NamedCtValue]{NamedCtValue{name: "Item", value: packed}}, ^diagnostics)
     assert_eq(diagnostics.len(), 0)
-    program.items
-}
 
-#Test("hole-bearing grammar generates parse_parts and a DSLParseResult check_parts while hole-free grammar omits both") {
-    with_holes_items: expand_items(true, false)
-    ^with_holes_parse: false
-    ^with_holes_parse_parts: false
-    ^with_holes_check_parts: false
-    ^checked_helpers: 0
-    ^check_parts_result: ""
-    bool_never: Val(Type.Result{ok: Type.Bool, err: Type.Never})
-    never: Type.Never
-    loop item in with_holes_items {
-        if item == .Struct(def) && def.name == "Item" {
-            loop method in def.methods {
-                if method.name == "parse" { with_holes_parse = true }
-                if method.name == "parse_parts" { with_holes_parse_parts = true }
-                if method.name == "check_parts" {
-                    with_holes_check_parts = true
-                    if method.return_type == .Val(.Result(ok, err)) {
-                        if ok == .Apply(name, _) { check_parts_result = name.copy() }
-                        assert_eq("{err:Debug}", "{never:Debug}")
+    ^saw_struct: false
+    ^saw_helper: false
+    ^saw_data: false
+    ^fn_spans: [Int]{}
+    loop item in program.items {
+        if item == {
+            .Struct(def) -> {
+                if ast_name_text(names, def.name) == "Item" {
+                    saw_struct = true
+                    assert(!def.is_pub)
+                    assert_eq(def.definition_module, "core.example")
+                    assert(def.site_names.contains("Item"))
+                    assert(def.site_names.contains(sema_expand_items_data_constant("Item")))
+                    loop m in def.methods {
+                        assert(!m.is_pub)
+                        assert_eq(m.definition_module, "core.example")
+                        fn_spans.push(m.span.start)
                     }
                 }
             }
-        }
-        if item == .Func(func) {
-            if func.name.ends_with("_print") || func.name.ends_with("_into") || func.name.ends_with("_check") {
-                assert_eq("{func.return_type:Debug}", "{bool_never:Debug}")
-                checked_helpers += 1
+            .Func(f) -> {
+                if ast_name_text(names, f.name) == "helper" {
+                    saw_helper = true
+                    assert_eq(f.definition_module, "core.example")
+                    fn_spans.push(f.span.start)
+                }
             }
+            .Const(c) -> {
+                if ast_name_text(names, c.name) == sema_expand_items_data_constant("Item") {
+                    saw_data = true
+                    assert(!c.is_pub)
+                    assert_eq(c.definition_module, "core.example")
+                    assert(c.ct != None)
+                }
+            }
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .Migration(_) | .ProtocolDecl(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
-    assert(with_holes_parse)
-    assert(with_holes_parse_parts)
-    assert(with_holes_check_parts)
-    assert_eq(check_parts_result, "DSLParseResult")
-    assert_eq(checked_helpers, 3)
+    assert(saw_struct)
+    assert(saw_helper)
+    assert(saw_data)
+    assert_eq(fn_spans.len(), 3)
+    assert(fn_spans[0] != fn_spans[1])
+    assert(fn_spans[1] != fn_spans[2])
+    assert(fn_spans[0] != fn_spans[2])
+}
 
-    without_holes_items: expand_items(false, true)
-    ^without_holes_parse: false
-    ^without_holes_parse_parts: false
-    ^without_holes_check_parts: false
-    ^enum_parse_ends_with_return: false
-    loop item in without_holes_items {
-        if item == .Enum(def) && def.name == "Item" {
-            loop method in def.methods {
-                if method.name == "parse" { without_holes_parse = true }
-                if method.name == "parse_parts" { without_holes_parse_parts = true }
-                if method.name == "check_parts" { without_holes_check_parts = true }
-            }
-        }
-        if item == .Func(func) && func.name == "__jet_grammar_Item_item" {
-            if func.body.len() > 0 && func.body[func.body.len() - 1] == .Return(_, _) {
-                enum_parse_ends_with_return = true
-            }
-        }
-    }
-    assert(without_holes_parse)
-    assert(!without_holes_parse_parts)
-    assert(!without_holes_check_parts)
-    assert(enum_parse_ends_with_return)
+#Test("sema_expand_items_apply reports diagnostics and preserves declaring binding on error") {
+    src: "Entry: SomeExpander{{ raw }}\n"
+    parsed: parse_source(src.bytes())
+    assert_eq(parsed.diagnostics.len(), 0)
+    ^program: parsed.program
+    ^names: parsed.names
+    err_ct: CtValue.Struct{type_name: "DSLError", fields: [NamedCtValue]{
+        NamedCtValue{name: "code", value: CtValue.Str{value: "E2718"}},
+        NamedCtValue{name: "message", value: CtValue.Str{value: "`Entry` names no rule of its grammar"}},
+        NamedCtValue{name: "why", value: CtValue.Str{value: "why text"}},
+        NamedCtValue{name: "fix", value: CtValue.Str{value: "fix text"}},
+    }}
+    packed: sema_expand_items_pack("core.example", "", make_result("", [CtValue]{err_ct}), None) ?? panic("pack failed")
+    ^diagnostics: [Diagnostic]{}
+    sema_expand_items_apply(^names, ^program, [NamedCtValue]{NamedCtValue{name: "Entry", value: packed}}, ^diagnostics)
+    assert_eq(diagnostics.len(), 1)
+    assert_eq(diagnostics[0].code, "E2718")
+    assert_eq(program.items.len(), 1)
 }

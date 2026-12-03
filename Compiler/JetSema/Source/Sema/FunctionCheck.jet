@@ -225,7 +225,7 @@ sema_function_generic_params: fn(type_delta: ^[InternerDelta], func: Func, graph
             // on the parameter reports what the misspelling implies. Any
             // other unregistered bound has no trait identity to carry, so a
             // settled module drops it (sema_registration_identity_settled).
-            resolved: sema_type_graph_bound_symbol(^type_delta, graph, module_identity, bound) ?? {
+            resolved: sema_type_graph_bound_symbol(^type_delta, graph, module_identity, bound, func.definition_module, func.site_names) ?? {
                 if !sema_registration_identity_settled(graph, module_identity) { complete = false }
                 if sema_type_bound_names_nothing(^type_delta, graph, module_identity, bound) {
                     diagnostics.push(sema_function_unknown_bound(graph, module_identity, bound, sema_graph_name_text(graph, parameter.name), parameter.name_span))
@@ -420,13 +420,16 @@ sema_function_check: fn(type_delta: ^[InternerDelta], tables: ASTTables, func: F
         return unavailable
     }
     base_generic_params: environment.generic_params.copy()
+    previous_def_module: "{environment.definition_module}"
+    previous_site_names: [loop s in environment.site_names { "{s}" }]
+    environment.definition_module = "{func.definition_module}"
+    environment.site_names = [loop s in func.site_names { "{s}" }]
     generics: sema_function_check_generics(^type_delta, func, environment, program)
     environment.generic_params = generics.merged.copy()
     environment.function_name = sema_scope_name_text(program, module_scopes, func.name)
-    previous_def_module: "{environment.definition_module}"
-    environment.definition_module = "{func.definition_module}"
     checked: sema_function_check_passes(^type_delta, tables, func, owner_key, function_kind, raw_protocol_return, environment, program, ^module_scopes, generics, host_hooks, ^diagnostics, ^call_facts, ^comptime_requests, ^name_references, tables_own: ^^tables_own)
     environment.definition_module = previous_def_module
+    environment.site_names = previous_site_names.move()
     environment.generic_params = base_generic_params.move()
     checked
 }
@@ -600,7 +603,7 @@ sema_function_persist_roots: fn(program: SemaProgramTables, module_identity: Mod
 
 sema_function_resolve_declared: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID, module_identity: ModuleID, generic_params: [TGenericParam]) -> TypeID {
     graph: program.registration_graph
-    sema_type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, generic_params)
+    sema_type_resolve_declared_with_generics(^type_delta, graph, ty, module_identity, generic_params, environment.definition_module, environment.site_names)
 }
 
 // Whether written type `ty` mentions a type name that names nothing (E0119,

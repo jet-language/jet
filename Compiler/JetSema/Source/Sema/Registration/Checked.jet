@@ -2561,9 +2561,11 @@ sema_checked_member_types_name_nothing: fn(type_delta: ^[InternerDelta], graph: 
 sema_checked_struct_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, definition: StructDef, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) -> [TField] {
     fields: [loop source_index in 0..<definition.fields.len() {
         ty_id: types_intern_syntax(graph.interner, ^type_delta, definition.fields[source_index].ty)
-        sema_checked_member_type_names(^type_delta, graph, module_row, ty_id, definition.fields[source_index].ty_span, generic_params, ^diagnostics)
+        if definition.definition_module == "" {
+            sema_checked_member_type_names(^type_delta, graph, module_row, ty_id, definition.fields[source_index].ty_span, generic_params, ^diagnostics)
+        }
         ty_id2: types_intern_syntax(graph.interner, ^type_delta, definition.fields[source_index].ty)
-        ty: sema_checked_qualify_type_with_generics(^type_delta, graph, ty_id2, module_row.module_identity, generic_params)
+        ty: sema_checked_qualify_type_with_generics(^type_delta, graph, ty_id2, module_row.module_identity, generic_params, definition.definition_module, definition.site_names)
         ty_id3: types_intern_syntax(graph.interner, ^type_delta, definition.fields[source_index].ty)
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(definition.fields[source_index].ty_span))
@@ -2595,9 +2597,11 @@ sema_checked_enum_fields: fn(type_delta: ^[InternerDelta], graph: SemaRegistrati
             seen.push(sema_graph_name_text(graph, field.name))
         }
         ty_id: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-        sema_checked_member_type_names(^type_delta, graph, module_row, ty_id, field.ty_span, generic_params, ^diagnostics)
+        if definition.definition_module == "" {
+            sema_checked_member_type_names(^type_delta, graph, module_row, ty_id, field.ty_span, generic_params, ^diagnostics)
+        }
         ty_id2: types_intern_syntax(graph.interner, ^type_delta, field.ty)
-        ty: sema_checked_qualify_type_with_generics(^type_delta, graph, ty_id2, module_row.module_identity, generic_params)
+        ty: sema_checked_qualify_type_with_generics(^type_delta, graph, ty_id2, module_row.module_identity, generic_params, definition.definition_module, definition.site_names)
         ty_id3: types_intern_syntax(graph.interner, ^type_delta, field.ty)
         if sema_type_has_forbidden_never(graph.interner, ^type_delta, ty_id3, false) {
             diagnostics.push(sema_never_as_value(field.ty_span))
@@ -2866,26 +2870,6 @@ sema_checked_computed_field_visit: fn(struct_name: String, node: Int, names: [St
         }
     }
     colors[node] = 2
-}
-
-sema_checked_validate_patchable: fn(ast_names: NameTable, definition: StructDef, diagnostics: ^[Diagnostic]) {
-    ^patchable: false
-    loop derived in definition.derives {
-        if derived.name == Name{id: U32{248}} { patchable = true }
-    }
-    if !patchable {
-        return
-    }
-    if definition.type_params.len() != 0 {
-        diagnostics.push(sema_error("E0336", definition.name_span, "`#[Patchable]` on generic struct `{ast_name_text(ast_names, definition.name)}` isn't supported yet", "`T.Patch` codegen needs a concrete field list — generic patches are a follow-on", "remove the type parameters, or drop `#[Patchable]` for now"))
-        return
-    }
-    loop field_index in 0..<definition.fields.len() {
-        if definition.fields[field_index].ty == .Fn(_, _, _, _, _, _) {
-            diagnostics.push(sema_error("E0337", definition.fields[field_index].name_span, "`#[Patchable]` struct `{ast_name_text(ast_names, definition.name)}` field `{ast_name_text(ast_names, definition.fields[field_index].name)}` has function type", "patches are data values — function-typed fields can't be patched", "store a callable handle type instead, or drop `#[Patchable]`"))
-            return
-        }
-    }
 }
 
 sema_checked_wire_style_valid: fn(style: String?) -> Bool {
@@ -3201,13 +3185,14 @@ sema_checked_generic_params: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
     result: [loop parameter in params {
         ^bounds: [SymbolID]{}
         ^poisoned: false
+        bound_mod: if module_is_none(parameter.module_identity) { module_row.module_identity } else { parameter.module_identity }
         loop bound in parameter.bounds {
             // A bound that names nothing at all is reported here, once
             // (sema_type_bound_names_nothing); any other unregistered bound
             // name carries no trait identity, so it is dropped.
-            symbol: sema_type_graph_bound_symbol(^type_delta, graph, module_row.module_identity, bound) ?? {
-                if sema_type_bound_names_nothing(^type_delta, graph, module_row.module_identity, bound) {
-                    diagnostics.push(sema_function_unknown_bound(graph, module_row.module_identity, bound, parameter.name, parameter.span))
+            symbol: sema_type_graph_bound_symbol(^type_delta, graph, bound_mod, bound) ?? {
+                if sema_type_bound_names_nothing(^type_delta, graph, bound_mod, bound) {
+                    diagnostics.push(sema_function_unknown_bound(graph, bound_mod, bound, parameter.name, parameter.span))
                     poisoned = true
                 }
                 skip
@@ -3456,7 +3441,6 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             cli_bindings = sema_checked_cli_bindings(graph.interner.names, tables, own, module_text(graph.module_table, module_row.module_identity), value)
             ownership = sema_checked_ownership(single_use)
             sema_checked_validate_field_policy(graph.interner.names, tables, own, value, ^diagnostics)
-            sema_checked_validate_patchable(graph.interner.names, value, ^diagnostics)
             sema_checked_validate_layout(value, ^diagnostics)
             sema_receipt_validate_declaration(graph.interner.names, tables, own, value, ^diagnostics)
             if !nominal.compiler_owned {
@@ -4625,7 +4609,7 @@ sema_checked_constant: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         return None
     }
     module_name: module_text(graph.module_table, module_row.module_identity)
-    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, definition.name)), name: sema_graph_name_text(graph, definition.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, definition.name)), span: definition.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, ty, module_row.module_identity), is_comptime: definition.is_comptime, is_storage: !definition.is_comptime && (definition.is_persist || definition.mutable), value: checked_value}
+    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, definition.name)), name: sema_graph_name_text(graph, definition.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, definition.name)), span: definition.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, ty, module_row.module_identity, definition.definition_module, definition.site_names), is_comptime: definition.is_comptime, is_storage: !definition.is_comptime && (definition.is_persist || definition.mutable), value: checked_value}
 }
 
 // A module binding starts from any folded value: an immutable constant
@@ -4676,7 +4660,7 @@ sema_checked_constant_from_value: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // one is a holder every read shares.
     is_storage: !constant.declaration.is_comptime && (constant.declaration.is_persist || constant.declaration.mutable)
     _tid_4613: types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, ty))
-    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, constant.declaration.name)), name: sema_graph_name_text(graph, constant.declaration.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, constant.declaration.name)), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value, shared_holder: value.shared_holder && !is_storage}
+    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, constant.declaration.name)), name: sema_graph_name_text(graph, constant.declaration.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, constant.declaration.name)), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity, constant.declaration.definition_module, constant.declaration.site_names), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value, shared_holder: value.shared_holder && !is_storage}
 }
 
 // `staged` is the constant's staged value, if it has one.
@@ -4868,8 +4852,8 @@ sema_checked_runtime_constant_supported: fn(type_table: Interner, type_delta: ^[
     }
 }
 
-sema_checked_qualify_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module: ModuleID) -> TypeID {
-    sema_type_resolve_declared(^type_delta, graph, ty, caller_module)
+sema_checked_qualify_type: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module: ModuleID, definition_module: String{""}, site_names: [String]{[String]{}}) -> TypeID {
+    sema_type_resolve_declared(^type_delta, graph, ty, caller_module, definition_module, site_names)
 }
 
 // `ty.map((value) -> sema_checked_qualify_type(graph, …))` without the
@@ -4880,8 +4864,8 @@ sema_checked_qualify_optional_type: fn(type_delta: ^[InternerDelta], graph: Sema
     sema_type_resolve_declared(^type_delta, graph, value, caller_module)
 }
 
-sema_checked_qualify_type_with_generics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module: ModuleID, generic_params: [TGenericParam]) -> TypeID {
-    sema_type_resolve_declared_with_generics(^type_delta, graph, ty, caller_module, generic_params)
+sema_checked_qualify_type_with_generics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module: ModuleID, generic_params: [TGenericParam], definition_module: String{""}, site_names: [String]{[String]{}}) -> TypeID {
+    sema_type_resolve_declared_with_generics(^type_delta, graph, ty, caller_module, generic_params, definition_module, site_names)
 }
 
 // The implementation blocks a struct or enum writes inside its body, each

@@ -43,10 +43,15 @@ use {
         SemaRegistrationGraph,
         SemaRegistrationModuleInput,
         SemaRegistrationPackagePolicy,
+        SemaExpandItemsProvider,
         SemaRootLoopValue,
-        sema_grammar_declaring_binding,
-        sema_grammar_head_target,
-        sema_grammar_written_head,
+        sema_expand_items_batch_data_name,
+        sema_expand_items_batch_items_name,
+        sema_expand_items_declaring_binding,
+        sema_expand_items_head_target,
+        sema_expand_items_module_providers,
+        sema_expand_items_pack,
+        sema_expand_items_written_head,
         sema_derive_template_loop_landed,
         sema_derive_template_loop_waits,
         SemaPackageSettings,
@@ -141,7 +146,7 @@ use {
         sema_core_lint_dropped,
         sema_core_seal_offered,
         sema_core_bodies_unread,
-        sema_core_grammar_plans,
+        sema_core_expand_items,
         sema_trait_defaults_unread,
         SemaLintAllowance,
         sema_lint_allowances,
@@ -283,6 +288,15 @@ use {
         UserPolicyDecl,
         AppliedRuleApplication,
         ASTTables,
+        AST_EMPTY_CALL_ARG_FLAGS,
+        AST_NODE_GENERATED,
+        AccessConvention,
+        CallArg,
+        ast_add_expr_ident,
+        ast_add_expr_method_call,
+        StrPart,
+        ast_add_expr_str,
+        ast_const,
         Marker,
         name_ledger_from_facts,
         SourceFile,
@@ -4234,6 +4248,9 @@ jet_driver_comptime_flush_items: fn(
         config.impure = source.impure
         config.host_held = jet_driver_comptime_host_module(graph, source.module_identity)
         config.fuel = source.step_limit ?? request.eval_config.fuel
+        if (source.name.starts_with("__jet_expand_items__") || source.name.starts_with("__jet_expand_data__")) && config.fuel > 0 && config.fuel < 100000000 {
+            config.fuel = 100000000
+        }
         config.effect_call = comptime_request.effect_call
         eval_result: jet_eval_native_run(^native, item, [TComptimeValue]{}, ^config, comptime_request.span)
         if request.trace_sink == .Val(sink) { sink.end("comptime.eval", 1) }
@@ -7318,14 +7335,12 @@ jet_driver_compile_stages: fn(request: JetDriverCompileRequest, preloaded: ^[Jet
     if request.every_core_body {
         jet_driver_check_package_core_layers(load.packages, request.core_sources, load.source_units, ^layer_diagnostics)
     }
-    // Registration makes a grammar's items from its plan, so the plan of
-    // every grammar a module binding declares is computed first, by one
-    // compile of those bindings alone, or read from the Core library's
-    // record for a Core module (jet_driver_grammar_plans), and each
-    // registration of the program (a root `#loop`'s first pass too) takes
-    // its module's plans.
+    // Registration expands each `ExpandItems` binding (`Name: Head{...}`)
+    // from its comptime `expand_items` and `expand_data` outputs, computed once
+    // in a check-only `ComptimeBatch` pass or read from Core's cached bodies
+    // record (jet_driver_comptime_expansions).
     ^core_cache: SemaCoreBodiesCache{}
-    grammar_plans: jet_driver_grammar_plans(request, ^core_cache, load, kg.enabled)!
+    expanded_items: jet_driver_comptime_expansions(request, ^core_cache, load, kg.enabled)!
     // A root `#loop` over a module value computed while building (`#loop
     // row in ROWS` over `ROWS: #run rows()`) waits on that value. A first
     // pass registers the program without such loops and computes the
@@ -7338,7 +7353,7 @@ jet_driver_compile_stages: fn(request: JetDriverCompileRequest, preloaded: ^[Jet
     if loop_values.len() > 0 {
         ^probe_log: jet_driver_keep_going_log(None)
         ^probe_capture: JetDriverCheckedProjectionCapture{}
-        probe: jet_driver_compile_loaded_stages(request, ^core_cache, ^probe_log, load, checked_projection, ^probe_capture, ^^loop_values, grammar_plans.copy(), JetDriverStagesPass.LoopProbe)!
+        probe: jet_driver_compile_loaded_stages(request, ^core_cache, ^probe_log, load, checked_projection, ^probe_capture, ^^loop_values, expanded_items.copy(), JetDriverStagesPass.LoopProbe)!
         if request.trace_sink == .Val(sink) { sink.begin("load", "", -1, -1) }
         load = jet_driver_load_reach(request, !request.every_core_body && request.core_tests == "")!
         if request.trace_sink == .Val(sink) { sink.end("load", load.modules.len()) }
@@ -7347,7 +7362,7 @@ jet_driver_compile_stages: fn(request: JetDriverCompileRequest, preloaded: ^[Jet
         loop_values = probe.root_loop_values.move() ?? jet_driver_root_loop_waits(load)
     }
     ^events: if request.compiler_events { jet_driver_load_events(load) } else { [CompilerEventRecord]{} }
-    ^result: jet_driver_compile_loaded_stages(request, ^core_cache, ^kg, load, checked_projection, ^capture, loop_values, ^^grammar_plans, JetDriverStagesPass.Compile)!
+    ^result: jet_driver_compile_loaded_stages(request, ^core_cache, ^kg, load, checked_projection, ^capture, loop_values, ^^expanded_items, JetDriverStagesPass.Compile)!
     if request.compiler_events {
         finished: jet_driver_finished_event(result)
         loop event in result.events.move() { events.push(event) }
@@ -7376,119 +7391,182 @@ jet_driver_root_loop_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue]
     waits
 }
 
-// The plans of the grammars `load`'s modules declare
-// (sema_grammar_declaring_binding), by module and binding; None for a plan
-// the batch could not compute. A Core module's plans come from the record
-// the Core library's check made of them when the compile is bound to the
-// Core built into jet (jet_driver_grammar_recorded). One compile of the
-// loaded Core modules and of each declaring module cut down to its declaring
-// bindings (jet_driver_grammar_load) evaluates every other declaring literal
-// at once, before the program registers; the Core modules whose grammars it
-// takes from the record register them from their plans. Its reports are
-// dropped: the compile proper checks each literal again and reports its
-// faults.
-jet_driver_grammar_plans: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, keep_going: Bool{false}) -> [SemaRootLoopValue] Err! {
-    ^waits: jet_driver_grammar_waits(load)
-    if waits.len() == 0 || (!keep_going && (!load.complete || jet_driver_has_errors(load.diagnostics))) { return waits }
-    if !request.core_seal { jet_driver_grammar_recorded(request, ^core_cache, load, ^waits) }
-    ^known: [SemaRootLoopValue]{}
-    ^pending: [SemaRootLoopValue]{}
-    loop wait in waits.move() {
-        if wait.value == None { pending.push(wait) } else { known.push(wait) }
-    }
-    if pending.len() == 0 { return known }
-    if request.trace_sink == .Val(sink) { sink.begin("grammar", "", -1, -1) }
-    batch_load: jet_driver_grammar_load(load, pending)
-    ^batch_log: jet_driver_keep_going_log(if keep_going { Val(JetDriverKeepGoing{skip: [String]{}}) } else { None })
-    ^batch_capture: JetDriverCheckedProjectionCapture{}
-    // copy: a batch that stops hands back no values, so the result keeps the
-    // waits and the known plans the batch's registration takes
-    batch: jet_driver_compile_loaded_stages(request, ^core_cache, ^batch_log, batch_load, false, ^batch_capture, pending.copy(), known.copy(), JetDriverStagesPass.GrammarBatch)!
-    // A batch that stopped before computing the values hands back none.
-    raw_plans: batch.root_loop_values.move() ?? pending.move()
-    ^plans: [SemaRootLoopValue]{}
-    ^landed: 0
-    loop entry in raw_plans.move() {
-        ^plan: entry
-        plan.value = jet_driver_grammar_plan_of(plan.value.move())
-        if plan.value != None {
-            landed += 1
-            if request.trace_sink == .Val(sink) {
-                sink.begin("grammar.plan", plan.name, -1, -1)
-                sink.end("grammar.plan", 1)
-            }
-        }
-        plans.push(plan)
-    }
-    if request.trace_sink == .Val(sink) { sink.end("grammar", landed) }
-    loop plan in known.move() { plans.push(plan) }
-    plans
+priv JetDriverExpandWait: struct {
+    module_identity: String,
+    name: String,
+    provider_module_identity: String,
+    provider_data_type: String,
+    value: CtValue?,
 }
 
-// The grammar-declaring bindings of `load`'s modules, none computed yet.
-jet_driver_grammar_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue] {
-    ^waits: [SemaRootLoopValue]{}
+// Evaluates all `ExpandItems`-declaring bindings (`Name: Head{...}`) across
+// `load`'s modules in one `ComptimeBatch` pass (or reads Core modules' cached
+// expansions from CoreBodies). Returns one row per declaring binding (with
+// `value: None` when evaluation failed, so casing still treats it as a type
+// binding while the main compile reports the literal's errors).
+jet_driver_comptime_expansions: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, keep_going: Bool{false}) -> [SemaRootLoopValue] Err! {
+    ^waits: jet_driver_comptime_expand_waits(load)
+    if waits.len() == 0 || (!keep_going && (!load.complete || jet_driver_has_errors(load.diagnostics))) {
+        return [loop w in waits.move() { SemaRootLoopValue{module_identity: w.module_identity, name: w.name, value: w.value} }]
+    }
+    if !request.core_seal { jet_driver_comptime_expand_recorded(request, ^core_cache, load, ^waits) }
+    ^known: [SemaRootLoopValue]{}
+    ^pending: [JetDriverExpandWait]{}
+    loop wait in waits.move() {
+        if wait.value == None {
+            pending.push(wait)
+        } else {
+            known.push(SemaRootLoopValue{module_identity: wait.module_identity, name: wait.name, value: wait.value})
+        }
+    }
+    if pending.len() == 0 { return known }
+    if request.trace_sink == .Val(sink) { sink.begin("expand_items", "", -1, -1) }
+    ^eval_waits: [SemaRootLoopValue]{}
+    loop wait in pending {
+        eval_waits.push(SemaRootLoopValue{module_identity: "{wait.module_identity}", name: sema_expand_items_batch_items_name(wait.name), value: None})
+        if wait.provider_data_type != "" {
+            eval_waits.push(SemaRootLoopValue{module_identity: "{wait.module_identity}", name: sema_expand_items_batch_data_name(wait.name), value: None})
+        }
+    }
+    batch_load: jet_driver_comptime_expand_load(load, pending)
+    ^batch_log: jet_driver_keep_going_log(if keep_going { Val(JetDriverKeepGoing{skip: [String]{}}) } else { None })
+    ^batch_capture: JetDriverCheckedProjectionCapture{}
+    batch: jet_driver_compile_loaded_stages(request, ^core_cache, ^batch_log, batch_load, false, ^batch_capture, ^^eval_waits, known.copy(), JetDriverStagesPass.ComptimeBatch)!
+    raw_values: batch.root_loop_values.move() ?? [SemaRootLoopValue]{}
+    ^items_vals: [loop _ in 0..<pending.len() { CtValue?{None} }]
+    ^data_vals: [loop _ in 0..<pending.len() { CtValue?{None} }]
+    loop row in raw_values.move() {
+        loop pi in 0..<pending.len() {
+            if pending[pi].module_identity != row.module_identity { skip }
+            if row.name == sema_expand_items_batch_items_name(pending[pi].name) {
+                items_vals[pi] = row.value.move()
+                break
+            }
+            if row.name == sema_expand_items_batch_data_name(pending[pi].name) {
+                data_vals[pi] = row.value.move()
+                break
+            }
+        }
+    }
+    ^out: [SemaRootLoopValue]{}
+    ^landed: 0
+    items_vals.reverse()
+    data_vals.reverse()
+    loop wait in pending.move() {
+        items_val: items_vals.pop() ?? None
+        data_val: data_vals.pop() ?? None
+        ^packed: CtValue?{None}
+        if items_val == .Val(iv) {
+            packed = sema_expand_items_pack(wait.provider_module_identity, wait.provider_data_type, ^^iv, ^^data_val)
+        }
+        if packed != None {
+            landed += 1
+            if request.trace_sink == .Val(sink) {
+                sink.begin("expand_items.binding", wait.name, -1, -1)
+                sink.end("expand_items.binding", 1)
+            }
+        }
+        out.push(SemaRootLoopValue{module_identity: wait.module_identity, name: wait.name, value: packed})
+    }
+    if request.trace_sink == .Val(sink) { sink.end("expand_items", landed) }
+    loop entry in known.move() { out.push(entry) }
+    out
+}
+
+// Discovers all `ExpandItems` providers in `load` and returns one wait per
+// declaring binding across `load`'s modules.
+priv jet_driver_comptime_expand_waits: fn(load: JetDriverLoadResult) -> [JetDriverExpandWait] {
+    ^providers: [SemaExpandItemsProvider]{}
     loop loaded in load.modules {
+        sema_expand_items_module_providers(load.compilation_names, module_text(load.module_table, loaded.module_identity), loaded.module_name, loaded.package_identity, loaded.program.items, ^providers)
+    }
+    ^waits: [JetDriverExpandWait]{}
+    if providers.len() == 0 { return waits }
+    loop loaded in load.modules {
+        identity: module_text(load.module_table, loaded.module_identity)
         loop item in loaded.program.items {
-            if item == .Const(definition) && sema_grammar_declaring_binding(load.compilation_names, loaded.program.tables, loaded.program.imports, definition) {
-                waits.push(SemaRootLoopValue{module_identity: module_text(load.module_table, loaded.module_identity), name: ast_name_text(load.compilation_names, definition.name), value: None})
+            if item == .Const(definition) {
+                if sema_expand_items_declaring_binding(load.compilation_names, loaded.program.tables, loaded.program.imports, identity, loaded.package_identity, providers, definition) == .Val(pidx) {
+                    waits.push(JetDriverExpandWait{
+                        module_identity: "{identity}",
+                        name: ast_name_text(load.compilation_names, definition.name),
+                        provider_module_identity: "{providers[pidx].module_identity}",
+                        provider_data_type: "{providers[pidx].data_type}",
+                        value: None,
+                    })
+                }
             }
         }
     }
     waits
 }
 
-// Fills into `waits` the plans of the Core modules' grammars from the record
-// the Core library's check made of them, in the bodies file the host lends
-// a compile bound to the Core built into jet (JetSema CoreBodies.jet
-// sema_core_grammar_plans), each module's as one `grammar.record` span. A
-// Core module with no record keeps its waits, which the batch computes.
-jet_driver_grammar_recorded: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, waits: ^[SemaRootLoopValue]) {
+// Fills into `waits` the cached expansions of Core modules from CoreBodies.
+priv jet_driver_comptime_expand_recorded: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, waits: ^[JetDriverExpandWait]) {
     loop loaded in load.modules {
         if !module_is_core(loaded.module_identity) { skip }
         identity: module_text(load.module_table, loaded.module_identity)
-        if !jet_driver_grammar_declares(waits, identity) { skip }
-        plans: sema_core_grammar_plans(request.host_hooks, ^core_cache, load.module_table, loaded.module_identity) ?? skip
-        if request.trace_sink == .Val(sink) { sink.begin("grammar.record", identity, -1, -1) }
+        if !jet_driver_comptime_expand_declares(waits, identity) { skip }
+        recorded: sema_core_expand_items(request.host_hooks, ^core_cache, load.module_table, loaded.module_identity) ?? skip
+        if request.trace_sink == .Val(sink) { sink.begin("expand_items.record", identity, -1, -1) }
         ^filled: 0
-        loop plan in plans.move() {
+        loop entry in recorded.move() {
             loop index in 0..<waits.len() {
-                if waits[index].module_identity == identity && waits[index].name == plan.name {
-                    waits[index].value = Val(plan.value.move())
+                if waits[index].module_identity == identity && waits[index].name == entry.name {
+                    waits[index].value = Val(entry.value.move())
                     filled += 1
                     break
                 }
             }
         }
-        if request.trace_sink == .Val(sink) { sink.end("grammar.record", filled) }
+        if request.trace_sink == .Val(sink) { sink.end("expand_items.record", filled) }
     }
 }
 
-// Whether `waits` holds a binding of the module `identity`.
-jet_driver_grammar_declares: fn(waits: [SemaRootLoopValue], identity: String) -> Bool {
+priv jet_driver_comptime_expand_declares: fn(waits: [JetDriverExpandWait], identity: String) -> Bool {
     loop wait in waits {
         if wait.module_identity == identity { return true }
     }
     false
 }
 
-// `load` cut down to the grammar batch's compile: each loaded Core module
-// whole, and each module declaring one of `waits` (the entry too, empty
-// when it declares none, so the compile has its entry) holding only those
-// bindings and the `use` rows that bind their heads, with the import edges
-// of those rows. A Core module that imports a cut one, directly or through
-// others, is left out: it names the types the cut module's grammars make,
-// which the batch doesn't make. So a Core module that declares a grammar
-// must not be imported, directly or through others, by the Prelude or
-// `core.grammar`, which the batch needs.
-jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue]) -> JetDriverLoadResult {
+priv jet_driver_comptime_expand_find_wait: fn(waits: [JetDriverExpandWait], identity: String, name: String) -> Int? {
+    loop (idx, wait) in waits {
+        if wait.module_identity == identity && wait.name == name { return Val(idx) }
+    }
+    None
+}
+
+// Synthesizes a private helper constant `priv <helper>: <binding>.<method>(<arg?>)`
+// in `tables` so `ComptimeBatch` evaluates `expand_items` / `expand_data`.
+priv jet_driver_comptime_expand_helper_const: fn(ast_names: ^NameTable, tables: ^ASTTables, helper_name: String, binding_name: String, method_name: String, string_arg: String?, span: Span) -> Item {
+    recv: ast_add_expr_ident(^tables, name_intern(^ast_names, binding_name), span, AST_NODE_GENERATED)
+    ^args: [CallArg]{}
+    if string_arg == .Val(text) {
+        arg_expr: ast_add_expr_str(^tables, [StrPart.Lit{text: name_intern(^ast_names, text)}], span, AST_NODE_GENERATED)
+        args.push(CallArg{convention: AccessConvention.Read, expr: arg_expr, span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
+    }
+    call_expr: ast_add_expr_method_call(^tables, recv, name_intern(^ast_names, method_name), span, [Type]{}, [Type]{}, args, AST_NODE_GENERATED)
+    ^def: ast_const(name_intern(^ast_names, helper_name), span, span, call_expr)
+    def.is_pub = false
+    def.is_package_pub = false
+    Item.Const{value: def}
+}
+
+// `load` cut down for the `ComptimeBatch`: every non-declaring module that
+// does not depend on a cut module stays whole (including Core and user
+// `ExpandItems` provider modules), and each declaring module keeps only its
+// waited bindings, their synthesized `expand_items`/`expand_data` helper
+// constants, and the `use` rows that bind their heads.
+priv jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetDriverExpandWait]) -> JetDriverLoadResult {
+    ^batch_names: load.compilation_names
     ^modules: [JetDriverLoadedModule]{}
     ^kept: [U32:Bool]{}
     ^kept_rows: [U32:[Span]]{}
-    cut: jet_driver_grammar_cut_core(load, waits)
+    cut: jet_driver_comptime_expand_cut(load, waits)
     loop loaded in load.modules {
         identity: module_text(load.module_table, loaded.module_identity)
-        if module_is_core(loaded.module_identity) && !jet_driver_grammar_declares(waits, identity) {
+        if !jet_driver_comptime_expand_declares(waits, identity) && loaded.module_identity != load.entry_module_identity {
             if cut.get(loaded.module_identity.id) ?? false { skip }
             modules.push(loaded.copy())
             kept[loaded.module_identity.id] = true
@@ -7498,9 +7576,16 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         ^tables: ast_tables()
         ^heads: [String]{}
         loop item in loaded.program.items {
-            if item == .Const(definition) && jet_driver_grammar_waited(waits, identity, ast_name_text(load.compilation_names, definition.name)) {
-                heads.push(sema_grammar_written_head(loaded.program.tables, definition.value) ?? "")
-                items.push(ast_copy_item(loaded.program.tables, loaded.program.tables, item, ^tables))
+            if item == .Const(definition) {
+                binding_name: ast_name_text(batch_names, definition.name)
+                if jet_driver_comptime_expand_find_wait(waits, identity, binding_name) == .Val(widx) {
+                    heads.push(sema_expand_items_written_head(loaded.program.tables, definition.value) ?? "")
+                    items.push(ast_copy_item(loaded.program.tables, loaded.program.tables, item, ^tables))
+                    items.push(jet_driver_comptime_expand_helper_const(^batch_names, ^tables, sema_expand_items_batch_items_name(binding_name), binding_name, "expand_items", Val(binding_name), definition.span))
+                    if waits[widx].provider_data_type != "" {
+                        items.push(jet_driver_comptime_expand_helper_const(^batch_names, ^tables, sema_expand_items_batch_data_name(binding_name), binding_name, "expand_data", None, definition.span))
+                    }
+                }
             }
         }
         if items.len() == 0 && loaded.module_identity != load.entry_module_identity { skip }
@@ -7509,7 +7594,7 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         loop row in loaded.program.imports {
             if row.comptime_span != None { skip }
             binds: loop head in heads {
-                if sema_grammar_head_target(load.compilation_names, row, head) != None {
+                if sema_expand_items_head_target(batch_names, row, head) != None {
                     break true
                 }
             } ?? false
@@ -7565,21 +7650,21 @@ jet_driver_grammar_load: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue
         failed_stage: None,
         complete: true,
         names: load.names,
-        compilation_names: load.compilation_names,
+        compilation_names: batch_names,
         spells_program: load.spells_program,
         typed_goals: load.typed_goals,
     }
 }
 
-// The Core modules the grammar batch leaves out (jet_driver_grammar_load),
-// by module id: those that import a Core module declaring one of `waits`,
-// directly or through others.
-jet_driver_grammar_cut_core: fn(load: JetDriverLoadResult, waits: [SemaRootLoopValue]) -> [U32:Bool] {
+// Modules left out of the `ComptimeBatch`: those that transitively import a
+// module declaring one of `waits` (since its expanded types do not exist yet
+// during the batch).
+priv jet_driver_comptime_expand_cut: fn(load: JetDriverLoadResult, waits: [JetDriverExpandWait]) -> [U32:Bool] {
     ^declaring: [U32:Bool]{}
     ^cut: [U32:Bool]{}
     ^any: false
     loop loaded in load.modules {
-        if module_is_core(loaded.module_identity) && jet_driver_grammar_declares(waits, module_text(load.module_table, loaded.module_identity)) {
+        if jet_driver_comptime_expand_declares(waits, module_text(load.module_table, loaded.module_identity)) {
             declaring[loaded.module_identity.id] = true
             any = true
         }
@@ -7589,7 +7674,7 @@ jet_driver_grammar_cut_core: fn(load: JetDriverLoadResult, waits: [SemaRootLoopV
         grew = false
         loop edge in load.imports {
             source: edge.source_module_identity.id
-            if !module_is_core(edge.source_module_identity) || (cut.get(source) ?? false) || (declaring.get(source) ?? false) {
+            if (cut.get(source) ?? false) || (declaring.get(source) ?? false) {
                 skip
             }
             target: edge.target_module_identity.id
@@ -7600,26 +7685,6 @@ jet_driver_grammar_cut_core: fn(load: JetDriverLoadResult, waits: [SemaRootLoopV
         }
     }
     cut
-}
-
-// Whether `waits` holds the binding `name` of the module `identity`.
-jet_driver_grammar_waited: fn(waits: [SemaRootLoopValue], identity: String, name: String) -> Bool {
-    loop wait in waits {
-        if wait.module_identity == identity && wait.name == name { return true }
-    }
-    false
-}
-
-// The plan of a computed `core.grammar.Grammar` value: its `plan` field.
-jet_driver_grammar_plan_of: fn(value: ^^CtValue?) -> CtValue? {
-    if value == .Val(grammar) && grammar == .Struct(_, fields) {
-        ^remaining: fields
-        loop remaining.len() > 0 {
-            field: remaining.pop() ?? break
-            if field.name == "plan" { return Val(field.value) }
-        }
-    }
-    None
 }
 
 // The function keys each registration module declares: `modules` binds a
@@ -7856,9 +7921,9 @@ JetDriverStagesPass: enum {
     // The first pass of a program whose root `#loop` waits on a module
     // value (jet_driver_compile_stages).
     LoopProbe,
-    // The grammar batch (jet_driver_grammar_plans): it checks its cut-down
-    // modules only, whatever the request builds, runs or asks.
-    GrammarBatch,
+    // The comptime batch (jet_driver_comptime_expansions / DSL scan recovery):
+    // checks its cut-down modules only, whatever the request builds, runs or asks.
+    ComptimeBatch,
 }
 
 // The checked front-end stages every compile runs. `owned_loop_values` are
@@ -7866,15 +7931,14 @@ JetDriverStagesPass: enum {
 // (jet_driver_compile_stages): on a first pass (`pass`) the loops are left
 // out and the compile stops once the values are computed, handing them back
 // in `root_loop_values`; on the compile proper the loops expand over them.
-// `owned_grammar_plans` are the plans of the grammars the modules declare
-// (jet_driver_grammar_plans), which registration makes the grammars' items
-// from.
-jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, kg: ^JetDriverKeepGoingLog, owned_load: ^^JetDriverLoadResult, checked_projection: Bool, capture: ^JetDriverCheckedProjectionCapture, owned_loop_values: ^^[SemaRootLoopValue], owned_grammar_plans: ^^[SemaRootLoopValue], pass: JetDriverStagesPass) -> JetDriverCompileResult Err! {
+// `owned_expanded_items` are the computed `ExpandItems` results
+// (jet_driver_comptime_expansions), which registration expands into items.
+jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, kg: ^JetDriverKeepGoingLog, owned_load: ^^JetDriverLoadResult, checked_projection: Bool, capture: ^JetDriverCheckedProjectionCapture, owned_loop_values: ^^[SemaRootLoopValue], owned_expanded_items: ^^[SemaRootLoopValue], pass: JetDriverStagesPass) -> JetDriverCompileResult Err! {
     loop_probe: pass != JetDriverStagesPass.Compile
-    grammar_batch: pass == JetDriverStagesPass.GrammarBatch
+    comptime_batch: pass == JetDriverStagesPass.ComptimeBatch
     ^load: owned_load.move()
     ^loop_values: owned_loop_values.move()
-    grammar_plans: owned_grammar_plans.move()
+    expanded_items: owned_expanded_items.move()
     ^trace: jet_driver_empty_compile_trace()
     if (!kg.enabled && !load.complete) || load.modules.len() == 0 || load.failed_stage == Val(JetDriverStage.Collect) {
         failure: load.failed_stage ?? JetDriverStage.Load
@@ -7978,12 +8042,15 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             }
         }
     }
-    // Each computed plan goes to the registration of its module.
-    loop plan in grammar_plans.move() {
-        value: plan.value ?? skip
+    // Each `ExpandItems`-declaring binding registers its name (for casing) and
+    // its computed expansion (when evaluation succeeded).
+    loop entry in expanded_items.move() {
         loop index in 0..<registration_inputs.len() {
-            if module_text(load.module_table, registration_inputs[index].module_identity) == plan.module_identity {
-                registration_inputs[index].grammar_plans.push(NamedCtValue{name: plan.name, value: value})
+            if module_text(load.module_table, registration_inputs[index].module_identity) == entry.module_identity {
+                registration_inputs[index].expand_binding_names.push("{entry.name}")
+                if entry.value == .Val(value) {
+                    registration_inputs[index].expanded_items.push(NamedCtValue{name: entry.name, value: value})
+                }
                 break
             }
         }
@@ -8000,7 +8067,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     package_policies: jet_driver_registration_package_policies(request, load)
     plugin_facts: jet_driver_plugin_facts(load.compilation_names, request, registration_inputs, load.package_identity)
     ^eval_probes: SemaEvalProbes?{None}
-    if !grammar_batch { eval_probes = jet_driver_eval_probes(^load.compilation_names, request.eval_ask, registration_inputs) }
+    if !comptime_batch { eval_probes = jet_driver_eval_probes(^load.compilation_names, request.eval_ask, registration_inputs) }
     loaded_names: load.compilation_names.move()
     load.compilation_names = jet_driver_empty_compilation_names()
     ^td_reg: [InternerDelta]{}
@@ -8022,8 +8089,8 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         derive_hooks: request.host_hooks,
         core_cache: ^core_cache,
         attach_derives: !request.core_seal,
-        capture_derives: request.core_seal && !grammar_batch,
-        core_marker_laws: request.every_core_body && !grammar_batch,
+        capture_derives: request.core_seal && !comptime_batch,
+        core_marker_laws: request.every_core_body && !comptime_batch,
         compilation_names: Val(loaded_names.move()),
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
@@ -8034,11 +8101,11 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     compiler_transfer_rows<StructureFact>(^registration_graph.boundary_facts, ^load.boundary_facts)
     output_intent: if {
-        grammar_batch -> SemaOutputIntent.Check
+        comptime_batch -> SemaOutputIntent.Check
         request.mode == JetDriverCompileMode.Test -> SemaOutputIntent.Test
         else -> request.output_intent
     }
-    output_address: if grammar_batch { None } else { request.output_address }
+    output_address: if comptime_batch { None } else { request.output_address }
     output_diagnostics: sema_output_resolve(^td_reg, ^registration_graph, output_intent, output_address, jet_driver_entry_selection(load) != None)
     loop diagnostic in output_diagnostics { registration_graph.diagnostics.push(diagnostic) }
     if jet_driver_has_errors(output_diagnostics) { registration_graph.complete = false }
@@ -8048,11 +8115,11 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     // Each jet_builtins role is filled once, and every role is filled when
     // all of Core is loaded (`jet check Core`, the Core library's check).
-    // A grammar batch cuts out Core modules that declare or import grammars,
-    // so full-Core role completeness runs only on the main compile.
+    // A comptime batch cuts out modules that declare or import expanding
+    // bindings, so full-Core role completeness runs only on the main compile.
     role_problems_from: registration_graph.diagnostics.len()
     role_fill: sema_core_roles_check(^registration_graph)
-    if request.every_core_body && !grammar_batch {
+    if request.every_core_body && !comptime_batch {
         sema_core_roles_check_filled(^registration_graph, role_fill)
     }
     if registration_graph.diagnostics.len() > role_problems_from {
@@ -8064,29 +8131,29 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if kg.enabled { registration_graph.keep_going = true }
     // Under `jet test` each law of a trait a type of the package implements
     // is a test of that type (TraitLaws.jet).
-    if request.mode == JetDriverCompileMode.Test && !grammar_batch {
+    if request.mode == JetDriverCompileMode.Test && !comptime_batch {
         registration_graph.test_mode = true
         sema_trait_laws_add(^td_reg, ^registration_graph)
     }
     registration_graph.plugin_facts = plugin_facts
     registration_graph.comptime_host_packages = jet_driver_comptime_host_packages(package_policies, load.package_identity)
-    if request.mode == JetDriverCompileMode.Check && !grammar_batch {
+    if request.mode == JetDriverCompileMode.Check && !comptime_batch {
         registration_graph.check_tests = true
     }
-    if request.mode == JetDriverCompileMode.Program && !grammar_batch {
+    if request.mode == JetDriverCompileMode.Program && !comptime_batch {
         registration_graph.check_root_tests = true
     }
     if checked_projection || request.mode == JetDriverCompileMode.Doc {
         registration_graph.retain_programs = true
     }
     if request.doc_core_on_demand { registration_graph.retained_core_demand = true }
-    if request.every_core_body && !grammar_batch {
+    if request.every_core_body && !comptime_batch {
         registration_graph.every_core_body = true
     }
-    if request.core_entry && request.every_core_body && !request.core_seal && !grammar_batch {
+    if request.core_entry && request.every_core_body && !request.core_seal && !comptime_batch {
         registration_graph.core_own_check = true
     }
-    if request.core_seal && !grammar_batch { registration_graph.core_seal = true }
+    if request.core_seal && !comptime_batch { registration_graph.core_seal = true }
     // A compile that lowers, a Check compile and a `doc_core_on_demand` Doc
     // compile check Core bodies on demand (CoreDemand.jet); `jet check Core`
     // checks every body. Keep-going keeps the same Core lowering roots so

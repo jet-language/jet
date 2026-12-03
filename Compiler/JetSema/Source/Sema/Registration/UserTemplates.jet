@@ -55,6 +55,7 @@ use {
         diagnostic_with_source_path,
         import_walk_bindings,
         module_is_core,
+        module_is_none,
         module_text,
         FOUNDATION_SIZE_ALIASES,
         foundation_family_type,
@@ -500,10 +501,14 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         // generated `#Codable` struct registers with its `impl T.Decode` like
         // a written one.
         ^generated: [loop item in written { ast_copy_item(chunk, chunk, item, ^graph.modules[module_index].program.tables) }]
+        // Flush any open type_delta before mutating graph.interner.names so
+        // subsequent delta forks record the updated base.names.
+        sema_registration_flush_delta(^graph, ^type_delta)
         local_types: interner()
         ^local_delta: [InternerDelta]{}
         sema_derive_expand_builtin_items(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, ^problems, ^graph.modules[module_index].derive_imports)
         codecs: sema_serde_graph_codecs(^type_delta, graph, generated)
+        sema_registration_flush_delta(^graph, ^type_delta)
         sema_serde_expand_builtin_items(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated, codecs)
         if !module_is_core(graph.modules[module_index].module_identity) {
             sema_fork_methods_expand(local_types, ^local_delta, ^graph.interner.names, ^graph.modules[module_index].program.tables, ^generated)
@@ -547,11 +552,80 @@ sema_user_template_register: fn(type_delta: ^[InternerDelta], graph: ^SemaRegist
         graph.modules[module_index] = module_row
         sema_registration_flush_delta(^graph, ^type_delta)
         sema_registration_index_nominal_rows(^graph, module_index, first_nominal)
+        sema_user_template_attach_pending_dotted_impls(^type_delta, ^graph, module_index, first_nominal)
         sema_registration_note_root_functions(^graph, module_index)
     }
     loop problem in problems {
         sema_registration_push_graph_diagnostic(^graph, module_index, problem)
     }
+}
+
+// Re-attaches pending dotted impls (`impl Rock.Patch.Shape`) in the declaring
+// module or a sibling namespace module once a template generates their target
+// nominal (`Rock.Patch`).
+priv sema_user_template_attach_pending_dotted_impls: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, first_nominal: Int) {
+    nominal_count: graph.modules[module_index].nominals.len()
+    if first_nominal >= nominal_count { return }
+    ^has_new_dotted: false
+    loop idx in first_nominal..<nominal_count {
+        if graph.modules[module_index].nominals[idx].symbol.name.contains(".") {
+            has_new_dotted = true
+            break
+        }
+    }
+    if !has_new_dotted { return }
+    graph.modules[module_index].has_dotted_symbols = true
+    pkg: graph.modules[module_index].package_identity
+    is_ns: sema_registration_package_is_namespace(pkg)
+    owner_rows: sema_registration_impl_rows(graph.modules[module_index])
+    loop candidate_mod in 0..<graph.modules.len() {
+        if candidate_mod != module_index && (!is_ns || graph.modules[candidate_mod].package_identity != pkg) { skip }
+        loop impl_index in 0..<graph.modules[candidate_mod].impls.len() {
+            if !module_is_none(graph.modules[candidate_mod].impls[impl_index].target_module_identity) { skip }
+            definition: graph.modules[candidate_mod].impls[impl_index].declaration
+            target_name: sema_graph_name_text(graph, definition.type_name)
+            if !target_name.contains(".") { skip }
+            owner_nominal: sema_registration_impl_rows_nominal(owner_rows, target_name)
+            if owner_nominal < first_nominal { skip }
+            if definition.trait_name == name_empty() && graph.modules[module_index].nominals[owner_nominal].kind == SemaRegistrationNominalKind.Trait {
+                sema_registration_push_graph_diagnostic(^graph, candidate_mod, sema_registration_impl_on_trait(graph.interner.names, definition))
+            }
+            ^repeated: [Diagnostic]{}
+            ^row: if candidate_mod == module_index {
+                sema_registration_impl(graph.interner, ^type_delta, graph.interner.names, graph.modules[candidate_mod], module_text(graph.module_table, graph.modules[candidate_mod].module_identity), ^graph.symbols, definition, graph.modules[module_index], owner_rows, owner_rows, ^repeated)
+            } else {
+                sema_registration_impl(graph.interner, ^type_delta, graph.interner.names, graph.modules[candidate_mod], module_text(graph.module_table, graph.modules[candidate_mod].module_identity), ^graph.symbols, definition, graph.modules[module_index], owner_rows, sema_registration_impl_rows(graph.modules[candidate_mod]), ^repeated)
+            }
+            attached_methods: [loop m_idx in 0..<row.methods.len() {
+                if m_idx < graph.modules[candidate_mod].impls[impl_index].methods.len() {
+                    row.methods[m_idx].item_index = graph.modules[candidate_mod].impls[impl_index].methods[m_idx].item_index
+                    row.methods[m_idx].method_index = graph.modules[candidate_mod].impls[impl_index].methods[m_idx].method_index
+                    row.methods[m_idx].trait_block_index = graph.modules[candidate_mod].impls[impl_index].methods[m_idx].trait_block_index
+                    row.methods[m_idx].declaration.body = graph.modules[candidate_mod].impls[impl_index].methods[m_idx].declaration.body
+                }
+                ^attached: row.methods[m_idx]
+                if attached.declaration.body.len() == 0 && attached.item_index >= 0 {
+                    attached.declaration.body = sema_registration_function_body(graph.modules[candidate_mod], attached)
+                    attached.item_index = -1
+                    attached.method_index = -1
+                    attached.trait_block_index = -1
+                }
+                attached
+            }]
+            if definition.type_params.len() > 0 {
+                ^refused: [Diagnostic]{}
+                _: sema_registration_impl_conditions_valid(graph.interner.names, definition, graph.modules[module_index].nominals[owner_nominal].generic_params, ^refused)
+                loop diagnostic in refused {
+                    sema_registration_push_graph_diagnostic(^graph, candidate_mod, diagnostic)
+                }
+            }
+            graph.modules[candidate_mod].impls[impl_index] = row.move()
+            loop method in attached_methods {
+                graph.modules[module_index].nominals[owner_nominal].methods.push(method)
+            }
+        }
+    }
+    sema_registration_flush_delta(^graph, ^type_delta)
 }
 
 // ---------------------------------------------------------------------------
@@ -641,6 +715,7 @@ sema_user_rule_body: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: 
 // its template is copied there once (`imports`), and the expansion reads
 // that copy. `site` is the marker's span, where a refusal reports.
 sema_user_rule_expand: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, tables: ^ASTTables, imports: ^SemaDeriveImports, rule: SemaUserRule, info: CtValue, site: Span, diagnostics: ^[Diagnostic], owner: CtValue?{None}) -> [Item]? {
+    sema_registration_flush_delta(^graph, ^type_delta)
     row: sema_derive_template_import(graph.modules[rule.module_index].program.tables, ^tables, ^imports, rule.key, rule.body, rule.reports)
     imports.expansions += 1
     local_types: interner()
@@ -758,7 +833,13 @@ sema_user_rule_local_names: fn(ast_names: NameTable, tables: ASTTables, body: [D
                     sema_user_rule_local_name(ast_name_text(ast_names, binding.name), binding.name_span, taken, no_prelude, ^diagnostics)
                 }
             }
-            .Item(_) -> {}
+            .Item(item) -> {
+                if item == .Struct(definition) {
+                    loop field_loop in definition.field_loops {
+                        sema_user_rule_local_name(ast_name_text(ast_names, field_loop.var), field_loop.var_span, taken, no_prelude, ^diagnostics)
+                    }
+                }
+            }
             .Loop(var, var_span, _, loop_body, _) -> {
                 sema_user_rule_local_name(ast_name_text(ast_names, var), var_span, taken, no_prelude, ^diagnostics)
                 sema_user_rule_local_names(ast_names, tables, loop_body, taken, no_prelude, ^diagnostics)
@@ -1201,8 +1282,8 @@ sema_user_rule_expand_package: fn(type_delta: ^[InternerDelta], graph: ^SemaRegi
         if !sema_user_rule_row_admits(rule, sema_graph_name_text(graph, marker.name), marker.span, expanded, ^diagnostics) { skip }
         sema_user_rule_accept(^graph.interner.names, graph.modules[entry].program.items, sema_graph_name_text(graph, marker.name), None, marker.span, ^^expanded, ^generated, ^diagnostics)
     }
-    loop index in 0..<diagnostics.len() {
-        graph.diagnostics.push(diagnostic_with_source_path(diagnostics[index], graph.build_facts.package_manifest, 0))
+    loop diag in diagnostics.move() {
+        graph.diagnostics.push(diagnostic_with_source_path(diag, graph.build_facts.package_manifest, 0))
     }
     sema_user_template_register(^type_delta, ^graph, entry, chunk, imports, generated, [Diagnostic]{})
 }
@@ -1237,7 +1318,7 @@ sema_user_template_member_info: fn(type_info: CtValue?, list: String, member: St
 
 // A reflection handle that carries only a name.
 sema_user_template_handle: fn(ast_names: NameTable, kind: String, name: String) -> CtValue {
-    CtValue.Struct{type_name: kind, fields: [NamedCtValue]{NamedCtValue{name: "name", value: CtValue.Str{value: name}}}}
+    CtValue.Struct{type_name: "{kind}", fields: [NamedCtValue]{NamedCtValue{name: "name", value: CtValue.Str{value: "{name}"}}}}
 }
 
 priv sema_user_rule_collect_impl_marker: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, module_index: Int, tables: ^ASTTables, imports: ^SemaDeriveImports, type_name_value: String, marker: Marker, type_info: ^CtValue?, generated: ^[Item], diagnostics: ^[Diagnostic]) {

@@ -2142,26 +2142,37 @@ sema_type_is_scalar_resolved: fn(type_table: Interner, type_delta: [InternerDelt
     }
 }
 
-sema_type_resolve_declared_recursive: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int, generic_params: [TGenericParam]) -> TypeID {
+sema_type_resolve_declared_recursive: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int, generic_params: [TGenericParam], def_row: Int{-1}, site_names: [String]{[String]{}}) -> TypeID {
     // Snapshot: a lone program declares no registered type; a type reads as
     // written.
-    if graph.mode == .Snapshot { ty } else { sema_type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params) }
+    if graph.mode == .Snapshot { ty } else { sema_type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names) }
 }
 
 // sema_type_resolve_declared_recursive on a registered graph's rows.
-sema_type_resolve_declared_rows: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int, generic_params: [TGenericParam]) -> TypeID {
+sema_type_resolve_declared_rows: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller: Int, generic_params: [TGenericParam], def_row: Int{-1}, site_names: [String]{[String]{}}) -> TypeID {
     if types_view(graph.interner, type_delta, ty) == {
         .Never -> ty
-        .Named(name) -> if sema_type_name_is_generic(generic_params, name) { ty } else { sema_type_graph_resolve_named(^type_delta, graph, name, caller) }
+        .Named(name) -> if sema_type_name_is_generic(generic_params, name) { ty } else {
+            if def_row >= 0 && !site_names.contains(name) && sema_type_graph_lookup_symbol_at(^type_delta, graph, def_row, name) != None {
+                return sema_type_graph_resolve_named(^type_delta, graph, name, def_row)
+            }
+            sema_type_graph_resolve_named(^type_delta, graph, name, caller)
+        }
         .Apply(name, args) -> {
-            rewritten: [loop arg in args { sema_type_resolve_type_argument(^type_delta, graph, arg, caller, generic_params) }]
+            rewritten: [loop arg in args { sema_type_resolve_type_argument(^type_delta, graph, arg, caller, generic_params, def_row, site_names) }]
             if rewritten.len() == 1 && sema_type_core_pointer_name(graph, name, caller) {
                 return types_make(graph.interner, ^type_delta, TypeView.Apply{name: "Ptr", args: rewritten})
             }
             if sema_type_name_is_generic(generic_params, name) {
                 return types_make(graph.interner, ^type_delta, TypeView.Apply{name: name, args: rewritten})
             }
-            resolved: sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
+            ^resolved: SemaRegistrationResolvedSymbol?{None}
+            if def_row >= 0 && !site_names.contains(name) {
+                resolved = sema_type_graph_lookup_symbol_at(^type_delta, graph, def_row, name)
+            }
+            if resolved == None {
+                resolved = sema_type_graph_lookup_symbol_at(^type_delta, graph, caller, name)
+            }
             ^head: name
             ^row: SemaRegistrationRowRef?{None}
             if resolved == .Val(found) {
@@ -2215,26 +2226,26 @@ sema_type_resolve_declared_rows: fn(type_delta: ^[InternerDelta], graph: SemaReg
             types_make(graph.interner, ^type_delta, TypeView.Apply{name: head, args: rewritten})
         }
         .List(inner) -> if sema_type_is_scalar_resolved(graph.interner, type_delta, inner) { ty } else {
-            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params)
+            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.List{element: res_inner})
         }
         .Shared(inner) -> if sema_type_is_scalar_resolved(graph.interner, type_delta, inner) { ty } else {
-            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params)
+            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Shared{inner: res_inner})
         }
         .Option(inner) -> if sema_type_is_scalar_resolved(graph.interner, type_delta, inner) { ty } else {
-            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params)
+            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Option{inner: res_inner})
         }
         .Result(ok, err) -> if sema_type_is_scalar_resolved(graph.interner, type_delta, ok) && sema_type_is_scalar_resolved(graph.interner, type_delta, err) { ty } else {
-            res_ok: sema_type_resolve_declared_recursive(^type_delta, graph, ok, caller, generic_params)
-            res_err: sema_type_resolve_declared_recursive(^type_delta, graph, err, caller, generic_params)
+            res_ok: sema_type_resolve_declared_recursive(^type_delta, graph, ok, caller, generic_params, def_row, site_names)
+            res_err: sema_type_resolve_declared_recursive(^type_delta, graph, err, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Result{ok: res_ok, err: res_err})
         }
         .Fn(params, ret, effects, contract, metadata, provenance) -> {
-            rewritten: [loop parameter in params { sema_type_resolve_declared_recursive(^type_delta, graph, parameter, caller, generic_params) }]
+            rewritten: [loop parameter in params { sema_type_resolve_declared_recursive(^type_delta, graph, parameter, caller, generic_params, def_row, site_names) }]
             // A plain branch, not `ret.map(…)`: a callback would capture (copy) the whole graph.
-            resolved_ret: if !type_is_none(ret) { sema_type_resolve_declared_recursive(^type_delta, graph, ret, caller, generic_params) } else { type_none() }
+            resolved_ret: if !type_is_none(ret) { sema_type_resolve_declared_recursive(^type_delta, graph, ret, caller, generic_params, def_row, site_names) } else { type_none() }
             types_make(graph.interner, ^type_delta, TypeView.Fn{params: rewritten, ret: resolved_ret, effect_bound: effects, param_contract: contract, call_metadata: metadata, return_view_provenance: provenance})
         }
         .TraitObject(bounds) -> {
@@ -2242,40 +2253,40 @@ sema_type_resolve_declared_rows: fn(type_delta: ^[InternerDelta], graph: SemaReg
             types_make(graph.interner, ^type_delta, TypeView.TraitObject{bounds: res_bounds})
         }
         .Tuple(fields) -> {
-            res_fields: [loop field in fields { TypeIDTupleField{name: field.name, ty: sema_type_resolve_declared_recursive(^type_delta, graph, field.ty, caller, generic_params)} }]
+            res_fields: [loop field in fields { TypeIDTupleField{name: field.name, ty: sema_type_resolve_declared_recursive(^type_delta, graph, field.ty, caller, generic_params, def_row, site_names)} }]
             types_make(graph.interner, ^type_delta, TypeView.Tuple{fields: res_fields})
         }
         // copy: an unresolved `length` is a payload of read parameter `ty`, which keeps the original; field `len` of the new Type.FixedList owns this one
         .FixedList(inner, length) -> {
-            res_elem: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params)
+            res_elem: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.FixedList{elem: res_elem, len: sema_type_resolve_measure(graph, length, caller, generic_params, 0)})
         }
         .InlineRange(base, lo, hi) -> {
-            res_base: sema_type_resolve_declared_recursive(^type_delta, graph, base, caller, generic_params)
+            res_base: sema_type_resolve_declared_recursive(^type_delta, graph, base, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.InlineRange{base: res_base, lo: lo, hi: hi})
         }
         // copy: `marker` is a payload of read parameter `ty`, which keeps the original; field `marker` of the new Type.Tagged owns this one
         .Tagged(marker, inner) -> {
-            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params)
+            res_inner: sema_type_resolve_declared_recursive(^type_delta, graph, inner, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Tagged{marker: marker.copy(), inner: res_inner})
         }
         .Union(members) -> {
-            res_members: [loop member in members { sema_type_resolve_declared_recursive(^type_delta, graph, member, caller, generic_params) }]
+            res_members: [loop member in members { sema_type_resolve_declared_recursive(^type_delta, graph, member, caller, generic_params, def_row, site_names) }]
             types_make(graph.interner, ^type_delta, TypeView.Union{members: res_members})
         }
         .Case(name, payload) -> {
-            res_payload: sema_type_resolve_declared_recursive(^type_delta, graph, payload, caller, generic_params)
+            res_payload: sema_type_resolve_declared_recursive(^type_delta, graph, payload, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Case{name: name, payload: res_payload})
         }
         // copy: `dimension` is a payload of read parameter `ty`, which keeps the original; field `dimension` of the new Type.Quantity owns this one
         .Quantity(base, dimension) -> {
-            res_base: sema_type_resolve_declared_recursive(^type_delta, graph, base, caller, generic_params)
+            res_base: sema_type_resolve_declared_recursive(^type_delta, graph, base, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Quantity{base: res_base, dimension: dimension.copy()})
         }
         // copy: `key_span` is a payload of read parameter `ty`, which keeps the original; field `key_span` of the new Type.Map owns this one
         .Map(key, key_span, value) -> if sema_type_is_scalar_resolved(graph.interner, type_delta, key) && sema_type_is_scalar_resolved(graph.interner, type_delta, value) { ty } else {
-            res_key: sema_type_resolve_declared_recursive(^type_delta, graph, key, caller, generic_params)
-            res_val: sema_type_resolve_declared_recursive(^type_delta, graph, value, caller, generic_params)
+            res_key: sema_type_resolve_declared_recursive(^type_delta, graph, key, caller, generic_params, def_row, site_names)
+            res_val: sema_type_resolve_declared_recursive(^type_delta, graph, value, caller, generic_params, def_row, site_names)
             types_make(graph.interner, ^type_delta, TypeView.Map{key: res_key, key_span: key_span, value: res_val})
         }
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .Measure(_) -> ty
@@ -2448,13 +2459,13 @@ sema_type_alias_constant_names: fn(ast_names: NameTable, tables: ASTTables, own:
 
 // One argument of `Name<…>`: a constant of the spelling module (`Packet<SIZE>`)
 // is the number it holds, as a literal argument (`Packet<4>`) is.
-sema_type_resolve_type_argument: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, arg: TypeID, caller: Int, generic_params: [TGenericParam]) -> TypeID {
+sema_type_resolve_type_argument: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, arg: TypeID, caller: Int, generic_params: [TGenericParam], def_row: Int{-1}, site_names: [String]{[String]{}}) -> TypeID {
     if types_view(graph.interner, type_delta, arg) == .Named(name) && !sema_type_name_is_generic(generic_params, name) {
         if sema_type_measure_constant(graph, caller, name, 0) == .Val(value) && value >= 0 {
             return types_make(graph.interner, ^type_delta, TypeView.Measure{measure: Measure.Literal{kind: "length", value: value}})
         }
     }
-    sema_type_resolve_declared_recursive(^type_delta, graph, arg, caller, generic_params)
+    sema_type_resolve_declared_recursive(^type_delta, graph, arg, caller, generic_params, def_row, site_names)
 }
 
 // A fixed length spelled by a constant of the module that spells it (`[T#N]`,
@@ -2548,12 +2559,14 @@ sema_type_measure_fold: fn(graph: SemaRegistrationGraph, tables: ASTTables, call
     }
 }
 
-sema_type_resolve_declared_with_generics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module_identity: ModuleID, generic_params: [TGenericParam]) -> TypeID {
-    sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_type_module_row(graph, caller_module_identity), generic_params)
+sema_type_resolve_declared_with_generics: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module_identity: ModuleID, generic_params: [TGenericParam], definition_module: String{""}, site_names: [String]{[String]{}}) -> TypeID {
+    def_row: if definition_module != "" { sema_registration_module_index_text(graph, definition_module) ?? -1 } else { -1 }
+    sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_type_module_row(graph, caller_module_identity), generic_params, def_row, site_names)
 }
 
-sema_type_resolve_declared: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module_identity: ModuleID) -> TypeID {
-    sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_type_module_row(graph, caller_module_identity), [TGenericParam]{})
+sema_type_resolve_declared: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, ty: TypeID, caller_module_identity: ModuleID, definition_module: String{""}, site_names: [String]{[String]{}}) -> TypeID {
+    def_row: if definition_module != "" { sema_registration_module_index_text(graph, definition_module) ?? -1 } else { -1 }
+    sema_type_resolve_declared_recursive(^type_delta, graph, ty, sema_type_module_row(graph, caller_module_identity), [TGenericParam]{}, def_row, site_names)
 }
 
 // Whether `name` is `<alias>.Ptr` for an import of core.mem in the caller
@@ -3000,12 +3013,31 @@ sema_type_builtin_trait_symbol: fn(name: String) -> Symbol? {
     Val(Symbol{id: symbol_builtin(SymbolKind.Trait, name) ?? return None, kind: SymbolKind.Trait, name: name, module_identity: module_none(), owner: None, span: Span{start: 0, end: 0}, ty: None, visibility: 2})
 }
 
+// Resolves a generated declaration's `definition_module` text to its `ModuleID`,
+// falling back to `fallback` when empty or not in `graph`.
+sema_definition_module_id: fn(graph: SemaRegistrationGraph, definition_module: String, fallback: ModuleID) -> ModuleID {
+    if definition_module != "" {
+        if sema_registration_module_index_text(graph, definition_module) == .Val(def_row) {
+            return graph.modules[def_row].module_identity
+        }
+    }
+    ModuleID{id: fallback.id}
+}
+
 // A generic bound's trait: the visible declaration of that name, else the
 // builtin trait. A visible declaration that is not a trait does not hide a
 // builtin one: core.term's cursor struct is named `Reader`, and `<R: Reader>`
 // there still bounds on the Prelude trait.
-sema_type_graph_bound_symbol: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> SemaRegistrationResolvedSymbol? {
-    resolved: sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name)
+sema_type_graph_bound_symbol: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, name: String, definition_module: String{""}, site_names: [String]{[String]{}}) -> SemaRegistrationResolvedSymbol? {
+    ^resolved: SemaRegistrationResolvedSymbol?{None}
+    if definition_module != "" && !site_names.contains(name) {
+        if sema_registration_module_index_text(graph, definition_module) == .Val(def_row) {
+            resolved = sema_type_graph_lookup_symbol_at(^type_delta, graph, def_row, name)
+        }
+    }
+    if resolved == None {
+        resolved = sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name)
+    }
     builtin: sema_type_builtin_trait_symbol(name)
     if resolved == .Val(found) {
         if builtin == None || sema_resolved_kind(graph, found) == SymbolKind.Trait {

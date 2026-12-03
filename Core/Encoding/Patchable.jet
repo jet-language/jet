@@ -1,0 +1,121 @@
+// core.encoding.patchable — declarative `#Patchable` struct marker.
+//
+// A `#Patchable` struct `T` gains the nested struct `T.Patch` (each stored
+// field wrapped `?` with default `None`), `t.apply(patch) -> T`,
+// `T.diff(new, old) -> T.Patch`, and `patch.merge(other) -> T.Patch`.
+
+priv PatchableGenericStruct: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "E0336",
+
+        what: fn(self) -> String {
+            "`#[Patchable]` on generic struct `{self.name}` isn't supported yet"
+        }
+
+        why: fn(self) -> String {
+            "`T.Patch` codegen needs a concrete field list — generic patches are a follow-on"
+        }
+
+        fix: fn(self) -> String {
+            "remove the type parameters, or drop `#[Patchable]` for now"
+        }
+    }
+}
+
+priv PatchableFunctionField: struct {
+    owner: String,
+    field: String,
+
+    impl Diagnostic {
+        code: "E0337",
+
+        what: fn(self) -> String {
+            "`#[Patchable]` struct `{self.owner}` field `{self.field}` has function type"
+        }
+
+        why: fn(self) -> String {
+            "patches are data values — function-typed fields can't be patched"
+        }
+
+        fix: fn(self) -> String {
+            "store a callable handle type instead, or drop `#[Patchable]`"
+        }
+    }
+}
+
+/// Derives a nested `T.Patch` with `apply`, `diff` and `merge`.
+Patchable: struct {
+    impl Marker {
+        sites: [.Type],
+
+        expand: fn(self, target: Target) -[Meta.Generate]> {
+            #if target.type_params.len() != 0 {
+                reject(PatchableGenericStruct{name: target.name}, at: target)
+            } else {
+                ^patch_ok: true
+                loop patch_f in target.fields {
+                    if patch_f.type.signature != None {
+                        patch_ok = false
+                        reject(PatchableFunctionField{owner: target.name, field: patch_f.name}, at: patch_f)
+                        break
+                    }
+                }
+                patch_base: target.name
+                patch_name: "{target.name}.Patch"
+                ^patch_apply_fields: [String]{}
+                ^patch_diff_fields: [String]{}
+                ^patch_merge_fields: [String]{}
+                loop patch_f in target.fields {
+                    patch_apply_fields.push("{patch_f.name}:__patch_apply_{patch_f.name}")
+                    patch_diff_fields.push("{patch_f.name}:__patch_diff_{patch_f.name}")
+                    patch_merge_fields.push("{patch_f.name}:__patch_merge_{patch_f.name}")
+                }
+                #if patch_ok {
+                    #!Codable
+                    #{patch_name}: struct {
+                        #loop patch_f in target.fields {
+                            #{patch_f_name}: #{patch_f_type_name}? = None,
+                        }
+
+                        merge: fn(self, other: ^^#{patch_name}) -> #{patch_name} {
+                            #loop patch_f in target.fields {
+                                #run {
+                                    patch_fname: patch_f.name
+                                    patch_mvar: "__patch_merge_{patch_f.name}"
+                                }
+                                #{patch_mvar}: if self.#{patch_fname} == None { other.#{patch_fname} } else { self.#{patch_fname} }
+                            }
+                            return #{patch_name}{...#{patch_merge_fields}}
+                        }
+                    }
+
+                    impl #{patch_base} {
+                        apply: fn(self, patch: #{patch_name}) -> #{patch_base} {
+                            #loop patch_f in target.fields {
+                                #run {
+                                    patch_fname: patch_f.name
+                                    patch_avar: "__patch_apply_{patch_f.name}"
+                                }
+                                #{patch_avar}: patch.#{patch_fname} ?? self.#{patch_fname}
+                            }
+                            return #{patch_base}{...#{patch_apply_fields}}
+                        }
+
+                        diff: fn(new: ^^#{patch_base}, old: ^^#{patch_base}) -> #{patch_name} {
+                            #loop patch_f in target.fields {
+                                #run {
+                                    patch_fname: patch_f.name
+                                    patch_dvar: "__patch_diff_{patch_f.name}"
+                                }
+                                #{patch_dvar}: if new.#{patch_fname} == old.#{patch_fname} { None } else { Val(new.#{patch_fname}) }
+                            }
+                            return #{patch_name}{...#{patch_diff_fields}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

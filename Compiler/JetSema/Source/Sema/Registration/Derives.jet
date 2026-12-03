@@ -76,6 +76,7 @@ use {
         StrMatchPart,
         StrPart,
         StructDef,
+        StructFieldLoop,
         SwitchArm,
         SymbolID,
         TYPE_ID_NEVER,
@@ -330,6 +331,7 @@ use {
     ]
     jet_parser.[
         parse_source,
+        parse_type_text,
         parser_line_starts_lower_bound,
     ]
 }
@@ -1365,6 +1367,11 @@ sema_derive_expand_type: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             if expanded != name && foundation_size_alias(expanded) == None {
                 scalar: sema_registration_builtin_scalar(type_table, ^type_delta, expanded)
                 if !type_is_none(scalar) { return scalar }
+                if expanded.contains("[") || expanded.contains("?") || expanded.contains("<") || expanded.contains("(") || expanded.contains(":") || expanded.contains(",") || expanded.contains("!") || expanded.contains("|") || expanded.contains("{{") || expanded.contains("^") || expanded.contains("*") || expanded.contains(" ") {
+                    if parse_type_text(expanded) == .Val(parsed) {
+                        return types_intern_syntax(type_table, ^type_delta, parsed)
+                    }
+                }
             }
             types_make(type_table, ^type_delta, TypeView.Named{name: expanded})
         }
@@ -2629,7 +2636,7 @@ sema_derive_expand_loop_block: fn(type_table: Interner, type_delta: ^[InternerDe
             depth: expansion.scope.len()
             ^declares_local: false
             loop inner in loop_body {
-                if ast_stmt_kind(tables, inner) == .Val {
+                if ast_stmt_kind(tables, inner) == .Val && !sema_derive_splice(ast_name_text(ast_names, ast_stmt_val(tables, inner).binding.name)) {
                     declares_local = true
                     break
                 }
@@ -3218,6 +3225,52 @@ sema_derive_expand_item: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 updated.fields[index].computed = sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, updated.fields[index].computed)
                 updated.fields[index].default = sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, updated.fields[index].default)
             }
+            loop field_loop in definition.field_loops {
+                values: sema_derive_loop_values(type_table, ^type_delta, ast_names, tables, expansion, field_loop.source) ?? {
+                    sema_derive_fail(^expansion, sema_error("E0956", ast_expr_span(tables, field_loop.source), "a `#loop` source is not a compile-time list", "`#loop` expands one field template for each value in its source list", "use a reflected/comptime list such as `target.fields`"))
+                    skip
+                }
+                depth: expansion.scope.len()
+                loop_var_name: ast_name_text(ast_names, field_loop.var)
+                loop value in values {
+                    expansion.scope.push(NamedCtValue{name: "{loop_var_name}", value: value})
+                    if value == .Struct(_, entries) {
+                        loop entry in entries {
+                            expansion.scope.push(NamedCtValue{name: "{loop_var_name}_{entry.name}", value: entry.value})
+                            if entry.value == .Struct(_, sub_entries) {
+                                loop sub in sub_entries {
+                                    if sub.name == "name" {
+                                        expansion.scope.push(NamedCtValue{name: "{loop_var_name}_{entry.name}_name", value: sub.value})
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    loop field_tmpl in field_loop.fields {
+                        fname: name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, field_tmpl.name), field_tmpl.name_span))
+                        fty_id: types_intern_syntax(type_table, ^type_delta, field_tmpl.ty)
+                        fty: types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, fty_id))
+                        ^fmarkers: field_tmpl.serde_markers
+                        sema_derive_expand_markers(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^fmarkers)
+                        updated.fields.push(Field{
+                            is_pub: field_tmpl.is_pub,
+                            is_package_pub: field_tmpl.is_package_pub,
+                            name: fname,
+                            name_span: field_tmpl.name_span,
+                            ty: fty,
+                            ty_span: field_tmpl.ty_span,
+                            serde_markers: fmarkers,
+                            redact: field_tmpl.redact,
+                            computed: sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, field_tmpl.computed),
+                            default: sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, field_tmpl.default),
+                            default_ct: field_tmpl.default_ct,
+                        })
+                    }
+                    loop expansion.scope.len() > depth { ^_: expansion.scope.pop() }
+                    if expansion.aborted { break }
+                }
+            }
+            updated.field_loops = [StructFieldLoop]{}
             sema_derive_expand_markers(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.serde_markers)
             sema_derive_expand_markers(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.type_markers)
             updated.methods = sema_derive_expand_funcs(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.methods)
