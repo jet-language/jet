@@ -1728,7 +1728,7 @@ sema_expression_propagated: fn(type_table: Interner, type_delta: [InternerDelta]
 sema_expression_auto_propagate: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, value: ^^TExpr, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     // Own only the checked tree, never the READ source AST. Carrier metadata
     // and conversion reads finish before its owner enters the replacement.
-    if !sema_expression_auto_propagates(type_delta, program.registration_graph.interner, value.ty, expected, check.context) {
+    if !sema_expression_auto_propagates(type_delta, program.registration_graph.interner, value.ty, expected, check.context, environment.definition_module != "") {
         return Val(value.move())
     }
     span: ast_over_expr_span(tables, check.tables_own, expr)
@@ -1749,14 +1749,15 @@ sema_expression_auto_propagate: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 }
 
 // Whether a call root's checked carrier propagates automatically: only a
-// Result does. Compiler-generated bodies (derived codecs) spell their
-// carriers out and keep the Result; only a proven `Never` rail still unwraps.
-sema_expression_auto_propagates: fn(type_delta: [InternerDelta], type_table: Interner, ty: TypeID, expected: TypeID, context: SemaCheckContext) -> Bool {
+// Result does. Synthetic compiler-generated bodies (derived codecs, with no
+// definition_module) spell their carriers out and keep the Result; parsed
+// source-expanded bodies (definition_module != "") propagate normally.
+sema_expression_auto_propagates: fn(type_delta: [InternerDelta], type_table: Interner, ty: TypeID, expected: TypeID, context: SemaCheckContext, source_expanded: Bool) -> Bool {
     if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == {
         .Result(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
-    if context.compiler_generated {
+    if context.compiler_generated && !source_expanded {
         if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, generated_error) {
             if sema_expr_unwrap_tag(type_table, type_delta, generated_error) != (TYPE_ID_NEVER) { return false }
         }
@@ -1771,7 +1772,7 @@ sema_expression_auto_propagates: fn(type_delta: [InternerDelta], type_table: Int
 // error since `root_mark` as its cause, so fixing that error is seen to
 // clear it too.
 sema_expression_rejected_call_propagation: fn(type_delta: ^[InternerDelta], tables: ASTTables, result_type: TypeID, source: ExprNode?, root_mark: Int, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
-    if !check.context.failure_success_view || !sema_expression_auto_propagates(type_delta, program.registration_graph.interner, result_type, expected, check.context) {
+    if !check.context.failure_success_view || !sema_expression_auto_propagates(type_delta, program.registration_graph.interner, result_type, expected, check.context, environment.definition_module != "") {
         return
     }
     mark: check.diagnostics.len()
