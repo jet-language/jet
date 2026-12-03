@@ -18,7 +18,6 @@ use {
         DIAGNOSTIC_ERROR,
         Diagnostic,
         DiagnosticFixApplicability,
-        ErrorConvDef,
         ExprNode,
         FAILURE_INTO_ERR_METHOD,
         FnBody,
@@ -148,8 +147,8 @@ use {
     ]
 }
 
-// The standard library's own error family: the members of the
-// `impl <member> -> Err` declarations of Prelude/Errors.jet
+// The standard library's own error family: the sources of the
+// `impl Err.From(<member>)` declarations of Prelude/Errors.jet
 // (SEMA_PRELUDE_ERROR_SOURCE), read at build. That file says why each member
 // belongs and why `TaskFailure` and component types stay outside. The typed
 // decode's `[FieldError]` list is the one member that is not a named type, and
@@ -161,8 +160,8 @@ sema_core_error_family_names: fn(source: String) -> [String] {
     ^names: [String]{}
     loop line in source.split("\n") {
         declared: line.trim()
-        if declared.starts_with("impl ") && declared.ends_with(" -> Err {{") {
-            names.push(declared.after("impl ").removesuffix(" -> Err {{"))
+        if declared.starts_with("impl Err.From(") && declared.ends_with(") {{") {
+            names.push(declared.after("impl Err.From(").removesuffix(") {{"))
         }
     }
     names
@@ -259,7 +258,7 @@ sema_error_has_explicit_debug: fn(type_delta: ^[InternerDelta], ty: TypeID, envi
             .Enum(definition) -> {
                 if sema_type_metadata_has_trait_block(graph.interner.names, definition.trait_impls, "Debug") { return true }
             }
-            .Distinct(_) | .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     if graph.impl_traits_indexed {
@@ -351,7 +350,7 @@ sema_prelude_conversion_spelling: fn(type_table: Interner, type_delta: [Interner
 sema_prelude_conversion_message: fn(leaf: String) -> String {
     if leaf == "SendError" { return "send on a closed channel" }
     if leaf == "AllocError" { return "memory allocation refused" }
-    "{{self:Debug}}"
+    "{{error:Debug}}"
 }
 
 // Whether `source` auto-lifts into `Err` via an explicit `impl Debug`.
@@ -363,7 +362,7 @@ sema_error_auto_lifts_via_debug: fn(type_delta: ^[InternerDelta], source: TypeID
 
 // The body of a Prelude conversion into the default `Err`. A union passes its
 // own `Err` member through whole, code and cause kept, and formats any other
-// member; a `#Error` with an explicit `impl Debug` calls `self.debug()`;
+// member; a `#Error` with an explicit `impl Debug` calls `error.debug()`;
 // every other source gives its Debug message so `Err.message` preserves
 // operator detail while `Err.Display` stays caller-safe.
 sema_prelude_conversion_body: fn(type_delta: ^[InternerDelta], source: TypeID, leaf: String, environment: SemaScopeEnvironment, program: SemaProgramTables) -> String {
@@ -373,10 +372,10 @@ sema_prelude_conversion_body: fn(type_delta: ^[InternerDelta], source: TypeID, l
             member_tag: sema_pattern_union_tag(program.registration_graph.interner, type_delta, members, member)
             arms = if member_tag == "Err" { "{arms}        .Err(inner) -> inner\n" } else if sema_error_auto_lifts_via_debug(^type_delta, member, environment, program) { "{arms}        .{member_tag}(member) -> Err(member.debug())\n" } else { "{arms}        .{member_tag}(member) -> Err(\"{{member:Debug}}\")\n" }
         }
-        return "    converted: if self == {{\n{arms}    }}\n    return converted\n"
+        return "    converted: if error == {{\n{arms}    }}\n    return converted\n"
     }
     if sema_error_auto_lifts_via_debug(^type_delta, source, environment, program) {
-        return "    return Err(self.debug())\n"
+        return "    return Err(error.debug())\n"
     }
     "    return Err(\"{sema_prelude_conversion_message(leaf)}\")\n"
 }
@@ -934,14 +933,14 @@ sema_error_conversion_local_types: fn(ast_names: NameTable, items: [Item]) -> [S
             .Enum(definition) -> { names.push(ast_name_text(ast_names, definition.name)) }
             .TypeAlias(definition) -> { names.push(ast_name_text(ast_names, definition.name)) }
             .Distinct(definition) -> names.push(ast_name_text(ast_names, definition.name))
-            .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     names
 }
 
-// A conversion route (`impl Target.From(Source)` into a failure domain, or
-// `impl Source -> Target { body }`) checks and lowers as the one routine
+// A conversion route (`impl Target.From(Source)` into a failure domain)
+// checks and lowers as the one routine
 // `errconv_Source_to_Target: fn(value: Source) -> Target Never!`, its source
 // named `param_name`: a conversion cannot itself fail, and `Err(...)` in its
 // body builds the default error value.
@@ -955,10 +954,9 @@ sema_error_conversion_function: fn(type_table: Interner, type_delta: ^[InternerD
     function
 }
 
-// Whether `func` is the routine sema_error_conversion_function builds: its
-// one `self` parameter is the conversion's source, not a stray receiver.
+// Whether `func` is the routine sema_error_conversion_function builds.
 sema_is_error_conversion_function: fn(ast_names: NameTable, func: Func) -> Bool {
-    ast_name_text(ast_names, func.name).starts_with("errconv_") && func.params.len() == 1 && func.params[0].name == NAME_SELF
+    ast_name_text(ast_names, func.name).starts_with("errconv_") && func.params.len() == 1
 }
 
 // Registration of every declared conversion in one module: E2406 orphan rule,
@@ -973,7 +971,7 @@ sema_is_error_conversion_function: fn(ast_names: NameTable, func: Func) -> Bool 
 sema_error_conversion_items: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], facts: ^[AppliedRuleApplication], package_types: [String], diagnostics: ^[Diagnostic]) {
     plain_types: sema_error_conversion_plain_types(ast_names, items)
     has_conversion: loop index in 0..<items.len() {
-        if items[index] == .ErrorConv(_) || sema_error_conversion_from_route(type_table, ^type_delta, ^ast_names, plain_types, items[index]) != None || sema_error_conversion_nested_routes(type_table, ^type_delta, ^ast_names, plain_types, items[index]).len() > 0 {
+        if sema_error_conversion_from_route(type_table, ^type_delta, ^ast_names, plain_types, items[index]) != None || sema_error_conversion_nested_routes(type_table, ^type_delta, ^ast_names, plain_types, items[index]).len() > 0 {
             break true
         }
     } ?? false
@@ -986,9 +984,6 @@ sema_error_conversion_items: fn(type_table: Interner, type_delta: ^[InternerDelt
     // entry per conversion, in file order, a type's nested ones after it.
     ^conversion_params: [[TypeParam]]{}
     loop item in items {
-        if item == .ErrorConv(definition) {
-            conversion_params.push(sema_error_conversion_type_params(ast_names, items, ast_name_text(ast_names, definition.from_ty)))
-        }
         if sema_error_conversion_from_route(type_table, ^type_delta, ^ast_names, plain_types, item) == .Val(route) {
             conversion_params.push(sema_error_conversion_type_params(ast_names, items, ast_name_text(ast_names, route.from_ty)))
         }
@@ -1004,15 +999,6 @@ sema_error_conversion_items: fn(type_table: Interner, type_delta: ^[InternerDelt
     conversion_params.reverse()
     loop items.len() > 0 {
         item: items.pop() ?? break
-        if item == .ErrorConv(definition) {
-            loop marker in definition.markers {
-                facts.push(AppliedRuleApplication{marker: marker, target: Val(definition.from_span), site: Val(RuleSite.Impl)})
-            }
-            type_params: conversion_params.pop() ?? [TypeParam]{}
-            routine: sema_error_conversion_routine(type_table, ^type_delta, ^ast_names, definition, "self", AccessConvention.Move, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
-            output.push(routine)
-            skip
-        }
         if sema_error_conversion_from_route(type_table, ^type_delta, ^ast_names, plain_types, item) == .Val(route) {
             type_params: conversion_params.pop() ?? [TypeParam]{}
             // A target this file declares keeps its impl, so `AppErr.from(e)`
@@ -1106,7 +1092,19 @@ SemaErrorConversionNestedRoute: struct {
     index: Int,
     param_name: String,
     convention: AccessConvention,
-    route: ErrorConvDef,
+    route: SemaErrorConversionRoute,
+}
+
+// One declared conversion route: its source and target names and spans, the
+// body of its hook, and the markers written above its impl.
+SemaErrorConversionRoute: struct {
+    from_ty: Name,
+    from_span: Span,
+    to_ty: Name,
+    to_span: Span,
+    body: [StmtNode],
+    body_span: Span,
+    markers: [Marker],
 }
 
 // A From impl that converts failures reads as one conversion route: the
@@ -1114,7 +1112,7 @@ SemaErrorConversionNestedRoute: struct {
 // domain (no name in `plain_types`), so `impl AppErr.From(IOError)` is the
 // route from `IOError` to `AppErr` that `?` takes. The route's body is the
 // hook's own.
-sema_error_conversion_from_route: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, plain_types: [String], item: Item) -> ErrorConvDef? {
+sema_error_conversion_from_route: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, plain_types: [String], item: Item) -> SemaErrorConversionRoute? {
     if item == .Impl(definition) {
         if definition.trait_name == name_empty() { return None }
         operator_rhs_id: if definition.operator_rhs == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
@@ -1153,7 +1151,7 @@ sema_error_conversion_nested_routes: fn(type_table: Interner, type_delta: ^[Inte
 // The route of one From impl on `target`, written at top level or nested in
 // the target's body: `trait_span` is the trait name's, and `methods` the
 // impl's members.
-sema_error_conversion_hook_route: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, plain_types: [String], target: String, target_span: Span, trait_name: String, trait_span: Span?, operator_rhs: TypeID, methods: [Func], markers: [Marker]) -> ErrorConvDef? {
+sema_error_conversion_hook_route: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, plain_types: [String], target: String, target_span: Span, trait_name: String, trait_span: Span?, operator_rhs: TypeID, methods: [Func], markers: [Marker]) -> SemaErrorConversionRoute? {
     if !owned_trait_conversion(trait_name) || methods.len() != 1 { return None }
     source: TypeID{id: operator_rhs.id}
     if type_is_none(source) { return None }
@@ -1174,7 +1172,7 @@ sema_error_conversion_hook_route: fn(type_table: Interner, type_delta: ^[Interne
     source_span: trait_span ?? target_span
     interned_name_1091_0: name_intern(^ast_names, from_ty)
     interned_name_1091_1: name_intern(^ast_names, target)
-    Val(ErrorConvDef{from_ty: interned_name_1091_0, from_span: source_span, to_ty: interned_name_1091_1, to_span: target_span, body: hook.body, body_span: hook.span, markers: markers})
+    Val(SemaErrorConversionRoute{from_ty: interned_name_1091_0, from_span: source_span, to_ty: interned_name_1091_1, to_span: target_span, body: hook.body, body_span: hook.span, markers: markers})
 }
 
 // The types this file declares that a conversion into converts no failure:
@@ -1208,7 +1206,7 @@ sema_error_conversion_plain_types: fn(ast_names: NameTable, items: [Item]) -> [S
 // (`errconv_ReadErr_to_AppErr(error)`). The call sits at the hook's return
 // type, after its parameter: a body binding is visible only from its
 // declaration on, and the hook's own span starts before the parameter.
-sema_error_conversion_hook_body: fn(ast_names: ^NameTable, tables: ^ASTTables, route: ErrorConvDef, hook: Func) -> [StmtNode] {
+sema_error_conversion_hook_body: fn(ast_names: ^NameTable, tables: ^ASTTables, route: SemaErrorConversionRoute, hook: Func) -> [StmtNode] {
     param: hook.params[0]
     span: hook.return_type_span ?? param.name_span
     argument: CallArg{convention: param.convention, expr: ast_add_expr_ident(^tables, param.name.move(), span, AST_NODE_GENERATED), span: span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
@@ -1220,7 +1218,7 @@ sema_error_conversion_hook_body: fn(ast_names: ^NameTable, tables: ^ASTTables, r
 
 // The routine name of one declared conversion, by the leaf names of its two
 // sides.
-sema_error_conversion_routine_name: fn(ast_names: NameTable, route: ErrorConvDef) -> String {
+sema_error_conversion_routine_name: fn(ast_names: NameTable, route: SemaErrorConversionRoute) -> String {
     sema_failure_declared_conversion_name(sema_error_conversion_leaf(ast_name_text(ast_names, route.from_ty)), sema_error_conversion_leaf(ast_name_text(ast_names, route.to_ty)))
 }
 
@@ -1242,7 +1240,7 @@ sema_error_conversion_type_params: fn(ast_names: NameTable, items: [Item], name:
 // rejected; an accepted conversion's route joins `edges`. The routine takes
 // its source as `param_name`, by `convention`. A source with `type_params`
 // makes the routine generic over them (`value: Unsent<T>`).
-sema_error_conversion_routine: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: ErrorConvDef, param_name: String, convention: AccessConvention, type_params: ^^[TypeParam], local_types: [String], package_types: [String], edges: ^[SemaErrorConversionEdge], diagnostics: ^[Diagnostic]) -> Item? {
+sema_error_conversion_routine: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: SemaErrorConversionRoute, param_name: String, convention: AccessConvention, type_params: ^^[TypeParam], local_types: [String], package_types: [String], edges: ^[SemaErrorConversionEdge], diagnostics: ^[Diagnostic]) -> Item? {
     from_ty: definition.from_ty
     to_ty: definition.to_ty
     span: definition.from_span
@@ -1250,12 +1248,6 @@ sema_error_conversion_routine: fn(type_table: Interner, type_delta: ^[InternerDe
     to_local: local_types.contains(ast_name_text(ast_names, to_ty)) || package_types.contains(ast_name_text(ast_names, to_ty))
     if to_ty != NAME_ERR && !from_local && !to_local {
         diagnostics.push(sema_error("E2406", span, "can't declare `impl {ast_name_text(ast_names, to_ty)}.From({ast_name_text(ast_names, from_ty)})` — neither type is defined in this program", "typed-target error conversions obey the same orphan rule as trait impls (S28); only the default `Err` target may name a foreign source", "define one of these types locally, or convert the foreign source into `Err`"))
-        return None
-    }
-    // `impl Source -> Target` converts failures, so its target is a failure
-    // domain: a primitive value type describes no failure.
-    if !(foundation_named_type(ast_name_text(ast_names, to_ty)) == .Named(_)) {
-        diagnostics.push(sema_error("E2417", definition.to_span, "`impl {ast_name_text(ast_names, from_ty)} -> {ast_name_text(ast_names, to_ty)}` converts failures into `{ast_name_text(ast_names, to_ty)}`, which is not an Error type", "`impl Source -> Target` is a failure conversion: it applies when a `Source` failure propagates where a `Target` failure is expected, and a value type such as `{ast_name_text(ast_names, to_ty)}` describes no failure.", "To turn a `{ast_name_text(ast_names, from_ty)}` value into a `{ast_name_text(ast_names, to_ty)}`, write a function that takes `{ast_name_text(ast_names, from_ty)}` and returns `{ast_name_text(ast_names, to_ty)}`; to convert failures, name `Err`, a Core error or an `#Error` type as the target."))
         return None
     }
     ^duplicate: false
@@ -1296,11 +1288,11 @@ sema_error_conversion_routine: fn(type_table: Interner, type_delta: ^[InternerDe
 // names the family leaf; the routine binds the exercised source identity
 // (`<corelib>/core.files.IOError`), so the routine key is the one the
 // propagation site recorded. The routine keeps the declaration's own
-// Prelude/Errors.jet spans: its `self` parameter is declared before every use
+// Prelude/Errors.jet spans: its `error` parameter is declared before every use
 // in its body, so span-ordered name resolution finds it.
 sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, delta: ^InternerDelta, diagnostics: ^[Diagnostic]) -> {function: Func, name: String, tables: ASTTables}? {
     leaf: sema_prelude_conversion_spelling(program.registration_graph.interner, type_delta, source)
-    conv_bytes: "impl {leaf} -> Err {{\n{sema_prelude_conversion_body(^type_delta, source, leaf, environment, program)}}}\n".bytes()
+    conv_bytes: "impl Err.From({leaf}) {{\nfrom: fn(error: {leaf}) -> Err {{\n{sema_prelude_conversion_body(^type_delta, source, leaf, environment, program)}}}\n}}\n".bytes()
     ^lexed: lex(conv_bytes)
     ^remap: [Name]{}
     loop idx in 0..<lexed.tables.names.texts.len() {
@@ -1313,20 +1305,21 @@ sema_prelude_error_conversion: fn(type_delta: ^[InternerDelta], source: TypeID, 
         return None
     }
     if parsed.program.items.len() != 1 { return None }
-    if parsed.program.items[0] == {
-        .ErrorConv(definition) -> {
-            to_ty_text: delta_name_text(program.registration_graph.interner, delta, definition.to_ty)
-            _tid_1223: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: to_ty_text})
-            routine_name: sema_failure_conversion_function_name(program.registration_graph.interner, type_delta, source, _tid_1223)
-            ^function: ast_func(delta_name_intern(program.registration_graph.interner, ^delta, routine_name), definition.from_span, Span{start: definition.from_span.start, end: definition.body_span.end})
-            function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: NAME_SELF, name_span: definition.from_span, public_label: None, zone: ParamZone.Either, ty: types_syntax(program.registration_graph.interner, type_delta, source), ty_span: definition.from_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
-            function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty_text}, err: Type.Never})
-            function.return_type_span = Val(definition.to_span)
-            function.body = definition.body
-            Val({function: function, name: routine_name, tables: parsed.program.tables.move()})
-        }
-        .Func(_) | .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> None
+    if parsed.program.items[0] == .Impl(definition) {
+        if definition.methods.len() != 1 || definition.methods[0].params.len() != 1 { return None }
+        hook: definition.methods[0]
+        param: hook.params[0]
+        to_ty_text: delta_name_text(program.registration_graph.interner, delta, definition.type_name)
+        target_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: to_ty_text})
+        routine_name: sema_failure_conversion_function_name(program.registration_graph.interner, type_delta, source, target_id)
+        ^function: ast_func(delta_name_intern(program.registration_graph.interner, ^delta, routine_name), definition.type_span, Span{start: definition.type_span.start, end: hook.span.end})
+        function.params = [Param]{Param{convention: AccessConvention.Move, root: false, name: param.name, name_span: param.name_span, public_label: None, zone: ParamZone.Either, ty: types_syntax(program.registration_graph.interner, type_delta, source), ty_span: param.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None}}
+        function.return_type = Val(Type.Result{ok: Type.Named{name: to_ty_text}, err: Type.Never})
+        function.return_type_span = Val(hook.return_type_span ?? definition.type_span)
+        function.body = hook.body
+        return Val({function: function, name: routine_name, tables: parsed.program.tables.move()})
     }
+    None
 }
 
 sema_module_no_prelude: fn(environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
@@ -1508,7 +1501,15 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         }
         conversion: built.function
         routine_name: built.name
-        conv_tables: built.tables
+        ^conv_tables: built.tables
+        // The routine's names past the shared table (its parameter's among
+        // them) live in conv_delta; its signature reads them through the
+        // tables' name overlay, as a body check's own tables do.
+        conv_tables.delta_name_base = conv_delta.base.names
+        conv_tables.delta_names = [NameTable]{name_table_sized(16)}
+        loop index in 1..<conv_delta.names.texts.len() {
+            _: name_intern(^conv_tables.delta_names[0], conv_delta.names.texts[index])
+        }
         key: symbol_key_text(SymbolKind.Function, module_identity, "", routine_name)
         sym_ty: sema_function_symbol_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, conv_tables, conv_tables, conversion, false, key, environment.source_file, environment.source_origin, environment.source_segments)
         symbol: Symbol{id: sema_symbol_find(program, key) ?? symbol_none(), kind: SymbolKind.Function, name: routine_name, module_identity: environment.module_identity, owner: None, span: conversion.name_span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, sym_ty)), visibility: 0}
@@ -1607,7 +1608,7 @@ sema_failure_items_nominal_is_error: fn(type_delta: ^[InternerDelta], items: [It
                     return Val(sema_failure_domain_is_error(^type_delta, target_id, inner, environment, program))
                 }
             }
-            .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Func(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     None

@@ -4968,19 +4968,33 @@ ir_call_row: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_args: 
         if params[index].convention == .Write || arg.mut_borrow {
             address: ir_place_address(^m, p, ^b, arg.value, ^backs, span)
             if ir_failed(b) { return -1 }
+            param_ty: ir_callee_fact(^m, p, b, row, type_args, params[index].ty, span)
+            if ir_failed(b) { return -1 }
+            param_row: ir_value_type(^m, p, param_ty) ?? -1
+            // A written function place of the other failing form (a field
+            // or element `fn() -> T` lent to a `^fn() -> T` parameter with
+            // the inferred failure contract) goes through a converted copy
+            // of it (ir_fn_bridge), put back converted after the call, as an
+            // indirect call's does.
+            held: ir_node_row(^m, p, b, arg.value) ?? -1
+            if held >= 0 && param_row >= 0 && ir_fn_widens(m, p, held, param_row) {
+                bridge: ir_fn_bridge(^m, p, ^b, address, held, param_row, span)
+                slots.push(bridge.cell)
+                bridges.push(bridge)
+                moves.push(false)
+                skip
+            }
             // An inline `[T#N]` written as a `[T]` goes through a List copy
             // of it, whose elements are put back after the call.
             if ir_fixed_count(m, b.f.slot_type[address]) != None {
-                param_ty: ir_callee_fact(^m, p, b, row, type_args, params[index].ty, span)
-                if ir_failed(b) { return -1 }
-                param_row: ir_value_type(^m, p, param_ty) ?? return ir_fail_slot(^b, span, "argument type {ir_type_name(m, p, param_ty)}")
-                if ir_fixed_count(m, param_row) == None && ir_list_element_of(^m, p, param_row) != None {
-                    bridge: ir_fixed_bridge(^m, p, ^b, address, param_row, span)
-                    bridges.push(IRWriteBack{cell: bridge, slot: address})
-                    slots.push(bridge)
-                    moves.push(false)
-                    skip
-                }
+                if param_row < 0 { return ir_fail_slot(^b, span, "argument type {ir_type_name(m, p, param_ty)}") }
+            }
+            if param_row >= 0 && ir_fixed_count(m, b.f.slot_type[address]) != None && ir_fixed_count(m, param_row) == None && ir_list_element_of(^m, p, param_row) != None {
+                bridge: ir_fixed_bridge(^m, p, ^b, address, param_row, span)
+                bridges.push(IRWriteBack{cell: bridge, slot: address})
+                slots.push(bridge)
+                moves.push(false)
+                skip
             }
             slots.push(address)
             moves.push(false)
@@ -5117,7 +5131,9 @@ ir_call_row_emit: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, type_a
     }
     if bracketed { _: ir_host_method_words(^m, p, ^b, TYPE_ID_BOOL, "Impure.leave", [Int]{}, span) }
     ir_write_backs(^m, p, ^b, backs, span)
-    loop bridge in bridges { ir_fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
+    loop bridge in bridges {
+        if bridge.held >= 0 { ir_fn_store_back(^m, p, ^b, bridge, span) } else { ir_fixed_store_back(^m, p, ^b, bridge.slot, bridge.cell) }
+    }
     loop (index, slot) in slots {
         if moves[index] { b.fresh[slot] = false } else {
             ir_close_temporary(^m, p, ^b, slot, span)

@@ -19,7 +19,6 @@ use {
         EffectRowEntry,
         EnumDef,
         EnumGroup,
-        ErrorConvDef,
         ExprIdentView,
         ExprNode,
         ExprStrView,
@@ -3709,8 +3708,6 @@ parser_parse_operator_rhs: fn(state: ^JetParserState, trait_name: String?, owner
 // `impl Type.Trait { … }` implements a trait; `impl Type { … }`
 // is inherent, as is a protocol handle `impl Payment.Client { … }`. A
 // `Type.Literal.Int` / `Type.Literal.Float` tail names one literal capability.
-// (as respelled by): `impl Source -> Target { body }`
-// declares the conversion of a `Source` error into a `Target` error.
 // `modifiers` holds the markers written above `impl`.
 parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -> Item {
     start: parser_bump(^state)
@@ -3786,12 +3783,11 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
     }
     first: parts[0]
     count: parts.len()
-    is_error_conversion: head == None && parser_current_kind(^state) == TOKEN_UNIFIED_ARROW
     is_protocol_impl: head == None && count == 2 && (parser_value(state, parts[1]) == "Client" || parser_value(state, parts[1]) == "Server") && parser_current_kind(^state) == TOKEN_LBRACE
     literal_capability: head == None && count >= 3 && parser_value(state, parts[count - 2]) == "Literal" && (parser_value(state, parts[count - 1]) == "Int" || parser_value(state, parts[count - 1]) == "Float")
     ^owner_count: if {
         head != None -> 0
-        count == 1 || is_error_conversion || is_protocol_impl -> count
+        count == 1 || is_protocol_impl -> count
         literal_capability -> count - 2
         else -> count - 1
     }
@@ -3819,24 +3815,6 @@ parser_parse_impl: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
         trait_text = "{trait_text}{trait_args}"
         trait_name = Val(trait_text)
         trait_span = Val(parser_cover(parts[owner_count].span, parts[count - 1].span))
-    }
-    if is_error_conversion {
-        parser_bump(^state)
-        target: parser_expect_name(^state, "after `->` in error conversion")
-        ^to_ty: parser_value(state, target)
-        loop parser_current_kind(^state) == TOKEN_DOT && !parser_aborting(^state) {
-            parser_bump(^state)
-            segment: parser_expect_name(^state, "after `.` in a type path")
-            to_ty = "{to_ty}.{parser_value(state, segment)}"
-        }
-        if parser_current_kind(^state) != TOKEN_LBRACE {
-            parser_add_error_here(^state, "expected `{{` to open the error-conversion body", "an error conversion body is a block: `impl Source -> Target {{ … }}`", "add `{{` after the target type")
-            return Item.ErrorConv{value: ErrorConvDef{from_ty: parser_intern(^state, type_name_value), from_span: type_span, to_ty: parser_intern(^state, to_ty), to_span: target.span, body: [StmtNode]{}, body_span: parser_cover(start.span, target.span), markers: modifiers.markers}}
-        }
-        // A conversion body is a callable body with a declared result: its
-        // last line may be the bare converted value.
-        body: parser_parse_callable_body(^state, true, true)
-        return Item.ErrorConv{value: ErrorConvDef{from_ty: parser_intern(^state, type_name_value), from_span: type_span, to_ty: parser_intern(^state, to_ty), to_span: target.span, body: body.statements, body_span: body.span, markers: modifiers.markers}}
     }
     operator_rhs: parser_parse_operator_rhs(^state, trait_name, Val(type_name_value.copy()), Val(type_span))
     if trait_name == .Val(written_trait) && operator_rhs == None && owned_trait_conversion(written_trait) {

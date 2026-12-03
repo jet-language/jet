@@ -28,6 +28,7 @@ use {
         ast_merge_late_names_with_items,
         NAME_WELL_KNOWN_COUNT,
         name_table_slice_texts,
+        type_name,
     ]
     jet_lexer.[
         Lexed,
@@ -507,7 +508,7 @@ jet_driver_finish_core_lexed: fn(unit_in: ^^JetDriverLexedUnit, lexed: ^^Lexed, 
                     left_out = true
                 }
             }
-            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .ErrorConv(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .CodeModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
         if {
             !left_out -> kept.push(item)
@@ -642,14 +643,15 @@ jet_driver_prelude_checked_items: fn(ast_names: NameTable, tables: ASTTables, it
                 }
                 if prefix == "" && ast_name_text(ast_names, definition.name) == "Err" { skip }
             }
-            .ErrorConv(definition) -> {
-                from_ty: ast_name_text(ast_names, definition.from_ty)
-                to_ty: ast_name_text(ast_names, definition.to_ty)
-                if to_ty == "Err" && sema_core_error_family_member(from_ty) {
+            .Impl(definition) -> {
+                if prefix == "" && ast_name_text(ast_names, definition.type_name) == "Err" && ast_name_text(ast_names, definition.trait_name) == "From" {
+                    from_ty: if definition.operator_rhs == .Val(written) { type_name(written) } else { "" }
+                    if sema_core_error_family_member(from_ty) {
+                        skip
+                    }
+                    diagnostics.push(jet_driver_diagnostic("E0003", definition.type_span, "`impl Err.From({from_ty})` is no Core error family conversion", "the compiler injects each Prelude conversion into the default `Err` as the `return Err(\"{{error}}\")` routine of a JET_CORE_ERROR_FAMILY member (FailureLaw.jet)", "convert a family member into `Err`, or add the type to JET_CORE_ERROR_FAMILY"))
                     skip
                 }
-                diagnostics.push(jet_driver_diagnostic("E0003", definition.from_span, "`impl {from_ty} -> {to_ty}` is no Core error family conversion", "the compiler injects each Prelude conversion as the `return Err(\"{{self}}\")` routine of a JET_CORE_ERROR_FAMILY member (FailureLaw.jet) into the default `Err`", "convert a family member into `Err`, or add the type to JET_CORE_ERROR_FAMILY"))
-                skip
             }
             .Enum(definition) -> {
                 if definition.effect_impl == .Val(_) { skip }
@@ -668,7 +670,7 @@ jet_driver_prelude_checked_items: fn(ast_names: NameTable, tables: ASTTables, it
                     skip
                 }
             }
-            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
+            .Const(_) | .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .Test(_) | .ExternRust(_) | .Module(_) | .CModule(_) | .TemplateLoop(_) | .GenericModule(_) | .ModuleAlias(_) | .FactDecl(_) -> {}
         }
         kept.push(item)
     }
