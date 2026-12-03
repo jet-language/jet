@@ -1,0 +1,85 @@
+use {
+    files: core.files
+    jsonl: core.encoding.jsonl
+    log: core.log
+}
+
+handle_request: fn(id: Int) -[Log]> Int {
+    log.info_fields("handled", [log.int("req", id)])
+    id * 2
+}
+
+run: fn() {
+    scratch: files.temp_dir("jet-log-obs") !! {
+        print("temp dir failed")
+        return
+    }
+    sample_path: "{scratch.path}/sampled.jsonl"
+    log.set_level(.Info)
+    log.set_source_site_mode(.Off)
+    log.otlp_file(sample_path)
+    log.reset_stats()
+
+    // 1. Sampling drops are observed via live runtime counters; requests stay exact.
+    log.sample_every(3)
+    ^sum: 0
+    loop i in 1..<10 { sum += handle_request(i) }
+    log.flush()
+    s1: log.stats()
+    sampled_rows: jsonl.parse(files.read(sample_path) !! "") !! [Dyn]{}
+    kept_ids: [Int]{
+        sampled_rows[0]["req"].int() !! -1,
+        sampled_rows[1]["req"].int() !! -1,
+        sampled_rows[2]["req"].int() !! -1,
+    }
+    sampling_ok: sum == 90 && sampled_rows.len() == 3 && kept_ids == [Int]{1, 4, 7} && s1.emitted == 3 && s1.sampled_dropped == 6 && s1.sink_errors == 0 && s1.exporter_errors == 0
+    print("sampling: ok={sampling_ok} emitted={s1.emitted} sampled_dropped={s1.sampled_dropped}")
+
+    // 2. Runtime bounded retention ring evicts oldest lines and tracks drops.
+    log.sample_every(1)
+    log.reset_stats()
+    log.set_retention(2)
+    loop i in 1..<6 {
+        log.info("rec-{i}")
+    }
+    s2: log.stats()
+    retained: log.retained_records()
+    ring_ok: s2.emitted == 5 && s2.retained == 2 && s2.retention_capacity == 2 && s2.retention_dropped == 3 && retained.len() == 2 && retained[0].contains("\"body\":\"rec-4\"") && retained[1].contains("\"body\":\"rec-5\"")
+    print("record_retention: ok={ring_ok} retained={s2.retained} dropped={s2.retention_dropped}")
+
+    // 3. Bounded core.log SpanRetention accounts drops into runtime stats.
+    ^spans: log.span_retention(2)
+    loop i in 0..<5 {
+        _: log.retain_span(^spans, log.TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "000000000000000{i + 1}",
+            parent_span_id: "",
+            name: "op-{i}",
+            kind: .Internal,
+            start_ns: i,
+            end_ns: i + 1,
+            attributes: [log.int("n", i)],
+            status: .Ok,
+        })
+    }
+    s3: log.stats()
+    span_ring_ok: spans.spans.len() == 2 && spans.dropped == 3 && s3.retention_dropped == 6
+    print("span_retention: ok={span_ring_ok} kept={spans.spans.len()} span_dropped={spans.dropped} total_retention_dropped={s3.retention_dropped}")
+
+    // 4. Unwritable file sink + failed OTLP export increment real error counters
+    //    without blocking or altering request results.
+    log.reset_stats()
+    log.set_retention(2)
+    log.otlp_file("{scratch.path}/missing-dir/cannot-write.jsonl")
+    ^req_sum: 0
+    loop i in 1..<5 { req_sum += handle_request(i) }
+    log.flush()
+    s4: log.stats()
+    failed_export: log.export_otlp_traces_file("{scratch.path}/missing-dir/spans.json", "svc", spans.spans)
+    s5: log.stats()
+    ok_export_path: "{scratch.path}/spans.json"
+    ok_export: log.export_otlp_traces_file(ok_export_path, "svc", spans.spans)
+    exported_text: files.read(ok_export_path) !! ""
+    exporter_ok: req_sum == 20 && s4.emitted == 0 && s4.sink_errors == 5 && s4.exporter_errors == 5 && s4.retained == 2 && s4.retention_dropped == 2 && !failed_export && s5.exporter_errors == 6 && ok_export && exported_text.contains("\"service.name\"")
+    print("exporter_failure: ok={exporter_ok} req_sum={req_sum} sink_errors={s4.sink_errors} exporter_errors={s5.exporter_errors}")
+}

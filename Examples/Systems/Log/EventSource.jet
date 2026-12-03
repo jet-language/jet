@@ -1,0 +1,134 @@
+// Stable compiler-verified source identity on core.log records across five
+// fixtures: fixed message, composed message, two-language ordinary data,
+// redacted field, and wrapper call forwarding `#caller`. Developer-supplied
+// `event` keys stay distinct from compiler-verified `source_site.id` and from
+// `emitter` identity across text, JSON, and OTLP telemetry views.
+package: {
+    name: "event_source"
+    authority: { allow: [FS, FS.Read, FS.Write, IO, Log, Mem.Alloc] }
+}
+
+use {
+    files: core.files
+    jsonl: core.encoding.jsonl
+    log: core.log
+}
+
+composed_record: fn(order_id: Int, cents: Int) -> log.LogRecord {
+    log.record_at(
+        .Info,
+        "order #{order_id} settled for {cents}c",
+        [log.event("order.settled"), log.int("order_id", order_id), log.int("cents", cents)],
+        emitter: "billing.worker",
+    )
+}
+
+localized_text: fn(lang: String) -> String {
+    if lang == "es" { return "Pedido confirmado" }
+    "Order confirmed"
+}
+
+two_language_record: fn(lang: String) -> log.LogRecord {
+    msg: localized_text(lang)
+    log.record_at(
+        .Info,
+        msg,
+        [log.event("order.confirmed"), log.field("lang", lang)],
+        emitter: "billing.worker",
+    )
+}
+
+audit_wrapper: fn(event_key: String, msg: String, fields: [log.LogField], at: SourceLocation{#caller}) -> log.LogRecord {
+    ^all: [log.event(event_key)]
+    loop item in fields { all.push(item.copy()) }
+    log.record_at(.Info, msg, all, emitter: "audit.wrapper", at: at)
+}
+
+audit_emit_wrapper: fn(event_key: String, msg: String, at: SourceLocation{#caller}) -[Log]> {
+    log.info_fields(msg, [log.event(event_key)], at: at)
+}
+
+site_of: fn(rec: log.LogRecord) -> log.SourceSite {
+    rec.source_site ?? panic("expected source site")
+}
+
+valid_known_site: fn(site: log.SourceSite, expected_file: String, expected_emitter: String) -> Bool {
+    site.version == 1 && site.state == .Known && site.file == expected_file && site.line > 0 && site.column > 0 && site.site_id.starts_with("site:v1:") && site.content_hash.starts_with("sha256:") && site.content_hash.len() == 71 && site.emitter == expected_emitter
+}
+
+run: fn() {
+    // 1. Fixed message
+    fixed_rec: log.record_at(.Info, "service ready", [log.event("service.ready")], emitter: "edge.api")
+    fixed_site: site_of(fixed_rec)
+    fixed_json: log.format(log.formatter("json"), fixed_rec)
+    fixed_text: log.format(log.formatter("text"), fixed_rec)
+    fixed_ok: valid_known_site(fixed_site, "EventSource.jet", "edge.api") && fixed_json.contains("\"event\":\"service.ready\"") && fixed_json.contains("\"source_site.id\":\"{fixed_site.site_id}\"") && fixed_json.contains("\"emitter\":\"edge.api\"") && fixed_site.site_id != "service.ready" && fixed_site.site_id != "edge.api" && fixed_text.contains("event=service.ready") && fixed_text.contains("source_site.id={fixed_site.site_id}")
+    print("fixed: ok={fixed_ok} file={fixed_site.file} line={fixed_site.line} distinct_keys=true")
+
+    // 2. Composed message: different interpolated messages at one call site share one verified source_site.id
+    comp_a: composed_record(101, 4500)
+    comp_b: composed_record(202, 9900)
+    comp_site_a: site_of(comp_a)
+    comp_site_b: site_of(comp_b)
+    comp_ok: valid_known_site(comp_site_a, "EventSource.jet", "billing.worker") && comp_site_a.site_id == comp_site_b.site_id && comp_site_a.line == comp_site_b.line && comp_site_a.column == comp_site_b.column && comp_site_a.site_id != fixed_site.site_id
+    print("composed: ok={comp_ok} same_site={comp_site_a.site_id == comp_site_b.site_id} line={comp_site_a.line}")
+
+    // 3. Two-language message (ordinary data, not shipped localization): English and Spanish share one verified source_site.id
+    lang_en: two_language_record("en")
+    lang_es: two_language_record("es")
+    lang_site_en: site_of(lang_en)
+    lang_site_es: site_of(lang_es)
+    lang_ok: valid_known_site(lang_site_en, "EventSource.jet", "billing.worker") && lang_site_en.site_id == lang_site_es.site_id && lang_site_en.line == lang_site_es.line && (lang_en.message ?? "") == "Order confirmed" && (lang_es.message ?? "") == "Pedido confirmado"
+    print("two_language: ok={lang_ok} same_site={lang_site_en.site_id == lang_site_es.site_id} line={lang_site_en.line}")
+
+    // 4. Redacted field: secret never leaks across text, JSON, or OTLP views, and source identity stays verified
+    raw_secret: "SECRET-CREDENTIAL-8842"
+    red_rec: log.record_at(
+        .Warn,
+        "token rotated",
+        [log.event("auth.rotate"), log.LogField{key: "api_key", value: raw_secret, kind: "string", redacted: true}],
+        emitter: "auth.worker",
+    )
+    red_site: site_of(red_rec)
+    red_text: log.format(log.formatter("text"), red_rec)
+    red_json: log.format(log.formatter("json"), red_rec)
+    red_otlp: log.otlp_traces_json("auth", [log.TraceSpan]{
+        log.TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "rotate",
+            kind: .Internal,
+            start_ns: 1,
+            end_ns: 2,
+            attributes: log.record_attributes(red_rec),
+            status: .Ok,
+        },
+    })
+    red_ok: valid_known_site(red_site, "EventSource.jet", "auth.worker") && !red_text.contains(raw_secret) && !red_json.contains(raw_secret) && !red_otlp.contains(raw_secret) && red_text.contains("api_key=[redacted]") && red_json.contains("\"api_key\":\"[redacted]\"") && red_otlp.contains("\"key\":\"api_key\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && red_otlp.contains("\"key\":\"source_site.id\",\"value\":{{\"stringValue\":\"{red_site.site_id}\"}}")
+    print("redacted: ok={red_ok} no_leak=true line={red_site.line}")
+
+    // 5. Wrapper call: both record wrapper and runtime emit wrapper point at the caller lines below, never the wrapper definitions
+    wrap_a: audit_wrapper("audit.login", "login ok", [log.field("user", "ada")])
+    wrap_b: audit_wrapper("audit.logout", "logout ok", [log.field("user", "ada")])
+    wrap_site_a: site_of(wrap_a)
+    wrap_site_b: site_of(wrap_b)
+
+    scratch: files.temp_dir("jet-log-event-source") !! panic("temp dir")
+    sink_path: "{scratch.path}/events.jsonl"
+    log.set_level(.Info)
+    log.set_source_site_mode(.Known)
+    log.otlp_file(sink_path)
+    audit_emit_wrapper("audit.runtime", "runtime wrapped")
+    log.flush()
+    log.set_source_site_mode(.Off)
+
+    rows: jsonl.parse(files.read(sink_path) !! "") !! [Dyn]{}
+    rt_line: if rows.len() == 1 { rows[0]["source_site.line"].int() !! -1 } else { -1 }
+    rt_file: if rows.len() == 1 { rows[0]["source_site.file"].text() !! "" } else { "" }
+    rt_event: if rows.len() == 1 { rows[0]["event"].text() !! "" } else { "" }
+    rt_id: if rows.len() == 1 { rows[0]["source_site.id"].text() !! "" } else { "" }
+
+    wrap_ok: valid_known_site(wrap_site_a, "EventSource.jet", "audit.wrapper") && valid_known_site(wrap_site_b, "EventSource.jet", "audit.wrapper") && wrap_site_b.line == wrap_site_a.line + 1 && wrap_site_a.site_id != wrap_site_b.site_id && rt_file == "EventSource.jet" && rt_line > wrap_site_b.line && rt_event == "audit.runtime" && rt_id.starts_with("site:v1:") && rt_id != rt_event
+    print("wrapper: ok={wrap_ok} caller_lines={wrap_site_a.line},{wrap_site_b.line},{rt_line}")
+}

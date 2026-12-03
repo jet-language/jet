@@ -1,0 +1,94 @@
+// Optional, versioned source-site metadata on core.log records:
+// identity, content hash, relative file, line and column across Known,
+// Redacted, and Unavailable states, kept separate from emitter identity
+// and developer-supplied event keys across text, JSON, sink, and OTLP views.
+package: {
+    name: "log_site"
+    authority: { allow: [FS, FS.Read, FS.Write, IO, Log, Mem.Alloc] }
+}
+
+use {
+    files: core.files
+    jsonl: core.encoding.jsonl
+    log: core.log
+}
+
+run: fn() {
+    // 1. Optional by default: records without source_site carry no source_site.* keys.
+    plain: log.record(.Info, "plain", [log.event("io.plain")])
+    plain_json: log.format(log.formatter("json"), plain)
+    plain_text: log.format(log.formatter("text"), plain)
+    optional_ok: !plain_json.contains("source_site.") && !plain_text.contains("source_site.")
+    print("optional_absent: ok={optional_ok}")
+
+    // 2. Known state: versioned metadata with compiler-verified id, sha256 content hash,
+    //    relative file, line, column, and separate emitter identity.
+    known_rec: log.record_at(.Info, "flushed", [log.event("io.flush")], emitter: "io.worker")
+    known_site: known_rec.source_site ?? panic("expected known site")
+    known_text: log.format(log.formatter("text"), known_rec)
+    known_json: log.format(log.formatter("json"), known_rec)
+    known_otlp: log.otlp_traces_json("io", [log.TraceSpan]{
+        log.TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "flush",
+            kind: .Internal,
+            start_ns: 10,
+            end_ns: 20,
+            attributes: log.record_attributes(known_rec),
+            status: .Ok,
+        },
+    })
+    known_ok: known_site.version == 1 && known_site.state == .Known && known_site.file == "LogSite.jet" && known_site.line > 0 && known_site.column > 0 && known_site.site_id.starts_with("site:v1:") && known_site.content_hash.starts_with("sha256:") && known_site.content_hash.len() == 71 && known_site.emitter == "io.worker" && known_text.contains("source_site.state=known") && known_text.contains("emitter=io.worker") && known_json.contains("\"source_site.version\":1") && known_json.contains("\"source_site.state\":\"known\"") && known_json.contains("\"source_site.file\":\"LogSite.jet\"") && known_json.contains("\"emitter\":\"io.worker\"") && known_otlp.contains("\"key\":\"source_site.id\",\"value\":{{\"stringValue\":\"{known_site.site_id}\"}}") && known_otlp.contains("\"key\":\"emitter\",\"value\":{{\"stringValue\":\"io.worker\"}}")
+    print("known_state: ok={known_ok} version={known_site.version} file={known_site.file} line={known_site.line} emitter={known_site.emitter}")
+
+    // 3. Redacted state: hides file, hash, id, line, and column across every view while preserving version & emitter.
+    redacted_site: log.redact_source_site(known_site)
+    redacted_rec: log.with_source_site(plain, Val(redacted_site))
+    redacted_text: log.format(log.formatter("text"), redacted_rec)
+    redacted_json: log.format(log.formatter("json"), redacted_rec)
+    redacted_otlp: log.otlp_traces_json("io", [log.TraceSpan]{
+        log.TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "flush",
+            kind: .Internal,
+            start_ns: 10,
+            end_ns: 20,
+            attributes: log.record_attributes(redacted_rec),
+            status: .Ok,
+        },
+    })
+    redacted_ok: redacted_site.version == 1 && redacted_site.state == .Redacted && redacted_text.contains("source_site.state=redacted") && redacted_text.contains("source_site.file=[redacted]") && !redacted_text.contains("LogSite.jet") && !redacted_text.contains(known_site.site_id) && redacted_json.contains("\"source_site.state\":\"redacted\"") && redacted_json.contains("\"source_site.id\":\"[redacted]\"") && redacted_json.contains("\"source_site.content_hash\":\"[redacted]\"") && redacted_json.contains("\"source_site.file\":\"[redacted]\"") && !redacted_json.contains("source_site.line") && !redacted_json.contains("LogSite.jet") && redacted_json.contains("\"emitter\":\"io.worker\"") && redacted_otlp.contains("\"key\":\"source_site.file\",\"value\":{{\"stringValue\":\"[redacted]\"}}") && !redacted_otlp.contains("LogSite.jet")
+    print("redacted_state: ok={redacted_ok} version={redacted_site.version} emitter={redacted_site.emitter}")
+
+    // 4. Unavailable state: versioned state with absent location fields (not empty strings) across all views.
+    unavail_site: log.source_site_unavailable(emitter: "io.worker")
+    unavail_rec: log.with_source_site(log.record(.Info, None, [log.LogField]{}), Val(unavail_site))
+    unavail_text: log.format(log.formatter("text"), unavail_rec)
+    unavail_json: log.format(log.formatter("json"), unavail_rec)
+    unavail_ok: unavail_site.version == 1 && unavail_site.state == .Unavailable && unavail_text == "info source_site.version=1 source_site.state=unavailable emitter=io.worker" && unavail_json == "{{\"level\":\"info\",\"source_site.version\":1,\"source_site.state\":\"unavailable\",\"emitter\":\"io.worker\"}}"
+    print("unavailable_state: ok={unavail_ok}")
+
+    // 5. Runtime sink parity across Off, Known, Redacted, and Unavailable modes.
+    scratch: files.temp_dir("jet-log-site") !! panic("temp dir")
+    sink_path: "{scratch.path}/sites.jsonl"
+    log.set_level(.Info)
+    log.otlp_file(sink_path)
+    log.set_source_site_mode(.Off)
+    log.info("m-off")
+    log.set_source_site_mode(.Known)
+    log.info("m-known")
+    log.set_source_site_mode(.Redacted)
+    log.info("m-redacted")
+    log.set_source_site_mode(.Unavailable)
+    log.info("m-unavailable")
+    log.set_source_site_mode(.Off)
+    log.flush()
+
+    rows: jsonl.parse(files.read(sink_path) !! "") !! [Dyn]{}
+    sink_ok: rows.len() == 4 && rows[0].get("source_site.state") == None && (rows[1]["source_site.state"].text() !! "") == "known" && (rows[1]["source_site.file"].text() !! "") == "LogSite.jet" && (rows[1]["emitter"].text() !! "") == "core.log" && (rows[2]["source_site.state"].text() !! "") == "redacted" && (rows[2]["source_site.file"].text() !! "") == "[redacted]" && rows[2].get("source_site.line") == None && (rows[3]["source_site.state"].text() !! "") == "unavailable" && rows[3].get("source_site.file") == None
+    print("runtime_modes: ok={sink_ok} rows={rows.len()}")
+}

@@ -193,6 +193,21 @@ sema_expression_panic_location: fn(environment: SemaScopeEnvironment, program: S
     TPanicLoc{file: file, source_line: "", line: line, column: column, caret: span.end - span.start, function: function, locals: [TPanicLocal]{}}
 }
 
+// The compiler-verified source content hash for `span` as an interned Name,
+// or "" for compiler-generated / corelib segments so Prelude metadata never
+// claims a user source content identity.
+sema_site_source_hash_name: fn(program: SemaProgramTables, context: ^SemaCheckContext, segments: [SemaSourceSegment], span: Span) -> Name {
+    loop segment in segments {
+        if span.start >= segment.generated.start && span.start < segment.generated.end {
+            if segment.origin == SemaSourceOrigin.CompilerGenerated {
+                return sema_intern_name(program, ^context, "")
+            }
+            return sema_intern_name(program, ^context, segment.source_hash)
+        }
+    }
+    sema_intern_name(program, ^context, "")
+}
+
 // The `SourceLocation` literal of `span`: `#here` at the place it
 // is written, and a `#caller` parameter default at each call that leaves the
 // parameter out. `type_name` "" is the inferred form, typed by the parameter.
@@ -207,6 +222,8 @@ sema_site_location_expr: fn(type_name_value: ^^String, environment: SemaScopeEnv
     function: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_183_0}}, span, AST_NODE_GENERATED)
     interned_name_184_0: sema_intern_name(program, ^check.context, module_path)
     module_name: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_184_0}}, span, AST_NODE_GENERATED)
+    interned_hash: sema_site_source_hash_name(program, ^check.context, environment.source_segments, span)
+    source_hash_expr: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_hash}}, span, AST_NODE_GENERATED)
     interned_ml_191_0: sema_intern_name(program, ^check.context, "column")
     fields: [ExprField]{
         ExprField{name: NAME_FILE, name_span: span, value: file},
@@ -214,6 +231,7 @@ sema_site_location_expr: fn(type_name_value: ^^String, environment: SemaScopeEnv
         ExprField{name: interned_ml_191_0, name_span: span, value: column},
         ExprField{name: Name{id: U32{1308}}, name_span: span, value: function},
         ExprField{name: sema_intern_name(program, ^check.context, "module"), name_span: span, value: module_name},
+        ExprField{name: sema_intern_name(program, ^check.context, "source_hash"), name_span: span, value: source_hash_expr},
     }
     inferred: type_name_value == ""
     interned_name_193_0: sema_intern_name(program, ^check.context, type_name_value)

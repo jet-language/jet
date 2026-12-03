@@ -10,7 +10,7 @@
 // of every thread. The devtools publication (:316-590) reaches only installed
 // event sinks; the native runtime installs none, so it has no native
 // counterpart.
-LOG_STATE_BYTES: I64{56}
+LOG_STATE_BYTES: I64{64}
 
 LOG_STATE_LEVEL: I64{0}
 
@@ -26,17 +26,40 @@ LOG_STATE_TRACE: I64{40}
 
 LOG_STATE_FILTER: I64{48}
 
+LOG_STATE_SOURCE_SITE_MODE: I64{56}
+
 ^log_state_key: I64{0}
 
-// The process's sink, LogProcess24: lock0 (a mutex word every sink read and
-// write holds, so lines from several threads never interleave), sink8 (the
-// file path, owned E4, or 0 for stderr) and format16 (0 auto, 1 JSON, 2
-// text). Allocated by the start hook, before any other thread exists.
-LOG_PROCESS_BYTES: I64{24}
+// The process's sink, observability counters, and bounded retention ring,
+// LogProcess96: lock0 (mutex word held around sink I/O, stats, and ring
+// updates), sink8 (file path, owned E4, or 0 for stderr), format16 (0 auto,
+// 1 JSON, 2 text), emitted24, sampled_dropped32, retention_dropped40,
+// sink_errors48, exporter_errors56, retention_cap64, retention_len72,
+// retention_head80, retention_slots88. Allocated by the start hook before
+// any other thread exists.
+LOG_PROCESS_BYTES: I64{96}
 
 LOG_PROCESS_SINK: I64{8}
 
 LOG_PROCESS_FORMAT: I64{16}
+
+LOG_PROCESS_EMITTED: I64{24}
+
+LOG_PROCESS_SAMPLED_DROPPED: I64{32}
+
+LOG_PROCESS_RETENTION_DROPPED: I64{40}
+
+LOG_PROCESS_SINK_ERRORS: I64{48}
+
+LOG_PROCESS_EXPORTER_ERRORS: I64{56}
+
+LOG_PROCESS_RETENTION_CAP: I64{64}
+
+LOG_PROCESS_RETENTION_LEN: I64{72}
+
+LOG_PROCESS_RETENTION_HEAD: I64{80}
+
+LOG_PROCESS_RETENTION_SLOTS: I64{88}
 
 ^log_process: I64{0}
 
@@ -381,14 +404,191 @@ log_sink_open: fn(path: I64) -> I64 {
     fd
 }
 
-// Flush stderr, then open (creating) and flush the file sink.
-#Export(c) jet_ring_log_flush: fn() {
-    ^_: host_stdio_flush_failure(true)
+// Increment a LogProcess counter under the process lock.
+log_process_inc_locked: fn(offset: I64, delta: I64) {
+    slot: wrapping(log_process + offset)
+    rt_text_store(slot, wrapping(rt_text_word(slot) + delta))
+}
+
+// Clear and free the bounded retention ring under `log_process` lock.
+log_retention_clear_locked: fn() {
+    cap: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+    len: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+    head: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
+    slots: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
+    if (slots != I64{0} && cap > I64{0}) {
+        ^i: I64{0}
+        loop i < len {
+            ^idx: wrapping(head + i)
+            if (idx >= cap) { idx = wrapping(idx - cap) }
+            cell: rt_text_word(wrapping(slots + idx * I64{8}))
+            if (cell != I64{0}) { rt_text_cell_free(cell) }
+            i += I64{1}
+        }
+        jet_rt_free(slots, cap * I64{8}, I64{8})
+    }
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_CAP), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_LEN), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS), I64{0})
+}
+
+// Push one rendered line into the bounded retention ring under `log_process` lock.
+// When full, evicts the oldest entry and increments `retention_dropped`.
+log_retention_push_locked: fn(line: I64) {
+    cap: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+    if (cap <= I64{0}) { return }
+    slots: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
+    if (slots == I64{0}) { return }
+    copied: rt_text_copy(rt_text_data(line), rt_text_len(line))
+    if (copied == I64{0}) {
+        log_process_inc_locked(LOG_PROCESS_RETENTION_DROPPED, I64{1})
+        return
+    }
+    cell: rt_text_cell(copied)
+    len: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+    head: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
+    if (len < cap) {
+        ^idx: wrapping(head + len)
+        if (idx >= cap) { idx = wrapping(idx - cap) }
+        rt_text_store(wrapping(slots + idx * I64{8}), cell)
+        rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_LEN), wrapping(len + I64{1}))
+        return
+    }
+    old: rt_text_word(wrapping(slots + head * I64{8}))
+    if (old != I64{0}) { rt_text_cell_free(old) }
+    rt_text_store(wrapping(slots + head * I64{8}), cell)
+    ^next_head: wrapping(head + I64{1})
+    if (next_head >= cap) { next_head = I64{0} }
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD), next_head)
+    log_process_inc_locked(LOG_PROCESS_RETENTION_DROPPED, I64{1})
+}
+
+#Export(c) jet_log_stats_load: fn(which: I64) -> I64 {
+    native: jet_int_owned_to_i64(which)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        return jet_int_owned_from_i64(I64{0})
+    }
+    if (native == I64{1}) {
+        return jet_int_owned_from_i64(sync_load(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED)))
+    }
     sync_mutex_lock(log_process)
+    value: if {
+        (native == I64{0}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_EMITTED))
+        (native == I64{2}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_DROPPED))
+        (native == I64{3}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_SINK_ERRORS))
+        (native == I64{4}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_EXPORTER_ERRORS))
+        (native == I64{5}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+        (native == I64{6}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+        else -> I64{0}
+    }
+    sync_mutex_unlock(log_process)
+    jet_int_owned_from_i64(value)
+}
+
+#Export(c) jet_log_stats_reset: fn() {
+    sync_mutex_lock(log_process)
+    rt_text_store(wrapping(log_process + LOG_PROCESS_EMITTED), I64{0})
+    sync_store(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_DROPPED), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_SINK_ERRORS), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_EXPORTER_ERRORS), I64{0})
+    sync_mutex_unlock(log_process)
+}
+
+#Export(c) jet_log_retention_store: fn(capacity: I64) {
+    native: jet_int_owned_to_i64(capacity)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        return
+    }
+    bounded: if (native < I64{0}) { I64{0} } else { native }
+    sync_mutex_lock(log_process)
+    log_retention_clear_locked()
+    if (bounded > I64{0}) {
+        bytes: bounded * I64{8}
+        slots: jet_rt_alloc(bytes, I64{8})
+        if (slots != I64{0}) {
+            thread_zero(slots, bytes)
+            rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_CAP), bounded)
+            rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS), slots)
+        }
+    }
+    sync_mutex_unlock(log_process)
+}
+
+#Export(c) jet_log_retained_get_into: fn(out: I64, index: I64) {
+    native: jet_int_owned_to_i64(index)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    sync_mutex_lock(log_process)
+    cap: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+    len: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+    head: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
+    slots: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
+    if (slots == I64{0} || cap <= I64{0} || native < I64{0} || native >= len) {
+        sync_mutex_unlock(log_process)
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    ^idx: wrapping(head + native)
+    if (idx >= cap) { idx = wrapping(idx - cap) }
+    cell: rt_text_word(wrapping(slots + idx * I64{8}))
+    if (cell == I64{0}) {
+        sync_mutex_unlock(log_process)
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    jet_rt_string_clone_into(out, cell)
+    sync_mutex_unlock(log_process)
+}
+
+#Export(c) jet_log_exporter_error_record: fn() {
+    sync_mutex_lock(log_process)
+    log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
+    sync_mutex_unlock(log_process)
+}
+
+#Export(c) jet_log_retention_drop_record: fn(count: I64) {
+    native: jet_int_owned_to_i64(count)
+    if (jet_scheduler_native_propagate() != I64{0} || native <= I64{0}) {
+        return
+    }
+    sync_mutex_lock(log_process)
+    log_process_inc_locked(LOG_PROCESS_RETENTION_DROPPED, native)
+    sync_mutex_unlock(log_process)
+}
+
+#Export(c) jet_log_source_site_mode_load: fn() -> I64 {
+    jet_int_owned_from_i64(rt_text_word(wrapping(log_state() + LOG_STATE_SOURCE_SITE_MODE)))
+}
+
+#Export(c) jet_log_source_site_mode_store: fn(mode: I64) {
+    native: jet_int_owned_to_i64(mode)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        return
+    }
+    rt_text_store(wrapping(log_state() + LOG_STATE_SOURCE_SITE_MODE), native)
+}
+
+// Flush stderr, then open (creating) and flush the file sink. Sink and
+// exporter failures increment counters without panicking or blocking.
+#Export(c) jet_ring_log_flush: fn() {
+    stderr_err: host_stdio_flush_failure(true)
+    sync_mutex_lock(log_process)
+    if (stderr_err != I64{0}) {
+        log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
+    }
     path: rt_text_word(wrapping(log_process + LOG_PROCESS_SINK))
     if (path != I64{0}) {
         fd: log_sink_open(path)
-        if (fd >= I64{0}) { ^_: host_call(I64{3}, fd, I64{0}, I64{0}) }
+        if (fd >= I64{0}) {
+            ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        } else {
+            log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
+            log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
+        }
     }
     sync_mutex_unlock(log_process)
 }
@@ -505,18 +705,39 @@ log_spans_json_push: fn(target: I64, _state: I64) {
 
 // Append `line` + LF to the process's file sink, else eprintln to stderr.
 // The sink's lock spans the whole line, so lines from several threads never
-// interleave.
+// interleave. Sink and exporter failures are recorded in observability
+// counters and never block or abort caller execution.
 log_write: fn(line: I64) {
     sync_mutex_lock(log_process)
+    log_retention_push_locked(line)
     path: rt_text_word(wrapping(log_process + LOG_PROCESS_SINK))
-    if (path == I64{0}) { ^_: host_stdio_text_failure(line, true, true, false) } else {
+    if (path == I64{0}) {
+        err: host_stdio_text_failure(line, true, true, false)
+        if (err == I64{0}) {
+            log_process_inc_locked(LOG_PROCESS_EMITTED, I64{1})
+        } else {
+            log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
+        }
+    } else {
         fd: log_sink_open(path)
         if (fd >= I64{0}) {
             written: host_write_all(fd, rt_text_data(line), rt_text_len(line))
             if (written == I64{0}) {
-                ^_: host_write_all(fd, rt_text_data(rt_static_text("\n")), I64{1})
+                nl_err: host_write_all(fd, rt_text_data(rt_static_text("\n")), I64{1})
+                if (nl_err == I64{0}) {
+                    log_process_inc_locked(LOG_PROCESS_EMITTED, I64{1})
+                } else {
+                    log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
+                    log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
+                }
+            } else {
+                log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
+                log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
             }
             ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        } else {
+            log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
+            log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
         }
     }
     sync_mutex_unlock(log_process)
@@ -679,6 +900,7 @@ log_format_active: fn() -> I64 {
     next: wrapping(rt_text_word(wrapping(state + LOG_STATE_SAMPLE_COUNT)) + I64{1})
     rt_text_store(wrapping(state + LOG_STATE_SAMPLE_COUNT), next)
     if (every > I64{1} && (next - I64{1}) % every != I64{0}) {
+        ^_: sync_add(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{1})
         return
     }
     ts: deadline_wall_now_ms()

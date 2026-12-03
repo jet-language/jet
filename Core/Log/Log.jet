@@ -11,6 +11,8 @@ package: {
 
 use {
     core: core
+    crypto: core.crypto
+    files: core.files
     rt: jet.runtime.log
     filter_syntax: __core_log_syntax_filter
     internal.[code_level, covering_rank, emit, enabled_for, level_name, level_rank, module_path_valid, parse_filter, render_filter]
@@ -72,48 +74,48 @@ LogLevel: enum {
 }
 
 debug: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(.Debug, message, [LogField]{}, at.module)
+    emit(.Debug, message, [LogField]{}, at, None)
 }
 
 info: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(.Info, message, [LogField]{}, at.module)
+    emit(.Info, message, [LogField]{}, at, None)
 }
 
 warn: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(.Warn, message, [LogField]{}, at.module)
+    emit(.Warn, message, [LogField]{}, at, None)
 }
 
 error: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(.Error, message, [LogField]{}, at.module)
+    emit(.Error, message, [LogField]{}, at, None)
 }
 
 /// Emit a message at a caller-selected level.
 log: fn(level: LogLevel, message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(level, message, [LogField]{}, at.module)
+    emit(level, message, [LogField]{}, at, None)
 }
 
 critical: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(.Critical, message, [LogField]{}, at.module)
+    emit(.Critical, message, [LogField]{}, at, None)
 }
 
 fatal: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
-    emit(.Fatal, message, [LogField]{}, at.module)
+    emit(.Fatal, message, [LogField]{}, at, None)
 }
 
 debug_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
-    emit(.Debug, message, fields, at.module)
+    emit(.Debug, message, fields, at, None)
 }
 
 info_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
-    emit(.Info, message, fields, at.module)
+    emit(.Info, message, fields, at, None)
 }
 
 warn_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
-    emit(.Warn, message, fields, at.module)
+    emit(.Warn, message, fields, at, None)
 }
 
 error_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
-    emit(.Error, message, fields, at.module)
+    emit(.Error, message, fields, at, None)
 }
 
 field: fn(key: String, value: String) -> LogField {
@@ -134,6 +136,12 @@ bool: fn(key: String, value: Bool) -> LogField {
 
 redact: fn(key: String) -> LogField {
     LogField{key: key, value: "[redacted]", kind: "redacted", redacted: true}
+}
+
+/// Developer-supplied event key field, kept distinct from compiler-verified
+/// source-site identity (`source_site.id`) and emitter identity (`emitter`).
+event: fn(key: String) -> LogField {
+    field("event", key)
 }
 
 /// Open the span `name` and enter it: the calling thread's records carry it
@@ -189,8 +197,100 @@ counter: fn(name: String, value: Int) -> LogField {
 otlp_file: fn(path: String) -[Log, FS]> {
     cleaned: trim(path)
     if cleaned.len() > 0 { set_sink("jsonl", cleaned) } else {
+        rt.exporter_error_record()
         reject_setting("log.otlp_file: path must be non-empty; the sink is unchanged")
     }
+}
+
+/// Process-wide observability counters and bounded retention state.
+LogStats: struct {
+    emitted: Int,
+    sampled_dropped: Int,
+    retention_dropped: Int,
+    sink_errors: Int,
+    exporter_errors: Int,
+    retained: Int,
+    retention_capacity: Int,
+}
+
+/// Read the process's live runtime observability counters and retention state.
+stats: fn() -[Log]> LogStats {
+    LogStats{
+        emitted: rt.stats_load(0),
+        sampled_dropped: rt.stats_load(1),
+        retention_dropped: rt.stats_load(2),
+        sink_errors: rt.stats_load(3),
+        exporter_errors: rt.stats_load(4),
+        retained: rt.stats_load(5),
+        retention_capacity: rt.stats_load(6),
+    }
+}
+
+/// Reset the process's observability counters to zero.
+reset_stats: fn() -[Log]> { rt.stats_reset() }
+
+/// Configure the bounded process retention ring capacity (0 disables in-memory
+/// retention). When full, new emitted records evict the oldest retained record
+/// and increment `stats().retention_dropped` without blocking callers.
+set_retention: fn(capacity: Int) -[Log]> {
+    if capacity < 0 {
+        return reject_setting("log.set_retention: capacity must be non-negative; retention is unchanged")
+    }
+    rt.retention_store(capacity)
+}
+
+/// Return the currently retained log lines in oldest-to-newest order.
+retained_records: fn() -[Log]> [String] {
+    count: rt.stats_load(5)
+    ^out: [String]{}
+    loop i in 0..<count {
+        out.push(rt.retained_get(i))
+    }
+    out
+}
+
+/// Bounded in-memory span retention buffer whose drops are reported into
+/// runtime observability counters.
+SpanRetention: struct {
+    capacity: Int,
+    spans: [TraceSpan],
+    dropped: Int,
+}
+
+/// Create a bounded span retention buffer holding at most `capacity` spans.
+span_retention: fn(capacity: Int) -> SpanRetention {
+    bounded: if capacity < 0 { 0 } else { capacity }
+    SpanRetention{capacity: bounded, spans: [TraceSpan]{}, dropped: 0}
+}
+
+/// Retain `span` in `buffer` if capacity permits; otherwise increment both
+/// `buffer.dropped` and the process's runtime `retention_dropped` counter
+/// without panicking or blocking.
+retain_span: fn(buffer: ^SpanRetention, span: ^^TraceSpan) -[Log]> Bool {
+    if buffer.capacity <= 0 || buffer.spans.len() >= buffer.capacity {
+        buffer.dropped += 1
+        rt.retention_drop_record(1)
+        return false
+    }
+    buffer.spans.push(span)
+    true
+}
+
+/// Export `spans` as OTLP/HTTP JSON to `path`. Exporter failures increment
+/// `stats().exporter_errors` and return `false` without panicking or blocking
+/// request execution.
+export_otlp_traces_file: fn(path: String, service: String, spans: [TraceSpan]) -[Log, FS]> Bool {
+    cleaned: trim(path)
+    if cleaned.len() == 0 {
+        rt.exporter_error_record()
+        return false
+    }
+    payload: otlp_traces_json(service, spans)
+    files.write(cleaned, payload) !! {
+        rt.exporter_error_record()
+        return false
+    }
+    true
 }
 
 /// Set the level of the module at `path` (`shop.db`) and every module under
@@ -400,15 +500,33 @@ priv internal: module {
         rank >= threshold(path)
     }
 
-    emit: fn(level: LogLevel, message: String?, fields: [LogField], path: String) -[Log]> {
-        // `fatal` always ends the process with exit 1 (ledger #1474); the host
+    emit: fn(level: LogLevel, message: String?, fields: [LogField], at: SourceLocation, explicit_site: SourceSite?) -[Log]> {
+        path: at.module
+        // `fatal` always ends the process with exit 1; the host
         // applies the level filter to the record and still exits, so a disabled
         // or filtered logger must not skip the call.
         if level != .Fatal && !enabled_for(level_rank(level), path) {
             return
         }
+        attached_site: if explicit_site == .Val(site) {
+            Val(site)
+        } else {
+            mode_code: rt.source_site_mode_load()
+            if {
+                mode_code == 1 -> Val(source_site(at: at))
+                mode_code == 2 -> Val(source_site_redacted())
+                mode_code == 3 -> Val(source_site_unavailable())
+                else -> SourceSite?{None}
+            }
+        }
         ^tagged: [LogField]{LogField{key: "module", value: path, kind: "string", redacted: false}}
-        loop item in normalize_fields(fields) { tagged.push(item) }
+        loop item in normalize_fields(fields) {
+            if attached_site != None && item.key.starts_with("source_site.") { skip }
+            tagged.push(item)
+        }
+        if attached_site == .Val(site) {
+            loop item in source_site_fields(site) { tagged.push(item) }
+        }
         // The runtime keeps sink selection, sampling, timestamps and
         // telemetry fan-out. Prefixing the fixed level name with `-` encodes
         // an absent message payload (`None`) cleanly without colliding with
@@ -691,11 +809,316 @@ priv split_csv: fn(text: String) -> [String] {
     out
 }
 
+/// Current schema version for optional `core.log` source-site metadata.
+SOURCE_SITE_SCHEMA_VERSION: 1
+
+/// Availability state of optional source-site metadata on a log record.
+SourceSiteState: enum {
+    Known,
+    Redacted,
+    Unavailable,
+}
+
+/// Thread-local source-site emission mode for runtime log calls.
+SourceSiteMode: enum {
+    Off,
+    Known,
+    Redacted,
+    Unavailable,
+}
+
+/// Optional, versioned, compiler-verified source-site metadata for a log
+/// record. Kept strictly separate from any developer-supplied `event` key and
+/// from the `emitter` identity.
+SourceSite: struct {
+    version: Int,
+    state: SourceSiteState,
+    site_id: String,
+    content_hash: String,
+    file: String,
+    line: Int,
+    column: Int,
+    emitter: String{""},
+}
+
+/// Verified navigation target returned after checking a source file's content
+/// identity against a `SourceSite`.
+SourceNavigation: struct {
+    file: String,
+    line: Int,
+    column: Int,
+    site_id: String,
+    content_hash: String,
+    source_line: String,
+}
+
+/// Outcome of verifying a `SourceSite` before navigating to its source line.
+SourceLookupOutcome: enum {
+    Verified(SourceNavigation),
+    HashMismatch{expected: String, actual: String},
+    PreludeRejected(String),
+    Redacted,
+    Unavailable(String),
+    IOError(String),
+}
+
+/// Configure whether runtime `core.log` calls emit optional source-site
+/// metadata (`.Off` by default).
+set_source_site_mode: fn(mode: SourceSiteMode) -[Log]> {
+    code: if mode == {
+        .Off -> 0
+        .Known -> 1
+        .Redacted -> 2
+        .Unavailable -> 3
+    }
+    rt.source_site_mode_store(code)
+}
+
+/// Return the calling thread's current source-site emission mode.
+source_site_mode: fn() -[Log]> SourceSiteMode {
+    code: rt.source_site_mode_load()
+    if code == {
+        1 -> .Known
+        2 -> .Redacted
+        3 -> .Unavailable
+        else -> .Off
+    }
+}
+
+priv is_prelude_source: fn(file: String, module_name: String) -> Bool {
+    cleaned: trim(file)
+    if cleaned.starts_with("<corelib>/") { return true }
+    if cleaned == "Core/Prelude/Prelude.jet" || cleaned.starts_with("Core/Prelude/") || cleaned.contains("/Core/Prelude/") {
+        return true
+    }
+    mod_clean: trim(module_name)
+    if mod_clean == "core.prelude" || mod_clean.starts_with("core.prelude.") { return true }
+    false
+}
+
+priv is_valid_relative_source_path: fn(path: String) -> Bool {
+    if path.len() == 0 || has_control_bytes(path) { return false }
+    if path.starts_with("/") || path.starts_with("\\") { return false }
+    if path == ".." || path.starts_with("../") || path.ends_with("/..") || path.contains("/../") {
+        return false
+    }
+    true
+}
+
+priv is_valid_sha256_tag: fn(tag: String) -> Bool {
+    if !tag.starts_with("sha256:") { return false }
+    raw: tag.bytes()
+    if raw.len() != 71 { return false }
+    loop i in 7..<71 {
+        b: Int{raw[i]}
+        digit: b >= 48 && b <= 57
+        hex_lower: b >= 97 && b <= 102
+        if !digit && !hex_lower { return false }
+    }
+    true
+}
+
+priv compute_source_site_id: fn(file: String, line: Int, column: Int, content_hash: String) -> String {
+    payload: "v{SOURCE_SITE_SCHEMA_VERSION}|{file}|{line}|{column}|{content_hash}"
+    digest: crypto.sha256(payload.bytes()).hex()
+    prefix: slice_ascii(digest.bytes(), 0, 16)
+    "site:v{SOURCE_SITE_SCHEMA_VERSION}:{prefix}"
+}
+
+priv source_site_state_name: fn(state: SourceSiteState) -> String {
+    if state == {
+        .Known -> "known"
+        .Redacted -> "redacted"
+        .Unavailable -> "unavailable"
+    }
+}
+
+/// Construct a compiler-verified `SourceSite` from the call site's
+/// `SourceLocation`. Fixed Prelude metadata or incomplete/unhashed locations
+/// are never reported as `.Known` and instead become `.Unavailable`.
+source_site: fn(emitter: String{"core.log"}, at: SourceLocation{#caller}) -> SourceSite {
+    clean_emitter: trim(emitter)
+    if is_prelude_source(at.file, at.module) {
+        return source_site_unavailable(emitter: clean_emitter)
+    }
+    if !is_valid_relative_source_path(at.file) || at.line <= 0 || at.column <= 0 || !is_valid_sha256_tag(at.source_hash) {
+        return source_site_unavailable(emitter: clean_emitter)
+    }
+    site_id: compute_source_site_id(at.file, at.line, at.column, at.source_hash)
+    SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Known,
+        site_id: site_id,
+        content_hash: at.source_hash,
+        file: at.file,
+        line: at.line,
+        column: at.column,
+        emitter: clean_emitter,
+    }
+}
+
+/// Construct an explicitly redacted versioned `SourceSite` that stores no
+/// source path, hash, line, or column.
+source_site_redacted: fn(emitter: String{"core.log"}) -> SourceSite {
+    SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Redacted,
+        site_id: "[redacted]",
+        content_hash: "[redacted]",
+        file: "[redacted]",
+        line: 0,
+        column: 0,
+        emitter: trim(emitter),
+    }
+}
+
+/// Construct an explicitly unavailable versioned `SourceSite` with absent
+/// location fields.
+source_site_unavailable: fn(emitter: String{"core.log"}) -> SourceSite {
+    SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Unavailable,
+        site_id: "",
+        content_hash: "",
+        file: "",
+        line: 0,
+        column: 0,
+        emitter: trim(emitter),
+    }
+}
+
+/// Scrub any `SourceSite` into `.Redacted` state while preserving schema
+/// version and separate emitter identity.
+redact_source_site: fn(site: SourceSite) -> SourceSite {
+    SourceSite{
+        version: site.version,
+        state: .Redacted,
+        site_id: "[redacted]",
+        content_hash: "[redacted]",
+        file: "[redacted]",
+        line: 0,
+        column: 0,
+        emitter: trim(site.emitter),
+    }
+}
+
+/// Project a `SourceSite` into canonical typed `LogField`s shared across text,
+/// JSON, runtime sink, and OTLP telemetry views.
+source_site_fields: fn(site: SourceSite) -> [LogField] {
+    ^out: [LogField]{
+        int("source_site.version", site.version),
+        field("source_site.state", source_site_state_name(site.state)),
+    }
+    if site.state == {
+        .Known -> {
+            if site.site_id != "" { out.push(field("source_site.id", site.site_id)) }
+            if site.content_hash != "" { out.push(field("source_site.content_hash", site.content_hash)) }
+            if site.file != "" { out.push(field("source_site.file", site.file)) }
+            if site.line > 0 { out.push(int("source_site.line", site.line)) }
+            if site.column > 0 { out.push(int("source_site.column", site.column)) }
+        }
+        .Redacted -> {
+            out.push(redact("source_site.id"))
+            out.push(redact("source_site.content_hash"))
+            out.push(redact("source_site.file"))
+        }
+        .Unavailable -> {}
+    }
+    clean_emitter: trim(site.emitter)
+    if clean_emitter != "" {
+        out.push(field("emitter", clean_emitter))
+    }
+    out
+}
+
+priv source_line_at: fn(text: String, line_number: Int) -> String? {
+    if line_number <= 0 { return None }
+    raw: text.bytes()
+    ^current: 1
+    ^start: 0
+    loop i in 0..<raw.len() {
+        if raw[i] == U8{10} {
+            if current == line_number {
+                end: if i > start && raw[i - 1] == U8{13} { i - 1 } else { i }
+                return Val(slice_ascii(raw, start, end))
+            }
+            current += 1
+            start = i + 1
+        }
+    }
+    if current == line_number && start <= raw.len() {
+        end: if raw.len() > start && raw[raw.len() - 1] == U8{13} { raw.len() - 1 } else { raw.len() }
+        return Val(slice_ascii(raw, start, end))
+    }
+    None
+}
+
+priv validate_source_site_for_lookup: fn(site: SourceSite) -> SourceLookupOutcome? {
+    if site.version != SOURCE_SITE_SCHEMA_VERSION {
+        return Val(SourceLookupOutcome.Unavailable("unsupported source_site version {site.version}"))
+    }
+    if site.state == {
+        .Redacted -> return Val(SourceLookupOutcome.Redacted)
+        .Unavailable -> return Val(SourceLookupOutcome.Unavailable("source site is unavailable"))
+        .Known -> {}
+    }
+    if is_prelude_source(site.file, "") {
+        return Val(SourceLookupOutcome.PreludeRejected(site.file))
+    }
+    if !is_valid_relative_source_path(site.file) || site.line <= 0 || site.column <= 0 {
+        return Val(SourceLookupOutcome.Unavailable("invalid source site location"))
+    }
+    if !is_valid_sha256_tag(site.content_hash) {
+        return Val(SourceLookupOutcome.Unavailable("invalid source site content hash"))
+    }
+    expected_id: compute_source_site_id(site.file, site.line, site.column, site.content_hash)
+    if site.site_id != expected_id {
+        return Val(SourceLookupOutcome.Unavailable("source site identity does not match metadata"))
+    }
+    None
+}
+
+/// Verify `site`'s content identity (SHA-256) against `source_text` before
+/// navigating to `site.line`. Refuses Prelude paths, redacted/unavailable
+/// sites, tampered identities, and drifted file content.
+verify_source_site: fn(site: SourceSite, source_text: String) -> SourceLookupOutcome {
+    if validate_source_site_for_lookup(site) == .Val(rejected) {
+        return rejected
+    }
+    actual_hash: "sha256:{crypto.sha256(source_text.bytes()).hex()}"
+    if actual_hash != site.content_hash {
+        return SourceLookupOutcome.HashMismatch{expected: site.content_hash, actual: actual_hash}
+    }
+    line_text: source_line_at(source_text, site.line) ?? return SourceLookupOutcome.Unavailable("line {site.line} out of range")
+    SourceLookupOutcome.Verified(SourceNavigation{
+        file: site.file,
+        line: site.line,
+        column: site.column,
+        site_id: site.site_id,
+        content_hash: actual_hash,
+        source_line: line_text,
+    })
+}
+
+/// Read the source file referenced by `site` (relative to `root_dir`, or the
+/// current working directory when `root_dir` is `""`), verify its SHA-256
+/// content identity before navigating, and return the verified source line.
+lookup_source_site: fn(site: SourceSite, root_dir: String{""}) -[FS.Read]> SourceLookupOutcome {
+    if validate_source_site_for_lookup(site) == .Val(rejected) {
+        return rejected
+    }
+    base: trim(root_dir)
+    target: if base == "" { site.file } else { "{base}/{site.file}" }
+    text: files.read(target) !! return SourceLookupOutcome.IOError("could not read {site.file}")
+    verify_source_site(site, text)
+}
+
 /// A structured log event shared by formatters and handlers.
 LogRecord: struct {
     level: LogLevel,
     message: String?,
     fields: [LogField],
+    source_site: SourceSite?{None},
 }
 
 /// A deterministic formatter. `text` is human-readable; every other mode is
@@ -711,7 +1134,45 @@ Handler: struct {
 }
 
 record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
-    LogRecord{level: level, message: message, fields: normalize_fields(fields)}
+    LogRecord{level: level, message: message, fields: normalize_fields(fields), source_site: None}
+}
+
+/// Construct a `LogRecord` carrying optional compiler-verified `SourceSite`
+/// metadata from the call site.
+record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: String{"core.log"}, at: SourceLocation{#caller}) -> LogRecord {
+    LogRecord{
+        level: level,
+        message: message,
+        fields: normalize_fields(fields),
+        source_site: Val(source_site(emitter: emitter, at: at)),
+    }
+}
+
+/// Return a copy of `event` with `site` attached (or cleared when `None`).
+with_source_site: fn(event: LogRecord, site: SourceSite?) -> LogRecord {
+    LogRecord{
+        level: event.level,
+        message: event.message,
+        fields: normalize_fields(event.fields),
+        source_site: site,
+    }
+}
+
+/// Return the canonical normalized attributes of `event`, including optional
+/// `source_site.*` metadata and separate `emitter` when attached, for parity
+/// across text, JSON, and OTLP telemetry views.
+record_attributes: fn(event: LogRecord) -> [LogField] {
+    ^out: [LogField]{}
+    has_site: event.source_site != None
+    loop raw in event.fields {
+        item: normalize_field(raw)
+        if has_site && item.key.starts_with("source_site.") { skip }
+        out.push(item)
+    }
+    if event.source_site == .Val(site) {
+        loop item in source_site_fields(site) { out.push(item) }
+    }
+    out
 }
 
 formatter: fn(mode: String) -> Formatter { Formatter{mode: canon_mode(mode)} }
@@ -741,8 +1202,8 @@ handle: fn(target: Handler, event: LogRecord, at: SourceLocation{#caller}) -[Log
     }
     formatter: Formatter{mode: canon_mode(target.mode)}
     if formatter.mode == "text" {
-        emit(event.level, format(formatter, event), [LogField]{}, at.module)
-    } else { emit(event.level, event.message, event.fields, at.module) }
+        emit(event.level, format(formatter, event), [LogField]{}, at, None)
+    } else { emit(event.level, event.message, event.fields, at, event.source_site) }
 }
 
 priv render_text: fn(event: LogRecord) -> String {
@@ -750,8 +1211,7 @@ priv render_text: fn(event: LogRecord) -> String {
         .None -> level_name(event.level)
         .Val(text) -> "{level_name(event.level)}: {text}"
     }
-    loop raw in event.fields {
-        item: normalize_field(raw)
+    loop item in record_attributes(event) {
         line = "{line} {item.key}={item.value}"
     }
     line
@@ -762,8 +1222,7 @@ priv render_json: fn(event: LogRecord) -> String {
         .None -> "{{\"level\":\"{level_name(event.level)}\""
         .Val(text) -> "{{\"level\":\"{level_name(event.level)}\",\"body\":\"{escape(text)}\""
     }
-    loop raw in event.fields {
-        item: normalize_field(raw)
+    loop item in record_attributes(event) {
         if item.redacted {
             line = "{line},\"{escape(item.key)}\":\"[redacted]\""
         } else if item.kind == "int" || item.kind == "float" || item.kind == "bool" || item.kind == "counter" {
@@ -836,7 +1295,7 @@ priv parse_int: fn(text: String) -> Int? {
 add: fn(event: LogRecord, field: LogField) -> LogRecord {
     ^fields: normalize_fields(event.fields)
     fields.push(normalize_field(field))
-    LogRecord{level: event.level, message: event.message, fields: fields}
+    LogRecord{level: event.level, message: event.message, fields: fields, source_site: event.source_site}
 }
 
 group: fn(event: LogRecord, prefix: String) -> LogRecord {
@@ -845,14 +1304,16 @@ group: fn(event: LogRecord, prefix: String) -> LogRecord {
         item: normalize_field(raw)
         fields.push(LogField{key: "{prefix}.{item.key}", value: item.value, kind: item.kind, redacted: item.redacted})
     }
-    LogRecord{level: event.level, message: event.message, fields: fields}
+    LogRecord{level: event.level, message: event.message, fields: fields, source_site: event.source_site}
 }
 
 time: fn(event: LogRecord, timestamp: Int) -> LogRecord {
     add(event, int("time", timestamp))
 }
 
-clear: fn(event: LogRecord) -> LogRecord { record(event.level, event.message, [LogField]{}) }
+clear: fn(event: LogRecord) -> LogRecord {
+    LogRecord{level: event.level, message: event.message, fields: [LogField]{}, source_site: event.source_site}
+}
 
 /// The role of a traced span, as OTLP numbers it.
 SpanKind: enum {
@@ -1193,3 +1654,184 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty
     assert(normalize_trace_id("trace-1\nfake=admin") == None)
     assert(normalize_trace_id("trace\t1") == None)
 }
+
+#Test("optional versioned source-site states stay separate from event keys and emitter across text, JSON, and OTLP views") {
+    sample_source: "fn run() {{\n    log.info(\"placed\")\n}}\n"
+    sample_hash: "sha256:{crypto.sha256(sample_source.bytes()).hex()}"
+    loc: SourceLocation{file: "app/orders.jet", line: 2, column: 5, function: "run", module: "app.orders", source_hash: sample_hash}
+
+    known_site: source_site(emitter: "orders.service", at: loc)
+    assert_eq(known_site.version, SOURCE_SITE_SCHEMA_VERSION)
+    assert(known_site.state == .Known)
+    assert_eq(known_site.file, "app/orders.jet")
+    assert_eq(known_site.line, 2)
+    assert_eq(known_site.column, 5)
+    assert_eq(known_site.content_hash, sample_hash)
+    assert_eq(known_site.emitter, "orders.service")
+    assert(known_site.site_id.starts_with("site:v1:"))
+
+    // Developer-supplied `event` key stays distinct from compiler-verified `source_site.id` and `emitter`.
+    rec_known: with_source_site(record(.Info, "placed", [LogField]{event("order.placed"), field("source_site.id", "spoofed")}), Val(known_site))
+    text_known: format(formatter("text"), rec_known)
+    json_known: format(formatter("json"), rec_known)
+    otlp_known: otlp_traces_json("orders", [TraceSpan]{
+        TraceSpan{
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+            span_id: "00f067aa0ba902b7",
+            parent_span_id: "",
+            name: "place",
+            kind: .Server,
+            start_ns: 1,
+            end_ns: 2,
+            attributes: record_attributes(rec_known),
+            status: .Ok,
+        },
+    })
+    assert(text_known.contains("event=order.placed"))
+    assert(text_known.contains("source_site.version=1"))
+    assert(text_known.contains("source_site.state=known"))
+    assert(text_known.contains("source_site.id={known_site.site_id}"))
+    assert(text_known.contains("source_site.file=app/orders.jet"))
+    assert(text_known.contains("emitter=orders.service"))
+    assert(!text_known.contains("spoofed"))
+    assert(json_known.contains("\"event\":\"order.placed\""))
+    assert(json_known.contains("\"source_site.version\":1"))
+    assert(json_known.contains("\"source_site.state\":\"known\""))
+    assert(json_known.contains("\"source_site.id\":\"{known_site.site_id}\""))
+    assert(json_known.contains("\"source_site.line\":2"))
+    assert(json_known.contains("\"source_site.column\":5"))
+    assert(json_known.contains("\"emitter\":\"orders.service\""))
+    assert(!json_known.contains("spoofed"))
+    assert(otlp_known.contains("\"key\":\"event\",\"value\":{{\"stringValue\":\"order.placed\"}}"))
+    assert(otlp_known.contains("\"key\":\"source_site.id\",\"value\":{{\"stringValue\":\"{known_site.site_id}\"}}"))
+    assert(otlp_known.contains("\"key\":\"emitter\",\"value\":{{\"stringValue\":\"orders.service\"}}"))
+    assert(!otlp_known.contains("spoofed"))
+
+    // Redacted state masks site details across every view while preserving emitter.
+    redacted_site: redact_source_site(known_site)
+    rec_redacted: with_source_site(record(.Info, "placed", [LogField]{event("order.placed")}), Val(redacted_site))
+    text_redacted: format(formatter("text"), rec_redacted)
+    json_redacted: format(formatter("json"), rec_redacted)
+    assert(text_redacted.contains("source_site.state=redacted"))
+    assert(text_redacted.contains("source_site.file=[redacted]"))
+    assert(!text_redacted.contains("app/orders.jet"))
+    assert(!text_redacted.contains(known_site.site_id))
+    assert(json_redacted.contains("\"source_site.state\":\"redacted\""))
+    assert(json_redacted.contains("\"source_site.id\":\"[redacted]\""))
+    assert(json_redacted.contains("\"source_site.content_hash\":\"[redacted]\""))
+    assert(json_redacted.contains("\"source_site.file\":\"[redacted]\""))
+    assert(!json_redacted.contains("source_site.line"))
+    assert(!json_redacted.contains("app/orders.jet"))
+    assert(json_redacted.contains("\"emitter\":\"orders.service\""))
+
+    // Unavailable state leaves location fields absent rather than empty strings.
+    unavailable_site: source_site_unavailable(emitter: "orders.service")
+    rec_unavail: with_source_site(record(.Info, None, [LogField]{}), Val(unavailable_site))
+    json_unavail: format(formatter("json"), rec_unavail)
+    assert_eq(json_unavail, "{{\"level\":\"info\",\"source_site.version\":1,\"source_site.state\":\"unavailable\",\"emitter\":\"orders.service\"}}")
+}
+
+#Test("source lookup checks content identity before navigating and rejects fixed Prelude metadata") {
+    source_v1: "line1\n    log.info(\"ok\")\nline3\n"
+    source_v2: "line1\n    log.info(\"edited\")\nline3\n"
+    hash_v1: "sha256:{crypto.sha256(source_v1.bytes()).hex()}"
+    loc: SourceLocation{file: "src/app.jet", line: 2, column: 5, function: "run", module: "app", source_hash: hash_v1}
+    site: source_site(at: loc)
+
+    // Matching content verifies and navigates to the exact source line.
+    verified_ok: if verify_source_site(site, source_v1) == {
+        .Verified(nav) -> nav.file == "src/app.jet" && nav.line == 2 && nav.column == 5 && trim(nav.source_line) == "log.info(\"ok\")" && nav.content_hash == hash_v1
+        .HashMismatch(_, _) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    assert(verified_ok)
+
+    // Modified content fails hash verification before navigating.
+    mismatch_ok: if verify_source_site(site, source_v2) == {
+        .HashMismatch(expected, actual) -> expected == hash_v1 && actual != hash_v1
+        .Verified(_) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    assert(mismatch_ok)
+
+    // Fixed Prelude metadata is rejected both on construction and on lookup.
+    prelude_loc: SourceLocation{file: "<corelib>/Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1}
+    assert(source_site(at: prelude_loc).state == .Unavailable)
+    prelude_loc2: SourceLocation{file: "Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1}
+    assert(source_site(at: prelude_loc2).state == .Unavailable)
+
+    forged_prelude: SourceSite{
+        version: SOURCE_SITE_SCHEMA_VERSION,
+        state: .Known,
+        site_id: compute_source_site_id("Core/Prelude/Prelude.jet", 149, 1, hash_v1),
+        content_hash: hash_v1,
+        file: "Core/Prelude/Prelude.jet",
+        line: 149,
+        column: 1,
+        emitter: "core.log",
+    }
+    prelude_rejected: if verify_source_site(forged_prelude, source_v1) == {
+        .PreludeRejected(path) -> path == "Core/Prelude/Prelude.jet"
+        .Verified(_) | .HashMismatch(_, _) | .Redacted | .Unavailable(_) | .IOError(_) -> false
+    }
+    assert(prelude_rejected)
+}
+
+#Test("runtime log stats observe sampling drops, retention evictions, and sink/exporter failures without blocking") {
+    saved_level: rt.level_load()
+    saved_filter: rt.filter_load()
+    saved_disabled: rt.disabled_load()
+    rt.filter_store("")
+    rt.level_store(0)
+    rt.disabled_store(false)
+    set_level(.Info)
+    set_source_site_mode(.Off)
+    reset_stats()
+    set_retention(2)
+
+    // Point sink at an unwritable nested path and verify errors are observed without blocking.
+    set_sink("jsonl", "/nonexistent-jet-log-unit-test-dir/impossible.jsonl")
+    sample_every(2)
+    info("one")
+    info("two")
+    info("three")
+    info("four")
+    info("five")
+    flush()
+
+    st: stats()
+    // 5 calls at sample_every(2): 3 attempt emit (1, 3, 5), 2 sampled out (2, 4).
+    // Retention capacity 2 holds 2 lines and evicts 1 line.
+    // All 3 writes + 1 flush fail on the unwritable path.
+    assert_eq(st.sampled_dropped, 2)
+    assert_eq(st.retained, 2)
+    assert_eq(st.retention_capacity, 2)
+    assert_eq(st.retention_dropped, 1)
+    assert_eq(st.emitted, 0)
+    assert(st.sink_errors >= 4)
+    assert(st.exporter_errors >= 4)
+    lines: retained_records()
+    assert_eq(lines.len(), 2)
+    assert(lines[0].contains("\"body\":\"three\""))
+    assert(lines[1].contains("\"body\":\"five\""))
+
+    // Bounded SpanRetention reports drops into runtime retention_dropped.
+    ^ring: span_retention(1)
+    assert(retain_span(^ring, TraceSpan{trace_id: "", span_id: "1", parent_span_id: "", name: "a", kind: .Internal, start_ns: 0, end_ns: 1, attributes: [LogField]{}, status: .Ok}))
+    assert(!retain_span(^ring, TraceSpan{trace_id: "", span_id: "2", parent_span_id: "", name: "b", kind: .Internal, start_ns: 1, end_ns: 2, attributes: [LogField]{}, status: .Ok}))
+    assert_eq(ring.dropped, 1)
+    assert_eq(stats().retention_dropped, 2)
+
+    // Non-blocking failed OTLP trace file export records exporter error.
+    before_exp: stats().exporter_errors
+    assert(!export_otlp_traces_file("/nonexistent-jet-log-unit-test-dir/spans.json", "svc", ring.spans))
+    assert_eq(stats().exporter_errors, before_exp + 1)
+
+    // Restore thread & process logger state.
+    sample_every(1)
+    set_retention(0)
+    set_sink("stderr", "")
+    reset_stats()
+    rt.filter_store(saved_filter)
+    rt.level_store(saved_level)
+    rt.disabled_store(saved_disabled)
+}
+
