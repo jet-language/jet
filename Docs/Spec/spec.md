@@ -6,9 +6,12 @@ execution tier. It describes the contract and its reasons; it is not a feature
 inventory or a progress log.
 
 [Ratified syntax decisions](syntax-decisions.md) are the rationale and decision
-record for this contract. A decision ID is a citation, not an implementation
-status: only ratified decisions define the language. The canonical lexical ledger
-is the [syntax registry](../../Compiler/JetFoundation/Data/Syntax/), and
+record for this contract; this document states each rule without its decision
+history. The canonical lexical ledger is the
+[syntax registry](../../Compiler/JetFoundation/Data/Syntax/): its
+`LEXICAL_LEDGER`, with `KEYWORD_NAMES` and `TYPE_NAMES` in
+[`Source/Syntax/Spellings.jet`](../../Compiler/JetFoundation/Source/Syntax/Spellings.jet),
+is the one list of keywords, sigils, and type names, and
 [`Tests/Guards/decisions.jet`](../../Tests/Guards/decisions.jet) checks that the ratified decision
 surface and ledger agree. The parser and semantic checker are the executable
 language rules; the implementation is in
@@ -33,10 +36,9 @@ vocabulary](vocabulary.md).
 
 **Ownership, effects, and safety:** [Ownership and borrowing](#ownership-and-borrowing) · [Access sigils](#access-sigils) · [Boundary crossings](#boundary-crossings) · [Effect system](#effect-system) · [Expert memory tier](#expert-memory-tier)
 
-**Programs and modules:** [Imports and visibility](#imports-and-visibility) · [Composable configuration modules](#composable-configuration-modules) · [Concurrency](#concurrency) · [Core library](#core-library) · [Foreign-function interfaces](#foreign-function-interfaces) · [Browser effects and web values](#browser-effects-and-web-values) · [Terminal direct input](#terminal-direct-input)
+**Programs and modules:** [Imports and visibility](#imports-and-visibility) · [Composable configuration modules](#composable-configuration-modules) · [Concurrency](#concurrency) · [Core library](#core-library) · [Foreign-function interfaces](#foreign-function-interfaces) · [Browser effects and web values](#browser-effects-and-web-values) · [Terminal direct input](#terminal-direct-input) · [Typed program input and outputs](#typed-program-input-and-outputs) · [Inline package context](#inline-package-context) · [Inline script dependencies](#inline-script-dependencies) · [Editions and compatibility](#editions-and-compatibility)
 
-**Tools:** [Formatting Jet source](#formatting-jet-source) · [Writing and running tests](#writing-and-running-tests) · [Size-oriented builds and language tooling](#size-oriented-builds-and-language-tooling) · [REPL state, authority, and editing](#repl-state-authority-and-editing) · [jet inspect expand](#jet-inspect-expand) · [Semantic index and codemods](#semantic-index-and-codemods) · [Semantic source import](#semantic-source-import) · [Web development dashboard](#web-development-dashboard) · [Canvas visual editor](#canvas-visual-editor) · [Public front-end toolkit](#public-front-end-toolkit)
-
+**Tools and packages:** [Tools and packages](#tools-and-packages) · [Formatting and tests](Reference/formatting-and-tests.md) · [Builds and language tools](Reference/build-and-language-tools.md) · [Interactive and semantic tools](Reference/interactive-tools.md) · [Packages and programmable builds](Reference/packages-and-builds.md)
 
 **Scope:** [Deliberately absent](#deliberately-absent)
 
@@ -61,20 +63,20 @@ vocabulary](vocabulary.md).
   `jet check`, and `jet eval` accept a file path without the suffix and try the
   corresponding `.jet` path when the literal path does not exist. `jet eval` also
   accepts an expression directly. If neither path exists, the original spelling
-  is retained for the file-not-found diagnostic (N2).
+  is retained for the file-not-found diagnostic.
 - Jet's closed artifact suffix family is `.jetmap` (source maps), `.jetnb`
   (notebooks), `.jetproof` (proof evidence), `.jettrace` (performance traces),
   `.jetreplay` (game-input replays), and `.jetproof-replay` (proof replays).
   Consumers reject a different family member by artifact kind; no other suffix
-  is a compatibility alias (D-ARTIFACT-EXT1=A).
+  is a compatibility alias.
 - A line comment starts with `//` and ends at the line ending. A block comment
   starts with `/*` and ends with the matching `*/`; block comments nest. An
-  unbalanced block comment is E0002 (S5).
+  unbalanced block comment is E0002.
 - A single-line string uses `"..."`. Its only escapes are `\n`, `\t`, `\"`,
   and `\\`; another escape is E0001. Interpolation uses `{expr}`. A format
   selector `{value:Name}` or `{value:Name(args)}` calls method `name` (the
   selector in snake case) of trait `NameFormat` in scope at the string, with
-  the value as receiver and the arguments after it (D-FORMAT-TRAIT1=A): Core's
+  the value as receiver and the arguments after it: Core's
   `{value:Fixed(2)}`, `{value:Grouped(2)}`, `{value:Hex(4)}` and their siblings
   are `FixedFormat`, `GroupedFormat` and `HexFormat` in `core.text.fmt`, and a
   package declaring `ColorFormat` gets `{value:Color}` with no compiler change.
@@ -85,13 +87,13 @@ vocabulary](vocabulary.md).
   `Int` literal, a quoted text, or any expression, such as
   `{name:Pad(width)}`; an `Int` parameter given another type is E0112. A
   computed argument runs after the value, and a negative number acts as zero;
-  an integer literal stays a constant (D-SCRIPT-LOCAL-CLOCK1=A). `{{` and `}}` produce literal braces; an unmatched
-  brace is E0001 (S8, S20).
+  an integer literal stays a constant. `{{` and `}}` produce literal braces; an unmatched
+  brace is E0001.
 - A run of N backticks opens a raw ordinary `String`; the next maximal run of
   exactly N backticks closes it. Other runs remain text. Raw text has no
   escapes or interpolation, preserves line-ending bytes, and removes one edge
   space from each end only when the raw text contains a non-space character
-  (D-RAWSTR1).
+ .
 - A triple-quoted string, `"""…"""`, may span lines and has the ordinary
   escape and interpolation rules. The newline immediately after the opening
   delimiter and the newline immediately before the closing delimiter are
@@ -106,14 +108,14 @@ vocabulary](vocabulary.md).
   and DSL heads (`SQL`, `HTML`, `Sh`) do not rewrite interpolated
   lines (see `Examples/Basics/MultilineInterpolationIndent.jet` and
   `Examples/Basics/MultilineInterpolationIndent.out`). An unterminated
-  triple-quoted string is E0002 (S70).
+  triple-quoted string is E0002.
 - A DSL head, such as `SQL{select {table}}`, is a nominal typed value whose
   type implements `DSL`. Its body is written directly between the braces,
   never in quotes: the body is raw text for that type's grammar, so
   backslashes and quotes stay literal, `{expr}` is a hole, and `{{`/`}}` write
   a literal brace. Braces in the body must balance, or the type's
   `scan_end(source, start)` finds the body's end. Plain strings retain the
-  four-entry escape table (D-BOUND-RAW1=A, D-TEXTHEAD-TYPE1=A).
+  four-entry escape table.
 - `SQL{…}`, `HTML{…}`, and `Sh{…}` keep each hole a value. In `Sh`, literal
   words become argv items and each hole becomes one argv item; no word
   splitting, glob expansion, or shell parsing is applied to a hole. In `HTML`,
@@ -122,8 +124,7 @@ vocabulary](vocabulary.md).
   quotes as well, and inside an unquoted value its whitespace, `=` and
   backtick too. Converting a runtime `String` to a DSL type is E0149; the
   audited `Sh.raw(text)` operation is the escape hatch. A bare string never
-  silently changes into one of these types (D-TYPEDTEXT1/2, D-FFI-SH1,
-  D-UNIFYLIT1=A). Jet has no string prefixes: a name written against quoted
+  silently changes into one of these types. Jet has no string prefixes: a name written against quoted
   text, such as `sql"…"`, `html"…"` or `sh"…"`, is E0003, and those three
   name their `SQL{…}`, `HTML{…}` or `Sh{…}` head.
 - A DSL type is any nominal with one `DSL` impl. Its
@@ -165,7 +166,7 @@ vocabulary](vocabulary.md).
   sits in and its type's TypeId; a reason it gives is E2715 at the hole, and
   a type without `accepts` accepts every hole. A `DSL` method whose
   signature does not match the trait is E0907, and a missing required method
-  is E0906 (D-TEXTHEAD-HOLES1=A; Examples/Text/DSL/DSLBoundHoles.jet,
+  is E0906 (Examples/Text/DSL/DSLBoundHoles.jet,
   Examples/Text/DSL/UnifiedDSL.jet).
 - A grammar literal `Name: Grammar{…}` (with `Grammar` resolved to
   `core.grammar.Grammar`) checks its rule notation while building and expands
@@ -210,11 +211,10 @@ vocabulary](vocabulary.md).
   (Examples/Metaprogramming/Attributes/MarkerSettings.jet). `group` and
   `companion` are declaration syntax, not constants, and a group implements
   no `Marker`. The template
-  is `expand: fn(self, target: Target) { … }` (D-DECL-TYPES1=A,
-  D-MARKER-SITES1, D-BOUND-SINK1=A). A trailing list field
+  is `expand: fn(self, target: Target) { … }`. A trailing list field
   takes its items as separate arguments at the use site.
   The block may also hold the marker's call rule,
-  `check: fn(self, call: CompilerCall) { … }` (D-CORE-CHECK1=A). While the
+  `check: fn(self, call: CompilerCall) { … }`. While the
   compiler checks a program it runs the rule at each call of a function or
   method that carries the marker, and at each method call on a type that
   carries it, a call of a member the type lacks included. A
@@ -260,7 +260,7 @@ vocabulary](vocabulary.md).
   call. Rules run with one meaning under `jet check`, `jet run` and
   `jet build` at every tier. A `check`
   whose signature differs is E0907, a second one E0105.
-  A rule that pairs calls (D-RULE-ACROSS1=A) also declares
+  A rule that pairs calls also declares
   `row: fn(self, call: CompilerCall) -> String? { … }` and takes the
   earlier call as `check: fn(self, call: CompilerCall, first:
   CompilerCall?)`. `row` names what a call adds to its table, or None for a
@@ -291,7 +291,7 @@ vocabulary](vocabulary.md).
   `reject(finding, at: part)` at the span of `part`, a reflected record of
   the target such as one of its fields' FieldInfo. A marker on the
   package record is a header line above `package.jet`'s first field
-  (`#Stamp("package")`, D-PACKAGE-MARKER1=A); it resolves in the entry
+  (`#Stamp("package")`); it resolves in the entry
   module, is placed in `package.jet`, and what it generates joins the entry
   module (Examples/Metaprogramming/Reflection/PackageMarker). fn build's
   `b.program.packages()` holds one PackageInfo per package: its `name`,
@@ -333,31 +333,31 @@ vocabulary](vocabulary.md).
   The template's row is `Meta.Generate`, which `expand` may write as
   `-[Meta.Generate]>`; a read-only lint writes `-[]>` and may reject or warn
   but writes no declaration (E0775). Reading the program needs no effect,
-  and any other row entry is E0774 (D-META-LADDER1=A).
+  and any other row entry is E0774.
   The template holds the members it generates: on a type or impl site a
   `name: fn(…)` written directly in `expand` is a member of the marked
   type, with no nested `impl`, and on a function or block site it is a
   module item. A body-level `#if` expands only its chosen branch,
-  and `#loop` writes its items once per value (D-META-BODY1=A).
+  and `#loop` writes its items once per value.
   A package marker reads its target, adds checked items and rejects code;
   only Jet's Prelude markers set the checking settings `scopes`,
   `inherits`, `resolution`, `owns_menu`, `companion` and `jumps`, which in a
-  package marker are E0936 (D-MARKER-LAW1=A).
+  package marker are E0936.
   A fixed named group instead is a field-less marker struct whose block sets
   `group: #[Inline, Scalar]`; it has at least two members and no parameters,
   and expands through the same
   argument, site and duplicate checks as its written members. Gates, refusals,
   unregistered markers and other named groups cannot be hidden inside it
-  (D-MARKER-GROUP1=A).
+ .
   Markers declared by the current module, or by another file of its package's
   namespace, may be bare; imported markers always
   name their local import alias in PascalCase, acronyms in caps, as in
-  `#Web.Get(...)` through `use web: core.http.server` (D-MARKER-CASE1=A);
+  `#Web.Get(...)` through `use web: core.http.server`;
   a lowercase library part is E0087. A qualified marker that no imported
   module declares is E1023, one declared inside a `priv module` is E0605, and
   one whose import path reaches two declarations is E0086. Group members bind
   in the declaring module, not in whichever module applies the group. A public
-  group cannot publish a private member (D-MARKER-MODULE1=A).
+  group cannot publish a private member.
 - Decimal `Int` and `Float` literals are exact arbitrary-precision values.
   A decimal `Float` has digits on both sides of `.`, with an optional `e` or
   `E` exponent. `_` may separate digits. `0x`, `0o`, and `0b` introduce
@@ -366,7 +366,7 @@ vocabulary](vocabulary.md).
   expression adopts a fixed-width peer when that peer can represent it;
   otherwise it remains `Int`. Ordinary numeric widening then applies. A typed
   or destination-owned literal is checked against that destination's range
-  (D-INTLIT-WIDTH1, D-NUMLIT-PEER1).
+ .
 - Bare decimal literals (`2.5`, `0.0`) default to 64-bit IEEE 754 `Float`
   (`F64`). In contextual `Decimal` positions (`Decimal{19.99}`, `Decimal`-typed
   parameters, fields, bindings, and operations with a `Decimal` operand), bare
@@ -385,7 +385,7 @@ vocabulary](vocabulary.md).
   `I64be`/`I64le`, `F32be`/`F32le`, `F64be`/`F64le`) store their value in the
   declared wire byte order with natural scalar size and alignment in structs
   while computing as ordinary numbers.
-- A local name for a number reads as its number would (D-LIT-ADAPT1=A). A
+- A local name for a number reads as its number would. A
   `:` binding of a number literal with no width or type suffix, a negated
   one, or arithmetic on such literals and names keeps that literal; a use
   that refuses the name's own type reads it as the literal written there:
@@ -404,7 +404,7 @@ vocabulary](vocabulary.md).
   implicit where the numeric decisions allow it. Numeric-backed distinct and
   unit types use the same source-kind names. Text interpretation is
   `Target.parse(text)`. Source-owned `to_*` conversions, casts, and a neutral
-  `convert` helper are not Jet syntax (D-SHAPE-CONVERT1=A).
+  `convert` helper are not Jet syntax.
 - Safe integer widening is one rule at every place a value meets a declared
   type: call and Core-call arguments, returns, local and place assignments,
   struct-literal fields, and list and map items. A whole number passes where
@@ -421,7 +421,7 @@ vocabulary](vocabulary.md).
   nine canonical rounding modes. `abs`, `negated`, `sign`, `is_zero`, and
   `difference` operate on the exact carrier. The `ns`, `us`, `ms`, `s`, `min`,
   `h`, and `d` suffixes resolve through the canonical Time family
-  (D-SHAPE-DURATION1=A, D-SHAPE-DURATIONCONVERT1=A, D-TIMERES1=A).
+ .
 - Civil time keeps calendar and elapsed time separate. `LocalDate` provides ISO
   week fields, construction, calendar replacement, period arithmetic, checked
   formatting, and `until`/`since` with explicit rounding. `LocalTime` keeps
@@ -431,8 +431,8 @@ vocabulary](vocabulary.md).
   replacement, checked formatting, and `until`/`since`; `in_zone` changes its
   view without changing the instant, and `in_host_zone` views it in
   `time.host_zone()`: the zone `TZ` names, else /etc/localtime, else UTC; on
-  the web target the host's `Intl` zone stands in for an unset `TZ`
-  (D-SCRIPT-LOCAL-CLOCK1). The format patterns' no-pad flag `%-H %-I %-M %-S
+  the web target the host's `Intl` zone stands in for an unset `TZ`.
+  The format patterns' no-pad flag `%-H %-I %-M %-S
   %-d %-m %-j` drops the leading zero. `ZonedDateTime` adds explicit DST
   disambiguation, RFC 9557 round trips, transition queries, `start_of_day`,
   `hours_in_day`, `with_time`, and `with_zone`. `Period` exposes its parts,
@@ -441,11 +441,11 @@ vocabulary](vocabulary.md).
   Temporal-shaped difference calls, but Jet's canonical return remains an
   exact `Duration`; calendar totals need an explicit date anchor. Jet has no
   separate `YearMonth` or `MonthDay` types without a later owner-ratified type
-  decision (D-TIMEDEPTH1, D-TIME-CALENDAR1).
+  decision.
 - `true` and `false` are `Bool` literals. A line break ends a statement: the
   lexer inserts an internal terminator after a line ending a statement; a
-  leading `.`, binary operator, or logical operator continues the expression
-  (S6-R). A `;` is that line break written on one line (D-SEMI-LINE1): it
+  leading `.`, binary operator, or logical operator continues the expression.
+  A `;` is that line break written on one line: it
   stands only where a line break would end the statement (E0447 elsewhere),
   not right after an arrow body (E0450) with code after it (E0448),
   and not inside a member list, an argument list, a type, a loop header or an
@@ -496,7 +496,7 @@ A parameter's access marker is on its type (`x: ^T` or `x: ^^T`); receivers
 write `^self` or `^^self`. A type is never written between a binding name and its
 binding sigil. Types ride values (`Type{…}` or an expected-type-inferred
 `{…}`), or appear on signatures and fields. A binding has no type annotation:
-`name: Type: value` and `name: Type := value` are not Jet (D-BIND-BARE1=A).
+`name: Type: value` and `name: Type := value` are not Jet.
 View-typed parameters may add `from owner` or `from owner | other_owner`; the
 names identify sibling owners in the published provenance relation.
 
@@ -505,10 +505,10 @@ casing, separates them. A declaration with type parameters, or whose right side
 parses only as a type, is an alias. A bare path right side (`RNG:
 random.RNG`, `MAX: other.MAX`) is resolved: it is an alias when the path
 names a type and a constant otherwise, and ordinary scoping decides a name that
-is both. `alias` is not a keyword (D-TYPEALIAS1, #6176). An alias's
+is both. `alias` is not a keyword. An alias's
 constructor takes its target's body: `Grid<Int>{[1, 2], [3]}` lists rows as
 `[[Int]]{…}` does, and `Table<Int>{"a": 1}` lists entries as `[String: Int]{…}`
-does (#4723).
+does.
 
 `if` and `loop` also have expression forms. The essential productions are:
 
@@ -535,8 +535,8 @@ shifts, `+` and `-`, `*`, `/`, `/%`, `%`, `%%`, unary `-`, Boolean `!` and
 the complement `~`, then calls, field/index access, identifiers, literals, and
 parenthesized expressions. Integer bits are the infix `&`, `|`, `~`
 (exclusive-or) and `&~` (and-not), the prefix complement `~`, and the updates
-`&=`, `|=`, `~=` and `&~=` (D-BIT-SIGILS1=A). `^` is not an operator; power
-uses `pow` (D-SIGIL-ALGEBRA1=B).
+`&=`, `|=`, `~=` and `&~=`. `^` is not an operator; power
+uses `pow`.
 
 ## Values, expressions, and calls
 
@@ -558,19 +558,17 @@ contract the default fallible `Result<(), Err>` carrier, so source may use a
 plain `run: fn() { … }`. An explicit unit-fallible contract names its error,
 for example `run: fn() IOError!`; a bare `!` is not a contract. Other output
 kinds have their own entry contract. Notebook and REPL evaluation may construct
-an explicit entry for the submitted fragment (S12, D-CLIFLAG1,
-D-FAIL-EXIT1=A).
+an explicit entry for the submitted fragment.
 
 At ordinary file scope, `name: value` declares an immutable module global and
 `^name: value` declares a mutable module global. Either initializer is any
-expression, computed while building and stored in the program
-(D-MODULE-VALUE1, D-MODULE-BUILD1). Every read of an immutable global is an
+expression, computed while building and stored in the program. Every read of an immutable global is an
 ordinary copy. A mutable global starts from its computed value, which may be
 any storable value, `[U8]`, `[T]`, maps (tuple, enum and struct keys
 included, a key type's `KeyBy` order applied while building),
 structs holding them and exact Ints beyond a machine word included: the
 program starts holding it as data laid out while building, with no copy at
-startup, and an assignment replaces it (D-JAI-COMPTIME1=A). Only a starting
+startup, and an assignment replaces it. Only a starting
 value that holds a runtime handle such as a `Shared` cell, which can't exist
 while building, is built once, on the global's first use, from the value
 computed while building. A
@@ -623,7 +621,7 @@ shared concurrent mutation, or a raw word whose every write sits inside
 global, `Shared{…}` holder, event point, and `#Memo` cache resets between tests
 after any leftover tasks settle (see `Examples/Concurrency/GlobalStateSafety.jet`).
 Typed scalar literals such as `I64{0}`, `I64{-1}`, and `F32{1.25}` retain their
-checked scalar type in module storage (D-BIND-BARE1); in a `#Persist` global the
+checked scalar type in module storage; in a `#Persist` global the
 inner value must still be literal data, not a call or arithmetic expression.
 Inside a function, the same spellings are local bindings. A `#run { … }` inside a function runs
 while building, before any call, so it reads the function's prepared `#run` locals but not its
@@ -648,7 +646,7 @@ the entry, are E0621, which names both sites. A Core module's `run` is not an en
 A compile-time constant is an ordinary ALL_CAPS name, `NAME: value`,
 described below. A value computed while building is `NAME: #run value`, a
 build-time branch is `#if condition { … }`, and a build-time block is
-`#run { … }` (D-META-STAGE1=B, D-PREP-SURFACE2=A). Constant and local-name
+`#run { … }`. Constant and local-name
 repairs use the same canonical identifier-casing algorithm as semantic
 diagnostics.
 
@@ -667,7 +665,7 @@ a parameter that reuses an imported alias's name is still the tidy error L0538.
 Text and byte pattern holes follow the same rule in every expression position:
 `symbol == "{root}jet"` is refused if `root` already names a local, parameter,
 or module constant. Use `symbol == ("{root}jet")` for interpolated equality,
-or a new hole name to capture text (D-PATTERN-HOLE-NAME1=A). A reused Optional
+or a new hole name to capture text. A reused Optional
 name is not a flow refinement.
 
 A statement fence expands one complete binding or expression statement per
@@ -677,12 +675,11 @@ fence can also expand an ascending integer-literal range, so `<: 0..3 :>` has
 four entries, while `<: (0..3) :>` keeps one range. Descending or non-literal
 ranges remain one `Range` value. Expression fences accept expressions, as in
 `print(<: "a", total(1, 2) :>)`; binding fences accept plain names. A fence is
-not a list or destructure (D-EACH1=C, D-FENCE-GLYPH1=A, D-FENCE-RANGE1,
-D-FENCE2=A).
+not a list or destructure.
 
 `#Track name: value` and `#Track ^name: value` attach the origin fact. Read
 that fact as `value.reflect().origin -> OriginInfo?`; there is no runtime origin
-projection (D-TRACK-ORIGIN1=A).
+projection.
 
 Arithmetic `+`, `-`, `*`, and the numeric division operations use the registered
 numeric widening law. `%`, `%%`, `<<`, `>>` and the bit sigils are integer-only.
@@ -703,7 +700,7 @@ binding keeps it quiet.
 
 A control construct is an expression when it produces a value. Its result has a
 type, but `If` and `Loop` are not types: deferred control uses lambdas, and
-inventing construct types would duplicate that mechanism (I8). The syntax and
+inventing construct types would duplicate that mechanism. The syntax and
 semantics of a value-producing `if` or `loop` are therefore the same at every
 execution tier.
 
@@ -712,7 +709,7 @@ arguments and writes one line per argument with a trailing newline. `eprint` is
 the ambient stderr twin. Stdout is buffered the same way on every tier, for
 `print` and for every `core.term.stdout()` write alike: a terminal stdout is
 written at each line end, a pipe or file when its buffer fills, and an
-explicit `flush()` writes what is pending at once (D-STDOUT-BUFFER1=A).
+explicit `flush()` writes what is pending at once.
 Stderr is never held. Pending stdout is written before any stderr write, before
 every read of stdin (so all that was printed is out before the program waits
 for input), before a child process starts, and when the process stops. Stdin
@@ -731,15 +728,14 @@ bug-stop builtin; `assert` and `assert_eq` are registered assertion builtins.
 Other readable aliases are `Clock`, `Instant`, `Date`, `Duration`, `Path`,
 `read_file`, `write_file`, `file_exists`, and `channel`. The comptime-gated
 names are `embed_file`, `embed_bytes`, `find`, and `fetch`; `random` remains
-qualified as `core.math.random` (D-NAME-ALIAS1=A, D-CORE-PRELUDE1=A).
+qualified as `core.math.random`.
 A user declaration shadows a readable prelude alias; the language-owned built-in
 names remain reserved. In member access, the nearest local value binding also
 shadows an imported module alias or an implicit Core module name: `term.len()`,
 `hex.bytes()`, and `time.contains(name)` use the local receiver when one exists.
 An unshadowed module alias can qualify a declared enum and its variants while
 retaining that enum's source-owned identity. `#NoPrelude` disables the readable
-prelude aliases for that file, so use the qualified Core call instead
-(D-NAME-ALIAS1=A, D-PRELUDEX1=A).
+prelude aliases for that file, so use the qualified Core call instead.
 
 `min(a, b, ...rest)`, `max(a, b, ...rest)`, and `clamp(x, lo, hi)` are prelude
 functions over one ordered type `T: Comparable`: Int and the sized integers,
@@ -765,8 +761,7 @@ carry semantics; no better home; first-hour coverage; one fixed set for every
 file; and collision-conscious naming. A top-level user function that replaces
 an alias still wins in its file, and is the tidy error L0510 (rename it and its
 calls); adding a name uses the edition migration lint L2001. Prelude entries
-may be total or return a `Result`, but may not add an implicit conversion
-(D-CORE-PRELUDE1=A).
+may be total or return a `Result`, but may not add an implicit conversion.
 
 Functions support multiple arguments, checked arity (E0104), and checked
 argument types (E0112). A function with a non-unit success result must return
@@ -782,7 +777,7 @@ Expressions supplied by the caller run left to right; unbound defaults run in
 declaration order. The same mapping applies to free functions, methods,
 constructors, generic calls, and function values. `jet fmt` preserves labels as
 written. A positional `Bool` in a public function or method earns advisory lint
-L2401 (S61, D-NARG1, D-NARG2, D-APILABEL1=A). L2401 and L2421 judge a
+L2401. L2401 and L2421 judge a
 library's public API, so neither reports a function in an entry file (one with
 a written `run: fn` or top-level statements) or in a dedicated test file
 (`#Test` items in a file under `Tests/` or `tests/`, or named `test.jet`,
@@ -791,8 +786,7 @@ a written `run: fn` or top-level statements) or in a dedicated test file
 Bare arguments fill parameter slots left to right. Defaults then fill unbound
 slots, and a final `...T` parameter packs the remaining tail. Types never reroute
 a bound value. An imported candidate set must have exactly one successful
-binding; two successes produce E0772 and require labels to disambiguate
-(D-CALLPOS1=A).
+binding; two successes produce E0772 and require labels to disambiguate.
 
 When two or more unlabeled positional arguments of a call form a crossed name
 cycle across parameters of the same resolved type — such as `copy(dst, src)`
@@ -817,7 +811,7 @@ so `10..0, -3` visits 10, 7, 4, 1. A loop whose ends are both written numbers
 and whose step moves away from its end could never run; it is E0170, whose
 fix adds the minus step (`10..1` becomes `10..1, -1`) or turns the step
 around. Computed ends are never an error: `0..n - 1` with `n == 0` runs zero
-times (S22, D-RANGE-VALUE1=A, D-RANGE-EXCL1=C, D-RANGE-BACKWARD1=A).
+times.
 
 ## Branching, results, and loops
 
@@ -832,8 +826,7 @@ arm or value; braces hold multiple statements and make a scope. Every other
 `if ready { start() } else { wait() }`. A head followed by `->` and a body is
 E0450, whose fix writes the braces. Arm tables can yield `()`; value
 branches over an open subject require `else`, a closed subject's table names
-every case instead (E0641), and all arm results unify (D-IF1, D-IF2, D-IF3,
-D-IFGUARD1=A, D-IFDIST1=A). A value `if` gives one braced value per branch,
+every case instead (E0641), and all arm results unify. A value `if` gives one braced value per branch,
 `size: if n > 9 { "big" } else { "small" }`, and needs its `else` (E0003).
 
 `if subject == { head -> body }` compares a bare value head with the subject.
@@ -842,7 +835,7 @@ must be an ordered scalar type (`Int` or `Char`). Open `Int` and `Char` domains
 still require `else`. `..=` and `step` are not arm-head syntax; an
 inverted or empty band is E0316. Range heads are literals. A `distinct Int`
 constraint likewise requires literal bounds because a runtime `Range` cannot
-define a type (D-PATR, D-RANGE1, D-RANGE-VALUE1=A).
+define a type.
 
 An arm table may be written on one line, with its arms separated by commas and
 an optional trailing comma: `if lookup(k) == { .Val(n) -> n, .None -> 0,
@@ -852,7 +845,7 @@ subject is evaluated once. The formatter keeps a table on one line when it was
 written on one line, holds no comment and fits the width; otherwise each arm
 takes its own line and the commas go. A fallible result is handled by the same
 table over its `.Ok` and `.Err` cases (`.Val`, `.None` and `.Err` for an
-optional result); there is no result-only handler form (D-RESULT-BRANCH1=C).
+optional result); there is no result-only handler form.
 
 When the subject of `if subject == { … }` is computed (a call or a field
 access, for example) and an arm needs to read its value, name it on the line
@@ -879,7 +872,7 @@ hole table used as a value needs a
 final `else` (E0003), because its arms are tests rather than cases of one
 type. A header holds exactly one `<>` (E0946); `_` is no hole (E0443), and
 inside a `|>` step `<>` is the step's value, so a header there holds no hole
-(E0444) (D-IFHOLE1=A, D-IFHOLE2=A).
+(E0444).
 
 `#Through` before a match arm runs the next arm's body (or the `else`
 body) after the arm's own: `#Through .Error -> page()` then
@@ -900,7 +893,7 @@ an unknown or non-type head is E0119. `if T == Int { … }` is the one-arm test,
 and `#run` on either form changes nothing. Each instance keeps only its
 own arm, so no run-time test remains. Over a union value, an arm may name a
 member without binding it, as in `.Int -> …` (the same test as `.Int(_)`); a
-union table stays exhaustive and needs no `else` (D-TYPESWITCH1=A).
+union table stays exhaustive and needs no `else`.
 
 A value of a union passes where a union holding all its members is expected:
 as an argument, a return value, a struct field, an assignment or a list
@@ -909,12 +902,12 @@ element, `keep: fn(cell: Int | String) { store(cell) }` hands its value to
 its own case of the wider union. A union with a member the expected one lacks
 is E0112. Only the value widens: a `^` parameter takes exactly its union type,
 and a list, optional or other container of the smaller union is not one of the
-larger (D-ALT-SUBSET1=A).
+larger.
 
 A union member is the type itself, never its name: `geo.Point | map.Point`,
 two types named `Point` from different modules, holds two members, and each
 value keeps the member it was built as. An arm names the type its name names
-in type position (D-PRIM-ANY1=C): `.Point` is the module's own `Point`
+in type position: `.Point` is the module's own `Point`
 wherever one is in scope, and `.geo.Point(p)` names geo's through its module,
 so every member has an arm. Only where the name names no type does a union
 arm name the union's one member with that leaf (`.Point` over
@@ -937,14 +930,14 @@ union is expected, and `.Celsius(c) ->` matches it and binds its payload. A
 named case carries exactly one payload; it can't reuse the name of a type
 member of the same union, and one name can't carry two payload types (E0363).
 A repeated case with the same payload is one case. Serialization of named
-cases is not promised (D-ALT-CASES1=A).
+cases is not promised.
 
 `loop` supports infinite, conditional, source, map-pair, and explicit-state
 forms:
 
 ```jet
-[loop value in source, stride if keep(value) { value }]
-[loop (key, value) in source { key }]
+kept: [loop value in source, stride if keep(value) { value }]
+keys: [loop (key, value) in source { key }]
 loop ^i: init, i < limit {
     print(i)
     i += 1
@@ -972,13 +965,13 @@ A typed head holding one loop in place of its items builds that collection:
 `Set<String>{loop w in words { w }}` a set, and
 `[String: Int]{loop w in words { w: w.len() }}` a map, whose body ends in a
 `key: value` entry (E0073 when it ends in none), a later key replacing an
-earlier one. Items beside the loop are E0445 (D-COMPREHEND1). Lazy work uses
+earlier one. Items beside the loop are E0445. Lazy work uses
 iterator adapters. Any other loop is a statement, and its body's value is
 discarded; a discarded non-unit value earns the registered lint. Bind a
 collecting loop with `:`, or use a write handle for an in-place update. A
 value loop returns a final value only through `break value` or
 `break(name, value)`; all exits unify. A collecting loop returns its partial
-list and rejects payload breaks (D-COMPREHENSION1).
+list and rejects payload breaks.
 A collecting loop needs a finite source or explicit-state exhaustion edge;
 bare infinite and condition-only headers are rejected with E0072.
 
@@ -1006,9 +999,9 @@ puts a space between a type and its `{`.
 ## Compile-time names and staged syntax
 
 An immutable `:` binding asks for build-time evaluation as an optimization,
-and `#run` forces it (#6125). A module-level `name: value`, such as
+and `#run` forces it. A module-level `name: value`, such as
 `MAX_RETRIES: 3` or `LIMIT: 6 * 7 + 1`, is always evaluated while building
-and read as `MAX_RETRIES` like a literal (D-MODULE-BUILD1). A value that reads
+and read as `MAX_RETRIES` like a literal. A value that reads
 the outside world, or stops while building, is a build error (E0643). In a
 block, an immutable `name: value` of Int arithmetic (`+`, `-`, `*`,
 negation) over literals and other folded bindings holds its value from the
@@ -1023,21 +1016,21 @@ through any function it calls: it reads the running task's context there. A fold
 out once as read-only data, as a module constant is, rather than built part by
 part at each use. `NAME: #run value` at file
 scope, and `lanes: #run calculate()` in a block, where names stay
-snake_case (D-SHAPE-CASE1), force evaluation of the single final expression
-while building: a failure stops the build with E3010 (D-PREP-SURFACE2=A).
+snake_case, force evaluation of the single final expression
+while building: a failure stops the build with E3010.
 Names bound inside a `#run { … }` statement block stay readable after it.
 A `#run` inside a larger value, such as a field of a literal or an argument,
 is E0391: bind it as `name: #run value` first and use the name.
 At file scope, `^name: value` bindings remain runtime module globals; they do
 not require `#Persist`. `#Static NAME: value` requests a
 stable-address static when the contract needs one, and `#Inline NAME:
-value` copies the value into use sites (D-CONSTMARK1). Without a marker, an
+value` copies the value into use sites. Without a marker, an
 immutable constant whose value is a number, text, or a small record or enum
 case of those is copied into its use sites; any other value (a list, map, or
 larger record) is built once, every read borrows that one value in place, and
 a use that must own it copies only the part it takes. `#Persist ^name: value`
 additionally marks hot-reload state on a bare
-binding (D-VERDICT-1308-1, D-PERSIST1).
+binding.
 
 `embed_file("path") -> String` embeds UTF-8 text, `embed_bytes("path") -> [U8]` embeds raw
 bytes, and `find("glob") -> [String]` returns sorted relative paths. `find` accepts the
@@ -1046,12 +1039,12 @@ I/O operations inside a compile-time binding; other comptime evaluation is pure,
 and like any pure code it may read the task context, which is the build's root
 context there.
 A path or glob is any `String` the comptime code computes: a literal, or a value such
-as a path an earlier `find` returned (D-EMBED-WALK1). It resolves relative to the
+as a path an earlier `find` returned. It resolves relative to the
 embedding file, never absolute and never escaping the project with `..` (E0957, which
 quotes a computed value that breaks the law). Sema judges a literal; the compiler judges
 a computed value when the evaluation reaches the call, before it reads anything. Missing or unreadable
 input, and non-UTF-8 input for `embed_file`, are E0955. Every embedded or matched file
-records its SHA-256 in `.jet/lock` (D-CTIO1, D-CTFIND1/2, D-META-EFFECT1), and every `find`
+records its SHA-256 in `.jet/lock`, and every `find`
 its glob with the SHA-256 of its sorted matches, an empty match included. Each is an input of
 the build identity: editing a file, or adding a file to or removing one from a glob, makes
 a build that would reuse a stored binary rebuild instead, and `jet dev` rerun;
@@ -1060,7 +1053,7 @@ A Core library file embeds files beside it in the toolchain's Core tree. They
 are part of the compiler, not of the program, so `.jet/lock` doesn't record them.
 A path or glob spelled `toolchain:<path>` resolves against the toolchain tree the
 compile takes Core from (`JET_TOOLCHAIN_ROOT`, else the nearest toolchain checkout),
-held beneath that tree's root, with no built-in copy to fall back on (D-EMBED-TOOLCHAIN1).
+held beneath that tree's root, with no built-in copy to fall back on.
 Only the toolchain's own packages read it: the compiler workspace `Compiler/`, its
 members, and the packages their path dependencies reach inside the tree. A file in any
 other package, a file outside the tree, a Core file and a compile against the built-in
@@ -1070,8 +1063,7 @@ When a ratified feature has a staged diagnostic, unsupported syntax receives tha
 registered error and its milestone rather than a generic syntax failure. A spelling
 with no ratified language rule is not silently accepted as a new feature: a
 removed form gets only the ordinary parse or type error any unknown token, name
-or type gets. Old Jet and foreign-syntax teaching remains paused until post-Epoch 6
-(D-S14-PAUSE); active docs and fixtures use canonical syntax only.
+or type gets. Old Jet and foreign-syntax teaching remains paused until post-Epoch 6; active docs and fixtures use canonical syntax only.
 
 ## Data types and methods
 
@@ -1101,8 +1093,7 @@ receiver the call is **E0356**, whose fix writes `Type.name(…)` (see
 [Examples/Types/InferredStaticCall.jet](../../Examples/Types/InferredStaticCall.jet)).
 Generic receiver arguments may
 also be omitted from `Type.new(…)` when constructor inputs and expected type
-force one answer; otherwise write `Type<Args>.new(…)` (S27, S29–S33,
-D-SHAPE3a, D-SHAPE-OPAQUE-INFER1).
+force one answer; otherwise write `Type<Args>.new(…)`.
 
 Struct and enum bodies may declare methods with `fn`; like every declaration a
 method is public unless marked `priv`. A build-time method places `#run`
@@ -1136,7 +1127,7 @@ functions, none of which takes or returns the struct, is the warning
 of such a struct carries anything, so the fix is a `name: module { … }`
 holding the same functions.
 
-`Type{ body }` is the one typed-literal head for every type (D-DOTCTOR3): the
+`Type{ body }` is the one typed-literal head for every type: the
 body uses the type's literal notation, such as elements for `[U8]{42, 0}` and
 entries for `[String:Int]{"a": 1}`. A body of exactly one expression is decided
 by its type. When the expression is a value of the head type, or one that a
@@ -1145,7 +1136,7 @@ parameter of that type accepts, the result is that whole value:
 is the map `m`, and `Float{rows()}` widens an `Int` with the checked rule a
 `Float` parameter applies, stopping with E3010 when the number has no exact
 Float. Otherwise the head's notation applies, so `[[Int]]{xs}` is a one-element
-list when `xs: [Int]` (D-DOTCTOR3 amendment, 2026-09-28, #3739).
+list when `xs: [Int]`.
 
 `self` is the receiver and follows the same access law as any parameter. In an
 `^self` method, field assignment, compound assignment, and whole-receiver
@@ -1162,7 +1153,7 @@ Multiple construction shapes use distinctly named no-`self` statics such as
 `Point.cartesian` and `Point.polar`. Overloading is rejected; a duplicate name
 is E0105.
 
-Fields and methods have separate namespaces (D-MEMBER-NAMESPACE1=A): a struct
+Fields and methods have separate namespaces: a struct
 may declare a field and a method with the same name, while two fields or two
 methods with one name are still E0105. A member read without parentheses,
 `err.cause`, is the field; where a function type is expected, a type with both
@@ -1190,7 +1181,7 @@ run: fn() {
 ```
 
 A method read without parentheses where a function type or an optional one is
-expected (D-BOUND-METHOD1=A) — a call argument, a struct field, a list
+expected — a call argument, a struct field, a list
 element or a return value — is the method with its receiver bound:
 `each(ids, crew.tell)` passes the lambda `fn(id) { crew.tell(id) }`, checked
 against the expected type like any lambda, so the method's parameters,
@@ -1250,7 +1241,7 @@ nested shape such as `[[T]]` is E0003. The head carries no bounds, so the
 methods ask nothing of `T` that every type does not offer.
 
 An impl of a generic type may apply only under conditions on the type's
-parameters (D-IMPL-COND1=A): `impl Pair<T: Priced>.Describe { … }` makes a
+parameters: `impl Pair<T: Priced>.Describe { … }` makes a
 `Pair<T>` `Describe` only where `T` is `Priced`, and inside its methods `T` is
 `Priced`. The head lists the type's parameters in their declared order, each
 with its bounds (E0003 otherwise); a list with no bound at all is the plain
@@ -1283,8 +1274,7 @@ package default can deny `auto_derive` through
 trait in or out (`#Debug`, `#!Debug`), while a hand-written implementation wins.
 A `Display` implementation also satisfies a `Printable` bound, and a list,
 fixed list or option is `Printable` when its element is.
-`#Codable` requests both codec directions; `#Codable(only: .Encode)` and `#Codable(only: .Decode)` request one
-(D-AUTODERIVE1=E, D-AUTODERIVE-SYNTAX1=D).
+`#Codable` requests both codec directions; `#Codable(only: .Encode)` and `#Codable(only: .Decode)` request one.
 
 A trait takes type parameters as a struct does: `Holds: trait<T> { first:
 fn(self) -> T }`. Each use names its arguments, and each set of arguments is
@@ -1311,9 +1301,9 @@ Float and F32 are Comparable by IEEE 754 totalOrder (-NaN < -inf < ... <
 map or a function has no order, so an explicit `#Comparable` over a type that
 holds one is E0905 at the marker.
 
-A distinct type forwards the traits it names from its base (D-CAPBUNDLE1):
+A distinct type forwards the traits it names from its base:
 `#[Comparable, Printable] Score: distinct Int` orders and prints a `Score`
-exactly as its `Int`. Its wire form needs no marker (D-CODABLE-DISTINCT1=A):
+exactly as its `Int`. Its wire form needs no marker:
 a distinct type whose base has a codec codes as that base value, as a field,
 an element or a top-level value, and decodes through its own conversion, so a
 range type refuses an out-of-range value as a decode error at its path.
@@ -1325,7 +1315,7 @@ is E0905 at the marker, naming the trait and the base. `jet inspect expand
 --facts derive` shows the generated members as Jet source.
 
 `#As` on one stored field lets the struct pass where that field's type is
-expected, read as that field (D-JAI-SMALL1=A): with `Labeled: struct { #As at:
+expected, read as that field: with `Labeled: struct { #As at:
 Point, label: String }`, a `Labeled` passes to a `Point` parameter as its `at`.
 A value that already fits the expected type passes as itself. A second `#As`
 field in one struct is E1129, and `#As` on a computed field is E1131.
@@ -1349,8 +1339,7 @@ The built-in `Equatable` and `Comparable` derives are Prelude blocks of the
 same shape. A provider with no trait is a marker whose `expand` template holds
 the generated members. A marker from another module is written through its
 import alias (`#Labels.RemoteLabel`), so no separate orphan rule applies.
-Jet has no `derive` or `derives` declaration word (D-SERDE2, D-SERDE16,
-D-META-CODE1, D-META-BODY1, D-MARKER-LAW1, D-DECL-TYPES1).
+Jet has no `derive` or `derives` declaration word.
 
 A value's codec is chosen in one place, strongest first. A hand-written
 `impl Encode` or `impl Decode` wins over `#Codable`, either sign of a trait
@@ -1374,11 +1363,10 @@ A struct's `validate { … }` block declares checks in the exact form
 `check(condition, at: field, "message")`. `field` names a sibling field. Every
 failed check accumulates a `FieldError` with its `path` and `reason` in
 `[FieldError]` rather than failing fast. Sema requires this statement shape
-(E0353), a real field (E0354), and pure references (S60/E3401).
+(E0353), a real field (E0354), and pure references (E3401).
 `Type.validate(value)` returns `value ![FieldError]`. A derived decoder validates
 through the same list; hand-written codecs opt in explicitly. `Validate.over(s)`
-builds outside-context checks and `finish()` returns `T ![FieldError]`
-(D-VALIDATE1, D-VALIDATE-DECODE1=B).
+builds outside-context checks and `finish()` returns `T ![FieldError]`.
 
 ### Computed fields, tags, and applied rules
 
@@ -1386,8 +1374,7 @@ builds outside-context checks and `finish()` returns `T ![FieldError]`
 `#Memo` immediately before the field to retain the result after its first read;
 writes to stored dependencies invalidate it. A memoized field is read-only and
 is not supplied in a `Type{ … }` literal. Arguments to bare `#Memo` are E0382.
-See [`computed_field.jet`](../../Examples/Memory/ComputedField.jet)
-(D-FIELDPOL1, D-FIELDMEMO1).
+See [`computed_field.jet`](../../Examples/Memory/ComputedField.jet).
 
 A pure function marked `#Memo` retains completed results by its argument tuple
 and the task context it can read (each field read as `context.<field>` and
@@ -1449,7 +1436,7 @@ tags attach to values, fields, parameters, and returns. `#Scrub(Name)` removes
 exactly that tag. Tags have no fields or methods: a field or method in a tag
 struct is E0732, and using a tag where dispatch or method attachment is
 expected is E0731. Tag names are PascalCase. Prelude declares `Input`, `PII`,
-`Secret`, and `Credential` as tag structs (D-QUAL2, D-TAG-MARKER1, D-CASING1).
+`Secret`, and `Credential` as tag structs.
 
 A package adds a taint kind the same way, with no compiler edit: its tag
 struct's `#FX(!…)` row names the kind's sinks and its `from` row the kind's
@@ -1477,7 +1464,7 @@ size, an indirect call target, a `?` or a `??` (E0737); must not be held in an
 `Int` or a `Float` (E0738); and must not reach a checked `+`, `-` or `*` outside
 `wrapping(...)`, `saturating(...)` or a wrapping or saturating arithmetic mode
 (E0739). A list's or a string's length is public whatever its contents
-carry (D-SECRET-CT1).
+carry.
 
 A branch on a `.Fixed` value whose arms are total is masked, not refused. A
 total arm only binds names, assigns to local names, and reads literals, names
@@ -1490,7 +1477,7 @@ an arm assigns keeps its old value where the arm's test fails, and an `if`
 value keeps the chosen arm's value. Both are chosen with a masked select and
 no jump, and the result carries the test's tag. Only fixed-width integers and
 `Bool` are selected. `jet inspect decisions` lists each masked branch. A
-branch with an arm that is not total stays E0737 (D-SECRET-CT1).
+branch with an arm that is not total stays E0737.
 
 An early return from a branch on a `.Fixed` value is masked too. This is an
 `if` with no else whose arms are total except for a last `return` of a total
@@ -1537,8 +1524,7 @@ expression. A call resolves to the function its name binds there: the
 module's own, an import's or the package's, or a method of the receiver's
 type. A same-named function elsewhere never stands in, so a local function
 value or another type's method neither reveals like a `#Scrub` function nor
-returns that function's tags. A foreign import keeps the C rules
-(D-SECRET-CT1).
+returns that function's tags. A foreign import keeps the C rules.
 
 A call's result carries the tags of the arguments it was computed from, so a
 `??`, `?` or match on the result of a call that took a `.Fixed` value decides
@@ -1551,7 +1537,7 @@ kit, the symmetric ciphers, MACs and KDFs, the bignum and elliptic-curve limb
 operations, the TLS key schedule and the CBC record MAC take their keys and
 secret operands as `#Secret` parameters. A verdict that must become public,
 such as a MAC check, a discarded random draw or an authentic record's length,
-leaves only through a `#Scrub(Secret)` function (D-SECRET-CT1).
+leaves only through a `#Scrub(Secret)` function.
 
 The compiler keeps this check after its own lowering too. In the IR, a
 fixed-width integer, `Bool` or `Char` whose type carries a `.Fixed` tag holds a
@@ -1560,8 +1546,7 @@ selection, and with the optimizer's verify mode after each of its passes, IR
 Lint finds any fixed value that decides a branch, divides, sets a shift amount,
 an address or an indirect call target, or meets arithmetic that can stop. Each
 finding is a compiler bug (an ICE), never a user diagnostic. A routine that
-reveals a fixed value (`#Scrub`) is not inlined where its result is public
-(D-SECRET-CT1).
+reveals a fixed value (`#Scrub`) is not inlined where its result is public.
 
 The selected instructions are checked too. For each function that holds a
 fixed value, a validator reads the code selected for it on every target,
@@ -1574,7 +1559,7 @@ wasm32's table is CT-Wasm's: integer constants, local and global access,
 arithmetic without division or remainder, bit operations, shifts, rotates,
 comparisons and width changes, but no branch, select, call target or
 address. A finding is an ICE that names the function, the instruction and
-its line (D-SECRET-CT1).
+its line.
 
 A host runs that code in fixed time only if its processor's vendor says so.
 Intel's guidance does for a processor without `IA32_ARCH_CAPABILITIES`; one
@@ -1586,12 +1571,12 @@ it runs on is confirmed, and `jet inspect decisions` prints the build's
 `Timing host:` row. A package that sets `policy.harden` admits only a
 confirmed host: its native entry checks the host before `run` and refuses to
 start anywhere else, giving the reason. A build of such a package for web or
-another wasm32 target is E0744 (D-SECRET-CT1).
+another wasm32 target is E0744.
 
 `#Rule` or `#[A, B]` applies a rule on the line before a declaration. Block
 markers use PascalCase and parenthesized arguments when needed. An explicit empty
 effect row is `-[]>`. Compile-time demand uses the prefix `@`; `$` is not an
-alias (D-ONCE-AT1=D).
+alias.
 
 A declaration may instead write its markers inside its body, one per line, as
 `#X: value` (or bare `#!X` to opt out): anywhere directly in the body of a
@@ -1610,8 +1595,7 @@ E0355. `jet fix --markers inside FILE` and `jet fix --markers above FILE` move
 every declaration's set, and an editor offers both moves on the declaration
 under the cursor. `jet fmt` keeps the placement and prints one simple argument
 without parentheses; a module's markers above it go on its `module` line,
-since a lone `#Policy(…)` line is the file's policy (D-MARKER-INBODY1,
-D-MARKER-MOVE1). Markers above or inside a trait, impl, or module attach to
+since a lone `#Policy(…)` line is the file's policy. Markers above or inside a trait, impl, or module attach to
 that declaration's own site (`.Trait`, `.Impl`, `.Module`); `#FX` is the
 Prelude marker accepted on `.Trait` (capping every implementation of the trait),
 while other Prelude markers on a trait are E0355.
@@ -1619,15 +1603,15 @@ while other Prelude markers on a trait are E0355.
 `#Off <stmt>` parses and type-checks one statement but emits no code in any
 build. `#Off(.Release) <stmt>` type-checks in every build and is erased only in
 release builds (the `release` and `hardened` profiles); the condition menu is
-closed (D-OFF-RELEASE1). Two `#Off` forms on one statement are E0344. Names
+closed. Two `#Off` forms on one statement are E0344. Names
 introduced inside either form are scoped to that marker body.
 The registered build-profile fact is `#build.profile`, read through the compiler
-value `#build` (D-CANVASSTATE1, D-META-HASH1, D-META-HASH2).
+value `#build`.
 
 `#Meta(category: "Movement", tunable)` attaches checked tooling facts to a
 binding, top-level const, or function. `category` is a non-empty plain string
 literal and `tunable` is a bare flag. The marker emits no code and changes no
-runtime behavior (D-CANVASMETA1).
+runtime behavior.
 
 ### Target selection and build-time embedding
 
@@ -1638,10 +1622,10 @@ with the compiler-known switch
 
 ```jet
 #if #build.target.os == {
-    .Linux -> …
-    .MacOS -> …
-    .Windows -> …
-    .Web | .Wasm | .Freestanding -> …
+    .Linux -> print("Linux")
+    .MacOS -> print("macOS")
+    .Windows -> print("Windows")
+    .Web | .Wasm | .Freestanding -> print("no native OS")
 }
 ```
 
@@ -1649,7 +1633,7 @@ The switch folds before target-gating checks. Arms must name every OS, one OS
 or an or-pattern of them per arm (E-OSTARGET-DISPATCH-EXHAUSTIVE); `OS` is a
 closed set, so an `else` arm is E0641. The subject must be `#build.target.os`
 (E-OSTARGET-BUILD-CONTEXT), and arm heads must be OS variants, each named once
-(E-OSTARGET-DISPATCH-ARM) (D-OSTARGET1, D-OSTARGET2).
+(E-OSTARGET-DISPATCH-ARM).
 
 `#build.target.*` always names the machine the build is for. The machine
 running the build is `#build.host.os` (`Linux`, `MacOS` or `Windows`) and
@@ -1660,8 +1644,7 @@ machine running it: `sys.name()` in a `#run` value answers the build machine's
 OS and `files.list_dir` reads its disk. Build outputs (`b.add_executable`,
 `b.add_install`, `b.action` outputs) follow the target, and Core never reads
 `#build.host.*` (E0302). The host facts enter the package's cache key, so a
-build on another machine never reuses a prepared value
-(D-BUILD-TOOLCHAIN1).
+build on another machine never reuses a prepared value.
 
 Inside an `@` binding, `embed_file`, `embed_bytes`, and `find` are the only
 sanctioned build-time file operations. Their path, hash, and purity rules are
@@ -1689,20 +1672,17 @@ E0910 asking for one. `add` supplies the value for old records. There is no
 `reorder` operation because field order is not a breaking shape change. `drop`
 and `reorder`, and other unknown verbs, teach E0911. An operation that contradicts
 the real shape is itself an E0910-family error. A single-file run accepts the
-marker but enforces the comparison only when a project snapshot exists
-(D-MIGRATE1, D-MIGRATE2A/B/D/E/F).
+marker but enforces the comparison only when a project snapshot exists.
 
 `jet inspect schema status` lists snapshotted published types, their pinned
 version, and fields, and flags pending E0910 changes. `jet inspect schema squash
 --before <ver>` rewrites snapshots to the current struct shape, records the
 squash boundary, and changes only `.jet/cache/schema/`. There is no
-`jet inspect schema check`; the E0910 from `jet build` is the CI gate
-(D-MIGRATE2C).
+`jet inspect schema check`; the E0910 from `jet build` is the CI gate.
 
 Typed `decode<T>` is the one codec contract and returns `T ![FieldError]` (or
 `[T] ![FieldError]` for CSV). Schema migration is silent inside that call; it
-has no second decoder or migration-report result (D-MIGRATE3=A as amended by
-D-VALIDATE-DECODE1=B).
+has no second decoder or migration-report result.
 
 For a concrete `#Codable(published)` type that derives `Decode` and has migration
 blocks, decode first tries the current shape. If that fails, it compares the
@@ -1711,11 +1691,11 @@ from newest to oldest, rewrites the first match forward in source order, and
 decodes the current shape. The `rename` operation moves a
 key, `remove` drops it, `add` evaluates its default, and `change` decodes,
 converts, and re-encodes the old field; an old value that does not decode
-fails the call with that field's errors (D-VALIDATE-DECODE1=B). A converter
+fails the call with that field's errors. A converter
 and an `add` default are ordinary Jet expressions checked and lowered through
 the normal pipeline. If no shape matches, the original decode error is
 returned. Types with no migration blocks pay no chain cost, and CSV applies the
-chain per row (D-MIGRATE4=A).
+chain per row.
 
 ### Struct layout
 
@@ -1724,7 +1704,7 @@ offsets by descending alignment (declaration order among equals), each at its
 own alignment, and the struct rounds up to a multiple of 8 bytes, so
 `{U8, Int, U8, Int, U8}` takes 24 bytes. `T.reflect().layout` reports the size,
 alignment, stride and offsets the compiler chose for the target being built,
-with guarantee `none` (D-LAYOUT-SHOW1=B): the numbers are values compile-time
+with guarantee `none`: the numbers are values compile-time
 code may read and branch on, but a later compiler or another target may place
 the type otherwise. A record member (`{x: U8, y: Int}`) is its members inline
 in their written order, each at its own alignment, rounded up to a multiple of
@@ -1741,19 +1721,17 @@ address of the value's own bytes when every field is a machine integer, float,
 foreign sharing. Growable fields (`[T]`, `[K:V]`, and `String`) are rejected with
 E1104 because they have no stable C layout; fixed arrays `[T#N]` are allowed.
 Reserved `packed`, `align(N)`, and `columnar` forms parse but report E1105 until
-their contracts are defined (D-REPRC1).
+their contracts are defined.
 
 ### Enum backing
 
 `#Layout(U8)` before a payload-free enum names the integer type that backs its
-case numbers: `U8`, `I8`, `U16`, `I16`, `U32`, `I32`, `U64`, or `I64`
-(D-ENUM-BACKING1=A). A case's number is its written integer literal
+case numbers: `U8`, `I8`, `U16`, `I16`, `U32`, `I32`, `U64`, or `I64`. A case's number is its written integer literal
 (`Load = 16`, `Low = -1`), or one more than the case before it; the first
 case counts from 0. The enum gains `case.to_int() -> Int` and
 `E.from_int(value: Int) -> E Err!`, which returns the case with that number,
 an error saying the backing type can't hold the number (300 for a `U8`
-backing), or an error naming a number the backing holds but no case has
-(D-ENUM-INGRESS1=A). An enum that declares its own `to_int` or `from_int`
+backing), or an error naming a number the backing holds but no case has. An enum that declares its own `to_int` or `from_int`
 keeps it. An `Int` never becomes an enum case on its own: passing an `Int`
 where an `E` is wanted is a type error.
 
@@ -1775,13 +1753,12 @@ literal is E0035. `#Layout(U8)` on a struct is E1105; `#Layout(c, U8)` remains
 the C ABI tag width of a `#Layout(c)` enum.
 
 `#Specified` on a numbered enum (`#Layout(U8)` … or `#Layout(c)`) makes every
-case state its number, so adding or moving a case renumbers no other
-(D-JAI-SMALL1=A): `#[Specified, Layout(U8)] Op: enum { Add = 1, Sub = 2 }`. A
+case state its number, so adding or moving a case renumbers no other: `#[Specified, Layout(U8)] Op: enum { Add = 1, Sub = 2 }`. A
 case without a number is E1124, and `#Specified` on a struct or on an enum
 whose cases have no numbers is E1125.
 
 A `Set<E>` over an enum of 1 to 64 cases with no payloads and no type
-parameters is stored as one `U64` word (D-JAI-SMALL1=A). Case i is bit i in
+parameters is stored as one `U64` word. Case i is bit i in
 declaration order; a `#Specified` enum's cases are their own values, so C
 flags cross unchanged, and a value that is not one bit is E1132.
 `perms.bits()` reads the word (`Set.from([Perm.Read, Perm.Write]).bits() ==
@@ -1838,7 +1815,7 @@ Event: enum {
 use exactly `N` names. When `N` is a literal and `T` is plain data (`Bool`,
 `Char`, `Float`, `Float32`, a fixed-width integer, or a struct, tuple or fixed
 list of those), code generation stores the `N` elements inline, with no heap
-storage; any other `[T#N]` has the list representation of `[T]` (S76). Either
+storage; any other `[T#N]` has the list representation of `[T]`. Either
 way a fixed list is a value: assignment and a by-value parameter copy its
 elements, and a `^` parameter writes the caller's.
 
@@ -1891,8 +1868,7 @@ rgba.a = 0
 A wrong destructuring count is **E0963**. `push`, `pop`, `insert`, `remove`,
 and `clear` on a fixed-size list are **E0964**. A literal index outside
 `0..N-1` is **E0965**. A proven `distinct Int(lo..hi)` or sized-integer
-interval may index without a runtime bounds check when `lo >= 0` and `hi < N`
-(D-TYPE2-REFINE1).
+interval may index without a runtime bounds check when `lo >= 0` and `hi < N`.
 An immutable integer name whose interval is known keeps, after a guard of the
 form `if i >= N { return }` (also `>`, `<`, `<=`, the mirrored forms and
 `a || b`, with an integer literal or a fixed-size list's `.len()` as the
@@ -1918,8 +1894,7 @@ length and `N` reads as an `Int`; an index into such a list is
 bounds-checked at run time, per instance. Methods and trait impls of the
 type resolve on every instance (`Inline<2>` meets a `Store` bound its
 `impl Store` declares).
-A call infers `N` from its arguments' types (D-CONSTGEN1, D-CONSTGEN2,
-D-META-SPELL1).
+A call infers `N` from its arguments' types.
 
 ```jet
 Packet: struct<N: Int> {
@@ -1932,7 +1907,7 @@ size_of: fn<N: Int>(packet: Packet<N>) -> Int { N }
 Only `Int` makes a number parameter; any other bound declares a type
 parameter.
 
-The number types are such instances (D-CORE-NUMFAMILY1). The prelude
+The number types are such instances. The prelude
 declares each number family once: `Signed<bits>` and `Unsigned<bits>` for
 whole numbers, `IEEE<exponent, fraction>` for binary floats. A family has
 only its standard sizes, each with a familiar name: `Signed<8>` through
@@ -1962,9 +1937,9 @@ A lambda is `fn(params) { body }`: the `fn` keyword, its parameters and a
 braced body whose last value is the result. A lambda passed where a function
 type is expected may leave out the parameter types and result that the
 expected type fixes. With no expected type, omitted parameter annotations
-report **E0801** (S46).
+report **E0801**.
 A lambda stored where no type is expected writes its result as a named
-function does (D-LAMBDA-STORED1=A). With no written result it returns nothing,
+function does. With no written result it returns nothing,
 so a value its body ends in is thrown away (tidy error **L0508**).
 A stored lambda keeps the failure contract proved by its own body, whether or
 not it writes a result. A body with no failure has a `Never` failure rail. A
@@ -1992,8 +1967,7 @@ body. A result type touching its brace ends there and the brace opens the body:
 `-> Int { n * n }`. A second body arrow (`f: fn() -> T -> expr`) or an unbraced
 body after the arrow reports **E0080**, whose fix is to write the result type
 after the arrow and the body in braces; `jet fmt` leaves it alone, since only
-the author knows which part is the result type (D-SIG-AFTER1=A,
-D-BODY-RECORD1=A).
+the author knows which part is the result type.
 
 A value body written as fields builds the record, the unnamed struct, which
 then builds the struct the result names. That holds after a signature with a
@@ -2003,8 +1977,7 @@ level makes it a record. After a declared result that carries a value, one
 `name: value` line is a record too, unless its value starts with `loop`, which
 stays a labeled loop. `{x}` and `{}` stay blocks, a lambda with no declared
 result keeps one field as a binding (**L0101** shows the `{ {name: value} }`
-fix), and a record body where no value is taken is thrown away (**L0508**)
-(D-RECORD-BRACE1=A, D-BODY-RECORD1=A). `jet fmt` drops a record's inner braces,
+fix), and a record body where no value is taken is thrown away (**L0508**). `jet fmt` drops a record's inner braces,
 `{ {width: w, height: h} }` to `{ width: w, height: h }`, wherever the bare
 body reads as the same record; one field with no declared value result, one
 pun, `{}` and a record with a comment beside it keep them.
@@ -2024,10 +1997,10 @@ function-value effect bound is written `fn(T1, T2) -[]> R`; other effect sets
 replace the empty set. Unmarked parameters have plain read access. A named
 function becomes a value only when every parameter can be called with that read
 access; parameters requiring `^` or `^^` keep the function direct-call-only
-(**E0227**; S47, D-MEM-PARAM1).
+(**E0227**).
 
 A qualified enum payload case written without a call is that case's
-constructor as an ordinary capture-free function value (D-ENUM-CONSTRUCTORCALL1):
+constructor as an ordinary capture-free function value:
 `Message.Text` is `fn(String) -[]> Message`, so `names.map(Message.Text)`
 builds one case per name. A named payload keeps its labels label-only, so
 `Message.Pair` is `fn(*, left: Int, right: Int) -[]> Message` and fills the
@@ -2063,7 +2036,7 @@ optional or tuple holds, or a function returns, keep the form they were made
 with, so `[fn(Int) -> Int]` and `[fn(Int) -> Int Err!]` are different value
 types, and passing one where the other is required reports **E0638**. A
 function type nested in a parameter's type keeps its written contract, as the
-same type does on a binding or a typed literal (#6281 c123).
+same type does on a binding or a typed literal.
 
 Every call uses plain parentheses: named functions, methods, fields, indexes,
 lambdas and function-valued expressions alike, so `make_adder(1)(2)` calls the
@@ -2071,7 +2044,7 @@ function `make_adder(1)` returns. Calling a function value through `.call(…)`
 is **E0802**, and its safe fix removes `.call`. The one place `.call(…)`
 remains is a function-typed field that shares its name with a method of the
 same type: `value.step(…)` selects the method and `value.step.call(…)` the
-field (D-CALLVALUE2=A, scoped by D-MEMBER-NAMESPACE1=A).
+field.
 
 ```jet
 apply: fn(f: fn(Int) -> Int, n: Int) -> Int {
@@ -2079,7 +2052,7 @@ apply: fn(f: fn(Int) -> Int, n: Int) -> Int {
 }
 
 make_adder: fn(base: Int) -> fn(Int) -[]> Int {
-    (n: Int) -> base + n
+    fn(n) { base + n }
 }
 ```
 
@@ -2089,7 +2062,7 @@ A lambda captures a name for shared read access when the body only reads it.
 Writing a captured name requires a changeable binding; otherwise the compiler
 reports **E0111**. A lambda bound to a local that is only ever called directly
 in that scope does not escape: it borrows each changeable local it writes, so the
-write lands on the owner (`^count: 0; bump: (n: Int) -> { count += n };
+write lands on the owner (`^count: 0; bump: fn(n: Int) { count += n };
 bump(2)` leaves `count` at 2). It reads its own copy of each name it only
 reads, made when the lambda is made, so a call after that name changed is
 **E0204** (`^v: [1]; f: fn() -> Int { v.len() }; v.push(2); f()`): make the
@@ -2113,12 +2086,11 @@ call sees the state the one before it left. A task takes a `Unique` or
 is **E0121**; it copies a plain function value as it copies any other
 copyable capture.
 Self-recursion through the lambda's own binding is **E0804**; calling a
-non-function is **E0803** (S47).
+non-function is **E0803**.
 [`ClosureCaptureModes`](../../Examples/Basics/Functions/ClosureCaptureModes.jet)
 shows each capture mode with its output.
 
-Copying a function value copies its captures, each under its own copy law
-(D-FNVAL-COPY1=A). After `alias: counter.copy()`, `alias` has its own
+Copying a function value copies its captures, each under its own copy law. After `alias: counter.copy()`, `alias` has its own
 captured List and Map contents, which separate from the original's when
 either side writes. A captured `Shared` still names the same owner, with one
 more strong reference. Whether a function value copies is a fact of its type,
@@ -2156,8 +2128,7 @@ Concrete lists provide eager `map`, `filter`, `each`, `find`, `any`, `all`,
 Call `.lazy()` to enter the deferred `Iter` vocabulary. The lazy adapter set
 includes `take`, `skip`, `step_by`, `dedup`, `chunks`, `windows`,
 `take_while`, `skip_while`, `flat_map`, `scan`, `fold`, `position`, `min_by`,
-`max_by`, `group_by`, and `partition`. `indexed()` yields `{idx: Int, item: T}`
-(D-ITER1, D-EXT1 Tier 1, D-CORE-EAGER1).
+`max_by`, `group_by`, and `partition`. `indexed()` yields `{idx: Int, item: T}`.
 
 The zip family is variadic and named. Strict `zip` requires equal lengths and
 reports **E0128**; `zip_short` stops at the shortest input; `zip_pad` reaches
@@ -2178,8 +2149,7 @@ zero-based selection; an out-of-range selection returns `None`. There is no
 `nth` adapter. `min_by` and `max_by` retain the last source item when keys
 compare equal. The examples are `Examples/Basics/Functions/Closures.jet`,
 `Examples/Basics/Functions/Callbacks.jet`, and
-`Examples/Collections/Iterators/IterAdapters.jet`
-(D-S14-PAUSE, D-SHAPE-PIPE1=C, D-BITOREXPR1=A).
+`Examples/Collections/Iterators/IterAdapters.jet`.
 
 The lambda diagnostics are covered by `Tests/UI/lambda_*.jet` and
 `Tests/UI/not_a_function.jet`; integration coverage is in `Tests/Cases/Closures/`.
@@ -2198,7 +2168,7 @@ writes none can't fail. The supported forms are:
 - `T E!` — a non-optional success with error `E`;
 - `E!` — unit success with error `E`.
 - `T (E1 | E2)!` — an explicit error union; mark the success type optional for
-  `T? (E1 | E2)!`. (D-UNIONTYPE1=A)
+  `T? (E1 | E2)!`.
 - `T Err!` — a non-optional success whose errors are not named; unit
   `fn(…) Err!` is the unit form.
 
@@ -2241,8 +2211,7 @@ Err`). A
 library function named `run` and the helpers of a test file follow the
 ordinary rule. Pin an entry to an application error
 with `run: fn() StoreError! { ... }` when that distinction is part of the
-interface. (D-FAILURE-FOUNDATION1, D-FAIL-EXIT1, D-FAIL-INFER-MARK1=A; the
-owner's ruling on card #7054 spells the inferred contract `Err!`)
+interface.
 
 Construct the two sides with `Ok(value)` and `Err(error)`. These are contextual
 calls: a user declaration named `Ok` or `Err` takes precedence. `Ok()` is
@@ -2255,7 +2224,7 @@ its patterns name them directly: `.Val(user)`, `.None`, and `.Err(e)`. An
 else-less table over it must cover all three (E0307 names the missing state).
 A table with an `.Err` arm
 handles the failure itself; without one, the failure passes up and the
-`.Val`/`.None` arms test the optional. (D-OUTCOME-SHAPE1=A)
+`.Val`/`.None` arms test the optional.
 
 A failure conversion is one declared rail, a `From` impl whose target is a
 failure domain:
@@ -2276,8 +2245,7 @@ foreign source type. A typed target must obey the orphan rule: the declaration
 must be owned by the source or target side. The compiler reports an undeclared
 conversion as E2402, a duplicate as E2405, and a violation of the typed-target
 rule as E2406. A `From` impl into a value type such as `Float` is a value
-conversion (`Float.from(reading)`), never a failure route. (D-ERR-CONV,
-D-FAIL-CONV1, D-FAIL-CONV2, D-CONVERT-TRAIT1)
+conversion (`Float.from(reading)`), never a failure route.
 
 A failure needs no declared conversion to reach the default `Err` when its
 type has text to give: a Core error family member, a showable type the
@@ -2314,7 +2282,6 @@ into that union without a declared conversion. So does a failure whose error
 type is itself a union, when every one of its members is a member of the
 enclosing union: each member keeps its own variant in the wider union. A
 failure with any member outside the enclosing union needs a conversion.
-(D-UNIONTYPE1=A)
 
 A fallible call propagates its failure to the caller: success continues with
 its payload and failure returns from the current fallible context. Every
@@ -2384,12 +2351,11 @@ evaluates its right side; `!!`'s right side sees the failure as `err`. Their
 precedence is looser than `&&` and `||`, and the right side may be a value,
 `return`, `return expr`, `skip`, `break`, or `panic(...)`. The right side must
 produce the enclosing success type, otherwise the compiler reports E0405.
-(S35, S71)
 
 A chain of fallbacks groups from the right: `a ?? b ?? c` means
 `a ?? (b ?? c)`. Each fallback is tried in turn and the last one ends the
 chain; parentheses override the grouping, and the formatter writes chains
-without them. (D-FALLBACK-CHAIN1=A)
+without them.
 
 `panic(message)`, failed `assert`/`assert_eq`, `#Todo`, a raw Prelude panic, and
 scheduler, stream, or foreign-boundary stops enter the shared runtime report
@@ -2398,7 +2364,7 @@ uses exit code 70; an explicitly requested process exit keeps its requested
 code. An unhandled error returned by the entry function is rendered as a full
 report and exits 1. E3002 records the trail of `!(text)` frames, while E3003
 reports an expired wait or I/O deadline. See [diagnostics.md](diagnostics.md)
-for the complete report shape and fixes. (S36)
+for the complete report shape and fixes.
 
 `#Todo` reports E3011 with its source file, source line, and the checked Jet
 type expected at that expression. Native adapters pass those facts to the
@@ -2462,7 +2428,7 @@ function that diverges. The compiler decides this once per bundle as a least
 fixed point, so a public function that only calls a private helper that
 panics diverges too, while functions that only call each other do not. A
 public diverging function whose return type does not say `Never` gets the
-advisory **L2421** (D-NEVER1=C, D-NEVER2=B), except in an entry file or a
+advisory **L2421**, except in an entry file or a
 dedicated test file, which have no outside callers.
 
 ### Cleanup at a process stop
@@ -2491,10 +2457,8 @@ that does not fit the enclosing domain (E0403), `Ok`/`Err` outside a result
 context (E0404), and a bad fallback (E0405). Handle the value, propagate it,
 or bind it. The sole intentional-discard spelling is
 `.drop("reason")`; the reason is part of the source-level audit trail.
-(D-IGNORERET2, D-MARK-DISCARD1)
 
-Two other lost values are tidy errors (L0508 `discarded_pure_result`,
-D-DISCARD1=A, D-NO-WARNINGS1=A): `jet check` and `jet build` list them and
+Two other lost values are tidy errors (L0508 `discarded_pure_result`): `jet check` and `jet build` list them and
 fail, and `jet run` and `jet dev` neither stop on them nor print them. A
 statement that calls a pure function and ignores a non-Unit result does
 nothing: the call is pure when its solved effect row is empty, it cannot
@@ -2505,7 +2469,7 @@ with no written return type is the other case: the function returns nothing,
 so a non-Unit value there is lost, and the fix is the missing `-> T` or
 `.drop("reason")`. Lambdas passed where a function type is expected are
 unaffected, because their result type comes from that type or the body. A
-stored lambda follows the named-function rule (D-LAMBDA-STORED1=A). When a
+stored lambda follows the named-function rule. When a
 return type is written and the last line does not match it, E0113 reports
 the value's type or shape and names the conversion or wrap; the declared
 return type is the contract and is never the suggested fix.
@@ -2523,14 +2487,13 @@ dimensions; a mismatch is E0359 before code generation. Multiplication adds
 normalized exponents and division subtracts them, so `Length / Time` is
 `Speed`, `Length * Length` is `Area`, and `Speed * Time` is `Length`. Semantic
 index and API snapshots serialize normalized identity and numeric base; runtime
-values carry only the numeric base (D-SHAPE-QUANTITY1).
+values carry only the numeric base.
 
 Currency remains nominal. A `#UnitFamily` declaration (`#UnitFamily(Currency) { usd, eur }`
 or `#UnitFamily(Length, base: m) { ... }`) is Jet's single unit-family model:
 the compiler owns the closed dimension, rational scale/offset, and affine
 algebra checker, and generic code abstracts over units through
-`Quantity<Dimension, Kind>` bounds with no separate `Unit` trait
-(`D-UNITFAMILY-FORM1=A`). A user quantity family declares a base and exact
+`Quantity<Dimension, Kind>` bounds with no separate `Unit` trait. A user quantity family declares a base and exact
 rational scale/offset with stable package identity. A nonzero offset mints
 separate `Point` and `Delta` types for each member. Sema owns closed affine
 algebra and exactness: implicit conversion is value-aware and never rounds,
@@ -2540,7 +2503,7 @@ Modes are `TowardZero`, `Floor`, `Ceiling`, and `NearestEven`; `digits` is
 nonnegative destination decimal places, and the rounded rational must be
 exactly representable by the destination. Imported `Quantity<Dimension, Kind>`
 retains its concrete unit through checking, API freeze, semantic inspection,
-Codable, AOT, and interpreter lowering (D-QUAL3, D-QUANTITY-DECL1).
+Codable, AOT, and interpreter lowering.
 
 Dimension identities retain raw UTF-8 axis names. Their percent escapes protect
 only the separators `%`, `;`, and `:`; decoding does not reinterpret non-ASCII
@@ -2560,15 +2523,14 @@ it to write or take access from body usage. The public surface is:
 
 Named arguments passed to a `^T` write parameter carry `^` at the call site,
 receivers stay plain, and whole non-copy names passed to a `^^T` take parameter
-may write `^^name` (`D-CALLSITE-MARK3=A`; see [Call-site write and take marks](#call-site-write-and-take-marks)). For
+may write `^^name`. For
 non-scalar values, a read call borrows the existing value without an
 allocation. A body write through an unmarked parameter, or passing it to a
 write or take position, is a hard error at the definition or call site; add
 `^` or `^^` to the contract. A cloneable read value entering an owning
 destination is materialized automatically. A bare `:` binding of a place
-remains a read window; non-cloneable values and `#Policy(copies: .Explicit)`
-require an explicit `.copy()` or an owning `^^` contract (D-MEM1,
-D-MEM-COPYSEM1).
+remains a read window; a non-cloneable value requires an explicit `.copy()` or
+an owning `^^` contract.
 
 Move facts follow executable control-flow paths. A loop repeats a move only
 when that path reaches its back edge (including `skip`); a `return` or `break`
@@ -2583,7 +2545,7 @@ consume the original subject a second time.
 Owning `Dyn` and `DBValue` constructors accept explicit payload transfers,
 for example `Dyn.Text(text.move())`; the payload stays moved and is not copied.
 
-Public Jet APIs return newly computed answers (D-OUTPUT-RETURNS1=A). Use one
+Public Jet APIs return newly computed answers. Use one
 value, tuple, or named struct for multiple results, including trait requirements
 and callback contracts. Do not make callers initialize a dummy `^T` merely to
 receive an answer. This is an API-review rule, not a syntax prohibition.
@@ -2677,8 +2639,7 @@ lend: a Copy value is copied whole, and copying a `String` never copies its
 bytes (see String storage). A `from` clause on a parameter or result whose type
 is a Copy value or a `String`, alone, optional, or as a failure result's
 success, or on such a function type's result, is E2309, and its edit deletes
-the clause. `x.copy()` is the one copy spelling
-(D-COPY-WORD1=A); it is a compiler-owned method that no type can redefine, and
+the clause. `x.copy()` is the one copy spelling; it is a compiler-owned method that no type can redefine, and
 it creates an independent owned value. `.clone()` is not user-typable Jet
 syntax. Copying a value that Jet cannot
 duplicate, such as a function or trait value, is E0211. A type declares that
@@ -2698,7 +2659,7 @@ See [`copy_verb.jet`](../../Examples/Memory/CopyVerb.jet) for the
 explicit-copy form.
 
 The compiler chooses when a name is unmarked, and `.move()` and `.copy()` give
-exact control (D-COPY-DEFAULT1=A, D-COPY-MOVE-SPELL1=A). `ys: xs` reads a place
+exact control. `ys: xs` reads a place
 through a view, `^ys: xs.copy()` makes an independent copy, and
 `^ys: xs.move()` moves `xs` exactly: `.move()` is accepted in every value
 position (binding, assignment, field initializer, collection element, result),
@@ -2714,11 +2675,7 @@ A use in `return`, or in a loop's `break` value, is the last use for the loops
 it leaves. Values that cannot be copied (resources, one-pass iterators, consume
 duties, tasks) keep E0121 on the later use. Named arguments to `^T` write
 parameters carry `^` at the call site while receivers stay plain, and whole
-non-copy names passed to `^^T` take parameters may write `^^name`
-(`D-CALLSITE-MARK3=A`). Under
-`#Policy(copies: .Explicit)`, every implicit copy that `jet audit copies`
-reports is a diagnostic with a Safe `.copy()` edit, and an unmarked move that a
-later use reaches stays E0121.
+non-copy names passed to `^^T` take parameters may write `^^name`.
 See [`view_move_copy.jet`](../../Examples/Memory/Views/ViewMoveCopy.jet)
 and [`share_on_reuse.jet`](../../Examples/Memory/Shared/ShareOnReuse.jet).
 
@@ -2735,7 +2692,7 @@ bounded set of receiver, parameter, or static owner paths for each output slot.
 Every possible owner remains live while the view is live. Lists, tuples, options,
 results, enum payloads, named aggregates, callbacks, and closed trait dispatch
 carry the same hidden relation. Temporary owners, unbounded dynamic dispatch,
-and incompatible read/write paths are E2305 (D-MEM-VIEWRET1, D-MEMPROVENANCE2=A).
+and incompatible read/write paths are E2305.
 A value `if` or arm table handed back as the result (a `return` or the last
 line) has no view of its own. Each arm that reaches the end proves its own
 value's owners, including names its pattern binds (`.One(values) -> values`).
@@ -2781,9 +2738,8 @@ boundaries retain their provenance; `ViewMut<T>` is never copied implicitly.
 An imported function's declared `from` contract follows its module-alias call
 too: an eager comparator may read that returned window without taking it away
 from the caller.
-`#Policy(copies: .Explicit)` makes read-only materialization explicit. The same
-rule is shared by AOT, interpreter, comptime, and web lowering; each engine
-marshals the sema-approved result.
+Read-only materialization follows one rule, shared by AOT, interpreter,
+comptime, and web lowering; each engine marshals the sema-approved result.
 
 A place is a name followed by its maximal field, index, or range projection. A
 bare place is a checked read window; `place.in_place()` is the exclusive write
@@ -2803,7 +2759,7 @@ dynamic projections conservatively overlap. Jet's sema validates these facts.
 A call or temporary is not a place: bind it first (E0213).
 Method calls do not extend a place, so `values[0..1].sort()` calls `sort` on
 the maximal range, which `sort`'s `^self` makes a write window while keeping the
-receiver unmarked (`D-SHAPE-PLACE1=A`, `D-CALLSITE-MARK3=A`).
+receiver unmarked.
 
 Sema keeps one provenance and alias graph for every borrowed window, regardless
 of whether the runtime representation is a string slice, `View<T>`, arena
@@ -2836,7 +2792,7 @@ fact, not another window stored in `parts.right`. Only its own loan and its
 reborrow ancestors are exempt; a live descendant still suspends overlapping
 accesses through the parent field.
 
-D-MEMPROVENANCE2 carries a view fact through public calls, returns, aggregate
+View provenance carries a view fact through public calls, returns, aggregate
 fields and elements, generic instantiations, methods, function values, lambdas,
 and trait dispatch. Each output slot has a bounded deterministic source set;
 branches and compatible trait implementations union their sources. All paths
@@ -2858,7 +2814,7 @@ One object is shared through `Shared<T>` and linked back to through
 (`bob.parent?.hp -= 1`); a function that reads one place takes that place as a
 read parameter.
 
-A method's field footprint (D-METHOD-FOOTPRINT1=A) is the set of receiver
+A method's field footprint is the set of receiver
 fields its body reads or changes through `self`, including the footprints of
 sibling methods it calls on `self`; any other use of the whole `self` makes it
 the whole record. A receiver may state it, `^self.log` or `^self.[log, hits]`;
@@ -2955,9 +2911,7 @@ A local view may chain another string-view operation, be interpolated, or be
 copied with `.copy()`. An owning destination holds it as any slice is held (see
 String storage); returning it does not move the original owner. Text crosses a
 function boundary as a plain `String`, whose slices already share their
-source's bytes, so a `from` clause has nothing to lend there (E2309).
-Under `copies: .Explicit`, reading a local view where an owned `String` is
-needed is a copy site like any other: E0120 until the copy is written. See
+source's bytes, so a `from` clause has nothing to lend there (E2309). See
 [`string_view.jet`](../../Examples/Memory/Views/StringView.jet) and
 [`returned_views.jet`](../../Examples/Memory/Views/ReturnedViews.jet).
 
@@ -2965,12 +2919,11 @@ needed is a copy site like any other: E0120 until the copy is written. See
 
 `Shared<T>` is a lock-guarded, copyable handle. `Shared{value}` constructs it and
 infers `T` from the value; `Shared<T>{value}` names `T`, and the value adapts to
-it like any typed literal's field (#6281 c130). `shared` is an ordinary name,
+it like any typed literal's field. `shared` is an ordinary name,
 not a construction word. A field read takes one read lock and a field write one
 write lock; a read-modify-write such as `config.hits += 1` holds one lock across
 both halves. Each statement is one atomic step. Cloning a `Shared<T>` clones the
-cheap handle, not the payload, so it can cross a task boundary without `^^`
-(D-SHARED-API1, D-CONC-SHARE1=A).
+cheap handle, not the payload, so it can cross a task boundary without `^^`.
 A type may declare strong `Shared` edges back to itself (a linked list, a tree);
 the cycle check runs at the write. A write into a shared cell, its edit guard's
 `.value`, or `try_replace`, whose place can hold a strong edge back to the cell's
@@ -3017,7 +2970,7 @@ writes through `?.` directly: `kid.parent?.name` upgrades the link and reads
 the field (`None` when the target is gone), and `kid.parent?.hp -= log_hit(3)`
 is the `if` it means, `if kid.parent.upgrade() == .Val(p) { p.hp -= log_hit(3) }`.
 With the target gone the whole write is skipped, its right side included, as
-an `if` body is skipped (D-WEAK-STALE-WRITE1=A). The opt-in lint
+an `if` body is skipped. The opt-in lint
 `link_write_skips_value` (L0209, `jet lint`) points at a right side that calls
 or can fail; when that work must always happen, bind it first
 (`hit: log_hit(3)`, then `kid.parent?.hp -= hit`). Its edit does that, and is
@@ -3085,8 +3038,7 @@ Expert code can hold a lock across helper calls with `guard_read()` or
 exit. `.map(fn(value) { value.field })` narrows one guard to a field. `.split(first,
 second)` is legal only when sema proves the stored field paths disjoint. Guards
 are task-local and cannot be copied or sent. A public guard parameter reads by
-default; `^guard: SharedGuard<T>` requires and preserves edit access
-(D-SHAREDGUARD1=A, D-SHAREDGUARD2=A). `try_guard_read()`/`try_guard_edit()`
+default; `^guard: SharedGuard<T>` requires and preserves edit access. `try_guard_read()`/`try_guard_edit()`
 take the guard only when the lock is free now, and `guard_read_within(limit)`/
 `guard_edit_within(limit)` wait at most the `Duration` `limit`; each returns
 `SharedGuard<T>?`, `None` when the lock stayed taken.
@@ -3107,7 +3059,7 @@ them after the transaction or register them with `on_commit` on a named
 transaction. A transaction name is optional;
 the named form exposes `on_commit` and `on_rollback`. Registering an
 `on_rollback` hook takes control of undo for the handled value, so that value is
-not automatically snapshotted (D-STM1, D-CONC-STM1=A, D-TXN-ROLLBACK).
+not automatically snapshotted.
 
 Every exit other than the body's clean end rolls back, the same way on `jet run`,
 `jet build` and `--release`: a failure that propagates out of the block, an
@@ -3115,7 +3067,7 @@ early `return`, a `break` or `skip` out of the block, a panic or trap, a
 cancellation or deadline, `process.exit` and `os.stop`. Rollback restores the
 snapshotted values (latest first), drops the buffered `Shared` writes, then runs
 the `on_rollback` hooks in reverse registration order, in the same cleanup that
-runs the frame's closes and guards (D-FAIL-EXIT1). A clean commit drops the
+runs the frame's closes and guards. A clean commit drops the
 rollback hooks unrun. Each hook runs with the stop that is unwinding the frame
 masked (a cancellation or deadline does not reach it) and under its own
 deadline of 5 seconds, observed at the hook's wait points like any `#Context`
@@ -3125,9 +3077,9 @@ still run, and it is reported as a secondary failure after `while rolling back,
 this also failed:`. It is appended to the report of the panic or stop being
 unwound, or written to stderr when the rollback came from a propagated failure
 or an early exit, and the program goes on. Rollback never turns a panic into a
-recoverable error: after the hooks the panic keeps propagating (D-NOPANIC1). A
+recoverable error: after the hooks the panic keeps propagating. A
 hard kill (SIGKILL, power loss) runs nothing; the buffered writes were never
-applied, so no half transaction is visible (#5477).
+applied, so no half transaction is visible.
 
 ```jet
 transfer: fn(from: Shared<Account>, to: Shared<Account>, amount: Int) {
@@ -3151,7 +3103,7 @@ stored in a user struct, enum, list, fixed list, map, option, result, union, or
 escaping lambda; a lambda that does not escape borrows the guard inside its
 scope and may read it. `Cell`, `CellReadGuard`, and `CellEditGuard` cannot cross a task,
 channel, `Shared`, task-group, or parallel-adapter boundary; use `Shared<T>` for
-synchronized cross-boundary state (D-LOCALCELL1=A).
+synchronized cross-boundary state.
 
 `Slots<T>` is a generational value store and `ID<T>` is copyable index-plus-generation
 data. The store owns each `T`; an `ID<T>` never accesses `T` by itself. `add`
@@ -3265,7 +3217,7 @@ insert, or sort, so a handle never goes stale and needs no generation. A handle
 indexes only a table of its own row type: `Row<Node>` indexing a `Rows<Ty>` is
 E0112 at compile time. `add` panics past 4,294,967,295 rows. Row fields are
 meant to be scalars or `Row` handles, which a later column layout keeps one
-array per field (D-COLUMNS1). See
+array per field. See
 [`rows.jet`](../../Examples/Collections/Rows.jet).
 
 ### Transitive memory facts
@@ -3282,8 +3234,7 @@ makes through a `jet.runtime` door is toolchain code, not an open dispatch,
 and what the door reserves is counted where Core states it (an allocator
 constructor's literal capacity, at the constructor's call). An open-world
 dispatch needs a sealed target set or signed
-dependency summary; otherwise the strict fact is unprovable and rejected
-(D-AUTHORITY-MEM1, D-MEM-FACTS1). For `!Mem.Stack(above: N)`, an executable
+dependency summary; otherwise the strict fact is unprovable and rejected. For `!Mem.Stack(above: N)`, an executable
 build (one with a `run: fn` in its entry file or an Output entry) seals its own
 dispatch: a call through a trait value may run any implementation the program
 holds of the method, and a call through a function value may run any function
@@ -3297,8 +3248,7 @@ integrate: fn(e: ^Entity, dt: Float) -[!Mem.Alloc]> {
 }
 ```
 
-`!Mem.Stack(above: N)` bounds the stack every call path may take, in bytes
-(D-STACKBOUND1). Sema bounds each frame by a fixed allowance for call linkage
+`!Mem.Stack(above: N)` bounds the stack every call path may take, in bytes. Sema bounds each frame by a fixed allowance for call linkage
 and saved registers plus two slots for every parameter and checked value, each
 slot sized by the value's layout, and adds the deepest callee's path. In an
 executable build a call through a function or trait value, or a function
@@ -3316,8 +3266,7 @@ a frame over it is a compiler fault, an ICE (exit 101). Frames no stack denial
 reaches are not checked.
 
 `#MaxDepth(n)` on a function or method bounds its recursion: at most n calls of
-it are live at once on one thread, the first call included
-(D-RESOURCE-LIMIT1). Call n + 1 stops with the stack overflow report, E3012,
+it are live at once on one thread, the first call included. Call n + 1 stops with the stack overflow report, E3012,
 exit 70, before its body runs. Calls that return or stop count off, so the
 function may be called again. `#MaxDepth(0)` is E0930. In mutual recursion
 only the marked functions are counted. For `!Mem.Stack(above: N)`, every call
@@ -3359,14 +3308,14 @@ inside a lambda.
 
 The human aliasing rule is: while something is being changed, nobody else may be
 looking at it. Foreign `read` and `write` spellings are not Jet access syntax;
-under D-S14-PAUSE they receive ordinary parse errors, apart from a separately
-ratified narrow teaching diagnostic.
+they receive ordinary parse errors, apart from one narrow teaching
+diagnostic.
 
 ## Access sigils
 
 Access markers are prefix sigils on the type, not on the binding name. The
 unmarked type is the enforced read default; the only explicit access sigils are
-`^` for exclusive write and `^^` for take (D-MOVE-SIGIL1=A). They appear on
+`^` for exclusive write and `^^` for take. They appear on
 parameters, and a call writes `^` before each named argument it changes
 (`damage(^player, 3)`) while method receivers stay unmarked (`xs.push(4)`); a
 `^^` on a whole-name take argument is optional and checked when written.
@@ -3414,43 +3363,42 @@ The marks outside signatures are a receiver or argument mark at a writing call
 (`^buf.push(x)`, `fill(^xs)`), the changeable-name mark (`^count: 0`), and
 `task ^^name`. A write window is a method, not a mark: `edit:
 values[2..3].in_place()` binds a window, and `if shape.in_place() == { … }` is
-a match that writes into its subject (D-BIND-MARK1=A). `&` and `&&` are only
+a match that writes into its subject. `&` and `&&` are only
 operators.
 
 `.copy()` is a method call, not an access marker. Raw-pointer access (`p.*` or
 prefix `*x`) is a separate `#Unsafe`-gated mechanism. It does not change the
-parameter-access table (D-MEM1, D-COPY-WORD1=A, D-CAP9).
+parameter-access table.
 
 ## Boundary crossings
 
 Nothing foreign becomes a Jet value silently. Every crossing names its schema and
 leaves its fact. A boundary feature must occupy one row and state its time,
 schema, checker, evolution, and fact. A proposal that needs a new row or column
-returns to design review instead of creating a second boundary mechanism
-(D-BOUND-LAW1=A).
+returns to design review instead of creating a second boundary mechanism.
 
 | Time | Schema named by | Checked by | Evolves by | Fact left |
 | --- | --- | --- | --- | --- |
-| comptime — literal | the DSL type from D-TEXTHEAD-TYPE1 | the type checker and E2712 | source edits | the typed source expression; no runtime origin is needed |
-| build — manifest | the closed manifest vocabulary from D-CONF | manifest validation and registered errors | editions and explicit manifest changes | parsed manifest identity and its provenance |
+| comptime — literal | the DSL type its text head names | the type checker and E2712 | source edits | the typed source expression; no runtime origin is needed |
+| build — manifest | the closed manifest vocabulary | manifest validation and registered errors | editions and explicit manifest changes | parsed manifest identity and its provenance |
 | build — dependency | the lockfile entry and content hash | E1204 hash verification and the trust gate | re-resolution, lockfile update, or edition change | locked bytes, hash, and trust decision |
-| link — foreign signature | the binder descriptor from D-FFI-UNIFY1 | the language binder and link checks | explicit rebind or descriptor change | the foreign effect leaf and link provenance |
-| run — wire value | the target type with D-SERDE1 / D-ENC1 | typed decode and D-VALIDATE-DECODE1 `FieldError` values | named migration steps from D-MIGRATE1 and D-MIGRATE4 | the origin fact until successful typed decode |
+| link — foreign signature | the binder descriptor | the language binder and link checks | explicit rebind or descriptor change | the foreign effect leaf and link provenance |
+| run — wire value | the target type and its codec | typed decode and `FieldError` values | named migration steps | the origin fact until successful typed decode |
 
-The ratified instances use the same grid:
+The instances use the same grid:
 
 | Instance | Grid cell | Existing rule |
 | --- | --- | --- |
-| literal | comptime / typed literal | D-TEXTHEAD-TYPE1 and E2712 reject DSL bodies their type's `parse` refuses |
-| manifest | build / manifest | D-CONF names accepted fields and manifest diagnostics reject other shapes |
+| literal | comptime / typed literal | E2712 rejects DSL bodies their type's `parse` refuses |
+| manifest | build / manifest | the manifest vocabulary names accepted fields and manifest diagnostics reject other shapes |
 | dependency | build / dependency | E1204 binds resolved bytes to the lockfile hash; trust commands record the grant decision |
-| link | link / foreign signature | D-FFI-UNIFY1 gives a foreign declaration one binder descriptor and one effect leaf |
-| schema binder | link / foreign signature | D-BOUND-BIND1 turns a JSON, CSV, SQL DDL, XML, or proto schema into visible Jet source, hashed and stamped in its header |
-| wire | run / wire value | D-SERDE1 and D-ENC1 use `Dyn` and one typed codec path |
-| validation | run / wire value | D-VALIDATE1 accumulates `FieldError` values; D-VALIDATE-DECODE1 gives decode failures one shape |
-| migration | run / wire value | D-MIGRATE1 and D-MIGRATE4 apply named schema operations transparently through typed decode |
-| fact | all rows / fact | D-FACT-LAW1 and D-FACT-FLOW1 keep dataflow facts in the shared sema ledger |
-| trust | build / dependency | D-JPK-GRANTCMD1 and D-JPK-GRANTSCHEMA1 make authority explicit, reviewable, and revocable |
+| link | link / foreign signature | a foreign declaration has one binder descriptor and one effect leaf |
+| schema binder | link / foreign signature | the schema binder turns a JSON, CSV, SQL DDL, XML, or proto schema into visible Jet source, hashed and stamped in its header |
+| wire | run / wire value | serialization and encodings use `Dyn` and one typed codec path |
+| validation | run / wire value | validation accumulates `FieldError` values; decode failures have the same shape |
+| migration | run / wire value | migrations apply named schema operations transparently through typed decode |
+| fact | all rows / fact | dataflow facts stay in the shared sema ledger |
+| trust | build / dependency | trust grants make authority explicit, reviewable, and revocable |
 | error | checker column of every row | registered E-codes, `FieldError` values, and typed foreign errors name what failed and its repair path |
 
 The grid is a planning and proof obligation, not a runtime layer. Sema owns
@@ -3473,8 +3421,7 @@ tests](../../Tests/Cases/CLIPartsExpand/).
 Every function has an **effect set**: the ambient powers exercised by its body,
 such as filesystem, network, clock, or process access. Jet infers the set,
 propagates it through calls, and erases it before code generation. An empty set
-is purity; effects are not runtime values, handlers, or monads
-(D-EFF1, D-QUAL1, I3).
+is purity; effects are not runtime values, handlers, or monads.
 
 ### One rule on every rung
 
@@ -3520,8 +3467,8 @@ user-chosen dotted leaves, for example `FS.Read` or `Net.HTTP.Get`. The root
 must be one of those names; descendants are checked by tree ancestry, so a
 bound on `FS` covers `FS.Read`. Foreign-language names such as `FFI.Go` and
 `FFI.Py` are leaves beneath `FFI`; the parent covers the whole foreign-call
-tree. The Prelude also registers common leaves such as `FS.Read`,
-`FS.Write`, and `Time.Wait` (D-CASING1, D-EFFTREE1).
+tree. The Prelude declares its leaves, such as `FS.Read`, `FS.Write`, and
+`Time.Wait`, in [Compiler/Prelude/Effects.jet](../../Compiler/Prelude/Effects.jet).
 
 The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
 `Rand`, `Env`, `Exec`, `GPU`, `FFI`, `Browser`, `Panic`, and `Mem`
@@ -3530,7 +3477,7 @@ The compiler builds in the **machine effects**: `Net`, `FS`, `IO`, `Time`,
 [Core/Effects/Effects.jet](../../Core/Effects/Effects.jet) with `#FX(…)` above
 each one naming the machine effects it relies on: `DB` (with its cases
 `DB.Read`, `DB.Write`, and `DB.Schema`) on `Net` and `FS`, `Log` on `IO`, `FS`, and `Net`,
-and `Secret` on `Env`, `FS`, and `Net` (D-EFFTYPE-KERNEL1). A row that names
+and `Secret` on `Env`, `FS`, and `Net`. A row that names
 a service effect may also do what its list names, so a `-[DB]>` function may
 read a file; a body that reaches anything else is E0740. A service effect is
 a bare name everywhere. Denials keep checking what a body really reaches, so
@@ -3540,8 +3487,7 @@ while one that calls a driver that reaches the network is E0749.
 The Prelude writes each effect as a type implementing `Effect`, recognized by
 its in-body `impl Effect { … }` block. A struct is a root with no members; an
 enum is a closed family whose cases are its leaves. `irreversible: fn(self) ->
-Bool` says which effects a `#Transact` rollback can't take back, per case
-(D-DECL-TYPES1):
+Bool` says which effects a `#Transact` rollback can't take back, per case:
 
 ```jet
 FS: enum {
@@ -3600,7 +3546,7 @@ unknown root is a language error, not a new effect.
 
 A package writes its own effect the same way, as a *library effect*: a
 struct or enum that implements `Effect`, with `#FX(…)` above it naming the
-kernel effects it relies on (D-EFFTYPE-USES1, D-DECL-TYPES1):
+kernel effects it relies on:
 
 ```jet
 #FX(Net)
@@ -3618,7 +3564,7 @@ A row that names a library effect, or one of its cases, may do what its
 list names and nothing else: a body that reaches another kernel effect is
 E0756. Inside its package the name is bare; elsewhere it is qualified by the
 name the package is imported under (`graph.Query`), and the bare name there
-is E0119. Denials keep checking what a body really reaches (D-PROP1), so
+is E0119. Denials keep checking what a body really reaches, so
 `-[!Net]>` blocks a call into `Query`'s network work. A function uses a
 library effect when its row names it or one of its cases, so
 `-[!graph.Query]>` blocks every call that reaches such a function, and
@@ -3627,7 +3573,7 @@ itself; either is E0749. The list above a library effect holds no `!`
 entries (E0757).
 
 A *package effect* is a library effect that is a kind of another effect. Its
-`impl Effect` block names the parent with `parent:` (D-EFFECT-PKGLEAF1):
+`impl Effect` block names the parent with `parent:`:
 
 ```jet
 Audit: struct {
@@ -3655,7 +3601,7 @@ E0759 unless its row also names `billing.Audit` or `Log`.
 
 A library effect that is a struct with fields has *values*. A row may name
 one value by giving every field a literal, `-[Bucket{name: "photos"}]>`, and
-the bare type `-[Bucket]>` names every value (D-EFFTYPE-MODVALUE1):
+the bare type `-[Bucket]>` names every value:
 
 ```jet
 Bucket: struct {
@@ -3701,8 +3647,7 @@ writing stay free to change. Interactive debugger and `--pure` evaluation
 probes remain writes-only so inspecting live module globals stays possible.
 `Mem.Alloc(above: N)` and `Mem.Stack(above: N)` are the parameterized
 memory-denial spellings. An explicit memory, waiting, or panic denial still
-rejects a reachable operation
-(D-EFFTREE1, D-PANICROOT1, D-AUTHORITY-MEM1, D-AUTH-AMBIENT2).
+rejects a reachable operation.
 
 `Unsafe` is a deny-only row too: it is the fact that a function reaches
 `#Unsafe` code. A function that opens an `#Unsafe` gate itself (an
@@ -3713,15 +3658,14 @@ gates are vetted and sealed, so calling Core never reaches `Unsafe`.
 `-[!Unsafe]>`, a cap's `!Unsafe`, `authority: { deny: [Unsafe] }` and
 `--deny Unsafe` each refuse every such path with E0749, which prints the call
 path to the function that opens the gate and the gate's `file:line`. `Unsafe`
-never has to be granted, and naming it in a positive row grants nothing
-(D-MEMRAW-EFFECT1).
+never has to be granted, and naming it in a positive row grants nothing.
 
 The effect list below is the one list of effect roots: one row per root that
 the three effect sources declare (the machine effects, Core's service effects
 in Core/Effects/Effects.jet, and the metaprogramming effects in
 Core/Compiler/Meta.jet), in their canonical order, saying what the root
 covers. The roots keep their short words: `FS`, `Rand`, `Env` and `Exec`
-beside `Time` and `Browser` (D-EFFECT-ROOT-WORDS1). Core operations record
+beside `Time` and `Browser`. Core operations record
 these roots, and keep a more precise leaf when the operation supplies one.
 
 | Root | What it covers |
@@ -3792,13 +3736,12 @@ actually reads either capability.
 
 A read that only makes a collision-avoiding name, finds the program an `Exec`
 call starts, or inspects the running process belongs to the calling
-operation's effect (D-HOST-NONCE1=A). The temporary-name and atomic-write
+operation's effect. The temporary-name and atomic-write
 reads are part of `FS.Write`, the `PATH` lookup is part of `Exec`, and
 `/proc/self` reads are part of whatever call makes them. A name such a read
 makes is unspecified, so it differs from run to run. Reading the `/proc` entry
 of a child that an `Exec` call started, to enforce that call's memory or
-open-file limit, is part of `Exec` too, and the typed limit errors stay
-(D-HOST-NONCE2=A). The vault write lock reads no process entry: it is a
+open-file limit, is part of `Exec` too, and the typed limit errors stay. The vault write lock reads no process entry: it is a
 kernel lock, released when its writer exits. Any other host read either fits
 these rules or declares its own effect.
 
@@ -3819,8 +3762,7 @@ An effect argument names a scope from Core's scope kinds: a folder
 is one plain string, with no interpolation,
 quote or backslash; `Mem` and `Panic` take none. One covers rule
 (`Compiler/JetFoundation/Source/Policy/EffectScope.jet`) decides coverage for
-effect rows, denials and run grants, from three fixed laws
-(D-EFFECT-ARGS1):
+effect rows, denials and run grants, from three fixed laws:
 
 - A path covers by whole components after normalization: `templates/` covers
   `templates/home.html` but not `templates2/`, and `templates/../secret.txt`
@@ -3903,7 +3845,7 @@ only. An inline loop body runs under its function's row.
 
 ### Application authority
 
-Every effect is allowed unless code denies it (D-AUTH-DEFAULT1). With no
+Every effect is allowed unless code denies it. With no
 written authority, `jet run` grants every effect. Before the program's first
 instruction it prints one notice on stderr that names the program's inferred
 effects in plain words:
@@ -3960,7 +3902,7 @@ rows list are acknowledged and leave the notice, so a program whose package
 row covers what it reaches prints no notice. A `deny`, whether on a package,
 module, type or function, prohibits the denied effects for everything inside
 it, transitively, exactly as if every function inside wrote `-[!E]>`.
-Reaching one is E0749 with the call chain (D-AUTHORITY-DENYROW1). `jet new`
+Reaching one is E0749 with the call chain. `jet new`
 writes no authority row. A ceiling is something a team chooses to write; it
 is not the price of running.
 
@@ -3975,8 +3917,7 @@ limit, in place of `allow`: `grants: { json: [], dice: [Rand] }` lets `dice`
 use only `Rand` and `json` nothing, even when `allow` lists more, and what a
 line grants passes `deny` for that dependency (`Panic` is deny-only, so no
 line grants it). A dependency that reaches an effect outside its limit fails
-the build with E1220, naming the dependency, the effect and the call path
-(D-AUTH-DEFAULT1). A grant line is one the user writes; `jet add` writes
+the build with E1220, naming the dependency, the effect and the call path. A grant line is one the user writes; `jet add` writes
 none. See
 [`Examples/Modules/Packages/GrantLine`](../../Examples/Modules/Packages/GrantLine/package.jet).
 An effect a dependency declares as its own root, a kind of no Prelude effect,
@@ -3997,7 +3938,7 @@ Command-line authority uses one rights surface: `--allow <RIGHTS>` and
 or leaves, such as `--allow FS.Read,Time`. The spaced form is also accepted.
 `-A` (`--allow-all`) is `--allow` with every right; a deny still wins over it.
 The CLI has no per-effect flag family: all authority uses this one rights
-surface (D-RIGHTS-CLI1).
+surface.
 
 A file whose first line is a `#!/...` launch line, such as
 `#!/usr/bin/env jet`, is a script. A script follows the same rules as any
@@ -4121,13 +4062,12 @@ and the call chain to each effect, every name as the source spells it.
 
 A higher-order function's written effect row covers its own work, while a
 non-escaping rowless `fn` parameter that the helper only calls or forwards
-passes its effects through to each caller automatically (D-VIA-FATE1,
-D-ROW-CALLBACK1). A lambda is walked inline, so its effects are charged where
+passes its effects through to each caller automatically. A lambda is walked inline, so its effects are charged where
 it is written. Calling a lambda written in the function's body, through a `:`
 local bound to it, adds nothing more: a `-[IO]>` function may call a local
 lambda that prints. A directly named function contributes its known row.
-Writing `-[via f]>` is retired and diagnosed with E0748 (with a Safe fix to
-`-[]>`).
+`-[via f]>` is not an effect row; E0748 reports it with a Safe fix to
+`-[]>`.
 
 ```jet
 apply: fn(f: fn(Int) -[IO]> Int, x: Int) -[IO]> Int { f(x) }
@@ -4152,7 +4092,7 @@ invokes (E0712 / E0747). A callback parameter that escapes pass-through (stored,
 reassigned, or captured) requires a written row under an enclosing ceiling
 (E0743).
 
-Struct function fields follow the same rule (D-FNFIELD-ROW1): a lambda inside a
+Struct function fields follow the same rule: a lambda inside a
 struct literal is charged where written, and a non-escaping struct parameter
 passes through the fields it calls so each caller pays only for the lambdas it
 supplies. Once a struct value comes from storage or a function return, calling
@@ -4179,7 +4119,7 @@ that writes no row takes the trait's bound as its ceiling, so
 `DSL.parse` and `encode_hole` too.
 
 Trait values follow the same pass-through and storage-bound rule without
-whole-program implementer unions (D-DYN-CEILING1): a non-escaping trait-value
+whole-program implementer unions: a non-escaping trait-value
 parameter passes through so each caller pays for the concrete type it boxes. A
 trait value read from storage uses the trait method's declared row, else the
 trait's `#FX(…)` cap; with neither under an enclosing ceiling, E0743 reports
@@ -4225,7 +4165,7 @@ an all-zero shared secret. HKDF output is at most 8160 bytes. Argon2id accepts
 `memory * iterations <= 1048576`; salts are 8–64 bytes and output is 16–64
 bytes. Invalid expert parameters use the `CryptoError` family.
 
-A bound the compiler can see is checked at the call (D-CRYPTO-DIAG1=A): an
+A bound the compiler can see is checked at the call: an
 argument outside one of the bounds above, or outside `hkdf_sha256`'s 0–8160-byte
 length or `pbkdf2_hmac`'s 1–67108864-byte key length and at-least-one
 iteration count, is E2702 (`Crypto API misuse`, with the operation, the bound
@@ -4259,7 +4199,7 @@ exit, and publish with atomic no-overwrite semantics only after authentication
 and durable staging. Safe-open identity, framing, recipient, and authentication
 failures collapse to `FileCryptoError.OpenFailed`; no partial destination is
 published. A target without the required native bridge fails closed rather than
-claiming filesystem JETC support (D-CRYPTO-API1, D-CRYPTO-ENVELOPE2).
+claiming filesystem JETC support.
 
 ### HTTPS and graphics
 
@@ -4269,8 +4209,7 @@ loopback and existing endpoints. Handshake, trust, and missing-root failures
 are E4201, E4202, and E4203. Advanced client configuration belongs in
 `core.net.tls`. HTTPS serving is an explicit labeled argument:
 `Server.serve(addr, mux, tls: Server.tls(cert, key))`; an unlabeled TLS value is
-rejected so the transport choice is visible at the call site (D-TLS1,
-D-TLSSERVE1).
+rejected so the transport choice is visible at the call site.
 
 `core.ui` windows draw through the `Frame` of each loop turn, rasterized in Jet
 the same way on every backend.
@@ -4291,14 +4230,14 @@ need no effect, as are the CPU image functions (`gen_image_*`,
 scene-first: `game.Scene.new`, `scene.assets.image` and `sound`,
 `scene.input.bind`, `scene.component<T>()`, `scene.query<T...>()`,
 `game.Replay.record`, `game.Backend.headless`, and `game.run` provide
-deterministic headless replay with a frame hook (D-GAME1-3, D-RAY-API1).
+deterministic headless replay with a frame hook.
 
 ## Expert memory tier
 
 The low-level tier keeps ordinary Jet free of raw pointer syntax. `use core.mem`
 is the discovery gate for pointer types and operations; `#Unsafe("reason")`
 is the audit gate. A low-level operation outside the corresponding gate is a
-compile error, not an implicit capability escalation. (D-LL1, D-UNSAFE2)
+compile error, not an implicit capability escalation.
 
 ### Pointer operations and lifetime sentries
 
@@ -4325,7 +4264,7 @@ E3112 requires a nonempty reason. The audited example is
 A function marker `#Unsafe("reason") fn` makes the entire function body an
 audited contract. Its caller must itself be inside an enclosing unsafe region.
 The reason belongs to `#Unsafe`; there is no separate audit marker in the
-contract. (D-UNSAFE-REASON1=A)
+contract.
 
 ### Unsafe obligations
 
@@ -4345,17 +4284,16 @@ file fails closed. `jet inspect gates --kind unsafe FILE` reports each gate,
 operation, discharge state, and effective policy. Assertions erase in sema
 before the shared IR
 boundary. See
-[`Examples/LowLevel/UnsafeObligations.jet`](../../Examples/LowLevel/UnsafeObligations.jet). (D-UNSAFE-OBLIG1)
+[`Examples/LowLevel/UnsafeObligations.jet`](../../Examples/LowLevel/UnsafeObligations.jet).
 
 ### One audited-gate law
 
 Every deliberate gate uses the same organization → package → module →
-function → block tightening ladder. The policy keys are `unsafe`, `impure`,
-`nondeterministic`, `dependency_grant`, `build_flag`, `session_flag`,
-`trust_grant`, `force_pin`, `taint_scrub`, `duty_drop`, `state_transition`,
-`precision_demotion`, `structure`, `lint_allow`, `check_removal`, `link_override`,
-and `host_facts`. The first three retain
-their existing modes; every added key accepts `.GateOnly` (the default) or
+function → block tightening ladder. The policy keys and the scopes each accepts
+are the rows of `POLICY_RULES` in
+[`Policy.jet`](../../Compiler/JetFoundation/Source/Policy/Policy.jet). `unsafe`,
+`impure`, and `nondeterministic` have their own modes; every other key accepts
+`.GateOnly` (the default) or
 `.Forbid`. An organization's `.Forbid` cannot be widened by a package
 `.GateOnly` or a command-line allowance. Refusal reports the gate kind, its
 use site, and the owning policy file.
@@ -4378,7 +4316,6 @@ fix. Durable trust grants, dependency grants and `.Force` pins are checked
 before their writer publishes state; invocation choices are checked before
 dispatch. An ordinary deliberate `jet update jet` is not a forced pin.
 See [`Examples/ErrorsAndEffects/Effects/AuditedGateLadder.jet`](../../Examples/ErrorsAndEffects/Effects/AuditedGateLadder.jet).
-(D-GATE-LAW1=A)
 
 Each `#build.host.os` or `#build.host.arch` read is a `host_facts` gate at the
 reading expression: `jet inspect gates` lists it, and a package or
@@ -4387,9 +4324,7 @@ line, so a package can keep its build from depending on the machine running
 it. `jet build` of a package also records each read in
 `.jet/build/receipt.json` (`host_reads`: the source, its line, the fact and
 the value read) and adds `host:<fact>=<value>` to the reading source's check
-node, so the receipt of a build on another machine names other keys
-(D-BUILD-TOOLCHAIN1).
-
+node, so the receipt of a build on another machine names other keys.
 
 ### Explicit pointer casts
 
@@ -4397,7 +4332,7 @@ Jet has no compact cast-and-dereference operator. To reinterpret an address,
 first construct `mem.Ptr<T>.from_addr(addr)`, then use postfix `p.*` in the same
 audited region. The two operations make the cast and dereference obligations
 separate. The Jai comparison is illustrated by
-[`Examples/LowLevel/PointerCastDeref.jet`](../../Examples/LowLevel/PointerCastDeref.jet). (D-POINTERCHAIN1)
+[`Examples/LowLevel/PointerCastDeref.jet`](../../Examples/LowLevel/PointerCastDeref.jet).
 
 ### Raw pointer tools
 
@@ -4409,17 +4344,15 @@ address is its `None`, so `Val(mem.Ptr<T>.from_addr(0))` is `None`, and a
 present pointer is never null. Matching `.Val(p)` hands back the pointer
 itself, with no box to unwrap. See
 `Tests/Cases/UnsafeAndRuntime/an_optional_raw_pointer_is_none_when_null.case`.
-(D-RAWPTR2=A)
 
 `p.offset(n)` is the pointer `n` elements of `T` past `p`, at `T`'s List
 stride, and `p.byte_offset(n)` the pointer `n` bytes past it; `n` may be
 negative, and either way the result is a `*T`. Both are E3101 outside
 `#Unsafe`, since a step can leave the storage `p` names. A step is not checked
-where it is made. Under the memory sentry (D-MEM-SENTRY1), a read or write
+where it is made. Under the memory sentry, a read or write
 through the stepped pointer is checked like any raw access, so a read that
 runs past the end of a live local is a located R0801 fault. See
 `Tests/Cases/MemoryKernel/a_raw_pointer_steps_by_elements_or_bytes.case`.
-(D-RAWPTR2=A)
 
 `p.cast<U>()` is the same address as `p`, typed as a `*U`. It takes one type
 argument and no value arguments, and it is E3101 outside `#Unsafe`. A cast
@@ -4428,7 +4361,6 @@ the `*U` is a raw access at `U`'s size and alignment, so under the memory
 sentry a cast pointer that is not aligned for `U` is a located R0803 fault
 where it is read. See
 `Tests/Cases/MemoryKernel/a_raw_pointer_cast_reads_the_same_address.case`.
-(D-RAWPTR2=A)
 
 `mem.copy(to, from, count)` moves the bytes of `count` `T`s from `from` to
 `to` as one memmove, so the two ranges may overlap and the result is as if
@@ -4441,7 +4373,6 @@ Under the memory sentry, each whole range (`count` times `T`'s List stride
 bytes) is checked before any byte moves, so a range that runs past a live
 local is a located R0801 fault. See
 `Tests/Cases/MemoryKernel/a_raw_block_copy_and_fill_move_whole_ranges.case`.
-(D-RAWPTR2=A)
 
 `mem.list_append(values, from, count)` grows the List `values` by the
 `count` `T`s at `from` and gives `true`; `mem.list_copy(to, values, start,
@@ -4468,7 +4399,6 @@ E3101 outside `#Unsafe`. Under the memory sentry the bytes are a live
 allocation until their release and are quarantined after it, so a read
 through a kept copy of the pointer is a located R0802 fault. See
 `Tests/Cases/MemoryKernel/raw_heap_storage_is_taken_and_released.case`.
-(D-RAWPTR2=A)
 
 `mem.mapped(address, bytes)` and `mem.unmapping(address, bytes)` keep the
 memory sentry's account of an OS mapping. `mapped` makes the whole pages over
@@ -4500,7 +4430,6 @@ moved, consumed or closed (E0212), nor leave the scope that holds `owner`
 hands out ends with that handle. `mem.window` is E3101 outside `#Unsafe`,
 while reading the View it gives is not. See
 `Tests/Cases/MemoryKernel/a_raw_window_checks_each_index.case`.
-(D-RAWPTR2=A)
 
 ### Allocator families
 
@@ -4519,7 +4448,7 @@ across a task or channel rather than moving the allocator itself.
 `arena.reset()` retains backing storage for reuse. Terminal release uses the
 universal resource operation `close(allocator)`; `.free()` is not the
 allocator release spelling. Using an allocator after its move is E0121. The
-walkthrough is [`Examples/Memory/Allocation/Arena.jet`](../../Examples/Memory/Allocation/Arena.jet). (D-ALLOC1, D-ALLOC-C, D-ALLOC-D)
+walkthrough is [`Examples/Memory/Allocation/Arena.jet`](../../Examples/Memory/Allocation/Arena.jet).
 
 The fallible allocation family is separate from plain abort-on-failure calls:
 `List.try_new`, `List.try_with_capacity`, `try_push`, `try_reserve`,
@@ -4536,7 +4465,7 @@ Prelude's `impl AllocError -> Err` allocates nothing: its message is the
 static text `memory allocation refused`. A handler that needs the requested
 bytes handles the `AllocError` before it converts. A `Never!` function can't
 propagate it (**E2404**). See
-[`Examples/Memory/Allocation/TryAllocation.jet`](../../Examples/Memory/Allocation/TryAllocation.jet). (D-ALLOCFAIL1=A, D-ALLOC-FAIL1)
+[`Examples/Memory/Allocation/TryAllocation.jet`](../../Examples/Memory/Allocation/TryAllocation.jet).
 
 ### Arena regions and scope-bound views
 
@@ -4556,7 +4485,7 @@ applies. Views are non-reassignable, non-escaping locals, and analysis that
 cannot prove those properties is rejected. The example and diagnostics are
 [`Examples/Memory/Allocation/ArenaRegions.jet`](../../Examples/Memory/Allocation/ArenaRegions.jet),
 [`Tests/UI/arena_view_escape.stderr`](../../Tests/UI/arena_view_escape.stderr),
-and [`Tests/UI/arena_view_after_reset.stderr`](../../Tests/UI/arena_view_after_reset.stderr). (D-ALLOC2, D-REGION1)
+and [`Tests/UI/arena_view_after_reset.stderr`](../../Tests/UI/arena_view_after_reset.stderr).
 
 ### Memory, pointer, sentry, context, and cycle status
 
@@ -4595,14 +4524,11 @@ unbuilt:
   [`Examples/Concurrency/ContextTrace.jet`](../../Examples/Concurrency/ContextTrace.jet),
   [`Examples/Concurrency/ContextReads.jet`](../../Examples/Concurrency/ContextReads.jet),
   and [`Examples/Concurrency/ContextTaskInherit.jet`](../../Examples/Concurrency/ContextTaskInherit.jet).
-  Not built yet (`#5025`): library-wide allocator routing for every heap container inside `#Context(allocator:)` and `#Memo` context-keyed caching with `Context` removed from `EffectRoots`.
-  Not built yet (`#3502`): extended `#Context` visibility and task/FFI edges.
 - **Cycles**: Jet has no tracing collector. A write that can close a strong
   `Shared` cycle is rejected (E0221); intentional cycles use `Shared.Weak`
   back-edges, built and proven by
   [`Examples/Memory/Shared/SharedWeakCycle.jet`](../../Examples/Memory/Shared/SharedWeakCycle.jet).
 - **Memory ledger**: `jet audit memory` reads exercised unsafe-sentry ledgers.
-  Not built yet (`#6295`): `jet fix memory` exact repair and cross-run persisted memory ledger rows.
 
 ## Imports and visibility
 
@@ -4622,10 +4548,10 @@ use {
 A quoted path is relative to the directory of the file containing the `use`.
 The `.jet` suffix is implicit. A path cannot escape its project with `..`.
 The last path segment supplies the default namespace; `alias: path` gives
-either form an explicit alias (S16).
+either form an explicit alias.
 
 Two or more imports are written as one `use { … }` block with one row per
-line (#6542). A row is any import: a module path, `path#version`, a member
+line. A row is any import: a module path, `path#version`, a member
 list `path.[a, b]`, a quoted file, each optionally after `alias:`. A file may
 hold several blocks, and an inline module body takes its own. `jet fmt` writes
 a lone import on one line and two or more as a block. A `use` row binds its
@@ -4655,16 +4581,15 @@ list is an error, and an empty block is an error.
 
 An unquoted module name is resolved by recursively searching from the project
 root for `name.jet` and for `name/run.jet`; `core` is a compiler-provided
-namespace (S51).
+namespace.
 A realized `library` package is another module-search root, so its public
 items are used with the same `use package;` and `package.item` syntax. The
 package must already be realized: compilation does not realize dependencies on
-demand. An `executable` package belongs on `PATH`, not in `use`; refusing one
-named in an import is card #6040's work. If a package omits `kind`, its staged `bin/` output or top-level
+demand. An `executable` package belongs on `PATH`, not in `use`; naming one in an
+import is an error. If a package omits `kind`, its staged `bin/` output or top-level
 `run` function makes it an executable; otherwise it is a library. An explicit
 kind takes precedence. A single-file `jet run` or `jet build` still requires
-an executable entry point and reports **E0101** when it has no `run` function
-(U10, U17, D-LIB-USE, D-ILE1).
+an executable entry point and reports **E0101** when it has no `run` function.
 
 A dependency package is checked as its own package. When the dependency has
 errors, the importer reports them inline, followed by one **E0626** naming the
@@ -4673,13 +4598,12 @@ warnings stay with its own check. A path dependency declared by a dependency
 must stay below that dependency's directory (**E1223**) unless the root
 package declares the same directory itself, or reaches its sibling directory
 through an explicit out-of-tree path dependency. This lets sibling packages such as
-`Compiler/JetLexer` and `Compiler/JetFoundation` share a dependency
-(D-MOD-CYCLE1). The host reads only the declared, reachable path-dependency
+`Compiler/JetLexer` and `Compiler/JetFoundation` share a dependency. The host reads only the declared, reachable path-dependency
 closure; opening that closure never fetches a source or contacts the network.
 The UI fixture is
 `Tests/UI/DependencyPackageErrors/`.
 
-A package is one namespace (D-MOD-CYCLE1=A). A package is a directory with a
+A package is one namespace. A package is a directory with a
 `package.jet`, holding every `.jet` file below it except the files of nested
 packages, or a single file that begins with a `package: { }` header. Its
 files see each other's top-level names without any
@@ -4690,7 +4614,7 @@ import files by relative path. Files of one package may refer to each other
 in a cycle; packages themselves are acyclic, and one package uses another
 with `use package.[names]`, which reaches every name of the dependency outside its `priv` and `priv(package)` modules, in
 any of its files. An executable package has one `run: fn`, except that each
-file an `outputs:` entry names keeps its own `run: fn` (owner ruling B); a
+file an `outputs:` entry names keeps its own `run: fn`; a
 library package has none (**E0625**). An `outputs:` entry `file.callable`
 names the member file whose stem is `file`, at any depth, and a callable it
 declares. The UI fixtures are `Tests/UI/PackageFileImport/`,
@@ -4711,7 +4635,7 @@ score: scoring.score(91);
 ```
 
 Every declaration and struct field is public by default and crosses a file
-boundary (S18, D-VIS-MODULE1). Privacy belongs to a `priv module`, whose
+boundary. Privacy belongs to a `priv module`, whose
 contents only its enclosing module uses, and to a `priv` struct field, which
 only its type's module reads and writes.
 
@@ -4735,8 +4659,7 @@ and **E0606** (ambiguous module). The executable import example is
 
 ### Code modules
 
-Code modules use `module` where Rust uses `mod`, and `.` where Rust uses `::`
-(D-MOD1). The path-import form above remains the short form for importing one
+Code modules use `module` where Rust uses `mod`, and `.` where Rust uses `::`. The path-import form above remains the short form for importing one
 file.
 
 ```jet
@@ -4765,9 +4688,9 @@ has the same meaning after `use` and in an expression such as
 `point.[x, y]`; use entries may also have aliases and dotted paths. Wildcard
 imports are rejected with **E0612**. An unqualified import of an undefined
 member is **E0611**, and importing an item from a module that is not in scope is
-**E0610** (D-MOD2).
+**E0610**.
 
-Declarations are public by default (S18, D-VIS-MODULE1, D-VIS-ITEM1). `priv`
+Declarations are public by default. `priv`
 is the only hiding form: a `priv` declaration at the top level of a package is
 usable by every file of that package, and inside a module by that module and
 its children (`priv(package)` there widens it to the package). `priv name:
@@ -4786,7 +4709,7 @@ siblings call each other freely.
 A member import names any top-level declaration: a function, type, enum,
 trait, tag, protocol, or constant. A constant is declared like any other item,
 `MAX_ITEMS: 8`, and is read qualified (`limits.MAX_ITEMS`) or by name after
-`use limits.[MAX_ITEMS]` (3A). A `use` inside an inline-module body follows the
+`use limits.[MAX_ITEMS]`. A `use` inside an inline-module body follows the
 same rule.
 
 A module is a value: its `core.meta` `Module` record. `m: text` binds the
@@ -4828,7 +4751,7 @@ A field of a struct is a value only where a `FieldRef` is expected. The
 prelude's `FieldRef<Model, T>` names one stored field of `Model` whose type is
 `T`: where a `FieldRef<M, T>` parameter, field or result is expected, a bare
 `.name` names `M`'s stored field `name`, visible where the dot is written, and
-settles `T` as that field's type (D-FORM-FIELD1=A). A library reads the
+settles `T` as that field's type. A library reads the
 field's declared name with `field.name()`, so `form.validate(.carrier, on:
 .Blur, with: check)` names `ShipForm`'s `carrier` field. A name `M` doesn't
 declare reports **E0302** at the selector and lists `M`'s fields; a computed
@@ -4859,8 +4782,7 @@ See [`KeyPaths.jet`](../../Examples/Types/KeyPaths.jet).
 
 An `impl` head that names a declaration through a module alias binds the alias
 to the segment after it: `impl types.Span { ... }` extends `types.Span`, and
-`impl Local.types.Named { ... }` implements `types.Named` for `Local`
-(D-IMPLDOT1).
+`impl Local.types.Named { ... }` implements `types.Named` for `Local`.
 
 A directory module exposes a child only through an explicit re-export, a
 bare-path declaration:
@@ -4875,7 +4797,7 @@ parent directory's surface, and neither does the child module itself: when
 from outside, as `text.wrap.wrap("hi")`, reports **E0605**.
 
 A file and the item it re-exports may share a name, as `wrap` does above. The
-re-exported item then owns the name in the parent (D-MOD-NAMESPACE1):
+re-exported item then owns the name in the parent:
 `text.wrap("hi")` calls the function, and inside `text/module.jet` the plain
 name `wrap` is the function too. The file is still reached where a module is
 expected, at the start of a `use` path such as `use wrap.decorate`. Any other
@@ -4886,14 +4808,12 @@ pair of equal names stays **E0105**.
 Re-exported calls retain the defining function's borrow and move rules.
 Examples covering file modules, inline modules,
 qualified and grouped imports, and re-exports are in
-`Examples/Modules/` (D-MOD4).
+`Examples/Modules/`.
 
 ### Generic modules
 
 A generic module is a module template with type parameters and compile-time
-value parameters. Applying it creates a specialized ordinary module
-(D-GENMOD1, D-GENMOD2, D-CONF-GENSPELL1, D-GENMOD-VALUE1, D-GENMOD-BODY1,
-D-GENMOD-IDENTITY1).
+value parameters. Applying it creates a specialized ordinary module.
 
 ```jet
 cache: module<K: Hash>(capacity: Int) {
@@ -4925,7 +4845,7 @@ specialization; different arguments or a different template definition produce
 different instances. Semantic checks reject invalid targets, arity, bounds,
 value kinds and types, scope, and cycles with **E0850**–**E0853** and
 **E0855**–**E0857**; a specialization identity collision is an internal
-compiler error (exit 101; card #521). The
+compiler error (exit 101). The
 value-argument example is `Examples/Modules/FactValueArguments.jet`.
 
 An instance's member bodies are its template's text, checked once per
@@ -4943,7 +4863,7 @@ as `Int.parse(text)`.
 ## Composable configuration modules
 
 A `module` declaration can contribute typed values to reserved configuration
-namespaces. Several modules may share a file (U3).
+namespaces. Several modules may share a file.
 
 ```ebnf
 module       = "module" dashed-name "{" contribution* "}" ;
@@ -4956,14 +4876,13 @@ Package, module, image, and environment names may use kebab case, for example
 `web-app: module`, `env.web-tools`, and `image.devhost-oci`. A hyphen joins
 segments only when it is adjacent to both; `a - b` remains subtraction. Code
 identifiers—variables, fields, types, and functions—remain plain identifiers.
-Leading, trailing, and doubled hyphens are invalid (S84).
+Leading, trailing, and doubled hyphens are invalid.
 
 Automatic discovery skips a declaration whose declared name begins with `_`:
 `_name: module { ... }`. An explicit `use project._name` is still allowed under
 ordinary visibility rules. The name, not the filename or scan order, controls
 discovery; `jet project parts --skipped` lists omitted declarations. Duplicate
-declared names conflict even when one is omitted from discovery
-(D-SHAPE-MODULEINTERNAL1=A). `jet project parts` names each part by its path in
+declared names conflict even when one is omitted from discovery. `jet project parts` names each part by its path in
 the name ledger, the spelling hover, reflection and diagnostics use: a file is
 its module path (`one.jet` is `one`) and a declared module follows it
 (`shapes.jet`'s `geo: module` is `shapes.geo`).
@@ -4975,7 +4894,7 @@ shorthand; the structured `Prompt` value selects label/path and stripping
 modes. The shell hook command is `jet env hook <shell>` for `bash`, `zsh`, or
 `fish`; the hook is opt-in, restores the prior shell outside an environment
 tree, and honors a non-empty `JET_ENV_DISABLE`. Activation of a trust-sensitive
-environment uses the normal trust gate (D-ENVHOOK1=A).
+environment uses the normal trust gate.
 
 ### Images and package adapters
 
@@ -4991,15 +4910,14 @@ members are available to a `Recipe.build` `.exec` step. `Recipe.copy()`,
 `Recipe.prebuilt(bin:, as:)`, and finite `Recipe.build` steps (`.fetch`,
 `.exec`, `.install`, and `.install_tree`) produce ordinary hangar packages
 through the same store and lock path as other packages. `jetpack add <ref>
---adapt` writes a draft adapter and does not execute upstream code (U20).
+--adapt` writes a draft adapter and does not execute upstream code.
 
 Direct providers verify their source and closure before projection. For example,
 the LuaRocks reference has the exact `<name>@luarocks#version=<version>` shape;
 source SHA-256 values, dependency closure, and the qualified reference are
 recorded in `.jet/lock`. Mutable refs, unsupported native-build metadata,
 cycles, unsafe archive paths, source drift, and cache tampering fail closed.
-Offline reuse verifies sealed Hangar output without contacting the repository
-(D-JPK-PROVIDERS2).
+Offline reuse verifies sealed Hangar output without contacting the repository.
 Every provider whose metadata Jetpack federates is also a `@source` word. A
 direct root without a native realization path, such as `@maven` or
 `@homebrew`, fails closed instead of falling through to Nix.
@@ -5012,7 +4930,7 @@ unsupported expressions. Package search and information commands read local
 they do not fetch. `jet env info [--env <name>] [--preset <name>] [--json]` is a
 read-only report of one selected environment plan: package references, typed
 service facts, jobs and checks, variables with source labels, managed files,
-and integrations. It does not realize, start, or apply anything (U23, U26/#789).
+and integrations. It does not realize, start, or apply anything.
 `jet env fetch-toolchain` downloads this jet's C toolchain pack into the Hangar
 ahead of the first `jet cc`, so later C builds work offline
 ([`Reference/cc-driver.md`](Reference/cc-driver.md)).
@@ -5033,7 +4951,7 @@ source patch. Workspace-wide unfree review uses `policy.allowUnfree`.
 does not create hidden state. Patch application is deterministic unified-diff
 application. `jetpack explain package-overlay:<overlay>:<package>` reports the
 provider, channel, policy fingerprint, and update command from that source
-policy (D-JPK-OVERLAY1).
+policy.
 
 ### Explanations, provenance, and offline operation
 
@@ -5045,27 +4963,25 @@ closure edges, liveness roots, and rebuild checks. The causal forms
 one view, and `jet explain <ref> --json` emits the stable `jet.report/v4`
 projection. `jet inspect provenance` reads the one lock-backed provenance
 record for each dependency and shows integrity, transparency, publisher, and
-build-attestation facts; present evidence is labeled `verified` or `recorded`
-(U27).
+build-attestation facts; present evidence is labeled `verified` or `recorded`.
 
 Mutation output plans before applying. `-y` and `--yes` are equivalent; a
 non-interactive mutation without either prints the plan and makes no change.
-The plan rows use `+`, `-`, and `~` in colored and plain output (D-FE-CLI1).
+The plan rows use `+`, `-`, and `~` in colored and plain output.
 One-shot Jetpack commands are user-owned and coordinate with file locks; they
 do not require a resident daemon, a root-owned Hangar, or a privileged helper.
 Linux recipe execution uses the Bubblewrap boundary and refuses an executable
 action with **L0205** when that backend is unavailable; requiring the backend
-through configuration reports **E1275** before launch (U28).
+through configuration reports **E1275** before launch.
 
 `jet trust list`, `jet trust explain [<grant>]`, `jet trust grant <grant>
 [--scope user|repo]`, and `jet trust revoke <grant>` operate on package, build,
 environment, service, image, and fleet authority grants. Trust decisions
 are `allow`, `prompt`, or `deny`; provenance requirements are `none`, `logged`,
 or `attested`. The grant store accepts the existing `hash:` and `pattern:`
-records (U19). A `package.jet` authority policy may set `authority.trust`
+records. A `package.jet` authority policy may set `authority.trust`
 defaults and per-profile, service, provider, and `require` decisions. An absent
-`require` means `none`; unknown authority fields are manifest errors
-(D-JPK-GRANTCMD1/SCHEMA1).
+`require` means `none`; unknown authority fields are manifest errors.
 Lock-backed provenance reports integrity, transparency, publisher, and
 build-attestation facts; present evidence is labeled `verified` or `recorded`,
 and integrity failures remain **E1204**. Lints warn by default, while
@@ -5075,13 +4991,11 @@ and integrity failures remain **E1204**. Lints warn by default, while
 an unused private function (L0104) and the other cleanup, style and cost lints
 (Docs/Spec/diagnostics.md) are warnings that `jet fix` prunes where a Safe edit
 exists and that `--deny-warnings` refuses; a `--release` build keeps them
-advisory. Host policy can narrow but not widen that rule
-(I1, I8, D-BOUND-PROV1, D-LINTPOLICY1=A, D-NO-WARNINGS1=A as amended by
-D-LINT-TIERS1=A, D-JPK-POLICYSURFACE1).
+advisory. Host policy can narrow but not widen that rule.
 
 Once a package is realized, realize-class operations can reuse it with
 `--offline`. Network-class operations reject `--offline`; a missing local
-object reports **E1276** rather than fetching (U29).
+object reports **E1276** rather than fetching.
 
 ### Services, secrets, and vault keys
 
@@ -5094,8 +5008,7 @@ services: {
 ```
 
 They are managed with `jetpack services up`, `down`, `health`, `logs`, and
-`wait`. They are project-local processes, not system services
-(D-JPK-SERVICE1).
+`wait`. They are project-local processes, not system services.
 
 A `secrets` map contains secret metadata or a read-time composition. The
 compiler checks declaration types, duplicate names, environment labels,
@@ -5104,8 +5017,7 @@ known profile checks allowed environments; a dynamic profile defers that check
 to activation. A missing required entry reports **E1263** with its name and
 environment. Compositions resolve on each `core.crypto.vault.get` read and
 derive the result in memory. Plans, diagnostics, logs, fixtures, snapshots,
-and audit events contain names and sorted input names, never secret values
-(D-JPK-SECRETMETA1=B, D-JPK-SECRETCOMPOSE1=D).
+and audit events contain names and sorted input names, never secret values.
 
 `core.crypto.vault` persists `SigningKey` and `X25519SecretKey` behind immutable
 `KeyRef<T>` handles. Reads, preparation, authorization, and commits require
@@ -5114,7 +5026,7 @@ move-only `MutationPlan<T>`, authorize its exact native preview into a one-use
 `VaultWrite<T>`, then consume the write and plan in order. Rotation creates a
 new generation and retires the previous active generation; an exact retired
 reference still loads, while a revoked reference fails before key bytes are
-copied (D-CRYPTO-VAULT1=A).
+copied.
 
 String secrets and typed keys share the age-encrypted `.jet/secrets.age`
 artifact but use separate namespaces. Its authenticated plaintext is the
@@ -5158,7 +5070,7 @@ containing `ref` fields, a trait value, a value of a type declared `#Local`
 (or a value that holds one), or a closure with non-sendable captures
 cannot cross. Give ownership to a child with `task ^^name`, make an immutable owned
 snapshot with `freeze`, or use `Shared` and a lock for deliberate shared
-mutation (D-CONC-CROSS1).
+mutation.
 
 Generic code is held to the same rule through its type arguments. A generic
 function that moves a value of its type parameter into a task, out of one,
@@ -5176,14 +5088,14 @@ after the lexical group ends because no task can write through it. Writing the
 root, a field, or an index is **E1113**. Freezing a frozen value is the
 identity; freezing a value containing a lock-backed `Shared`, a resource, or
 another non-clonable value is **E1114**. Other crossing failures remain
-**E1102** (D-CONC-FREEZE1=A).
+**E1102**.
 The freeze site follows bindings and place projections, including captured
 values. Mutating methods and write windows report the same E1113 with the
 original freeze location; a control-flow merge preserves the proof only when
 every reaching path carries a frozen value.
 
 `task ^^name { ... }` consumes `name` into the child. Using `name` after child
-creation is the ordinary **E0121** use-after-move (`D-CALLSITE-MARK3=A` also
+creation is the ordinary **E0121** use-after-move (a call site likewise
 uses `^` for write arguments and optional `^^name` for whole-name takes).
 `Shared` and `Cell` retain their synchronized and local-only semantics.
 
@@ -5224,7 +5136,7 @@ failure out of the body. The example and golden output are
 `handle.detach()` consumes the handle and lets the task run in the background;
 it discharges the same duty. Detach is sound only when the child owns all data it
 can use. A detached child that captures or returns a `view` borrow reports
-**E1106**; another sendability failure reports **E1103** (D-DETACH1).
+**E1106**; another sendability failure reports **E1103**.
 
 Task handles expose `pause()`, `resume()`, and `cancel()`. `tasks.yield_now()`
 cooperatively yields at a wait point, `tasks.current_task()` returns the
@@ -5234,9 +5146,9 @@ tasks), `tasks.cpu_ns()` reads the running task's own CPU clock, and
 its next wait point until `resume()`; it is scheduler state, not a flag the
 application must poll. A task that reaches no wait point, such as a loop
 that only computes, keeps running under the default pause. Task failure uses
-`TaskFailure` (D-COROUTINE1).
+`TaskFailure`.
 
-`pause(mode: .CheckLoops)` is the strong pause (D-TASK-PAUSE-TIER1). Its
+`pause(mode: .CheckLoops)` is the strong pause. Its
 argument is the compiler-owned enum `TaskPauseMode`: `.WaitPoints`, the
 default, or `.CheckLoops`. A strong pause also holds the task at its next
 check. Every loop iteration starts with a check, and so does every call of a
@@ -5247,8 +5159,7 @@ some task is stopped from outside, interrupted, canceled, given a deadline,
 strongly paused or asked for its turn, the native check that starts an
 iteration or a call costs one load and one branch.
 
-Cancellation is preemptive at wait points and at checks (D-CANCELMODEL1=C,
-amended by D-TASK-SLICE1=A). The wait points are channel send and receive,
+Cancellation is preemptive at wait points and at checks. The wait points are channel send and receive,
 `time.sleep`, task join, a select arm, and I/O. A canceled task unwinds at
 the next wait point or check, whichever comes first, and runs Drop-backed
 cleanup, so a loop or a recursion that only computes stops at its next
@@ -5260,7 +5171,7 @@ next iteration, so `task.race` returns once its winner does. A canceled
 `task.all` member reports `Canceled`. Canceling a task also cancels every
 unfinished child of each `task.group` it has open outside `#Shield`, and
 through their own groups every unfinished descendant, even when the cancel
-arrives while the task waits at a group's closing brace (D-GROUP-CANCEL1=A).
+arrives while the task waits at a group's closing brace.
 A deadline (`#Deadline(limit)`, `task.timeout`) that passes is delivered
 the same way: at the next wait point or check, as E3003, so a handler busy in
 a loop stops at its deadline. A timer marks the task when its deadline
@@ -5274,7 +5185,7 @@ A task waiting at that point unwinds at its wait, and a task busy in a loop or
 a recursion at its next check; each runs its cleanup. A task that reaches
 neither a wait point nor a check within the second is abandoned, and the process
 exits around it. Leaving tasks parked at exit is not an error. An explicit
-`process.exit` or a fatal stop neither cancels nor waits (D-EXIT-TASKS1=A).
+`process.exit` or a fatal stop neither cancels nor waits.
 
 `#Shield { ... }` defers cancellation or a blown deadline until the lexical
 critical section exits. It takes no arguments, nests, and always restores its
@@ -5284,7 +5195,7 @@ normal exit. Outside a task it is a transparent block; at comptime it has no
 scheduler effect. Cleanup reached during an unwind completes its wait normally
 rather than starting a second unwind; a failure already propagating is not
 replaced. Generator completion notification still runs while its producer is
-canceled (D-CANCELMODEL1=C, D-SHIELDNAME1=A).
+canceled.
 
 ### Channels
 
@@ -5304,13 +5215,13 @@ A send the channel refuses, because every receiver has closed or the waiting
 sender was canceled, fails with core.prelude's `SendError<T> { value: T }`,
 which hands the unsent value back: `tx.send(job) !! retry(err.value)`. A bare
 send propagates it, and it converts to the default `Err` as
-`send on a closed channel` (D-SEND-ERROR1=A).
+`send on a closed channel`.
 Channel payloads must be sendable (**E1102**). `channel<T>(capacity: N)` adds a
 bounded buffer of `N >= 1` values; a literal capacity below 1 is **E0395** and a
 run-time capacity below 1 stops the program, never clamping. Seed a channel with
 `N` tokens when at most `N` workers may be
 active; `Examples/Concurrency/Parallel/BoundedWorkers.jet` demonstrates the
-pattern (D-CONC-CHAN1).
+pattern.
 
 ### Bounded buffering law
 
@@ -5320,8 +5231,7 @@ Only `AsyncEvent` may discard a payload, and only when its immutable
 and preserves the payload. A channel is typed work transfer; its capacity
 bounds queued memory and producer pressure. An `AsyncEvent` is an asynchronous
 many-subscriber occurrence stream, so its explicit pressure choice is visible
-in its dispatch report. No other primitive gains an overflow option (D-EVENT2,
-D-TASKRUNTIME1).
+in its dispatch report. No other primitive gains an overflow option.
 
 Both queue APIs call the numeric bound `capacity`:
 `channel<T>(capacity: N)` and `AsyncPolicy{ capacity: N, overflow: ... }`.
@@ -5349,20 +5259,19 @@ Jet primitives. A future lossy log sink requires an explicit owner decision.
 written on the function). A `Duration` counts from entry; an `Instant` is the
 point on the monotonic clock (`time.instant()`) the work must finish by. A
 nested deadline can only shorten the one in force: the earliest wins, and the
-enclosing deadline returns when the block or function exits (D-DEADLINE-ONE1).
+enclosing deadline returns when the block or function exits.
 Wait and I/O points inherit it, including task joins, channel receive,
 `time.sleep`, and network reads and writes. An expired wait whose operation
 returns a typed error (a network read, an HTTP request) returns it; any other
-wait emits **E3003** and exits with the runtime error code (D-DEADLINE1).
+wait emits **E3003** and exits with the runtime error code.
 A join that starts before the deadline returns the result of a task that
 has returned, even when its joiner wakes only after the deadline; it emits
 E3003 for a task still running or stopped at the deadline.
-A typed timeout delivers that deadline. The loop and call checks
-(D-TASK-SLICE1) do not deliver it again, so the code can handle the error.
+A typed timeout delivers that deadline. The loop and call checks do not deliver it again, so the code can handle the error.
 A later wait point still does, and so does a deadline that is set or
 restored after it.
 
-Code reads the task context as `context.<field>` (D-CONTEXT1).
+Code reads the task context as `context.<field>`.
 `context.deadline` is the installed absolute wall-millisecond deadline as an
 `Int?`, `None` outside every `#Deadline` block or function and `task.timeout`;
 a task reads the deadline it was spawned under. `context.thread` is the
@@ -5391,7 +5300,7 @@ A C callback reads no context. C calls it on a thread it chooses, where no
 Jet task runs and there is no context record. A `context.<field>` or
 `context.get(key)` read in the body of a function or lambda passed as a C
 callback is **E3218**, which names the read and the callback. A call is
-already outside the callback subset (**E3203**, D-CABI-CALLBACK1), so no
+already outside the callback subset (**E3203**), so no
 callback reaches a read through a function it calls.
 
 A package declares its own context values with `#ContextKey` on a module
@@ -5677,15 +5586,14 @@ fold accumulator. Effects already performed outside the returned collection
 are not rolled back. Ordinary mutable captures, hidden callback capture facts,
 non-sendable values, and function-typed worker values are rejected with
 **E1101** or **E1102** before code generation; there is no implicit
-serialization or capture merge (D-PARCAPTURE1=D).
+serialization or capture merge.
 Workers may borrow sendable mutable module globals for reading with zero copies,
 while direct or transitive writes to changeable module globals report **E1101**.
 
 ### Structured tasks and combinators
 
 `all`, `race`, `any`, and `group` become concurrency combinators only after
-`task.`. Each branch starts one child
-(D-CONC-SPAWN1=D, D-CONC-FAIL1=A, D-CONC-JOIN1).
+`task.`. Each branch starts one child.
 
 ```jet
 one: task work()
@@ -5726,8 +5634,7 @@ under a finite address-space limit at a hundredth of it; a constant `stack:`
 outside 1 byte to 8 GiB is **E0112**, and a web target refuses any task group
 (so any `stack:`) with **E-WEB-UNSUPPORTED**, since a browser task has no
 thread or stack of its own. Both
-arguments may be given, in either order, at most once each
-(D-THREAD-STACK1=A). The group owns and joins every child created in its
+arguments may be given, in either order, at most once each. The group owns and joins every child created in its
 body, and its closing brace waits for all of them however the body is left.
 How the group reads its own block exit decides whether it cancels them
 first: a failure leaving the block (a `return Err(…)` or a `!` propagation
@@ -5768,7 +5675,7 @@ Crawler: struct {
 `Group` is not allowed in a struct field, return type, local annotation,
 lambda parameter, alias, or aggregate. A lambda cannot capture the group
 handle. A method receiver does not retain the group, and a spawn through a
-`Group` parameter still owns its captures (D-CONC-GROUP1=A).
+`Group` parameter still owns its captures.
 
 #### The `#Task` marker
 
@@ -5823,12 +5730,11 @@ way: a child that captures it holds a loan on the place it looks into until
 the join, and its elements must be sendable. The halves of `split_write` and
 windows over constant ranges that do not meet are disjoint. Two children
 holding one written window, or a parent read of the lent place inside the
-group, report **E1101** (D-TASK-WINDOW1=A).
+group, report **E1101**.
 
 An owner declared inside the group drops before the group can join it, and a
 `Group` passed as a parameter joins in another frame; both cases report
-**E1102**. Channels and task bodies still require sendable owned values
-(D-TASKBORROW1=A).
+**E1102**. Channels and task bodies still require sendable owned values.
 
 Mutable module globals (`^name: value` and `#Persist ^name: value`) participate
 in the same group-loan discipline. Inside a lexical `task.group`, children may
@@ -5862,18 +5768,16 @@ if {
 ```
 
 The table compiles to one wait, so testing a source and then reading it cannot
-race. Cancellation at the wait follows the cancellation rules above
-(D-CONC-CHAN2=D, D-CONCSELECT1=A).
+race. Cancellation at the wait follows the cancellation rules above.
 
 The scheduler is M:N: tasks park at channel, timer, and I/O waits instead of
 blocking OS threads. Native pollers are `epoll` on Linux, `kqueue` on macOS and
 BSD, and IOCP on Windows. Task-local failures unwind into the scheduler so a
-sibling combinator can report a task panic without exiting the process early
-(D-ASYNCRT1=A). A task that has run a whole time slice on its thread while
+sibling combinator can report a task panic without exiting the process early. A task that has run a whole time slice on its thread while
 other tasks wait for one gives its thread to them at its next check, a loop
 iteration or a call of a function that can call itself, and continues later,
 so busy tasks cannot hold a runnable task back beyond a bounded number of
-slices (D-TASK-SLICE1=A).
+slices.
 
 ### Deadlock stance
 
@@ -5888,7 +5792,7 @@ programs. Tasks, groups, join duties, and channels specify ownership,
 lifetime, and wait behavior; they do not prove progress. A deadline or
 cancellation can bound a wait; neither makes a deadlock successful.
 
-The runtime stops the wait cycles it can see (D-DBG-DEADLOCK1=A). A task
+The runtime stops the wait cycles it can see. A task
 that blocks with no deadline outside a shield records what it waits for: a
 joined task, the task holding the edit permit of a `Shared<T>` it reads or
 edits, or every task holding a `Sender` of the empty channel it receives
@@ -5921,7 +5825,7 @@ writes the typed dump that every observed stop writes. The cycle's other
 tasks wait where they waited until the dump is written, so `jet debug` shows
 every task of the cycle with its frames and typed locals. A `Task` shows as
 its task and a `Sender` or `Receiver` as its channel. A run without
-observation prints the report and writes no dump (D-OBSERVE-FLIGHT1=B). Case:
+observation prints the report and writes no dump. Case:
 [`Tests/Cases/Debug/deadlock_dump_holds_every_task.case`](../../Tests/Cases/Debug/deadlock_dump_holds_every_task.case).
 
 The runtime counts which task holds each `Sender`: where it is made, cloned,
@@ -5935,7 +5839,7 @@ cancel ends: joining a task after `cancel()` while it receives from a
 channel only the joiner sends on is no cycle.
 
 See [channel buffering](#bounded-buffering-law) and
-[concurrency boundary safety](architecture.md#concurrency-boundary-safety).
+[concurrency boundary safety](architecture.md#concurrency-and-reactive-boundaries).
 
 ## Core library
 
@@ -5946,7 +5850,7 @@ numeric, and encoding operations. `core.encoding` uses one `Dyn` value for
 JSON, CSV, TOML, and YAML and supports `#Codable`. Every fallible call returns
 `T E!`; pass it up with `!` or `!(text)`, or recover it with `!!` or a pattern test. Importing
 a core namespace does not by itself emit every helper: code generation keeps
-the helpers a program calls (D-CORENS1, D-CORENS-CANON1).
+the helpers a program calls.
 
 Core surface diagnostics and examples are exercised by the `Tests/UI/core_*`
 fixtures.
@@ -5962,26 +5866,15 @@ buffer.write([65, 66])
 print(buffer.string())
 ```
 
-Constructors are `Bytes.new()`, `Bytes.with_capacity(n)`, and
-`Bytes.from(bytes)`. The write family includes `write_u8`/`write_byte`,
-width-specific `write_u16_*`, `write_u32_*`, and `write_u64_*`,
-`write_bytes`/`write`, and `write_to`. Cursor operations include `position`,
-`eof`, `seek`, `rewind`, `read`, `read_byte`/`next`, `read_bytes`,
-`read_string`, `get`, and `first`.
-
-String-like operations decode UTF-8 lossily and then use String behavior:
-`contains`, `starts_with`, `ends_with`, `trim`, `trim_start`, `trim_end`,
-`to_lower`, `to_upper`, `to_title`, `title`, `replace`, `split`, `join`,
-`lines`, `index_of`, `last_index_of`, `is_ascii`, `to_string`/`string`, and
-`parse`. Lifecycle and inspection operations include `flush`, `close`,
-`shutdown`, `copy`/`clone`, `copy_to`, `equal`, `compare`, `capacity`,
-`get_buffer`/`buffer`, `to_bytes`, `len`, `is_empty`, and `clear`.
+Its constructors and methods are the `Bytes` rows of the builtin registries,
+[`BuiltinStatics.jet`](../../Compiler/JetFoundation/Source/Registry/BuiltinStatics.jet)
+and [`BuiltinMethods.jet`](../../Compiler/JetFoundation/Source/Registry/BuiltinMethods.jet).
+String-like operations decode UTF-8 lossily and then use String behavior.
 
 Consuming typed reads remain on `Reader` (core.term's cursor, which
 `Reader.over` makes); terminal output remains on the `core.term` writer.
 `Bytes` does not introduce a second reader or writer hierarchy. See
-`Examples/Systems/Bytes.jet`
-(D-ITERTOOLS1=A, #1467).
+`Examples/Systems/Bytes.jet`.
 
 ### `core.math`
 
@@ -6003,29 +5896,18 @@ no C math symbol.
 `round` returns the nearest integer with an exact half away from zero
 (`-2.5` becomes `-3`, and `2.5` becomes `3`). For `min` and `max`, one NaN
 operand yields the non-NaN operand; two NaN operands yield NaN. Examples are
-`Examples/Math/MathAudit.jet`, `more_math.jet`, and `fraction.jet`
-(D-MATHLIB2, D-CORESURFACE1, D-NUMTYPE1).
+`Examples/Math/MathAudit.jet`, `more_math.jet`, and `fraction.jet`.
 
 ### `core.sys` and process boundaries
 
 System facts and process identity live in `core.sys`; environment variables and
 cwd/home are also `core.sys`. Subprocess execution and exit status live in
-`core.process`. Safe facts include OS name and family, architecture, CPU count,
-temporary directory, executable, `pid`/`getpid`, hostname, username, release,
-version, `getppid`, `getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`,
-`getpgid`, `getpgrp`, `getsid`, `expand`, `uptime`, `loadavg`, `times`,
-`exitcode`, `success`, `sync`, `set_current_dir`, and interrupt registration
-(D-OSFACTS1).
-POSIX process and session control requires an audited `#Unsafe("...")` region
-and a host-OS target gate. The gated set includes `fork`, `setuid`, `setgid`,
-`set_user_ids`, `set_group_ids`, `setpgid`, `setpgrp`, `setsid`, `initgroups`,
-`kill`, `reset_signal`, `wait`, `waitpid`, `pipe`, `close_fd`, `mkfifo`,
-`mknod`, `umask`, `getpriority`, `setpriority`, `set_scheduling`,
-`set_wall_clock`, `utime`, `atexit`, and `stop`. `scheduling`,
-`round_robin_interval`, `cpu_time` and `tree_cpu_time` read a process's CPU policy and time
-without the gate, as `user_ids` and `group_ids` read its IDs and `users`,
-`user`, `user_by_id`, `groups`, `group` and `group_by_id` read the user and
-group databases.
+`core.process`. Reading system facts, a process's IDs, CPU policy and time, and
+the user and group databases needs no gate. POSIX process and session control
+(forking, changing user, group, session, or scheduling, signals, waiting, pipes,
+and the wall clock) requires an audited `#Unsafe("...")` region and a host-OS
+target gate. [`Core/Sys/Sys.jet`](../../Core/Sys/Sys.jet) declares each
+operation with its effect row.
 
 These helpers do not emulate POSIX semantics on Windows. Examples are
 `Examples/Systems/Process/OSFacts.jet` and `os_process_control.jet`.
@@ -6034,7 +5916,7 @@ These helpers do not emulate POSIX semantics on Windows. Examples are
 
 `core.compress.gzip` and `core.compress.zstd` are the byte-stream codec homes;
 `core.archive` owns ZIP and tar container operations and does not re-export a
-codec (D-CORE-COMPRESS1=A).
+codec.
 
 Core source boundaries preserve their ownership and failure contracts:
 HTTP response construction moves each selected `Body` and `Headers` owner
@@ -6053,7 +5935,7 @@ callbacks and plan order. `inner_join` preserves duplicate-key multiplicity;
 `Group<K, V>` per key, in ascending key order, so `K` must be Comparable.
 `DataStream<T>` is one-shot and fallible, and `DataLoader<T>` is
 stateful and typed. There is no public `Table<T>`, `Series<T>`, `LazyFrame<T>`,
-or `DataGroup` carrier (D-QUERY-RETAIN1=A).
+or `DataGroup` carrier.
 
 ## Foreign-function interfaces
 
@@ -6069,7 +5951,7 @@ contract, ownership/layout rules, callback and error model, effect leaf,
 provider, cache suffix, and capability set. Every generated artifact carries
 the `jet-ffi-descriptor-v1` stamp, and a stale stamp is rejected before a
 foreign call. Foreign-interface routing and cache validation read the same
-descriptor table. (D-FFI-UNIFY1)
+descriptor table.
 
 A binder is not an unchecked symbol lookup. It must reject an unsupported
 signature before emitting a callable surface, record the declaration and tool
@@ -6092,7 +5974,6 @@ that line. Native code is linked by the native build path. Compile-time code
 links no foreign functions, so a raw body never runs at compile time. See
 [`Examples/Interop/FFI/InlineC.jet`](../../Examples/Interop/FFI/InlineC.jet)
 and [`Examples/LowLevel/InlineAsm.jet`](../../Examples/LowLevel/InlineAsm.jet).
-(D-FFI-INLINE1, D-FFI-RAWBODY1, D-FFI-ASM1, D-FFI-CPP1)
 
 ### Rust declarations
 
@@ -6119,7 +6000,6 @@ surface is [`Examples/Interop/FFI/FFI.jet`](../../Examples/Interop/FFI/FFI.jet);
 Rust FFI integration assertions live in [`Tests/Cases/FFIRust/`](../../Tests/Cases/FFIRust/).
 The descriptor table also records the namespaced `rust.*` and `swift.*`
 bridge roots; this direct block is the Rust declaration surface described here.
-(S50, D-FFI-CAP1)
 
 ### C ABI
 
@@ -6136,7 +6016,7 @@ binding union, with the overlay winning an incompatible redeclaration. A
 header declaration that the generator cannot map is skipped and reported,
 not guessed. E3208 means the header cannot be read or contains no bindable
 prototype; write an explicit overlay for a declaration outside the generated
-subset. (S58, S59)
+subset.
 Foreign-module head markers belong to that module's declaration and are parsed
 before ordinary item or file-rule replay; they are not unattached file rules.
 
@@ -6167,7 +6047,7 @@ otherwise). A grant names a language leaf: `FFI("c")` is E1221. An inline
 whole-family grant covers. A call whose descriptor declares its row is held
 to that row, and `FFI.C` covers neither another `FFI` leaf nor a Jet-side
 effect. Core's own C bindings are toolchain code whose public functions
-declare their rows. (D-FFI-EFFECTS1)
+declare their rows.
 
 A C declaration binds by-value scalars, `String`, `Char`, and C-layout
 aggregates. Lists, maps, tuples, options, results, and other Jet aggregates
@@ -6177,7 +6057,7 @@ its pointee is C-safe, the wrapper is marked as requiring an audited unsafe
 call, and the caller creates and initializes the slot through `core.mem`,
 checks the returned status, and reads the slot only when the ABI promises it
 was initialized. Raw pointer work still requires `use core.mem` and
-`#Unsafe("reason")`. (D-CABI-RESULT1)
+`#Unsafe("reason")`.
 
 A `String` argument crosses to C as a NUL-terminated pointer that is valid
 for the call only; C must not keep it. A text of up to 22 bytes held in the
@@ -6208,7 +6088,7 @@ public scalar classes become owned opaque handles, exceptions become checked
 instantiations are emitted only for explicit `--instantiate` requests. Include
 paths, library paths, and link libraries are part of binding provenance and are
 reused at final link. Unsupported layouts or callbacks fail binding rather than
-being approximated. (D-FFI-CPP1)
+being approximated.
 
 ### Python
 
@@ -6231,7 +6111,7 @@ records its identity.
 The identity includes the descriptor, source and worker bytes, runtime,
 native toolchain, and typed function list. The source fixture is
 [`Examples/Interop/Languages/Python`](../../Examples/Interop/Languages/Python); the generated
-surface and effect spelling are asserted in [`Tests/Cases/FFIPython`](../../Tests/Cases/FFIPython/). (D-FFI-PY1)
+surface and effect spelling are asserted in [`Tests/Cases/FFIPython`](../../Tests/Cases/FFIPython/).
 
 ### JavaScript and TypeScript
 
@@ -6251,7 +6131,7 @@ JS-on-WASM host. Npm realization remains provider work.
 **Evidence.** The cache stores `<lib>.jet` and declaration provenance below
 `.jet/bindings/js/`, including the runtime and declaration identities. The
 language descriptor supplies the `FFI` effect root and the target capability
-row. (D-FFI-JS1)
+row.
 
 ### Go
 
@@ -6269,7 +6149,7 @@ are rejected or laundered through E3208. Compilation has a 60-second deadline
 and bounded diagnostics.
 
 **Evidence.** Use [`Examples/Interop/Polyglot/PolyglotGo`](../../Examples/Interop/Polyglot/PolyglotGo)
-for the archive, handle, and close path. (D-FFI-GO1)
+for the archive, handle, and close path.
 
 ### Fortran ISO C binding
 
@@ -6284,7 +6164,7 @@ through the private C ABI. The order is Fortran column-major order. Unsupported
 shapes and gfortran failures use E3208, and calls carry `FFI.Fortran`.
 
 **Evidence.** The checked matrix fixture is
-[`Examples/Interop/Polyglot/PolyglotFortran`](../../Examples/Interop/Polyglot/PolyglotFortran). (D-FFI-FORTRAN1)
+[`Examples/Interop/Polyglot/PolyglotFortran`](../../Examples/Interop/Polyglot/PolyglotFortran).
 
 ### COBOL and copybooks
 
@@ -6304,7 +6184,7 @@ layouts and ABI-proof failures use E3208; bridge tools have 60-second and
 64-KiB bounds.
 
 **Evidence.** The payroll fixture is
-[`Examples/Interop/Languages/Cobol`](../../Examples/Interop/Languages/Cobol). (D-FFI-COBOL1)
+[`Examples/Interop/Languages/Cobol`](../../Examples/Interop/Languages/Cobol).
 
 ### Java and the JVM
 
@@ -6325,7 +6205,7 @@ capture.
 
 **Evidence.** Provenance joins the source, reflected bytecode surface, class
 cache, and schema. See
-[`Examples/Interop/Polyglot/PolyglotJava`](../../Examples/Interop/Polyglot/PolyglotJava). (D-FFI-JVM1)
+[`Examples/Interop/Polyglot/PolyglotJava`](../../Examples/Interop/Polyglot/PolyglotJava).
 
 ### .NET
 
@@ -6346,7 +6226,7 @@ and 64-KiB diagnostics.
 
 **Evidence.** Provenance binds the source, reflected surface, hostfxr identity,
 and schema. See
-[`Examples/Interop/Polyglot/PolyglotDotNet`](../../Examples/Interop/Polyglot/PolyglotDotNet). (D-FFI-DOTNET1)
+[`Examples/Interop/Polyglot/PolyglotDotNet`](../../Examples/Interop/Polyglot/PolyglotDotNet).
 
 ### Tcl
 
@@ -6367,7 +6247,7 @@ cancellation claim for a long-running command.
 
 **Evidence.** Binding tools use a 60-second deadline and 64-KiB capture; source,
 runtime, and schema are hashed in provenance. See
-[`Examples/Interop/Polyglot/PolyglotTcl`](../../Examples/Interop/Polyglot/PolyglotTcl). (D-FFI-TCL1)
+[`Examples/Interop/Polyglot/PolyglotTcl`](../../Examples/Interop/Polyglot/PolyglotTcl).
 
 ### Lua
 
@@ -6392,7 +6272,7 @@ with `LuaError.NotRunning`.
 destroying a healthy session. A generation-tagged 32-slot state table owns
 sessions; tools have 60-second and 64-KiB bounds, and provenance joins source,
 runtime, and schema. LuaRocks realization remains provider work. See
-[`Examples/Interop/Languages/Lua`](../../Examples/Interop/Languages/Lua). (D-FFI-LUA1)
+[`Examples/Interop/Languages/Lua`](../../Examples/Interop/Languages/Lua).
 
 ### Ada
 
@@ -6413,7 +6293,7 @@ GNAT elaboration runs once and finalization runs at process exit. Calls carry
 schema. `jet import ada <dir>` preserves the Ada sources and emits an editable
 binder stub with JT0101 for unsupported semantics; it does not translate
 ranges, exceptions, tasking, representation clauses, or ownership. The native
-fixture is [`Examples/Interop/Polyglot/PolyglotAda`](../../Examples/Interop/Polyglot/PolyglotAda). (D-FFI-ADA1)
+fixture is [`Examples/Interop/Polyglot/PolyglotAda`](../../Examples/Interop/Polyglot/PolyglotAda).
 
 ### Object Pascal
 
@@ -6432,7 +6312,7 @@ objects before runtime finalization. Calls carry `FFI.Pascal`; compiler and
 archiver tools have 60-second and 64-KiB bounds, and native links pin the
 Pascal runtime search path.
 
-**Evidence.** See [`Examples/Interop/Polyglot/PolyglotPascal`](../../Examples/Interop/Polyglot/PolyglotPascal). (D-FFI-PASCAL1)
+**Evidence.** See [`Examples/Interop/Polyglot/PolyglotPascal`](../../Examples/Interop/Polyglot/PolyglotPascal).
 
 ### Dart and Flutter
 
@@ -6457,7 +6337,7 @@ and are synchronous and isolate-thread-affine.
 ordinary native-library packaging; Jet does not embed or launch a Flutter
 engine. SDK, C, archiver, and native compilation are bounded to 60 seconds and
 64-KiB capture, with E3208 for tool failures. See
-[`Examples/Interop/Polyglot/PolyglotDart`](../../Examples/Interop/Polyglot/PolyglotDart). (D-FFI-DART1)
+[`Examples/Interop/Polyglot/PolyglotDart`](../../Examples/Interop/Polyglot/PolyglotDart).
 
 ### PowerShell
 
@@ -6480,7 +6360,7 @@ and reaps the complete process group and invalidates its generation-tagged
 session; `close(session)` consumes the handle. At most 32 workers exist per
 process. Binding-time tools have 60-second and 64-KiB bounds and E3208
 laundered diagnostics. See
-[`Examples/Interop/Languages/PowerShell`](../../Examples/Interop/Languages/PowerShell). (D-FFI-PWSH1)
+[`Examples/Interop/Languages/PowerShell`](../../Examples/Interop/Languages/PowerShell).
 
 ### Perl
 
@@ -6502,7 +6382,7 @@ the process group; generation-tagged handles reject stale identities and
 `close(session)` consumes a session. At most 32 workers exist. CPAN
 realization is provider work. Binding tools have 60-second and 64-KiB bounds
 and E3208 diagnostics. See
-[`Examples/Interop/Languages/Perl`](../../Examples/Interop/Languages/Perl). (D-FFI-PERL1)
+[`Examples/Interop/Languages/Perl`](../../Examples/Interop/Languages/Perl).
 
 ### Ruby
 
@@ -6523,7 +6403,7 @@ inside the worker. Calls carry `FFI.Ruby`.
 process group; `close(session)` consumes a generation-tagged session, with at
 most 32 workers. Compiler and archive tools have 60-second and 64-KiB bounds.
 RubyGems installation remains provider work. See
-[`Examples/Interop/Languages/Ruby`](../../Examples/Interop/Languages/Ruby). (D-FFI-RUBY1)
+[`Examples/Interop/Languages/Ruby`](../../Examples/Interop/Languages/Ruby).
 
 ### PHP
 
@@ -6545,7 +6425,7 @@ not expose PHP exception text or source paths.
 or cancellation replaces the affected workers; `close(pool)` consumes the
 pool handle. Binding lint, C compilation, and archiving use bounded diagnostics
 and the descriptor/provenance record. See
-[`Examples/Interop/Languages/PHP`](../../Examples/Interop/Languages/PHP). (D-FFI-PHP1)
+[`Examples/Interop/Languages/PHP`](../../Examples/Interop/Languages/PHP).
 
 ### R
 
@@ -6568,7 +6448,7 @@ close.
 **Evidence.** Calls use a 1–300000 ms deadline, process-group cancellation,
 generation-tagged handles, 1-MiB frames, and at most 32 workers. CRAN
 realization remains provider work. See
-[`Examples/Interop/Languages/R`](../../Examples/Interop/Languages/R). (D-FFI-R1)
+[`Examples/Interop/Languages/R`](../../Examples/Interop/Languages/R).
 
 ### Octave
 
@@ -6588,7 +6468,7 @@ cancellation, and errors become `OctaveError` variants without foreign text.
 **Evidence.** Provenance records the script, Octave identity, worker, JSON
 transport, column-major order, rank-two shape, and session bound. Binding tools
 use 60-second and 64-KiB capture. See
-[`Examples/Interop/Languages/Octave`](../../Examples/Interop/Languages/Octave). (D-FFI-OCTAVE1)
+[`Examples/Interop/Languages/Octave`](../../Examples/Interop/Languages/Octave).
 
 ### Windows COM automation
 
@@ -6614,7 +6494,7 @@ EXCEPINFO become `ComError` variants without vendor text. Calls carry
 **Evidence.** Provenance hashes the extracted type-library schema and generated
 surface. A released file-backed binding may omit the original `.tlb`, but when
 the input remains available its bytes must match the recorded hash. See
-[`Examples/Interop/Polyglot/PolyglotCOM`](../../Examples/Interop/Polyglot/PolyglotCOM). (D-FFI-COM1)
+[`Examples/Interop/Polyglot/PolyglotCOM`](../../Examples/Interop/Polyglot/PolyglotCOM).
 
 ### Data-schema binders
 
@@ -6634,7 +6514,7 @@ different recorded command is E2104, an unreadable input or unwritable output
 is E2105, and an invalid schema or input with no record is E3208. The generic
 binder implementation and CLI dispatch live in
 [`Bindings.jet`](../../Compiler/JetCLI/Source/CLI/Bindings.jet) and
-[`InspectB.jet`](../../Compiler/JetCLI/Source/CLI/InspectB.jet). (D-BOUND-BIND1, D-NAME-FILES1)
+[`InspectB.jet`](../../Compiler/JetCLI/Source/CLI/InspectB.jet).
 
 ## Browser effects and web values
 
@@ -6642,7 +6522,7 @@ binder implementation and CLI dispatch live in
 `App`, pages, sessions, forms, and live records are Jet values. Browser-owned
 operations carry the `Browser` effect and are lowered by the web target. The
 source authority is [`Core/Web/Web.jet`](../../Core/Web/Web.jet), while the
-browser test controller is [`Core/Browser/Browser.jet`](../../Core/Browser/Browser.jet). (D-FLAGSHIP-WEBAPI1)
+browser test controller is [`Core/Browser/Browser.jet`](../../Core/Browser/Browser.jet).
 
 ### Browser events, values, and storage
 
@@ -6690,8 +6570,7 @@ expected value, applies the mutation, and returns a `WebMutationState`;
 
 Keys are at most 256 bytes, payloads at most 1 MiB, and subscribers and
 invalidation targets are bounded by the Core limit of 1,000,000. Reusing a key
-with a different dependency footprint is a runtime contract error (card
-#3709): a key must have one invalidation declaration. Offline mode reports
+with a different dependency footprint is a runtime contract error: a key must have one invalidation declaration. Offline mode reports
 `WebQueryError.Offline` rather
 than pretending that a mutation was durable. The offline-first runtime persists
 queued payloads and invalidation targets under
@@ -6699,7 +6578,7 @@ queued payloads and invalidation targets under
 `$HOME/.local/state/jet/web-query-queue.v1`; it uses a temporary file and atomic
 rename and reports a durability error when no usable state directory or queue
 file is available. Query state and queue transitions are defined by
-[`Core/Web/Query.jet`](../../Core/Web/Query.jet). (D-WEBQUERY1)
+[`Core/Web/Query.jet`](../../Core/Web/Query.jet).
 
 ### Events and hooks
 
@@ -6721,8 +6600,7 @@ priority and registration order, and dispatches that snapshot depth-first.
 Unsubscribing before a listener's turn skips it; subscribing during delivery
 affects a later or nested emission. A `once` listener cannot run twice through
 reentrant emission. The beginner event path is infallible; typed failure
-aggregation belongs to the asynchronous event surface. (D-EVENT1,
-D-EVENT2)
+aggregation belongs to the asynchronous event surface.
 
 `event.async_result<T, E>(policy, failures)` returns
 `AsyncEvent<T, E> EventConfigError!`. Its policy has a positive queue capacity
@@ -6733,7 +6611,7 @@ a task whose `DispatchReport<E>` records acceptance, terminal state, delivered
 handlers, failures, and ordered trace. `queued_count`, `running_count`, and
 `blocked_count` expose bounded lifecycle facts. Close and scope cancellation
 make queued, blocked, or running entries terminate with explicit states rather
-than silently dropping the report. (D-EVENT-CONTINUE1)
+than silently dropping the report.
 
 `event.hook<T, R>(fallback)` creates an ordered intervention point. Its
 `.run(payload, fallback)` returns the last active handler result, or the
@@ -6761,7 +6639,7 @@ for Event, AsyncEvent, and DecisionHook transitions. `jet inspect live` and a
 Canvas session attached to the live Jet identity consume that validated source;
 a source-call match alone is not a runtime observation. The observation writer
 bounds event history and does not include channel values, task locals,
-environment, or credentials. Observation is pay-for-use (D-SIZE-PAYUSE1): a
+environment, or credentials. Observation is pay-for-use: a
 program built without tasks, channels, live values or events links no writer,
 so `JET_OBSERVE=1` publishes nothing for it; `jet run --observe` links the
 writer into any program and runs it with `JET_OBSERVE=1`. A live value is
@@ -6770,7 +6648,7 @@ dotted module path and name (`static:app.counter`), the kind-prefix scheme of
 the semantic index and `jet expand`; a snapshot with any other value id is
 refused. The public API is
 [`Core/Event/Event.jet`](../../Core/Event/Event.jet); the executable event
-example has no running test yet (#6650). (D-OBSERVE-LIVE1, D-OBSERVE-TASK1)
+example has no running test yet.
 
 ## Terminal direct input
 
@@ -6788,1391 +6666,24 @@ use term: core.term
 }
 ```
 
-`Key` is a prelude enum exposed by `core.term` with these variants:
-
-| Variant | Payload | Meaning |
-| --- | --- | --- |
-| `Char(c)` | `Char` | Printable character |
-| `Enter` | — | Enter or Return |
-| `Escape` | — | Escape |
-| `Backspace` | — | Backspace |
-| `Tab` | — | Tab |
-| `Delete` | — | Forward delete |
-| `Up`, `Down`, `Left`, `Right` | — | Arrow keys |
-| `F(n)` | `Int` | Function key F1–F12 |
-| `Ctrl(c)` | `Char` | Ctrl plus a character |
-| `Unknown` | — | Unrecognized byte sequence |
-
-Pattern tests can bind payloads with `==`, and enum literals may use the
-qualified form such as `Key.Char('a')` or `Key.Enter`.
+`term.read_key()` returns a `Key`, the enum
+[`Core/Term/Term.jet`](../../Core/Term/Term.jet) declares: printable
+characters, the editing and arrow keys, function keys, Ctrl chords, and an
+`Unknown` case for an unrecognized byte sequence. Pattern tests can bind
+payloads with `==`, and enum literals may use the qualified form such as
+`Key.Char('a')` or `Key.Enter`.
 
 A live block is impure: E3401 rejects it in a `-[]>` function. E3301 rejects it
 for a target without an OS terminal device, and the interactive REPL rejects
 it. The implementation uses inline `extern "C"` for POSIX termios and
 `extern "system"` for the Windows console API; it does not require an external
-crate (D-TERM1, D-DEFER1).
+crate.
 
-## Formatting Jet source
+## Typed program input and outputs
 
-`jet fmt <file.jet>` formats source in place. `jet fmt --check <file.jet>`
-reports files that would change and exits nonzero without writing them;
-`--diff` adds unified diffs and is itself a check, so it never writes either.
-`jet fmt -` reads source from stdin
-and writes formatted source to stdout; `--stdin-path <label>` supplies the
-reported source name. These commands lay source out with the lexer, parser,
-and printer, and insert the required marks from a checked compile of the
-file's package, so a file that does not check keeps its text and reports why.
-(S44)
-
-The formatter also accepts `--lang`, `--simplify`, `--changed`, and
-`--explicit-copies`. `--simplify` opts into the
-ratified simplest spellings; the default output does not depend on it.
-Among them, `--simplify` writes a value block's old arm-table shapes in the
-current form: a fallback-free table whose arms each only `return` a value,
-followed by a default `return`, becomes one table with that default as its
-explicit `else` arm, and an arm of a value block's last-line table that ends
-in `return value` ends in the value. The block's own last-line `return` and
-every early return stay as written, and comments stay where they were. These
-are the shapes `jet check` reports as L0513 and L0530.
-It also writes a body that ends in a two-way `if`/`else`, one of whose
-branches is a single statement that leaves the function (`return`,
-`panic(…)`), as that statement's guard clause followed by the other
-branch's statements: `if !ok { return err }`, then the work. A nested chain
-unwinds one guard at a time. A body is left as written when the work would
-bind a name the body already holds or holds a `defer`, or when a comment
-sits in the part that moves.
-`--changed` selects changed project files. `--explicit-copies` keeps copy
-operations explicit where that mode requires them. As part of normal formatting
-on files, `jet fmt` inserts missing failure marks (`!`, `loop!`, `(…!)`) and
-removes stale `!` and `?` marks (L0537) in one checked compile per package. For a
-write-free preview, use `--check` and optionally `--diff`; the public help
-advertises `--check`.
-
-Canonical style uses four-space indentation, an opening brace on the header
-line, one statement per line, at most one blank line between top-level items,
-spaces around binary operators, no space before `,` or a call `(`, and
-trailing commas only on multiline comma lists. A `;` between statements is
-the line break it means (D-SEMI-LINE1): `jet fmt` prints that line break and
-drops every `;`. Comments are retained and reattached by source span. A real
-parse error blocks formatting. (D-TRAILCOMMA1, D-SEMI-LINE1)
-
-Source-edit migrations reject out-of-range, overlapping, or reversed spans and
-spans that split a UTF-8 scalar. No edit is applied when the edit set is invalid.
-
-`package.jet` is formatted by its typed closed-record formatter rather than the
-ordinary Jet formatter. If that path cannot place an authored comment safely,
-it fails closed instead of declaring the file clean. A leading inline package
-carrier is preserved byte-for-byte, including its source spans; only the Jet
-source after the carrier is formatted. The driver preflights every selected
-file before writing any file, so one read or parse failure leaves the batch
-unchanged. The formatter contract is exercised by
-[`Tests/Cases/Fmt/`](../../Tests/Cases/Fmt/); its idempotence law is
-`fmt(fmt(source)) == fmt(source)`.
-
-## Writing and running tests
-
-A top-level `#Test("name") { ... }` block is a test claim. Its body has ordinary
-function statements and uses `assert`, `assert_eq`, snapshots, or another
-checked assertion. Duplicate names report E0105; a nested `#Test` reports
-E0601. `jet run` and `jet build` ignore test claims, while `jet test` compiles
-and runs them. (S43, D-CASING1)
-
-A top-level `#Test name: fn(p: T, ...) { ... }` is a property test. Each
-parameter type must be generatable: `Int`, a sized integer, an inline range,
-`Float`, `Float32`, `Bool`, `Char`, `String`, a list, fixed list, or
-optional of a generatable type, or a non-generic, unvalidated struct whose
-stored fields are all generatable and which does not hold itself; any other type reports E0613,
-whose reason names the field that has no generator. `jet test` runs
-the body on 200 generated cases, each behind the same unwind boundary as a
-claim; the generated grade, `jet test --grade generated`, runs each property
-on `--iterations <n>` cases instead (1000 when unset) from the base seed
-`--seed <n>` (the fixed 0 when unset, unless `JET_PROP_SEED` names one), so a
-graded run is reproducible; `iterations` or `seed` without `grade` is refused.
-Every generated value comes from one recorded sequence of bounded
-choices. The first failing case is shrunk: spans of choices are deleted and
-single choices lowered while the case still fails, so integers move toward
-zero and lists toward fewer, simpler elements. The failure report names the
-failing case, the run seed, the minimized inputs (`minimized_inputs: n = 50`,
-each parameter as `name = value` in Debug form), and the minimized case's own
-report; only that case's output is
-captured. Outside the generated grade a seed is fresh entropy unless
-`JET_PROP_SEED` (an integer from 0 to 2^63-1) names one; rerunning with the
-printed seed reproduces the run.
-A `#Pre(condition, "reason")` marker on a property test is its precondition: a
-generated case that fails it is rejected before the body runs, never counts
-toward the case budget, and is never a shrink target; a failure report names
-how many cases the precondition rejected, and a property whose rejections reach ten
-times its budget fails with a fix instead of passing on too few cases. Each
-property's evidence record counts only the cases that ran and attaches its
-law: `precondition`, `partitions` (each parameter as `name: Type`),
-`relation` (the body's assertions), `surfaces` (the functions and methods the
-body calls), `sink` (a runtime stop of the body), `shrink_rule`, `seed` and
-`rejected`.
-(D-TEST1)
-
-A `#Test name: fn(a: Self, ...) { ... }` inside a trait body is a law of the
-trait: a property every implementation must keep, such as Equatable's
-`reflexive` (`assert(a == a)`) and `symmetric`, and Comparable's
-`agrees_with_equal` and `reverses`. A law with no parameter is a parse error.
-`jet test` runs every law against every impl of its trait written in the
-package under test (a derived impl is not run), as a property test named
-`Trait.law for Type` on generated values of the implementing type, so a broken
-impl fails the run with the law's name and the shrunk inputs. An impl whose
-type is not generatable, or whose operator compares with another type, lists
-each law as a skipped test named `Trait.law for Type, not checked: <reason>`.
-`#Waive(law, "reason")` written above an impl skips that one law for it,
-listed as `Trait.law for Type, waived: <reason>`; the reason is required. A
-law the compiler cannot make into a test is an internal compiler error, never
-a skip: that law's test fails with the report, every other test still runs,
-and `jet test` exits 101. (D-CORE-LAWS1)
-
-For an explicit file, `jet test <file.jet>` builds one generated AOT harness for
-that file. Each claim runs behind a process-local unwind boundary, and the
-harness emits one result per claim plus a summary. Human output names `pass`,
-`FAIL`, `skip`, expected-fail, and unexpected-pass outcomes; JSON mode emits the
-same result categories. `jet test` exits with status 1 when any selected claim
-fails. A failing assertion carries the E3001 report and Jet
-source location. A test target with no tests or doctests reports E0601; bare
-package testing skips source members with neither, then reports the resolved
-package contains no testable member at all. (R9)
-
-### Power assertions and structural diffs
-
-A failing `assert(condition[, message])` renders the runtime value of every
-evaluated non-literal subexpression on the assertion's source line aligned
-directly under its source column across every optimization tier (`-O0`, `-O1`,
-`-O2`), the web target (`--target web`), and compile-time `#run` evaluation.
-Subexpressions evaluate once in Jet's normal left-to-right short-circuiting
-order: unevaluated branches of `&&`, `||`, or `??` are neither evaluated nor
-printed, moved non-copyable temporaries are omitted rather than copied, types
-with custom `Debug` render hooks dispatch through their hook, and arbitrarily
-deep or recursive nominal types render through per-type helpers with no
-artificial depth cutoff. Formatting runs strictly on the failure path, so
-passing assertions perform zero string formatting.
-
-A failing `assert_eq(got, expected)` on structs, lists, maps, tuples, payload
-enums, structured optionals/results, or text appends a `diff:` section naming
-each differing path (`field`, `outer.inner`, `[index]`, `["key"]`, extra and
-missing list/map entries, multi-line `line N:` unified entries, and single-line
-`at char N:` offsets), bounded to 32 leaf differences. Plain top-level scalars
-and `--backtrace off` keep their compact stop output unchanged, and raw stop
-messages (`.expect_fail(message:)`) preserve `expected: <right>, got: <left>`.
-`assert` and `assert_eq` remain standard ambient builtins in the editor
-grammars (`Tools/Editors/jet.tmGrammar`, `Tools/Editors/TreeSitter/grammar.js`,
-and `Tools/Editors/Zed/languages/jet/highlights.scm`) with zero new syntax.
-
-Each `#Test` and `Output.Check` starts with fresh module state. After each test
-finishes, the runtime settles any leftover tasks started by that test, and the
-test harness resets every mutable module global (`^name: value` and
-`#Persist ^name: value`) by dropping its live value and restoring its starting
-value (or clearing deferred-start storage to re-initialize on next use), resets
-module `Shared{…}` holders and declared event points, and clears every `#Memo`
-cache (entries and `name.cache()` counts). Shipped `jet run` and `jet build`
-artifacts emit none of this test-reset code or template data. Unless the file
-has an `Output.Check`, `jet test` runs each `#Test` in its own child process,
-as many side by side as the cores and free memory allow; `--serial` runs them
-one after another in one process, where this reset keeps a test's writes from
-reaching the next.
-
-A package's `policy: { claims: { min: <rung> } }` sets its claims floor
-(D-GRADE-POLICY1). The rungs, weakest first, are `.Unchecked`, `.Checked`,
-`examples(n)`, `generated(n)` and `.Proved`; a count is part of the rung. When
-nothing failed but the run's grade is below the floor, `jet test` and
-`jet prove` report E2942 and exit 1. Its fix names the evidence to add: more
-passing `#Test` examples, property tests (200 generated cases each), or
-`jet prove FILE --lens solver`. A run with a failure gets no E2942, because the
-failure already fails it and names its own fix. `jet prove` reaches `.Proved`
-only when the solver proves every obligation it found; its ProofReport carries
-`summaries.claims.floor` and `floorMet` when a floor is declared. `jet inspect
-claims` shows the grade of the newest `.jet/evidence` report for the target's
-current source, the floor, and whether it is met.
-
-Like `contain` and `harden`, the floor is a package-only key with no
-`#Policy` mirror (`#Policy(claims)` is E0355), and it only tightens. A member
-of a Package root with `members:` inherits the root's floor when it sets none
-and may raise it; a member whose `claims.min` is below the root's is E1215 in
-`jet test`, `jet prove` and `jet inspect claims`. No organization scope holds
-a floor.
-
-A fenced ```` ```jet ```` block in a `///` doc comment is a doctest: a claim
-named `doctest <n> of <item> in <file>` in the same harness, where `<item>` is
-the item the comment documents (`Outer.name` for a member) and `<n>` counts
-that item's doctests from 1; a comment that documents no named item gives
-`doctest <n> of <file>`. An edit elsewhere in the file keeps the name. The
-claim is compiled after the file's own items so it can call them. Its lines
-run in order; each `EXPR // => VALUE` line compares the Display rendering of
-`EXPR` with `VALUE` exactly, and a mismatch fails the doctest with E2901 at
-that line. With
-`--update-snapshots` a mismatched one-line rendering rewrites the claimed
-`VALUE` in the file instead. (D-TEST4)
-
-`expect(value).snapshot()` in a `#Test` asserts that the Display text of
-`value` equals the snapshot `__snapshots__/<file>_<line>.snap` beside the test
-(`run.jet` line 8 is `run_jet_8.snap`). It is
-`assert(core.testing.snap(name, "{value}"))` and needs no import: the first
-run writes a missing snapshot and passes, a different value fails with
-`snapshot differs: <name>` and a unified diff while the file stays as it was,
-and `jet test -u` (`--update-snapshots`) rewrites the snapshot with the new
-value. A local or function named `expect` shadows the builtin. (D-TOOL4,
-D-TESTKIT1)
-
-Bare `jet test` and `jet test <package dir>` discover every source member in the
-package's checked project set, not only the entry file, and run the aggregate
-`#Test` and contract harness exactly once. Documentation examples remain
-file-local and run once per member. A directory without a package manifest is
-walked recursively for `*.jet` files. A package-level `test: fn` override owns
-the command unless `--show-default` requests the stock harness.
-The default child-output policy is `--capture failed`; choose `all` or `none`
-explicitly. Every `jet test` runs its tests: no result is stored, and no
-stored result stands in for a run. `--docs` selects checked documentation examples.
-`--watch`, `--where <expr>`, `--filter <substring>`, `--shuffle <seed>`,
-`--serial`, `--coverage`, `--update-snapshots` (or `-u`),
-`--release`, and `--profile <name>` select the corresponding test-run behavior.
-The browser tests run by default; `--no-browser` skips every one for one run
-(each counts as skipped), and the saved setting `test.browser: false` or
-`t.browser(false)` turns them off until `--browser` turns them back on. One
-layer that turns them off and also picks `--browser-engines` sets one setting
-two ways and is refused (E2104).
-Browser claims use `--browser-engines <engine>` (once per engine),
-`--browser-retries <n>` (0 to 5, 0 for none),
-`--browser-reporter <text|json|html>`, `--browser-ui`, `--browser-visual`, and
-`--browser-trace`. `jet test --browser-scaffold <name>` runs no test: it
-creates the project `<name>` as `jet new` does, with an app that `jet dev`
-serves, a `browser-tests.conf` naming its browsers and that `jet dev` server
-(reused when it is already serving, else started for the run), and a first
-passing browser test. A test opens only a browser `.jet/lock` pins, so the
-next step is `jetpack browser lock <engine>`, then `jet test`.
-
-A package names test profiles in `package.jet`, and `--profile <name>` or
-`defaults: { test: <name> }` selects one. Test and build profiles share one
-namespace, so a test profile can't take the name of a stock or declared build
-profile. `tests` is the built-in suite, every `#Test` of the package; stock
-suites are declared in `suites:`, and code suites by `t.suite("<name>", body)`
-in `test.jet`'s `test: fn`. A profile naming a suite none of these declares, or
-a name declared twice, is a manifest error (E1215) that `jet check` and every
-command loading the package report, as is a `defaults.test` that names neither
-a test profile nor a Check output.
-
-```text
-test: {
-    quick: TestProfile{ suites: [tests], time_limit: 60s },
-    full: TestProfile{ suites: [tests, golden], optimize: [O0, O2] },
-}
-suites: { golden: TestSuite{ golden_corpus: "tests/golden" } }
-defaults: { test: quick }
-```
-
-`time_limit:` (`ms`, `s` or `m`) stops and fails each test that runs longer.
-`optimize:` runs the `tests` suite once per listed level, and runs a golden
-corpus at the matching tiers (none is `jet run`, basic `jet build`, full
-`jet build --release`). Each run's rows are its baseline in
-`.jet/test/<profile>/`. A failing test fails the run whatever the baseline
-holds; the baseline names the rows that moved, a test that passed in it and
-now fails or is gone is lost and also fails the run, and `-u` records the run
-as the new baseline. A suite with
-`golden_corpus:`, `ui_corpus:` or `cases_corpus:` runs in the `jet` process
-itself, every entry of the corpus a row; `jobs:`, `memory:`, `filter:`,
-`shard: I/N`, `opt_in:` and `baseline:` (a ledger of the rows accepted as
-failing) shape that run, a filter argument after the package replaces
-`filter:`, and `-u` rewrites the selected rows' expected output
-(`Reference/cli.md`).
-
-A code suite checks what no corpus folder describes, such as a binary-size
-budget (D-TEST-SUITE2=A). Its name is a string literal (E0635), so a profile
-run lists the suites without running code. `body` takes a `TestRows` and
-reports each row as its check ends: `rows.pass(id)`, `rows.fail(id, detail)`
-or `rows.skip(id, reason)`. A profile runs the suite in its own child, which
-runs no `#Test`, so a package with no `#Test` still runs its code suites
-(no E0601); a plain `jet test` skips it. The child's environment names
-the `jet` running the profile in `JET` and the package's directory in
-`JET_TEST_SUITE_ROOT`, so the suite drives the compiler under test. A run's
-`filter` reaches the suite as `rows.selects(id)`, which holds only for an id
-containing the filter. `pass` and `skip` drop every other id, and a suite asks
-`selects` before doing a row's work; a failing row is always kept. The rows
-are compared with the suite's baseline like a run's, a repeated id fails, and
-a suite that panics keeps the rows it reported and adds the failing row
-`stopped`.
-
-```text
-test: fn(t: Test) -> Int {
-    t.suite("perf", perf_rows)
-    t.run()
-}
-
-perf_rows: fn(rows: TestRows) {
-    size: built_size("hello")
-    if size <= 24_000 { rows.pass("size hello") } else { rows.fail("size hello", "{size} B > 24000 B") }
-}
-```
-
-### Test scope members
-
-A dot-prefixed scope member is a statement directly inside a marker that
-publishes that vocabulary. `#Test` declares `.setup`, `.expect_fail`,
-`.timeout`, `.skip`, and `.measure`; members cannot occur in an ordinary
-function, inside a control block, or inside another member. E0614 reports an
-unknown member, E0615 reports a member outside a vocabulary, E0616 requires
-`.setup` to be first, E0617 reports the wrong argument shape, and E0618
-reports nesting. The checker validates malformed members in every command mode,
-but only `jet test` executes them. (D-DOTSCOPE1)
-
-- `.setup { ... }` is first, runs inline, and leaves its bindings visible to
-  the rest of the test. It does not create a separate scope.
-- `.expect_fail { ... }` requires a runtime stop. It may name one registered
-  runtime stop and a non-empty string literal message, as in
-  `.expect_fail(Jet.Panic, message: "fingerprint collision") { ... }` or
-  `.expect_fail(message: "fingerprint collision") { ... }`. The stop's code is
-  accepted as an alias of its name. The message is a
-  plain, case-sensitive substring of the raw stop text, not a pattern or a
-  match on the rendered frame or `panic:` prefix (D-TEST-STOPMSG1=A). A wrong
-  stop, wrong message, or clean return fails the claim; a mismatch reports
-  the expected stop and message and the actual stop's name and message.
-  Empty or non-literal text is E0617. A matched stop is consumed and execution
-  continues after the region.
-  This does not change the whole-test `expected_fail` known-bug mark.
-- `.timeout(duration) { ... }` takes one canonical duration value. Version 1
-  compares elapsed time after the region completes; it does not interrupt a
-  hung body.
-- `.skip { ... }` or `.skip("reason") { ... }` type-checks but does not execute
-  the region. A first `.skip` skips the entire claim; a later one skips only
-  its region.
-- `.measure { ... }` marks the containing claim for the measurement harness.
-  The harness runs the region many times, so it is checked as a loop body:
-  moving a binding declared outside it is E0121 at the move, as a move a
-  `loop` body repeats is.
-
-`jet new <name>` creates a new simple project directory and refuses an existing
-path. It writes `package.jet`, a print-only `run.jet` with one test claim, a
-`.gitignore`, and a toolchain lock record. `--template cli|ui|web|overrides`
-selects a richer starter: a typed CLI entry, a native UI tree, the browser app,
-or the print-only entry plus the commented command homes
-`build.jet`/`dev.jet`/`test.jet` beside it, `run.jet` being the `jet run`
-home itself (D-NEW-TEMPLATE1); an unknown
-name is E2104. `--annotated` includes commented example dependencies.
-The same command family also provides `jet new service|route|job|migration`,
-the app package's generators: each writes its files from explicit inputs (a
-name, a route `--path`, a migration's `--up` SQL), never overwrites a file,
-records the files and their hashes in a receipt under `.jet/generated/`, and
-takes `--preview` (print the files, write nothing) and `--remove` (delete
-exactly the receipt's files, refused when one was edited since; a migration
-generated again keeps its number). The `new` command implementation is in
-[`Front.jet`](../../Compiler/JetCLI/Source/CLI/Front.jet), the generators in
-[`NewApp.jet`](../../Compiler/JetCLI/Source/CLI/NewApp.jet).
-(D-CLI-RECIPE1, D-ILE1, D-CLI-BARE1, D-VERDICT-678-1)
-
-Inside a package, bare `jet run`, `jet dev`, `jet check`, `jet build`, and
-`jet test` share one entry resolver: a selected command home first, then
-`run.jet`, then `src/run.jet`, then `<package>.jet`. An explicit file or
-directory stays explicit. In an ambiguous workspace, name the member with `-p`
-or pass a path. A lone `main.jet` is moved to `run.jet` with a notice; a layout
-that has both is ambiguous and fails with E2105 (D-ILE1, D-ROLEFILE1).
-
-### Measured test claims
-
-`#Test("name") { .measure { ... } }` is the one claim form that supplies both
-correctness and performance evidence. Plain `jet test` runs every claim once;
-`jet test --measure` selects only measured claims. The measurement harness
-builds an optimized AOT executable, performs five warmups, calibrates the
-iteration count, and records twenty serial samples. Its records identify the
-execution tier, profile, warmups, iterations, and serial mode. `--filter` still
-selects measured claims by name. A standalone benchmark marker and command
-are not a second test surface. (D-CLAIM-BENCH1=A)
-
-Each measured claim yields one record: its name, whether it passed, the tier,
-profile, warmups, iterations, serial mode, sample count, and the minimum,
-median, mean, and maximum time per iteration in nanoseconds. Text prints one
-`measure NAME:` line per record, and `--json` prints the same fields in the
-same order as one JSON object per line. The record is also the evidence for
-the file's typed budgets whose scope is `.Test(name)` (metric `BenchTime`,
-provider `BenchMeasurement`), and they are evaluated in the same report frame.
-For an `.AbsoluteFrom` `.AtMost` budget, the named percentile of the sample
-times is compared with the limit. A miss is E2907, which fails the claim under
-`.Fail` and is only reported under `.Warn`. A `.RelativeTo` budget needs a
-recorded baseline, and `jet test` keeps none, so it reports E2906 and fails
-nothing. Measurement writes no evidence store and feeds no other budget store.
-`--measure` builds with the release profile unless `--profile` selects another.
-
-The harness sends the region's result through `black_box`, but that sink does
-not keep dead intermediate work alive. Put the operation's observable result or
-the approved identity sink `keep(value)` inside the measured loop.
-(D-BENCH-KEEP1). The following traps can otherwise produce a measurement
-of the optimizer rather than the intended work:
-
-- a loop whose result is dropped can be eliminated;
-- a lazy resource such as an mmap may not fault pages inside the region;
-- loop-invariant work can be folded or hoisted; and
-- the harness sink cannot make a value live after the region or force a lazy
-  operation that occurs later.
-
-The language example is
-[`Examples/Tooling/Performance/Bench.jet`](../../Examples/Tooling/Performance/Bench.jet),
-and the test command contract is covered by
-[`Tests/Cases/MeasurementTiers/`](../../Tests/Cases/MeasurementTiers/). Compiler
-build speed is measured separately, by the throughput lanes in
-[Compile throughput](Reference/compiler-speed.md#compile-throughput), with
-their own warmup and sampling policy. Do not use those numbers as a substitute
-for the `.measure` claim's execution record.
-
-## Size-oriented builds and language tooling
-
-### Agent primer (`jet primer`)
-
-`jet primer [--json] [--check] [--list-sections] [--section <name>]` prints a
-single-source ~12,000-token orientation document for agents and cold-start
-contributors covering Jet's syntax and semantics ledger, reserved and contextual
-keywords, built-in types, effect vocabulary, registered markers, and a budgeted
-Core library index. Every section is projected directly from the compiler's own
-registries (`Compiler/JetFoundation/Data/Syntax/` via `SYNTAX_LEXICAL_LEDGER`,
-each token's meaning from the syntax dictionary `jet explain` reads,
-`EFFECT_VOCABULARY_ROWS`, `registration_marker_rules()`, and `CORE_MODULE_EXPORTS`
-from `Core/` sources) with no hand-written duplicate copy. `jet inspect digest`
-reuses the same single source in `Compiler/JetCLI/Source/CLI/Primer.jet` for its
-primer sections while keeping full per-module Core listings and the complete
-diagnostic catalog on demand (`jet explain <NAME|TOKEN>` and
-`jet inspect digest --topic <name>`). `jet primer --check` and
-`Tests/Guards/primer_drift.jet` fail if the primer drifts from the registries,
-loses determinism, re-introduces duplicated primer prose, or exceeds its target
-token band (`[8,000, 16,000]` estimated tokens). Adding `jet primer` introduces
-no new Jet language tokens, so editor grammars (`Tools/Editors/`) require no
-syntax-highlight changes. Example:
-[`Examples/Tooling/Primer/Primer.jet`](../../Examples/Tooling/Primer/Primer.jet).
-
-### Build options
-
-Build options come from one table (`JET_BUILD_OPTIONS`, #5005). Each row is
-settable in three places that spell it the same way: a profile field in
-`package.jet` (`build: { release: Build{ optimize: O2 } }`), a call in
-`build: fn` (`b.optimize(.O2)`), and a flag (`-O2`). Layers apply in order
-over the command's stock values (`jet build` optimizes `O2`; `jet run`,
-`jet dev` and `jet test` optimize `O0`):
-profile, then `build: fn`, then the flag. A flag that replaces a profile or
-`build: fn` value prints one `note:` line naming the replaced value and where it
-was written. `b.pin(.optimize, .O2)` fixes the value for every build; a flag
-with another value is E2113. `jet run` reads profiles and flags, not
-`build: fn`. Example:
-[`Examples/Tooling/Build/BuildOptions`](../../Examples/Tooling/Build/BuildOptions/run.jet).
-
-The `bounds` row says what a failed list bounds check does: `fatal` (the
-stock everywhere) stops the program, `report` writes the failure to stderr and
-goes on with the access unchecked, `off` drops the check. It applies only to
-the built package's own code; dependencies and Core keep their fatal checks.
-`report` and `off` remove a memory-safety check, so each is a `check_removal`
-gate (see One audited-gate law): the command prints a `note:` naming it
-(`--quiet` drops it), `jet inspect gates FILE --bounds off` lists it, and a
-package or organization `policy: { check_removal: .Forbid }` refuses it with
-E3415 before the native program is built; a single file's inline `package:`
-block is that package's policy too. Jai's `null` and `casts` checks have no row: a
-reference is never null and a raw pointer's validity is the `#Unsafe` author's
-obligation (I1), and a conversion is total or returns an Optional
-(D-SHAPE-CONVERT1), so there is no check to switch. A profile field, flag or
-`build: fn` call of either name is refused with that law. Example:
-[`Tests/Run/Tooling/BuildBounds`](../../Tests/Run/Tooling/BuildBounds/run.jet).
-
-The `debug_info` and `small` rows hold a Bool: a profile field writes
-`debug_info: false`, `build: fn` writes `b.debug_info(false)`, and the flag
-writes `--debug-info false` (its value is the next word, as `split` is one
-too); `--small` means `true` and `--no-small` means `false`.
-`debug_info` (stock `true`) says whether the image carries DWARF debug info
-and the location table crash reports read (`.debug_jetline`). Both describe
-only the functions the image holds: the link drops the debug records of the
-functions nothing reaches.
-With `false` the image has no `.debug_*` section; `.eh_frame` stays, and a
-crash report prints the faulting address and the return addresses of its
-frames instead of function names and lines.
-
-An image's symbol table names each Jet function by its Jet path: its module
-and its name joined by `.` (`fib_sum: fn` in `prog.jet` is `prog.fib_sum`),
-so `nm`, `perf`, `gdb` and `lldb` show Jet names, and `fib_sum` in `prog`
-stays apart from `sum` in `prog_fib`. A closure, an instance or a split part
-adds its suffix after the name (`prog.fib_sum__lambda_<hash>`). The Core
-library's exports and the runtime's keep their C names (`jet_core_fn_*`,
-`jet_rt_*`).
-
-`debug_info` also takes `split`, the value of the stock `release` profile
-(`--release` is `optimize: O2` and `debug_info: split`; a `release` profile
-in `package.jet` replaces both). Under `split`, `jet build` writes the DWARF,
-the location table, the symbol table and the section headers to a side file
-filed in the package's symbol store as
-`.jet/symbols/.build-id/<first two hex digits>/<rest>.debug`, and
-`<image>.debug` beside the image is a hard link to it, a second name of the
-same file, so an output directory inside the package holds no symbolic link
-for the next command's source walk to refuse (a copy across file systems,
-or where the file system has no hard links). The image keeps its loaded
-segments and a GNU build-id note under one `PT_NOTE` header, with section
-headers naming that note and a `.gnu_debuglink` that gives the side file's
-name, `<image>.debug`, and its CRC-32; it names no directory, so the image is
-the same bytes wherever the package is built. The build id hashes both
-files: a debugger given only the image (`lldb`, `gdb`) follows the debug
-link into the store, and debuggers and profilers given the store (`gdb`'s
-`debug-file-directory`, `perf`'s build-id lookup) find the side file by id. An
-image that links no unwinder (no code of it unwinds the stack; a crash report
-walks frame pointers) moves its call frame information to the side file too,
-as `.debug_frame`, so its loaded segments hold no `.eh_frame`; with an
-unwinder `.eh_frame` stays loaded. A crash report of the image prints
-addresses: its first line, then `Build <id> (names and lines: jet crash)`
-with the image's build id, then `Backtrace:` with the faulting address and,
-under `backtrace: full` or for a stack overflow, the return addresses
-(`backtrace: off` prints no frame). `jet crash < report.txt`, run in the
-package that built the image or a directory below it, reads that report,
-finds the side file in the symbol store and prints the report a
-`debug_info: true` build of the program prints: the same functions, lines and
-source. A report with no `Build` line is E2114, and a build id the store
-doesn't hold is E2115.
-`jet run`, `jet dev` and `jet test` keep the debug info in the image under
-`split`, as under `true`, so their crash reports name functions and lines.
-`backtrace: full` stays legal with `split`. A user who wants the debug info
-in a release image writes `--debug-info true` or `debug_info: true` in a
-`release` profile.
-`jet debug` of an image without DWARF of its own follows its
-`.gnu_debuglink`: it reads the named file beside the image, else, for an
-image with a build id, `.jet/symbols/.build-id/<first two hex
-digits>/<rest>.debug` in the image's directory or the nearest directory
-above it that holds one. Only a file whose CRC-32 is the link's is read: a
-file of that name from another build is refused by name, and so is a link
-to a file in neither place (E2203), so the debugger never shows another
-build's frames. The toolchain's own `jet` is built this way: the compiler
-build moves its DWARF to `jet.debug` beside it and keeps its symbols and
-its Jet line table in `jet`, so `jet`'s fault reports and profiles name
-their frames without the side file.
-
-### Deep checks
-
-Every deep check is off by default, in every profile (D-DEEP-CHECK1). `jet
-run`, `jet dev`, `jet test`, `jet build`, `jet debug` and `jet repl` take
-`--deep-checks`: the bare
-flag keeps every deep check of the program and its Jet libraries, and
-`--deep-checks-in <scope>` keeps those of one declaration and everything under
-it. A scope is a dotted path, `<package>(.<name>)*`: the package's declared
-`package.jet` name, then its module, type and function names, all joined by
-`.` (`--deep-checks-in tree`, `tree.run`, `tree.balance.rebuild`,
-`tree.balance.Tree.rebalance`). Code outside a named package has no scope,
-so only the bare flag keeps its deep checks. The flag repeats, and the
-scopes add up. An empty or malformed scope, such as `tree::run` or
-`tree..run`, is E2119 before the compile starts. After checking, a scope is
-read as every dotted path is, at its longest prefix that names one module of
-the program (the package, or the package and its file and inline modules):
-a scope whose prefix names no module or more than one is E2122, one that
-names no declaration is E2120, and one whose declarations hold no deep
-check is E2121, even beside a bare flag or another scope that keeps one; the
-E2120 and E2121 fix offers the scopes that do. The selection is part of the
-compile's identity,
-so a cached image built with one selection never serves another; equal
-selections written in any order share it. Example:
-[`Tests/UI/deep_checks_unmatched_scope`](../../Tests/UI/deep_checks_unmatched_scope.jet).
-
-A `--deep-checks` after a standalone `--` is the program's argument, never a
-selection. The command line and a caller that embeds the compiler give the
-same typed request, which the compiler resolves once. `jet debug` builds the
-image it debugs with the selection. `jet dev` keeps its launch
-selection across every rebuild, and a `jet repl` session keeps the one it
-started with for every turn: another selection is another session, which
-neither resets nor takes over the first.
-
-A deep check is type-checked in every build, kept or not, and it may only
-look. It reads the state around it but never changes it: a write to, a write
-window on, or a move out of a local, parameter, `self` or module binding made
-before the `#On(.Deep)` body is E0517, while a binding the body makes itself
-changes freely. It reaches no effect but `Panic`, `Mem.*` and `Unsafe`,
-itself or through any call, lambda or method it reaches: file, network,
-clock, randomness, logging and the rest are E0713. Those three stay under the
-function's own denials, as anywhere else. It never
-leaves its body: a `return`, or a `break` or `skip` steering a loop outside
-it, is E0515, and a `!`, `?` or propagating call that would pass out is
-E0516. A lambda made in the body leaves only itself, and its writes to the
-state around the check are still E0517. Examples:
-[`Tests/UI/deep_check_changes_state`](../../Tests/UI/deep_check_changes_state.jet),
-[`Tests/UI/deep_check_effect`](../../Tests/UI/deep_check_effect.jet),
-[`Tests/UI/deep_check_break`](../../Tests/UI/deep_check_break.jet),
-[`Tests/UI/deep_check_try`](../../Tests/UI/deep_check_try.jet).
-
-An `#Off` body, a `#run { … }` block, and a `#Pre` or `#Post` condition are
-sealed the same way: an `#Off` body is in some builds and not others, a `#run`
-block runs while building, and a contract condition is a claim checked around
-a call, so a `return`, a `break` or `skip` steering a loop outside the body,
-or a failure passing out of it (a fallible call with no `!!` or `or`) is E0519
-whether the body is kept or erased. A lambda made in the body leaves only
-itself. A pattern test that binds names is a condition, never a value: as a
-stored value, an argument, a field, or a returned value, `x == .Val(v)` is
-E0520, while `x == .Val(_)` binds nothing and is a plain `Bool`. Across `&&`
-the right side and the branch see the left side's names. Across `||` both
-sides must bind the same names (E0521 otherwise), each at one type (E0522
-otherwise); the branch then holds a
-copy of each name from the side that matched, and the right side does not
-see the left side's names. `!p` binds nothing in its own branch: its names
-hold in its `else`, as if the test were `p` with the two branches exchanged
-(`if !(x == .Val(v)) { 0 } else { v + 1 }`). A guard
-`if !(x == .Val(v)) { … }` with no `else` whose body always leaves
-(`return`, `break`, `skip`, `panic`) binds `v` for the rest of the block,
-exactly as `x == .Val(v) ?? { … }` does. Examples:
-[`Tests/UI/sealed_off_break`](../../Tests/UI/sealed_off_break.jet),
-[`Tests/UI/sealed_run_return`](../../Tests/UI/sealed_run_return.jet),
-[`Tests/UI/sealed_pre_return`](../../Tests/UI/sealed_pre_return.jet),
-[`Tests/UI/sealed_off_propagate`](../../Tests/UI/sealed_off_propagate.jet),
-[`Tests/UI/binding_test_not_condition`](../../Tests/UI/binding_test_not_condition.jet),
-[`Tests/UI/binding_test_argument`](../../Tests/UI/binding_test_argument.jet),
-[`Tests/UI/or_binding_mismatch`](../../Tests/UI/or_binding_mismatch.jet),
-[`Examples/Basics/FlowBindingAlgebra`](../../Examples/Basics/FlowBindingAlgebra.jet).
-
-### Size-oriented builds
-
-`small` (stock `false`) favors a smaller binary: with `true` the optimizer
-inlines only within the O1 limits (callee size and per-caller budget, and no
-once-called callees) at any `optimize` level, so inlining grows the code no
-more than `optimize: O1` does. `jet build --small` sets it `true` and
-`--no-small` sets it `false`. Jai's
-`min_size` has no row, since the native backend has no separate size pass. The
-command-line help describes the flag as “Favor a smaller binary”; it does not
-promise a particular byte-size ratio (S15). Example:
-[`Tests/Run/Tooling/BuildDebugInfo`](../../Tests/Run/Tooling/BuildDebugInfo/run.jet).
-
-`inline` says which unmarked callees the optimizer inlines at `optimize: O1`
-and `O2`. `auto` (the stock) picks them by size, within the level's limits;
-`always_marked` and `off` take none. A function marked `#Inline(Always)` is
-inlined at every direct call under every value and on every tier, `O0`
-(`jet run`, `jet dev`), `O1`, `O2`, the web build and compile-time code
-alike, whatever its size and with no per-caller budget (`small` does not
-limit it), or the program is refused: the mark is a guarantee, not a hint.
-It also covers a body that writes a parameter or whose arithmetic can stop
-in another file (the stop reports at the call's line). Sema refuses a mark
-the inliner could not keep: a function that calls itself or another marked
-function calling back (E0917), one taken as a value (E0918), one over the
-size ceiling (E0919), a `#Scrub` routine (E1016), one that reads
-`context.trace` (E1017), and one with a foreign body, `#FFI(c)`,
-`#FFI(asm)` or `#Import(c)` (E1021). A marked call left uninlined is a
-compiler bug (exit 101). For an unmarked callee the inliner does not splice
-a recursive callee, a callee that writes a parameter, an `#FFI(asm)` leaf,
-or a callee from another file whose arithmetic can stop (a division by a
-constant other than 0 and -1 cannot).
-`build: fn` writes `b.inline(.AlwaysMarked)`, and the
-flag writes `--inline always_marked`. Example:
-[`Tests/Run/Tooling/BuildInline`](../../Tests/Run/Tooling/BuildInline/run.jet).
-
-### Fault reports and unreached functions
-
-`backtrace` (stock `full`) says what a native fault report prints after its
-first line. `full` prints every Jet frame with its file and line, read from the
-image's debug info. `brief` prints only the faulting frame. A stack-overflow
-report names the innermost Jet function and its line under both `full` and
-`brief`. `off` prints no frame: the report is the stop line alone, for example
-`Stop: Jet.StackOverflow: Stack overflow`. Naming frames needs `debug_info`, so writing
-`backtrace: full` (in a profile, in `build: fn` or as `--backtrace full`)
-together with `debug_info: false` is refused with E2104. The stock `full` under
-`debug_info: false` prints the return addresses instead. A program stop (a
-`panic`, a failed `assert` or `assert_eq`, a bounds or arithmetic stop)
-follows the same rule: `brief` prints its stopping frame (location, source
-line and locals), and `off` prints none of it, only the stop line and its Why,
-Fix and More. A stop raised inside Core names the user's code, not a Core
-line. Its location is the innermost calling frame outside Core, the user's
-call that reached it, with no source line. A web build finds it the same way:
-the program module carries its own location table (the `jet.lines` custom
-section), and the page host reads the calling chain's Jet frames from it.
-The Core site is printed only when the image has no location table to find
-that frame in. Example:
-[`Examples/Math/IntPowNegativeStop`](../../Examples/Math/IntPowNegativeStop.jet).
-
-`dead_code` (stock `remove`) says whether the image keeps functions the entry
-never reaches. `remove` builds only the reached ones, and for `jet build`,
-`jet run`, a script and `jet dev` it lowers only those of the package's own
-modules: the ones its roots reach. The roots are the entry, its jobs, every
-function under a marker (`#Export(c)` among them) or that the compiler
-generates, and a foreign call's callback, `#Close` or `undo` function; a
-function passed as a value is reached through the body that names it. `keep`
-also builds every non-generic function of the package's own modules, so the
-image carries them (a generic function is still built only for the instances
-a call reaches), and links every runtime export the program never calls,
-for code compiled later against the image (`jet debug`'s `fix` and its
-evaluations). The runtime starts as the program's own code decides: a kept
-export turns on no part of it (the checked heap stays off without
-`--checked-alloc`). A dependency package's function is lowered only when a
-lowered body reaches it, under either setting and in every command but
-`jet test`, as a Core function is: an unreached one costs the build nothing
-past its check.
-`build: fn` writes `b.backtrace(.Brief)` and `b.dead_code(.Keep)`, and the
-flags write `--backtrace brief` and `--dead-code keep`. Example:
-[`Tests/Run/Tooling/BuildBacktrace`](../../Tests/Run/Tooling/BuildBacktrace/run.jet).
-
-`zones` (stock `keep`) says whether the image keeps its `core.perf` zone
-sites. Under `keep` each zone open and close, and each frame mark or plot
-with its arguments, moves to a stub after its function's other code, and its
-place in the hot code is one instruction that falls through while zones are
-off. The link lists the sites in a note of the image (the `jet.zone_sites`
-part), so no code runs at startup to register them; `jet perf run` and `jet
-perf attach` read the note and patch every listed site into a jump to its
-stub, which makes the call and jumps back, so a zone costs one untaken
-instruction until a profiler records it.
-The link lays the runtime code that only zone stubs reach after all other
-code, in a load segment of its own, so a run that records no zone maps none
-of it; the code that patches the sites is reached only once a profiler
-turns zones on.
-Where the system refuses to rewrite the program's code, zones stay off and
-the trace says why. `strip` leaves the zone sites out: the image never
-records a zone, and no profiler can turn them on. Frame marks, plots and
-`core.log` spans are kept under both. `build: fn` writes `b.zones(.Strip)`,
-and the flag writes `--zones strip`. Cases:
-[`Tests/Cases/Perf/zones_strip_setting_leaves_no_site.case`](../../Tests/Cases/Perf/zones_strip_setting_leaves_no_site.case),
-[`Tests/Cases/Perf/zone_sites_are_patched_jumps.case`](../../Tests/Cases/Perf/zone_sites_are_patched_jumps.case),
-[`Tests/Cases/Perf/zone_only_code_is_laid_after_hot_code.case`](../../Tests/Cases/Perf/zone_only_code_is_laid_after_hot_code.case),
-[`Tests/Cases/Perf/zone_sites_add_only_their_spans_to_hot_code.case`](../../Tests/Cases/Perf/zone_sites_add_only_their_spans_to_hot_code.case).
-
-`checked_alloc` (stock `false`) holds a Bool. With `true` the program links
-the runtime's checked memory allocator and runs with it from its first
-allocation: every heap block carries guard words and the call chain that
-allocated it, and a double free, a free of a pointer the heap never handed
-out, a free with another size or alignment than the allocation's, a write
-past a block's end or a write into a freed block (freed blocks wait in a
-quarantine and are checked as they leave it and when `main` returns) stops
-the program with a report that names the block and the call sites, then
-aborts. With `false` the image holds none of the checked allocator, and the
-program reads nothing at start to decide it. `jet build --checked-alloc`,
-`jet run --checked-alloc` and `jet test --checked-alloc` are `true`, and
-`build: fn` writes `b.checked_alloc(true)`. The row is part of every build
-key, so a checked build never reuses an unchecked one's outputs. A web build
-has no checked allocator: `true` with `os: web` is refused (E2104).
-
-### Output places, link inputs and targets
-
-The `output_dir`, `libs`, `link_args`, `os` and `min_os` rows place the
-executable, add native link inputs and name the target. `output_dir` and
-`min_os` hold a string (`output_dir: "dist"`, `b.output_dir("dist")`,
-`--output-dir dist`); `libs` and `link_args` hold a list of strings
-(`libs: ["z"]`, `b.libs(["z"])`), and each flag adds one item
-(`--libs z --libs bz2`). `build: fn` writes a string or list literal.
-
-`output_dir` (stock `""`, which is `.jet/build`) is the directory `jet build`
-writes its executables to, under the package root unless it is absolute. It
-places a product without changing its bytes, so no cache key names it.
-`jet run`, `jet dev` and `jet test` write no executable for it to place, and
-a value written for them is refused with E2104.
-
-`libs` names more C libraries the native link resolves foreign symbols
-against. Each is a static archive, found like an undeclared `#Link` library:
-in a `link_args` `-L` directory, then through `pkg-config`, then on the C
-compiler's search path. `link_args` adds `-L<dir>` (a directory searched
-first), `-l<name>` (a library, as in `libs`) and `.a` archive paths, under the
-package root unless absolute. The native linker takes no flags and reads `ar`
-archives only, so any other word is refused with E2104. Link inputs the
-program's own declarations don't name are a `link_override` gate (see One
-audited-gate law): `jet inspect gates FILE --link-args -lz` lists it, and a
-package or organization `policy: { link_override: .Forbid }` refuses it with
-E3415 before the program is linked.
-
-`os` (stock `linux`; also `macos`, `windows`, `web` and `freestanding`) is the
-operating system the image runs on. The native backend writes Linux x86-64 ELF
-images, so every other value is refused with E2104. `min_os` (stock `""`) is
-the oldest OS version the image runs on; a Linux ELF image has no versioned
-ABI floor, so any value is refused with E2104. Example:
-[`Examples/Tooling/Build/BuildLinkInputs`](../../Examples/Tooling/Build/BuildLinkInputs/run.jet).
-
-`link` (stock `default`) names the link step of each executable `jet build`
-writes, and `post_link` (stock none) the steps run on each linked executable,
-in order. `default` is Jet's own link. Any other value is a hook path: a
-module path and a function name joined by `.`, naming a `#On(build.link)`
-function for `link` and `#On(build.before_write)` functions for `post_link`.
-A profile writes `link: tools.relink` and `post_link: [tools.sign]`, unquoted;
-`build: fn` writes `b.link(tools.relink)` (`b.link(.Default)` for the stock)
-and `b.post_link([tools.sign])`; the flags write `--link tools.relink` and
-one `--post-link tools.sign` per step. A value that is no hook path, such as
-`--link relink`, is refused with E2104.
-
-`jet build` runs the link hook on each executable it writes, on every build.
-It writes the link inputs, the program object, the runtime and any C or Core
-libraries, under `.jet/build/link/<name>/`, and calls the hook on a
-`LinkInputs` holding their paths, the `link_args` words and the
-executable's name and path, each relative to the package root. The hook
-returns a `build.BuildAction`. One with no command (`inputs.default`, or
-any action whose `run` is empty) is Jet's own link, in process, over the
-action's `inputs` to its one output, the executable; it reads only relative
-paths inside the project. Any other runs as a
-build step: the program `run[0]` is found as a `find_program` probe finds
-it, the rest of `run` are its arguments, it reads `inputs`, makes `outputs`,
-which must hold the executable, and uses the effects in `allow`, which the
-package, its workspace or `--allow` must grant (E3504 names one they
-don't). It runs in the build sandbox, and the executable is the file it
-wrote. A hook path no function marked `#On(build.link)` declares, a Jet
-link input outside the project, and a step that fails or writes no
-executable are E3506, naming the executable and where `link` was written;
-Jet never links the executable another way. The hook itself runs as a
-compile-time value, so it may only use what compile-time code may: a hook
-that doesn't check, or reaches past that (a file read is E3410), stops with
-that report's own code. Examples:
-[`Tests/Cases/BuildEntry/custom_link_step.case`](../../Tests/Cases/BuildEntry/custom_link_step.case),
-[`Tests/Cases/BuildEntry/hook_stages_sandboxed.case`](../../Tests/Cases/BuildEntry/hook_stages_sandboxed.case).
-`jet run`, `jet test` and `jet dev` link their image in memory, and a web
-build writes a WebAssembly module, so each refuses a link hook with E2104.
-
-After the link, `jet build` runs each `post_link` step on the executable, in
-order, on every build. It moves the linked file to
-`.jet/build/link/<name>/post_link/<name>.0` and calls each hook on a
-core.compiler `Artifact` whose `output` is the executable's name, `path` the
-file before the step and `next` the file the step writes: the next
-`<name>.<n>` in that folder, and the executable itself for the last step.
-Each hook returns a `build.BuildAction` with a command, which runs as a link
-step's does: it reads `path`, must list `next` in its outputs, and uses the
-effects in `allow`, which the package, its workspace or `--allow` must
-grant. A hook path no function marked `#On(build.before_write)` declares,
-an action with no command, and a step that fails or writes no file are
-E3506, naming the executable and where `post_link` was written; a hook that
-doesn't run stops with its report's own code, as a link hook does. Each
-leaves no executable. Examples:
-[`Examples/Tooling/Build/PostLinkManifest`](../../Examples/Tooling/Build/PostLinkManifest/tools.jet),
-which embeds a manifest in the executable,
-[`Tests/Cases/BuildEntry/post_link_step_signs_artifact.case`](../../Tests/Cases/BuildEntry/post_link_step_signs_artifact.case).
-Every other command, and a web build, refuses a post-link step with E2104.
-
-### Compilation limits, scratch storage, and run-time type info
-
-The `polymorph_depth`, `comptime_array_limit`, `temp_storage`, and `type_info`
-rows belong to the same `JET_BUILD_OPTIONS` table and are settable from a
-`package.jet` profile, `build: fn`, and the CLI:
-
-- `polymorph_depth` (stock `64`, positive integer): caps both generic
-  instantiation call-chain depth and generic type-argument nesting depth. A
-  call that exceeds the limit is refused at compile time with E0909. Examples:
-  [`Examples/Tooling/BuildOptions/PolymorphDepth`](../../Examples/Tooling/BuildOptions/PolymorphDepth/run.jet),
-  [`Tests/UI/polymorph_depth_exceeded`](../../Tests/UI/polymorph_depth_exceeded.jet).
-- `comptime_array_limit` (stock `1000000`, positive integer): caps the maximum
-  element count of a compile-time array or list constructed during `#run`
-  evaluation. Example:
-  [`Examples/Tooling/BuildOptions/ComptimeArrayLimit`](../../Examples/Tooling/BuildOptions/ComptimeArrayLimit/run.jet).
-- `temp_storage` (stock `4096`, positive byte size such as `64KiB` or `4096`):
-  sets the initial byte capacity of each task's scratch arena allocator.
-  Example:
-  [`Examples/Tooling/BuildOptions/TempStorage`](../../Examples/Tooling/BuildOptions/TempStorage/run.jet).
-- `type_info` (stock `reachable`; also `full` and `none`): selects which
-  run-time type-information records the image retains. `reachable` keeps only
-  types reachable from `reflect.of` calls and explicit retain roots; `full`
-  retains every program-declared type; `none` strips run-time type info and
-  refuses `reflect.of` at compile time with E2104. Examples:
-  [`Examples/Tooling/BuildOptions/TypeInfo`](../../Examples/Tooling/BuildOptions/TypeInfo/run.jet),
-  [`Tests/UI/type_info_none_reflect`](../../Tests/UI/type_info_none_reflect.jet).
-
-### Output kinds, entry selection, CPU features, and diagnostic formats
-
-- `output_kind` (stock `executable`; also `static_lib`, `dynamic_lib`,
-  `object`, `check_only`): selects what `jet build` produces. `object` emits a
-  relocatable ELF object (`<name>.o`); `check_only` runs checking without
-  writing an artifact; `static_lib` writes a `.jetlib` library (`--lib` maps
-  to `output_kind: static_lib`); `dynamic_lib` is refused with E2104 because
-  Jet has no stable dynamic-library ABI. Non-build commands refuse any value
-  other than `executable` with E2104.
-- `output_name` (stock `""`, target or file stem): sets the base filename of
-  the artifact `jet build` writes; path separators and non-build commands are
-  refused with E2104.
-- `entry` (stock `""`, default entry): names a dotted entry-point function path
-  (such as `start` or `app.start`) to run or build from.
-- `cpu_features` (stock empty, list of feature names such as `avx2` or
-  `popcnt`): records additional target CPU features assumed for the build and
-  exposed through `#build.cpu.features`. Unknown or target-incompatible feature
-  names are refused with E2104.
-- `diagnostic_format` (stock `human`; also `json` and `short`): selects
-  standard human diagnostics, structured JSON compiler events, or concise
-  one-line `file: code: message` diagnostics.
-- Refused Jai option families: `null` and `casts` (I1, total/optional
-  conversions), `backend` (Jet compiles through one compiler-owned native
-  backend with no LLVM/C backend switch), `min_size` (use `--small`; the
-  native backend has no separate size-only optimization pass), and
-  `intermediate_dir` (intermediate artifacts are compiler-managed under
-  `.jet/build` for deterministic, reproducible builds). Writing any refused
-  name in a profile, `build: fn`, or CLI flag is refused with its law.
-  Examples:
-  [`Examples/Tooling/BuildOptions/OptionFamilies`](../../Examples/Tooling/BuildOptions/OptionFamilies/run.jet),
-  [`Tests/UI/build_option_null_refused`](../../Tests/UI/build_option_null_refused.jet).
-
-### Build-option recording and package policy
-
-Every `jet build` records the resolved value, layer (`stock`, `profile`,
-`build_fn`, or `flag`), pin state, and source site of every option row in
-`.jet/build/options.json` and in `.jet/build/receipt.json`. `jet inspect build
---options` (and `--json`) prints the recorded table for the last build.
-
-A package manifest or inline `package:` block can pin or forbid any row of the
-build-option table under `policy: { build_options: { <option>: <value> | .Forbid } }`.
-Any profile, `build: fn`, or CLI flag that sets a forbidden option or changes a
-pinned option is refused with E2113, naming both the policy rule and where the
-conflicting value was written. Options that relax a safety check (`bounds: off`
-or `bounds: report`) remain audited `check_removal` gates requiring an explicit
-recorded opt-in and subject to `policy: { check_removal: .Forbid }` (E3415).
-Examples:
-[`Tests/UI/build_option_policy_forbid`](../../Tests/UI/build_option_policy_forbid.jet),
-[`Tests/Cases/BuildEntry/build_options_extended.case`](../../Tests/Cases/BuildEntry/build_options_extended.case).
-
-### Language server
-
-`jet self lsp` speaks JSON-RPC over standard input and output. It uses the same
-front end as checking, reads the import graph from disk, and overlays the open
-buffer over those files. Diagnostics cover the complete document, and teaching
-quick-fixes use `Diagnostic.edit`. Formatting is available through `jet fmt`
-(I6, S14).
-The server's protocol loop accepts JSON-RPC requests and emits framed
-`Content-Length` responses; clients do not need a second compiler process.
-The LSP coverage is in `Compiler/JetLSP/Tests/LSP/` and
-`Tests/Cases/LSP/`.
-
-A name the check cannot resolve (E0102, E0107) gets one quick-fix per
-declaration the document's module may reach under that name, each titled
-with the identity the name then resolves to (`geo.area`): written through
-the document's own import of the declaring module (`geo.area`), or added as
-a `module.[name]` row to the document's imports. A re-export resolves to the
-declaration it names. Which declarations a module may reach comes from the
-check's name facts, never from the source text: a private declaration of
-another package, a member, and a compiler-generated name are never offered,
-and a name of the document's own package needs no import. The
-`source.organizeImports` action drops the import rows and members the check
-reports unused (L0103), keeps every other row as written, and keeps a row an
-unresolved name's quick-fix writes through. A code action request whose
-`context.only` names kinds gets the actions of those kinds alone.
-
-The VS Code/Cursor client in `Tools/Editors/Vscode/` provides the TextMate grammar
-and LSP transport. `install.sh` packages the extension. Server discovery uses
-`jet.executablePath`, then the legacy `jet.languageServerPath`, then `jet` on
-`PATH`.
-
-### Hand-rolled parser contracts
-
-The standard-library-only parsers at compiler and package boundaries accept
-only the published grammars. They reject unsupported or ambiguous input rather
-than guessing at a partial value.
-
-| Boundary | Accepted input | Rejection rules |
-| --- | --- | --- |
-| LSP/DAP JSON and framing | UTF-8 RFC 8259 null, booleans, finite numbers, strings (including valid `\\u` surrogate pairs), arrays, and objects to depth 64. Object names are unique. LSP `Content-Length` bodies are capped at 1 MiB before allocation; DAP bodies at 16 MiB; framing headers at 8 KiB and 64 fields. JSON-RPC uses `jsonrpc: "2.0"`, a string `method`, object or array `params`, and a string or signed 64-bit `id`. DAP requests use `type: "request"`, a positive `u32` `seq`, a nonempty `command`, and optional object `arguments`; breakpoint lines are positive `u32` integers. LSP positions are nonnegative `u32` integers; `jet.impact` depth is limited to 1–64. | Oversized messages or headers, duplicate `Content-Length` headers, non-UTF-8 frames, duplicate JSON names, raw string control characters, malformed or overflowing numbers, lone surrogates, deeper nesting, non-object requests, fractional IDs/positions/sequences/lines, and scalar parameters. JSON-RPC syntax errors return `-32700`; invalid envelopes return `-32600` with a null id. Malformed DAP envelopes are not dispatched, and unknown string commands receive an unsuccessful response. |
-| Project configuration | `package.jet` supplies package identity, `workspace.jet` supplies workspace membership, and `env.jet` supplies named source aliases and environment facts. Each uses Jet grammar and resolves from the nearest applicable project root. | `jetpack.toml` is not a configuration file; Jet reads no such file. |
-| SemVer and dependency ranges | SemVer 2.0.0 versions and the documented comparator, caret, tilde, `x`, hyphen, whitespace-AND, and `||`-OR forms. A leading `v` is accepted for tag compatibility; an empty requirement means `*`. | Numeric overflow and leading zeroes, empty identifiers, invalid characters, wildcard-before-number forms, empty `||` alternatives, and ranges whose exclusive upper bound overflows `u64`. Pre-release numeric identifiers remain spec-unbounded and compare without integer conversion. |
-| C bind prototypes | Top-level `return_type name(parameters);` declarations for the documented scalar, `char*`, and `void` subset. Empty lists and `(void)` are accepted; scalar parameters may be unnamed. Unsupported but structurally valid types are reported as skipped. | Bodies, pointers, variadics, unbalanced lists, empty comma fields, trailing declarators, non-ASCII identifiers, and declarations without a return type. No guessed binding is emitted. |
-| Registry and advisory feeds | Each registry line is one UTF-8 JSON object with nonempty string `name`, `version`, `tier`, and `gate_status`, optional string `content_hash`, `fingerprint`, `public_key`, and `signature`, and optional boolean `yanked`; `tier` is `core` or `community`, and `gate_status` records the five named gate states. The offline advisory file starts with `jet-advisory-feed-v1`, then a signed `feed|sequence|issued-unix|expires-unix|maturity-seconds|key-id|public-key|signature` header, exact `release|package#version|first-seen-unix|source-class` records, `advisory|id|package|affected|fixed-or-empty|title|severity` records, and exact `exception|package#version|reason|reviewer|expires-unix` records. Package source policy may add exact, expiring `PolicyException` records under `policy.exceptions`, with `id`, `scope`, `reason`, and `expires`. `key-id` is `sha256-` plus the hash of the decoded public-key bytes. `.jet/advisory-trust` pins the publisher key, minimum sequence, accepted digest, and revoked keys. The default third-party maturity window is 24 hours; first-party and workspace releases default to zero. See [registry tiers](registry-tiers.md). | Malformed or duplicate or nested-fake JSON fields, unknown registry keys, wrong field types, partial registry records, invalid tier or gate status, unsigned, untrusted, stale, expired, rolled-back, or forked advisory feeds, compromised keys, missing remote release records, invalid exact targets, advisory field-count errors, empty required fields, invalid affected or fixed versions, malformed or expired source exceptions, or `|` inside fields. Reads fail closed with **E2607**, **E2609**, **E2610**, or **E2611** rather than skipping security metadata. |
-| Registry API snapshots | `apis/<name>/<version>.api`, written once beside each published artifact: `api_version = 4`, `package = <name>`, `published_version = <version>`, then one sema-produced public API row per line, each starting with its kind (`cap`, `const`, `distinct`, `enum`, `field`, `fn`, `impl`, `require`, `struct`, `trait`, `type`, `unit`, `variant`) and its dotted name. A `cap` row is a written `#FX(…)` cap of a public type, trait or module (`cap Receipt #FX(IO, !FS)`); a file's head cap names its module, the entry file's the package. | A missing snapshot for an earlier published version, another `api_version`, a package or version that differs from the path, and a row with no kind are malformed (**E2607**); the publish stops before it mutates the registry. |
-
-## REPL state, authority, and editing
-
-The REPL retains accepted statement ASTs and live `CtValue`s between turns.
-Lists, maps, options, results, structs, enums, and closures remain values rather
-than being rebuilt from display text. Explicit binding annotations remain
-available to `:type`.
-
-Pure Core calls run directly. A REPL session follows the program model of
-"Application authority": every effect is allowed, and `--deny` wins. A turn
-that reaches an effect the session has not used before first prints the
-notice on stderr naming the new effects, so the session's effect set never
-widens silently. A turn that reaches a `--deny`ed effect stops with E1803
-before host state changes, and a piped session that was refused exits
-nonzero. Calls inside a written `#FX` boundary or effect row are checked
-against it as ceilings. Filesystem access stays below the project
-root descriptor opened at session start. Later components open descriptor-
-relative without following symlinks; a platform that cannot enforce this
-confinement fails closed.
-
-Ambient random draws require `Rand`; an explicitly seeded `RNG` is input data.
-REPL-owned `print` and `eprint` capture does not need an `IO` grant. Process
-execution opens the canonical executable before authorization and launches that
-exact descriptor. Stdin is closed unless a separately authorized stream
-surface supplies it. The child starts in the verified project directory with an
-empty environment; stdout and stderr are captured. Interrupts target the
-process group, which the REPL kills and reaps after 30 seconds. Every accepted
-input runs on the shared checked path; the REPL refuses no feature by name.
-
-### Multiline input
-
-In a raw-terminal `jet repl`, Enter submits when the parser accepts the current
-item, statement, or expression. If parsing stops at the end of the buffer,
-Enter inserts a newline and draws each continuation with `· `. Invalid input
-that already contains a parser problem submits immediately so the compiler can
-report it.
-
-Escape followed by Enter always inserts a newline, even for a complete input.
-Enter on an empty continuation line force-submits. The editor repaints the
-logical buffer after insertion, deletion, history, or cursor movement and
-restores the source cursor position. Cooked and non-TTY sessions use bracket
-balance and the `...  ` prompt; they do not claim raw parser-aware editing
-(D-FE-REPL-MULTILINE1=A).
-
-### Interrupts
-
-Ctrl-C during raw REPL evaluation cancels the current turn and restores the
-prompt within 100 ms for Jet-controlled work. The interpreter polls before
-each instruction and around runtime calls. A blocking external call follows
-its own cancellation behavior and the REPL warns while it waits.
-
-Cancellation is transactional for session state: bindings, moves, and statement
-history from the interrupted turn do not commit. Host effects already completed
-cannot be undone, so the REPL reports that external effects were performed.
-`:turns` records the turn as `interrupted`, and the normal rerun mechanism can
-replay it. A second Ctrl-C while stopping exits the REPL. Outside evaluation,
-Ctrl-C clears nonempty editor input and exits from an empty prompt
-(D-FE-REPL-INTERRUPT1=A).
-
-### Semantic assistance and history
-
-REPL documentation and completion, and LSP hover and completion
-read the shared `jet-semindex` facts. A fact carries stable module/member
-identity, kind, signature, summary, examples, provenance, and an optional
-source span. Definitions, members, parameters, locals, imports, and aliases
-retain identity, so equal spellings from different owners remain distinct.
-Builtins use the same index. Command help adds search categories, flags, and
-cross-links as presentation metadata.
-
-A raw-terminal completion inserts a unique match. Multiple matches open a
-selectable list: Up and Down select, Tab advances, Enter inserts, and Escape
-closes. Cooked terminals and `NO_COLOR` use the same candidates with a textual
-selection marker.
-
-The REPL retains the latest 2,000 successful submissions between sessions.
-Failed turns and meta-commands are not stored. History is at
-`$XDG_STATE_HOME/jet/repl-history` on XDG systems or the platform state
-directory elsewhere. The directory and file are owner-only. Inputs are stored
-losslessly, including multiline, effectful, and secret-bearing text; Jet cannot
-identify every secret.
-
-State-path traversal rejects symlink or reparse components and keeps the opened
-history directory as the authority for later reads, replacement, and erasure.
-Writes and clear operations take a bounded cross-process lock, reread current
-history, and atomically replace durable data where supported. Concurrent
-sessions therefore merge successful submissions, and a stale session cannot
-resurrect an entry removed by `:history clear`.
-
-F3 opens interactive history search. `:history search <text>` is the textual
-path, and `:history clear` erases the file. `JET_REPL_HISTORY=off` makes history
-session-only; `JET_REPL_HISTORY_LIMIT=N` changes the retained bound. A corrupt
-or incomplete final record is discarded while the valid prefix is preserved
-with a warning. If private storage cannot be opened or written, the REPL warns
-and continues with session-only history (D-FE-REPL-HISTORY1=A).
-
-## `jet inspect expand`
-
-`jet inspect expand` is the single transparency command for compiler-inferred
-facts. It reads the ordinary checked bundle; it does not run a second
-analysis.
-
-```text
-jet inspect expand --facts <lens> <file.jet>
-jet inspect expand <file.jet>
-jet inspect expand --facts inline --json <file.jet>
-```
-
-The registered lenses are `inline`, `memory`, `web`, `effects`, `layout`,
-`origin`, `reflect`, `derive`, `templates`, and `callable-signature`.
-
-- `inline` reports `#Inline` and `#Inline(Always)` contracts and the inlining
-  decisions lowering made for them.
-- `memory` reports transitive `Mem.*` denial facts, including bounded
-  `Mem.Alloc(above: N)` facts.
-- `web` reports checked routes, actions, mounts, and policy.
-- `effects` reports resolved function rows, direct effects, callees, and
-  provenance. Every function is named by its dotted source path
-  (`pricing.rates`, `Receipt.render`), and a Core callee by its Core path
-  (`core.files.exists`), so a provenance path steps into a Core call the way it
-  steps into a user call.
-- `layout` reports target-aware size, alignment, stride, and field offsets when
-  the compiler has a physical layout; absent optional facts retain their reason.
-- `origin` reports typed `#Track` provenance from the checked `OriginInfo?`
-  projection; it adds no runtime metadata channel.
-- `reflect` reports, for each checked `reflect.of(x)` call, the type identity
-  it retains and every stored field captured with it (name, type name and
-  identity, nested fields included), read from the checked call's own
-  arguments.
-- `derive` reports behavior already attached to checked types and spans.
-- `templates` reports checked `@loop` marker expansions, including `impl`,
-  `#Test`, and `.measure` rows.
-- `callable-signature` reports labels, local names, defaults, access modes,
-  zones, types, variadics, effects, errors, returned-view provenance, identity,
-  and policy chain.
-
-The removed stored-reference field mechanism has no `refs` lens. Asking for it
-is an unknown lens, not a compatibility path.
-
-An unknown lens is E2941, lists the registered choices, and exits nonzero. A
-missing lens or entry path is E2104. A source that fails the ordinary check
-prints its normal diagnostics and exits nonzero. A clean program with no facts
-for a requested lens exits successfully.
-
-`--json` keeps the canonical semantic-index document and adds one `expand`
-projection. The projection records the selection (`all` for the bare form),
-lens name and summary, structured facts, and source locations where available.
-The checked bundle and sema facts are shared with human output. Human output
-retains the stable `roles: effect` header and grouped lens lines including
-`inline —`, `effects —`, `layout —`, and `callable-signature —`; empty lenses
-are skipped in the bare form. In JSON, a usage error starts with the
-`jet.status/v1` envelope and an unknown lens carries `"code":"E2941"`.
-
-Lenses live in one static registry in `Compiler/JetCLI/Source/CLI/Expand.jet`. A future ratified
-projection adds a row rather than a new subcommand or mechanism-specific flag
-(D-EXPANDCLI1).
-
-## Semantic index and codemods
-
-`jet inspect semindex --json <file.jet>` emits the semantic-index document whose
-current version, fact shape and version history
-[Semantic index: current version and fact shape](Reference/semantic-index.md)
-records:
-definitions, references, call edges, effects, member facts, and typed package
-and workspace-overlay facts. Member facts unify fields, variants, inline
-methods, external inherent methods, trait methods, and trait requirements under
-stable owner order. Resolved references carry definition identity; unresolved
-or ambiguous references carry no target. Structural `expr`, `stmt`, `item`,
-and written `type` boundaries support refactoring without spelling guesses
-(D-SEMINDEX1, D-WD2).
-
-`jet inspect semindex --audit <before.jet> <after.jet>` checks both revisions
-of one program and prints the structural audit between their indexes: the
-declarations `after.jet` added, removed, or changed the structural signature
-of. A declaration is matched by its human identity (`fn:audit.score`), and it
-changed when its `signature_id` did; moving it within the file, editing its
-body or reformatting it changes nothing. Each list is sorted by identity.
-Under `--json` the audit is the `audit` member (`before`, `after`, `added`,
-`removed`, `changed`) of the `inspect.semindex` status line. A revision that
-fails its check stops the command with that revision's report. A file's name
-is part of its identities, so the two revisions are one module at two paths,
-such as `base/main.jet` and `head/main.jet`.
-
-`jet inspect semindex --blame <file.jet>` checks the file and names, for each
-definition, the recorded semantic operation that gave it its meaning: the
-first codemod or `jet fix` receipt under `.jet/codemods` that is bound to the
-file's current or previous source hash and names the definition, through a
-recorded target or a rename's new name. A hand edit records no operation, so
-a definition no receipt names shows none, and a file edited by hand after its
-last recorded operation no longer matches any receipt. Under `--json` the
-report is the `blame` member (`file`, `definitions` with `stable_id`,
-`identity`, `kind` and `operation`) of the `inspect.semindex` status line.
-
-The registry exposes semantic projections through `semindex`, `output`, and
-related inspect actions; it has no dossier route. Tools consume the checked
-index and command/output schemas rather than reconstructing field mappings. LSP
-scattered-method breadcrumbs are editor overlays with source links and do not
-edit source.
-
-The codemod commands use one replay engine:
-
-```text
-jet inspect codemod <plan.json> --dry-run
-jet inspect codemod apply <plan.json> [--yes]
-jet inspect codemod undo <log.json>
-```
-
-A missing `version` or `version: 1` is the semantic rename form:
-
-```json
-{"name":"RenameReport","entry":"main.jet","operation":"rename","from":"report","to":"summarize"}
-```
-
-Schema 2 is an ordered batch over typed Jet templates. `project` is relative to
-the plan object. Each root is one `.jet` file or directory below `Examples/` or
-`Tests/UI/`; absolute, parent, and symlink escapes fail. Rules are
-`symbol_rename` or `ast_rewrite` over `expr`, `stmt`, `item`, or `type` nodes.
-`$value` captures one subtree and `$values...` captures a list. Matching uses
-compiler-owned AST boundaries and resolved definition anchors, not token
-spelling.
-
-Every rule declares its exact match count. Duplicate IDs, unknown fields,
-ambiguous names, unused captures, unresolved replacement names, zero matches,
-and overlapping edits fail before writes. Rule N+1 sees a compiler-reindexed
-overlay containing rule N's output.
-
-```json
-{
-  "version": 2,
-  "name": "ReportV2",
-  "project": "..",
-  "roots": [
-    {"path":"Examples/Tooling","validate":"clean"},
-    {"path":"Tests/UI/report_type.jet","validate":"fixture"}
-  ],
-  "rules": [
-    {"id":"rename","kind":"symbol_rename","from":{"name":"report","symbol_kind":"function"},"to":"summarize","matches":4},
-    {"id":"call","kind":"ast_rewrite","node":"expr","match":"legacy_parse($input)","replace":"parse_int($input, base: 10)","matches":2}
-  ],
-  "snapshot_after": {"Tests/UI/report_type.jet":"migrations/report_type.after.stderr"}
-}
-```
-
-Clean roots must finish without front-end errors. Fixture roots must reproduce
-their paired `.stderr` exactly. An intentional snapshot change names a
-non-symlink project file in `snapshot_after`; the engine verifies the compiler-
-rendered result and includes the paired stderr in the same transaction. A
-code-only fixture change is refused.
-
-Dry-run holds the codemod lock through discovery, staged compilation,
-validation, input rehash, and diff output, but writes no source, snapshot, log,
-temporary file, or journal. Apply requires `--yes`. Same-directory temporary
-files are fsynced, parent directories are fsynced, and a recovery journal wraps
-each rename. Replacement reopens parents without following links and renames
-relative to the checked handle. Unix uses an OS advisory lock; Windows uses a
-delete-on-close exclusive file. Concurrent byte changes stop and preserve the
-journal. Schema-2 logs contain byte-exact before/after images. Undo verifies
-every after-hash before writing and uses the same journal protocol. Schema-1
-inverse-edit logs remain readable. Unified dry-run output marks non-newline-
-terminated sides explicitly (D-CODEMOD1, D-CODEMOD-BATCH1).
-
-## Semantic source import
-
-`jet import LANG DIR` parses foreign constructs it can prove, emits ordinary
-editable Jet, and records every other construct as a structured JT01xx omission
-in `import-report.json`. Unsupported code is neither guessed nor silently
-dropped.
-
-The initial `py` subset covers annotated top-level functions over `int`,
-`float`, `str`, `bool`, and `None`; straight-line local assignment, return,
-calls, arithmetic/comparison/boolean expressions, and equality asserts.
-Parameterless Python `test_` functions become Jet Test functions. Unsupported
-imports, signatures, expressions, and nested control flow stay out of callable
-Jet and appear in the omissions report with construct, reason, fix, source,
-generated target, and migration status (D-MIGRATE-SRC1).
-
-Dry-run prints the same plan without writing. A rerun is byte-idempotent.
-`--update` uses the last generated baseline: untouched generated files advance,
-owner-edited files remain when foreign source is unchanged, and simultaneous
-edits conflict before any conflicted file is written. Directory walks are
-deterministic and do not follow symlinks.
-
-The fixed corpus under `Tests/Fixtures/SourceImport` and the
-`Tests/Cases/SourceImport` cases run imported Jet against Python 3, compare oracle
-output, pin generated bytes, prove a second import is byte-identical, and
-prove that a three-way conflict writes no conflicted file. The language
-boundary is published in the [migration tier map](Reference/migration-tier-map.md):
-Python, Java, C#, TypeScript/JavaScript, and Go use the scalar-function subset;
-C and C++ use the explicit binder-plus-overlay boundary. Foreign source remains
-authoritative until each JT0101 omission is resolved
-(D-MIGRATE-SRC1, D-ADOPT-TIER1).
-
-## Web development dashboard
-
-`jet dev <file.jet> --target web` exposes one status snapshot at
-`/__jet_dev_status`. The terminal dashboard and browser corner strip render the
-same status words, client count, build time, and diagnostic. Browser clients use
-tab-scoped identities with a short polling lease, so the count represents live
-tabs rather than transient HTTP connections.
-
-In a TTY, a two-row header stays pinned above the scrolling log. `v` toggles
-request and rebuild detail; `--verbose` starts with detail open. The scroll
-region is installed only after raw input and its cleanup guard are active.
-`NO_COLOR` uses a bracketed state word while retaining controls. Non-TTY output
-is plain and append-only.
-During a rebuild the browser dims the last good page. A failed build expands the
-strip into an overlay with the verbatim front-end diagnostic while serving the
-last good artifacts. Escape collapses the overlay without hiding error status;
-the next clean build clears it and reloads. Failed polls and expired leases
-produce a shared reconnecting state that overrides ready, building, and error
-while retaining the last build time and diagnostic. A renewed lease reveals
-that retained state, and recovery reloads even if a restarted server reuses a
-previous numeric version (D-FE-DEVSRV1).
-
-Revisions are numbered: `/__jet_dev_version` serves the last accepted build.
-The watcher takes its baseline before the first build, so a save made the
-moment the server reports ready still rebuilds, and a save is compiled only
-after its content stops changing (an in-place save that briefly reads empty is
-not compiled as an empty file). While a build is in flight or rejected,
-`/__jet_dev_status` reports `candidate`, the revision that build would publish.
-A rejected build's diagnostic carries `diagnostic_revision` (that candidate),
-and `accepted_revision` and `last_good_revision` equal the revision still
-served. Recovery publishes the candidate. With `--json`, every watch-cycle build
-emits one `jet.status/v1` record with action `dev.rebuild`, its `jet.report/v4`
-diagnostics and the same revision fields.
-
-## Canvas visual editor
-
-The web development server serves Canvas at `/canvas`; its versioned JSON
-endpoints are also available under `/__jet_canvas`. Canvas is a projection of
-checked Jet source, not a graph asset. `/__jet_canvas/graph` emits
-`jet.canvas.graph` schema v1 with one function graph per checked function,
-deterministic source-order layout, structural nodes, typed pins, data and
-fallible wires, inline pure expressions, source byte spans, and semantic-index
-handles.
-
-`POST /__jet_canvas/transaction` accepts `jet.canvas.edit` schema v1. A
-transaction carries the current source revision; stale revisions fail with a
-conflict. Supported edits include rename, inline expression edit, binding
-promotion, call insertion, function/signature edits, trait implementation
-creation, wire break/move, source replacement, structural rail insertion,
-comment/collapse regions, action preview, and no-op/reprojection. Successful
-writes go through `jet fmt`, re-check through the front end, replace ordinary
-`.jet` source, and reproject.
-
-The Code lens is read-only by default. `Edit Source` enables an explicit source
-editor, and `Apply Source` sends a `replace_source` transaction through the
-same format/check/reproject path. Canvas never writes a graph asset and never
-owns a second parser or checker.
-
-`POST /__jet_canvas/query` accepts read-only query schema v1 for find,
-references, source-to-graph, rename preview, action palette, and Core catalog
-browsing. `GET /canvas/core-catalog` exposes the read-only `core.*` catalog
-from the canonical Core library reference. Entries carry
-`canvas.catalog:core.read` authority and `writes:"none"`; browsing never claims
-that a Core call ran.
-
-`GET /canvas/proof` reports the selected revision's front-end check, Git text
-state, local debug persistence, and command receipt status. Missing or stale
-build/run receipts stay missing or stale; a graph projection is never proof
-that code ran. Run opens the real `jet run <source>` authority card. The
-whitelisted command endpoint runs only check, run, or build cards for the
-current revision and records the receipt; build output requires confirmation.
-The public field contract is pinned in
-[`Reference/canvas-protocol.md`](Reference/canvas-protocol.md), and the AST
-coverage ratchet in [`Reference/canvas-parity.md`](Reference/canvas-parity.md).
-Unknown request fields are ignored by v1; unknown operations fail as edit
-errors, and unknown future graph fields cannot carry hidden semantics
-(D-BPE-*).
-
-## Public front-end toolkit
-
-The compiler toolkit is a read-only value facade over the front end,
-`core.compiler`; the public values are stable data, not AST handles or
-mutable compiler state. It provides:
-
-- `lex(source)`: token views with stable kinds, byte ranges, and
-  line/column positions;
-- `parse(source)`: the compiler's syntax tree and diagnostics;
-- `check(tree)`: the checked program: diagnostics, syntax, and a
-  semantic-index snapshot when checking succeeds;
-- `source_map(source)`: the generated-to-source line map, as
-  `jet inspect compiler source-map` prints it.
-
-A compile-time `CompilerChecked` value retains source text, checked function and
-effect facts, optional semantic-index data, syntax, and diagnostics. The
-`inspect compiler` command exposes the same operations as deterministic JSON
-with `schema_version: 1` and `api_version: 1`; its operations are `lex`,
-`parse`, `check`, and `source-map`. `inspect facts` likewise renders the fact
-query `core.compiler.query` (see Compiler and package model APIs).
-Runtime calls to `core.compiler` are E0956.
-
-Diagnostics are value records with code, severity (`error` or `lint`),
-message, why, fix, span, origin and fix_edits (D-DIAG-ONESHAPE1). A span is
-`{file, start, end}`: `file` names the file the command read, or is "" for the
-text the query was handed. A diagnostic with a source span carries an origin
-naming the text it came from: `path` is the file's root-relative path, or none
-for the text the query was handed, and `source_digest` is the SHA-256 of the
-exact bytes checked. A diagnostic with no span carries no origin. `fix_edits`
-lists every repair the compiler knows, each `{span, new_text, safety}` with
-its safety grade (formatting, behavior-preserving, api-changing,
-target-changing or needs-review) and its own file in `span.file`. `jet
-inspect compiler lex|parse|check` prints these records through the one writer
-that also writes the first members of each `jet.report/v4` report. The value
-records carry
-their own `schema_version`, 3 since `fix_edits` was added. A `check` resolves the
-handed text's imports among the sources the calling compile holds under its
-root (`jet inspect compiler check <file>`: the sources `jet check <file>`
-holds); it never rereads them from disk. Semantic facts reuse the existing
-index schema: the `semantic_index` that `check` returns carries the
-semantic-index `schema_version` ([Reference/semantic-index.md](Reference/semantic-index.md)), not the
-envelope's 1. The API does not return
-`Program`, `Item`, `Expr`, `Token`, mutable caches, parser state, or sema
-internals, and modified syntax cannot be fed back into compilation
-(D-FRONTENDAPI1).
-
-A `check` with an error keeps its diagnostics and has no `semantic_index`.
-When the error stops the check before its program is checked (an import that
-does not resolve, for one), the result also lists no `functions` or
-`effects`: nothing was checked, so no fact is read from the syntax alone. Jet
-code and `jet inspect compiler check` read that one value.
-
-## Command registry and typed inputs
-
-The command registry is the one source for dispatch, help, manual pages,
-completion, and typo suggestions. Daily commands such as `jet run`, `jet build`,
-`jet test`, `jet fmt`, and `jet search` remain flat. Registry actions such as
-`publish`, `keygen`, `key`, `yank`, and `vendor` use `jet registry`. Inspection
-actions use `jet inspect`; among them are `semindex`, `output`, `expand`,
-`schema`, `codemod`, `compiler`, `graph`, and `outdated`. A bare moved word is
-E2101 and names its canonical route; it is not a compatibility alias. The
-registry source is `Compiler/JetFoundation/Source/Registry/CLICommands.jet` and the runtime
-dispatch is in `Compiler/JetCLI/Source/CLI/` (D-SHAPE6, D-CLI-ONE1).
+A program states its command input and its outputs as checked Jet values.
+The `jet` command registry itself is described in
+[Interactive and semantic tools](Reference/interactive-tools.md#command-registry).
 
 ### Typed entry signatures
 
@@ -8196,7 +6707,7 @@ run: fn(args: ServeArgs) {
 `#CLI` is a sibling derive of `#Codable`. `#Doc` on a struct describes the
 program, on a field describes its option, and on a callable member describes
 its command. Descriptions preserve embedded line breaks. `#Arg(flag_only:,
-short:, env:)` is the one command-input field marker (D-CLI-ARG1). `#CLI(Standard)` additionally registers
+short:, env:)` is the one command-input field marker. `#CLI(Standard)` additionally registers
 `--verbose`/`-v`, `--quiet`/`-q`, `--color auto|always|never`, and `--version`.
 Plain `#CLI` always registers `--help`.
 
@@ -8205,8 +6716,7 @@ explicit request for command input; a `main` function has no entry meaning.
 Raw argument access remains explicit through `core.process.args()`. An
 `Output.Executable` entry uses the same contract. There is no variadic typed
 entry. An App-returning typed entry decodes the one argument, calls `run(args)`,
-and serves the returned App; it does not change the CLI schema
-(D-CLIFLAG1, D-SHAPE-CLI1).
+and serves the returned App; it does not change the CLI schema.
 
 ### Field mapping
 
@@ -8236,7 +6746,7 @@ precedence is command input, then environment, then field default. Invalid or
 duplicate short names are E1318; `#Arg` outside a `#CLI` struct and
 `env:` on a presence-only bool are E1319. Nested `#CLI` structs are deliberately not
 supported in this contract; grouped prefix decoding would require its own
-shape and diagnostics (D-CLI-GLOBAL1, D-CLI-POS1).
+shape and diagnostics.
 
 ### Program commands and Output
 
@@ -8276,9 +6786,8 @@ and effect row to semantic tooling. Each `Output.Check` runs after the test
 batch with fresh module state (after the test harness resets mutable module
 globals, `Shared{…}` holders, and `#Memo` caches), verifying persisted outputs
 such as files written by the tests rather than mutated in-memory globals.
-With no explicit selection, a legacy `run: fn` wins; otherwise one compatible
-Executable is selected. Multiple candidates are E1321 with a sorted list
-(D-SHAPE-OUTPUT-CALLABLE1).
+With no explicit selection, a `run: fn` wins; otherwise one compatible
+Executable is selected. Multiple candidates are E1321 with a sorted list.
 
 Code generation builds on the existing `core.args` `ArgsSpec`/`ParsedArgs`
 parser. Hand-written builder use remains valid; typed CLI is a checked layer
@@ -8286,102 +6795,7 @@ on that one parser, not a second implementation. Runtime bad-flag messages
 remain the `core.args` voice. Compile-time shape diagnostics include E1305,
 E1306, E1308, E1309, and E1344–E1347.
 
-Each compiled program carries a versioned `JetCommandSchema` in its artifact:
-`.jet_command` in ELF, `.jetcmd` in PE, `__jetcmd` in Mach-O, and
-`jet.command` in Wasm. Universal Mach-O slices each carry the record. The
-record is part of artifact identity and is emitted before caching, packaging,
-or signing. Readers use bounded section offsets and lengths; missing,
-malformed, duplicate, unsupported-version, or disagreeing records fail closed.
-External discovery opens one regular file and reads at most 512 MiB plus one
-byte without executing it.
-
-The external completion form is
-`jet self completions <bash|zsh|fish|powershell> [--for PROGRAM]`. Without
-`--for`, Jet's own completions are unchanged. With it, the reader uses only the
-checked schema: root help, shared flags, command words, and the selected
-command's local flags. It does not query application values and registers the
-executable basename, rejecting control characters. A plain `run: fn()` still
-has a valid built-in-only schema. Metadata failures are E2103
-(D-SHAPE-CLI-CARRIER1, D-SHAPE-CLI-COMPLETE1).
-
-## Editions and compatibility
-
-A package may pin an edition with `edition: "2026"` in `package.jet`. The one
-supported edition is `2026`, and it carries no edition-gated behavior; a
-missing field uses that edition, as does a single-file `jet run file.jet`,
-which has no edition marker. Any other edition is E2001 (7bef65ccd4). The
-durable compatibility contract for patch, minor, major,
-epoch, edition, migration, deprecation, and generated-code licensing lives in
-[the release policy](release-policy.md) (D-REL3, E2-V4).
-
-## Toolchain pins and source channels
-
-The top-level `jet:` field pins the Jet compiler channel used for a package:
-
-```jet
-name: "wordstats"
-version: "0.3.1"
-jet: "a0.0"
-```
-
-A pin is in Jet's own version spelling, `a0.0.N` (the leading letter is the
-release stage, `a` for alpha): an `aMAJOR.MINOR` series such as `a0.0`, an exact
-`aMAJOR.MINOR.PATCH` such as `a0.0.43`, or a named channel such as `main`,
-`stable`, or `nightly`. Comparison and wildcard forms such as `>=a0.0.43` remain
-minimum-version constraints and are not channel pins. A malformed channel pin,
-including an unstaged `0.4`, is E1249. If `jet:` is absent, the running
-compiler is used without a fetch.
-
-The resolved exact version is recorded in `.jet/lock` as a `[[toolchain]]`
-record containing channel, version, and envelope. `jet update jet [<channel>]`
-is the only operation that moves that pin; ordinary runs read the lock. A
-compiler from another series realizes the pinned compiler as a prebuilt object
-and re-executes it. It never source-builds a compiler for this dispatch. A
-platform cache miss is E1251. Under `--offline` or CI, an unlocked channel is
-E1250. `jet self toolchain` reports the selected pin and lock facts, while
-`jet self update` updates a signed toolchain installation. `jet init` writes a
-pin for the running channel when creating a package. This compiler pin is
-separate from the native build toolchain used to compile an `extern rust`
-bridge crate (D-JPK-TOOLCHAIN1, D-JPK-CACHE1, D-JPK-DISPATCH1).
-
-Source references may carry `#latest`, `#main`, or a major-series selector such
-as `#v0.x`. A missing marker is pinned; `#latest` moves only through the
-package-manager update operation; `#auto` opts into automatic movement. The
-lock records the exact resolved source:
-
-```jet
-rustc@nixpkgs
-jq@nixpkgs#latest
-omp@releases#auto
-```
-
-```toml
-[[source_channel]]
-name = "default"
-channel = "latest"
-exact = "acme/tool@github#v1.2.0"
-```
-
-`jetpack update [<source>]` is the operation that moves a source-channel
-record. Neither it nor an automatic refresh rewrites the source declaration:
-the lock is the one home of the exact version (D-CHANNEL-AUTO2=A).
-`jetpack outdated` compares lock facts with channel metadata without writing;
-each row names the locked exact version, and a row whose metadata lookup fails
-says `unknown`, never `current`. `jet build`, `jet run`, the environment view,
-and `jet dev` read the exact lock entry; an unlocked channel is E1271,
-including in CI and `--offline` mode (D-JPK-CHANNEL1).
-
-### Package identity
-
-The canonical Package identity consists of top-level `name:`, `version:`, and
-`jet:` entries. A frozen-forward identity reader extracts those simple,
-trimmed values before parsing the rest of the manifest. Unknown surrounding
-keys and nested blocks are ignored by that identity reader so a later manifest
-feature cannot prevent toolchain dispatch. The full manifest parser still
-validates the complete manifest vocabulary; identity stays at the top level,
-not inside a wrapper (D-JPK-TOOLCHAIN1).
-
-### Inline package context
+## Inline package context
 
 A single-entry `.jet` file may carry package context in one leading `package`
 block:
@@ -8415,110 +6829,7 @@ reports for the same body (an `authority:` field error is E1221 at the
 carrier file), never a generic wrapper. Coexistence with a project
 `package.jet` is E1363. The file otherwise
 has normal single-file package context and does not create a synthetic
-manifest (D-ECO-INLINEPACKAGE1).
-
-### Manifest import boundaries
-
-A manifest can narrow the declaring package's resolved import graph:
-
-```text
-boundaries: {
-    deny: [{ from: "app.ui", to: "app.db" }]
-}
-```
-
-`from` and `to` are quoted exact module names or names with one trailing `*`
-subtree wildcard. A matching denial is E0619; a rule that matches no loaded edge
-is the non-blocking L0619 warning. With no `boundaries` key, ordinary import
-behavior remains. Checked edges enter the `Structure.ImportEdge` and GateLedger
-facts, while manifest policy is erased before native, interpreter, and web
-lowering (D-STRUCT-EDGE1).
-
-### Package layers
-
-Any `package.jet` may order its modules (and, for a multi-package workspace or
-entry package, its loaded dependency packages) into named layers, top layer
-first:
-
-```text
-layers: [ui, app, domain, storage]
-```
-
-Each list entry is either a single module/package name (bare identifier or
-quoted string, defining a layer with the same name) or a grouped entry mapping
-a layer name to a list of module or package prefixes:
-
-```text
-layers: [
-    services: ["core.http", "core.web"],
-    system: ["core.files", "core.net"],
-    data: ["core.text", "core.collections"],
-    prelude: ["core.prelude", "core.mem", "core.sync"],
-]
-```
-
-A listed name covers the modules under it (`storage` covers `storage.repo`;
-`core.net` covers `core.net.tls`). The longest listed name decides a module's
-layer; each layer name and each module name appears at most once. Unlisted
-modules (such as an application entry point or an external dependency) are
-unconstrained. In a multi-package workspace, the workspace root's `package.jet`
-is the single source of truth: member packages listed in `members:` inherit the
-workspace's `layers:` table automatically when they declare no `layers:` of
-their own.
-
-An import from a module in layer `L` may only target a module in layer `L` or a
-lower (later) layer. An import pointing to a higher (earlier) layer is refused
-with E0646 (`Jet.ImportPointsUpALayer`) at the `use`, naming both modules and
-both layers. `jet check` reports every layer violation in a package in one pass.
-Dedicated test files (under `Tests/` or `tests/`, named `test.jet` /
-`*_test.jet` / `*Test.jet`, or containing only `#Test` items) are exempt so
-tests can exercise code across layers; production modules with inline `#Test`
-blocks remain subject to layer rules. Lower layers invoke higher-layer
-behavior by defining a trait or function type in the lower layer and receiving
-an implementation from above (dependency inversion). Checked layer edges enter
-`Structure.ImportEdge` facts and have no runtime representation. See
-`Examples/Modules/Packages/LayerRules/package.jet` and
-`Examples/Modules/Packages/LayerRules.out`.
-
-### Core layers
-
-`Core/package.jet` uses the same top-first `layers:` list and the same driver
-layer checker (`PackageLayers.jet`) to order Core's own modules:
-
-```text
-layers: [
-    services: ["core.http", "core.web"],
-    system: ["core.files", "core.net"],
-    data: ["core.text", "core.collections"],
-    prelude: ["core.prelude", "core.mem", "core.sync"],
-]
-```
-
-In addition to import edges, `jet check Core` loads `Core/package.jet` through
-the standard manifest loader and scans every `core.<area>` path written in Core
-sources — in a `use`, in code, or in a private part of a higher area's module —
-reporting each upward reference where it is written (E1012). Comments and
-quoted text name nothing. Such a name still binds, so the check goes on and
-reports Core's body errors as well.
-
-### Permission purposes
-
-An app package says why it asks for each device permission (`app.ask`):
-
-```text
-purposes: {
-    camera: "Attach photos to tasks.",
-    location: "Tag each task with where it was done.",
-}
-```
-
-A key is `camera`, `location` or `notifications`, the cases of
-`app.Permission`, named once; its value is non-empty quoted text, which the
-system shows when it asks the person. Another key, an unquoted or empty value,
-or a key named twice is a manifest error. `jet check` reports each `app.ask`
-whose permission has no line at its argument (E-APP-PERMISSION-PURPOSE): a
-literal permission needs its own line, and one chosen at run time needs a line
-for every permission.
+manifest.
 
 ## Inline script dependencies
 
@@ -8559,722 +6870,35 @@ An exact `major.minor.patch` selector is pinned. A looser selector such as
 `jet fetch --lock stats.jet` writes `stats.jet.lock`. The sidecar records the
 script content hash, resolved versions, and content hashes; editing the script
 makes the lock stale. `jet init stats.jet` lifts inline references into the
-manifest's `deps` block without discarding their declarations
-(D-JPK-SCRIPTDEP1).
+manifest's `deps` block without discarding their declarations.
 
-## Sandboxed WASM packages
+## Editions and compatibility
 
-A sandbox is an isolated `wasm32` Component Model module. A native host loads
-and calls it across the Component boundary; the sandbox does not require a
-`#Unsafe` gate. This application-sandbox world is distinct from PATH helpers
-and from the compiler-extension world. The compiler does not build sandbox
-Components: `jet build` has no sandbox target, and a host loads a Component
-that was built ahead of time.
+A package may pin an edition with `edition: "2026"` in `package.jet`. The one
+supported edition is `2026`, and it carries no edition-gated behavior; a
+missing field uses that edition, as does a single-file `jet run file.jet`,
+which has no edition marker. Any other edition is E2001. The
+durable compatibility contract for patch, minor, major,
+epoch, edition, migration, deprecation, and generated-code licensing lives in
+[the release policy](release-policy.md).
 
-```jet
-// package.jet
-name: "mathkit"
-version: "0.1.0"
-```
+## Tools and packages
 
-```jet
-// sandbox source; it is loaded, not a run entry
-scale: fn(a: Float, b: Float) -> Float {
-    a * b
-}
-```
+Tool behavior and package mechanics are reference pages beside this
+specification; they describe how the tools and the package manager apply the
+language contract above:
 
-A sandbox's WIT world lists the entry file's top-level functions. A host uses a
-typed plugin handle:
-
-```jet ignore
-use plugin: core.plugin
-
-run: fn() {
-    policy: Authority.from_rights(["FS.Read(\"repo\")"])
-    mathkit: plugin.load("mathkit.wasm", policy)
-    area: mathkit.scale(6.0, 7.0) !! panic("scale failed")
-    print("scale(6, 7) = {area}")
-}
-```
-
-`plugin.load(path, authority)` exposes only its Component's named exports. Sema checks
-parameter and result contracts before code generation. There is no dynamic
-export lookup or missing-export fallback. Each parameter and the result of an
-export is `Int`, `Float`, `Bool`, or `Text`, mixed freely across positions, or
-a recursively closed `#Codable` record, list, `Option`, or `Result` of those
-(E1260). A result may also be a Component tuple of those scalars, such as
-`tuple<s64, s64>`; the host reads it from the export's return area as the Jet
-tuple `{part0: Int, part1: Int}`, the member `partN` holding the field at
-position N (D-COMPONENT-TUPLE1=A). A
-sandbox export must return a value; fixed widths, maps, tuple parameters,
-unions, handles, and generic applications do not cross the Component boundary.
-The `packages/sandbox_mathkit` golden exercises `Bool` results and UTF-8 text
-round trips, including a non-ASCII name; every named export the host uses comes
-from the guest Component it loads.
-
-The path is a literal. The compiler reads a relative path under the package
-root, takes the guest's interface from that Component on every compile, and
-builds the guest into the host; no cached snapshot stands in for the
-Component. At load the
-host reads the same path from its working directory, so it runs from the
-package root. The loader reads the component under explicit resource-scoped
-`FS.Read` authority, checks that it matches the built guest, and preflights
-every declared WIT import. Each import's right must be declared in the loading
-package's `authority.needs` and held by the narrowed host authority before
-linking or instantiation. Otherwise the load fails as `PluginError.Denied`
-with export `load`, which every export call reports, and no guest code runs,
-on every tier. The loading package is the entry package whose root the
-artifact path is read under; a package with no `needs` loads only import-free
-components. Unknown, wrong-shape, or missing imports fail closed before guest
-code runs too. A guest with no declared imports has an explicit empty
-capability set, never an ambient fallback. Registered imports re-check
-the same typed decision at the call edge and retain resource scope. Failure is a
-clean `Err`, not a host crash. Guest-local `Mem` effects support Component text
-ABI values but do not grant host capabilities.
-The narrowed authority crosses the host boundary as its wire text (the sorted
-rights, one per line). The compiler inserts that conversion once at the
-`plugin.load` call; no source, Core source included, may name it (E0510).
-Each export call returns `T PluginError!` (D-PLUGIN-FAILURE1=A). Match `Guest`,
-`Denied`, `Budget(limit, fault)`, or `Defect` rather than reading the display text.
-The `PluginFault` retains the export, message, and bounded guest frames, each a
-`PluginFrame { function, component, offset }`; a propagated failure retains the
-host call line through the ordinary failure journey. Loading a
-malformed Component does not stop the host: its first call reports `Guest` with
-export `load` and no frames.
-
-Every call runs under budgets, and running past one fails as
-`Budget(limit, fault)`. The optional `limits:` label of `plugin.load` sets
-four of them for the component it loads, as in
-`plugin.load("mathkit.wasm", policy, limits: plugin.Limits{fuel: 100_000})`;
-a load without `limits:`, or a field it leaves out, takes the default
-`plugin.Limits` declares (D-CORE-PLUGINLIMITS1=A):
-
-- `.Fuel`: `fuel` units per call (default 10,000,000), spent at each function
-  entry and loop iteration, and refilled before each call.
-- `.Time`: `timeout` of wall-clock time per call (default 1 second), measured
-  from the call's start. The deadline is checked each time the call has spent
-  another 4,096 units of fuel, and a call found past it stops there with its
-  guest frames; the host keeps running and the plugin keeps serving calls.
-- `.Memory`: `memory_bytes` for each linear memory over the component's life
-  (default 16,777,216, 256 pages of 64 KiB), in whole pages.
-- `.Table`: `table_elements` for each table over the component's life
-  (default 10,000).
-- `.Wire`: 1,048,576 bytes for each string argument or result crossing the
-  boundary. An argument over it fails before the guest's `realloc` is asked
-  for room, and a result over it fails before the host copies it out. Neither
-  failure has guest frames.
-
-A field of zero or less, or `memory_bytes` above 4 GiB (4,294,967,296), fails
-the load as `Guest` with export `load` before the component is read. A fault
-keeps at most 32 guest frames.
-
-The manifest `export:` target names the interface and defaults to the package
-name. The frozen public interface is keyed as `plugin__<export>` in
-`.jet/cache/api/`. Sema resolves a host's calls against the interface it reads
-from the loaded Component, and a call to an export the Component does not list,
-or through a path that names no readable Component, is E1257. E1260 reports an unsupported
-export shape on
-either the sandbox Component boundary or the native `#Export(c)` C boundary
-(D-PLUGIN1, D-PLUGIN-EXPORT1, D-PLUGIN-VERSION1, D-EMBED2).
-
-### Embedding artifacts
-
-A native artifact exports the entry module's `#Export(c)` functions; a sandbox
-artifact exports its top-level `pub fn` items. Each parameter and the result of
-a native `#Export(c)` function is, independently, one C primitive: `Int`
-(`int64_t`), `Float` (`double`), `Bool`, `Text` (the JetText pointer/length
-pair), `I8`–`I64` and `U8`–`U64` (`int8_t`–`uint64_t`), or `F32` (`float`); a
-unit result is `void`. A sandbox export uses the Component shapes above. Both
-boundaries publish the success value of a function's failure contract.
-Because foreign C callers may enter from any thread without Jet's structured
-task ownership, an `#Export(c)` function (**E3219**) or foreign C callback
-lambda (**E3203**) cannot directly or transitively read or write an ordinary
-mutable module global. Share cross-thread state across the C boundary through a
-`Shared{…}` holder, or use a raw word whose every write sits inside `#Unsafe`.
-
-`jet build --lib` emits a linkable native static or shared library and a C
-header. It needs no Component runtime, but the native artifact is trusted code:
-the C host owns its ABI and capabilities. Text results are released with the
-generated `jet_text_free` function.
-
-A sandbox host supplies a Component runtime; the guest has no ambient Jet
-authority, and future host capabilities must be explicit WIT imports. The
-native and Component artifacts therefore offer different trust and runtime
-guarantees.
-
-## Programmable builds
-
-`jet build` checks the root program and then evaluates at most one package-local
-`build: fn(b: Build) -> BuildPlan` through the comptime interpreter. The
-entry may live in any package source file or in `package.jet`; two candidates
-name both sites and fail. An explicit Output `entry:` can select a rare layout.
-For a workspace, member entries run in deterministic dependency order with
-separate read-only plans; the workspace entry runs last with a fresh context
-and can add only workspace-owned targets. Dependency entries are checked but
-not run. With no package entry, the ordinary zero-configuration battery remains
-the build path.
-
-Build code registers typed values. Targets include
-`b.add_executable`, `b.add_library`, `b.add_test`, `b.add_asset_bundle`,
-`b.add_doc`, `b.add_install`, `b.add_package`, and `b.add_publish`. Each returns
-a `BuildTarget`. `b.plan()` or `b.plan(default)` hands one
-canonical graph to scheduling, caching, execution, queries, and LSP.
-`b.toolchain(name, target_triple)` records target identity. `b.probe` supports
-`find_program`, `find_folder`, `pkg_config`, and `header` probes.
-`b.args()` returns the words after `--` on the command line as a `[String]`
-(`jet build -- release-notes` gives `["release-notes"]`; no `--` gives
-`[]`), so a build entry can choose its default target or options from them.
-A `jet build` that runs no `build: fn`, such as `jet build main.jet -- a`,
-refuses the words with E2104 instead of dropping them.
-
-`b.compiler(target)` returns the `Compiler` value that acts on one of the
-build's targets. Only the root package's own build source can make it: a
-`b.compiler` call written in any other package is E0776, even inside a
-function the root hands its `Build` to. The value expires with the build that
-made it. `#code { items }` is a `Code` value holding the items written in its
-block, and `meta.add(code, scope: "name")` adds them to the value's target as
-the generated module `name`, which the program checks like hand-written code.
-A `#{name}` in the items that names a String build local pastes the name or
-type it spells, through the same template paste a `b.generate` template uses
-(`#{name}: fn(who: #{kind}) -> #{kind}`). A paste of any other build local
-is refused where the code is written, and the build host refuses text that is
-not one name or type's spelling (E0357).
-`meta.add` writes declarations, so it uses the `Meta.Generate` effect: allowed
-unless the calling function's row denies it (`-[!Meta.Generate]>`).
-`meta.rewrite_body(f, code)` replaces the body of the top-level function `f`
-with the statements of a `#code { statements }` block. The function keeps its
-own declaration up to its body and becomes the generated module
-`rewrite_body/f` of its package; its original text is withdrawn from its file,
-whose other code keeps its place. The new body is checked like hand-written
-code, in that module, which sees its package's declarations and opens with
-its file's module imports, so `f`'s markers, signature and body name what
-they named there. `f` is named
-directly or through its package's import (`orm.query`); a local value is
-refused, and a function its package doesn't declare with a braced body fails
-the build (E3502). One build rewrites a function's body once. A line
-`#{f.body}` of the new body pastes the function's original body there, at
-that line's indentation, so a rewrite can wrap the body it replaces. Replacing
-a body uses the expert effect `Meta.Code.Rewrite`, which the main package
-names in `authority.allow` or lends a dependency in `authority.grants`
-(E0777 otherwise) and a row denies the same way
-(`-[!Meta.Code.Rewrite]>`). The root package's own functions need no consent; a
-dependency's function is rewritten only after the root writes
-`meta.allow_rewrite(package: "orm")` on its value, and otherwise the call
-fails the build (E3514). The consent names the dependency the build loads at
-its locked version, and the rewrite changes only this build's copy of it.
-
-`b.run(name, tool, caps)` declares one step and returns its `BuildStepHandle`.
-The tool is a `BuildFile`. `b.found(probe)` is the program a `find_program`
-probe finds, and a step's `.output(path)` is a file that step makes, so one
-step can build the tool the next one runs. `b.host(target)` is the executable
-`target` built for the machine running the build, at
-`.jet/build/host/<name>` and never installed; a step that runs it waits for it
-to compile, and the one graph builds it whether or not it is selected. Only an
-executable target with a source can be built so (E3502), and on a machine the
-native backend doesn't write images for, a step that runs one is refused
-before anything runs. `b.image(target)` is the same target built for the
-build's selected platform, the image a step packs or ships, copied to
-`.jet/build/image/<name>` once it compiles; a step that reads or runs it
-waits for it, the one graph builds it whether or not it is selected, and only
-an executable target with a source has one (E3502). When the build selects
-the machine's own platform, a target's image and host build are one file,
-built once. A step runs an image only where a sandbox can (Linux x86-64);
-elsewhere it is refused before anything runs. Example:
-[`Tests/Cases/BuildEntry/run_steps_read_an_image.case`](../../Tests/Cases/BuildEntry/run_steps_read_an_image.case).
-`b.jet()` is the compiler running the build; its step
-runs it from its own folder, mounted read-only, so a step can check, run or
-build Jet code. `.file(b.jet())` passes it to a step that runs another tool:
-the step gets the path the compiler runs at in its sandbox, its folder
-mounted read-only the same way, and its cache key covers the compiler.
-`b.source_key()` is the source key of the Jet toolchain tree that holds the
-build, the sha256 of one `<path>\t<sha256>` line per file of its
-`Compiler/`, `Core/` and `Jetpack/` folders (the names that start with `.`
-left out, a symlink in them refused, E3502), and
-`b.jet_built_from(target)` is `b.jet()` when the running compiler was built
-from those sources, its runtime pack naming that key, else
-`b.host(target)`: a step it is passed to doesn't wait for `target` to compile
-when the compiler running the build is the one it would build. Only an
-executable target with a source can be named (E3502); a build outside a
-toolchain tree has no source key (E3502). `b.dependency(name)` is the folder of the package package.jet
-lists as `name` (an unlisted name is E3502), and `.file(path)` on it is a
-file there: before any step runs, the build copies it to
-`.jet/deps/<name>/<path>`, the path the step gets, so a step reads another
-package's file without reaching outside its own folder. Example:
-[`Tests/Cases/BuildEntry/run_steps_read_a_dependency_file.case`](../../Tests/Cases/BuildEntry/run_steps_read_a_dependency_file.case).
-
-A step is also a plain value. `build.action(name, run:, inputs:, outputs:,
-allow:)` of `core.build` makes a `BuildAction`: the command `run` runs, the
-files it reads and the files it makes, and the effects it may use, as cases
-of `core.compiler.lang`'s `Effect` (`allow: [.Exec]`). Making one runs
-nothing; a function returns one for Jet to run, as a link or post-link hook
-does (`link` and `post_link` in Output places, link inputs and targets).
-`b.action(step)` declares the step a `BuildAction` describes and returns its
-`BuildStepHandle`, as `b.run` declares the step it spells: the command's
-program is found as a `find_program` probe of the same name finds it, its
-other words are the step's arguments, each input is a file it reads and
-each output one it makes, and `allow` are its effects. A link or post-link
-hook's action is declared the same way. Example:
-[`Tests/Cases/BuildEntry/build_action_declares_a_step.case`](../../Tests/Cases/BuildEntry/build_action_declares_a_step.case).
-
-A step can also read a whole folder. `b.folder(path)` is the folder at `path`
-in the build's package (`.` is the package itself), `.folder(path)` on
-`b.dependency(name)` is one in that package, at `.jet/deps/<name>/<path>`,
-and `b.dependency(name)` itself is all of it. `.file(dir)` passes the
-folder's path and binds the folder read-only at that path in the step's
-sandbox; nothing is copied. The step's cache key covers every file in it, so
-adding, removing or editing one runs the step again. A folder's `.jet/` and
-`.git/` folders and what its `.gitignore` files exclude are not part of it,
-and a link inside it that leads out of it fails the step. A folder is not a
-tool, and no step's output may lie inside a folder a step reads (E3502).
-A folder path is written plainly, as `dir/sub`: an empty part, a `.` part or
-a trailing `/` is refused (E3502), as a path that leaves the package is.
-Example:
-[`Tests/Cases/BuildEntry/run_steps_read_a_folder.case`](../../Tests/Cases/BuildEntry/run_steps_read_a_folder.case).
-
-A `find_folder` probe finds a folder on the machine:
-`b.probe("musl", "find_folder", "libc.a")` looks for the file `libc.a` in
-each absolute LIBRARY_PATH entry, then `/usr/local/lib`, `/usr/lib`, `/lib`,
-`/usr/lib/musl/lib` and `/usr/local/musl/lib`, and chooses the first folder
-where it fits. Any file fits, except that a `libc.a` fits only when it is
-musl's: an ar archive holding musl's `__libc_start_main` and `__init_tls`
-objects, with `crt1.o` beside it, so a glibc `libc.a` is passed over.
-The probe names a file alone, not a path (E3502). `b.found(probe)` is the
-folder it chose, read as `b.folder` is, at `.jet/found/<probe>`; a step that
-reads it runs the probe first. A probe that finds no folder fails the build
-before any step runs (E3505), naming each folder it looked in and why it
-passed it over. Examples:
-[`Tests/Cases/BuildEntry/run_steps_read_a_found_folder.case`](../../Tests/Cases/BuildEntry/run_steps_read_a_found_folder.case),
-[`Tests/UI/E3505_build_find_folder_missing.jet`](../../Tests/UI/E3505_build_find_folder_missing.jet).
-
-Calls on the step build its
-command line in order. `.input(path)` and `.output(path)` declare a file and
-pass its path as the next argument. `.reads(path)` and `.writes(path)`
-declare a file without passing it. `.file(f)` passes another step's output
-and orders the step after that one, and `.arg(text)` passes literal text.
-`.input`, `.output` and `.file` take `flag:`, written before the path in the
-same argument: `.output("gen.c", flag: "--out=")` passes `--out=gen.c`.
-`.output` returns the new `BuildFile`, and `f.path()` is a made, host-built,
-copied or folder file's package-relative path (a package's is
-`.jet/deps/<name>`); a found program and `b.jet()`
-have no path until the build runs, so their `.path()` is refused. `.file` on a
-found program passes the path its probe finds when the step starts, the path
-the program runs at in the step's sandbox, which shows it as it shows a step's
-tool; on Linux that is a program in the Nix store (`/nix/store` is bound
-read-only), so a compiler there finds its own `cc1`, `as`, `ld` and libraries.
-The step's cache key covers the program's bytes and the path its probe found,
-so another compiler at that name runs the step again. Example:
-[`Tests/Cases/BuildEntry/run_steps_pass_a_found_program.case`](../../Tests/Cases/BuildEntry/run_steps_pass_a_found_program.case).
-An input a step reads reaches its sandbox runnable when its owner may run it,
-so a step can run a host build it is passed. Example:
-[`Tests/Cases/BuildEntry/run_steps_pass_a_runnable_input.case`](../../Tests/Cases/BuildEntry/run_steps_pass_a_runnable_input.case).
-`.toolchain(t)` and
-`.sign(identity)` add toolchain and signing identity; a step that runs or is
-passed `b.jet()` runs on the toolchain its compiler was built with, so
-`.toolchain` on it is refused. A
-step's result is cached. A step that
-declares no output is refused at its `b.run` call (E3502), since only declared
-outputs leave its sandbox, and `.arg` text that names a package file is
-refused with the fix `.input(path)`, so the step can't read an undeclared file.
-An output that would overwrite a file no build made, such as a committed one,
-is refused before anything runs (E3502), as generated sources are: a step
-replaces only what the last build's receipt lists as a step's output, or a
-file in a package's build tree (`.jet/build/` of the package root, or of a
-folder in it with its own `package.jet`), which only builds write. A
-`.jet/build/` in a folder that is no package is not a build tree. Examples:
-[`Tests/Cases/BuildEntry/run_steps_refuse_to_overwrite_a_file.case`](../../Tests/Cases/BuildEntry/run_steps_refuse_to_overwrite_a_file.case),
-[`Tests/Cases/BuildEntry/run_steps_replace_an_older_builds_file_in_the_build_tree.case`](../../Tests/Cases/BuildEntry/run_steps_replace_an_older_builds_file_in_the_build_tree.case),
-[`Tests/Cases/BuildEntry/run_steps_refuse_a_file_in_a_build_tree_that_is_no_packages.case`](../../Tests/Cases/BuildEntry/run_steps_refuse_a_file_in_a_build_tree_that_is_no_packages.case).
-`.output` and `.writes` take `kept: true` for a file that stays in git, such
-as a generated table: the step may replace it though no build made it, and
-the build writes it only when the step makes other bytes than it holds. When
-it holds bytes that are neither those nor the ones the last build left there,
-it was edited by hand: the step publishes none of its outputs and the build
-fails with E3502, so the fix goes into the step's inputs instead. A fresh
-checkout, with no receipt yet, writes a kept file only when its bytes differ.
-A kept path under `.jet/`, which is never committed, is refused (E3502).
-Example:
-[`Tests/Cases/BuildEntry/run_steps_keep_a_committed_output.case`](../../Tests/Cases/BuildEntry/run_steps_keep_a_committed_output.case).
-`.timeout(10min)` bounds how long the step may run. The `action_timeout` build
-option (stock `30s`; the profile field `action_timeout: 10min`, the call
-`b.action_timeout(10min)` and the flag `--action-timeout 10min`) bounds every
-step that sets no limit of its own. Both take a whole number and one unit
-(`ns`, `us`, `ms`, `s`, `min` or `h`) that comes to at least 1ms, and no cache
-key names the limit. On Linux the limit is CPU time: the step's process tree
-may use that much on each of the host's cores, which other load on the host
-does not raise, so a loaded host slows a step without failing it. Its wall
-clock is only a hang guard at ten times the limit. Elsewhere the limit is wall
-time. A step that runs past either is stopped and reported with E3505, which
-names the limit it hit. Examples:
-[`Tests/Cases/BuildEntry/run_steps_chain_a_found_tool_and_a_made_file.case`](../../Tests/Cases/BuildEntry/run_steps_chain_a_found_tool_and_a_made_file.case),
-[`Tests/Cases/BuildEntry/run_steps_stop_a_looping_step_at_its_cpu_limit.case`](../../Tests/Cases/BuildEntry/run_steps_stop_a_looping_step_at_its_cpu_limit.case);
-a generator built and run in one build, whose output another target compiles:
-[`Tests/Cases/BuildEntry/run_steps_run_a_host_tool.case`](../../Tests/Cases/BuildEntry/run_steps_run_a_host_tool.case).
-
-A target's sources are package-relative paths, and the first is its entry.
-Every source a target lists is part of it: the others share the entry's
-namespace, as the modules `b.generate` produces do, so
-`b.add_executable("app", ["main.jet", "helper.jet"], [])` lets `main.jet` call
-what `helper.jet` declares by name. Before any action runs or the lock is
-written, `jet build` refuses a selected target that lists a source which is
-neither a file, a generated module, nor an output a build action declares
-(E2105). An action's output is the action's to produce: the target compiles
-it after the graph runs.
-
-```jet
-build: fn(b: Build) -[Exec, FS]> Err! {
-    #Impure("run declared toolchain probe and step") {
-        shell: b.probe("shell", "find_program", "sh")!
-        native: b.toolchain("native", "x86_64-linux")!
-        stamp: b.run("stamp", b.found(shell), ["Exec", "FS"])!
-        stamp.arg("-c")
-        stamp.arg("cp assets/version.txt build/version.txt")
-        stamp.reads("assets/version.txt")
-        stamp.writes("build/version.txt")
-        stamp.toolchain(native)
-        app: b.add_executable("app", ["main.jet"], [stamp])!
-        b.default(app)
-    }
-}
-
-run: fn() { print("hello") }
-```
-
-`jet build` runs steps and targets as one graph. A step waits for the steps
-that make its inputs, the targets it runs as `b.host` tools, and its target's
-dependencies' steps; a target waits for its own and its dependencies' steps
-and the steps that make its sources. Every step's grant is checked and every
-probe runs before anything else does. Then whatever is ready runs as soon as
-it is: the ready steps together, up to `--threads` at once, and up to two
-ready targets at once, which share the `--threads` cap; a ready target
-compiles while steps run when it reads nothing they write (a script target
-reads only its own file, any other target every file under its source root);
-otherwise it compiles after them. Each jet a step starts keeps to the
-build's `--threads` cap. A failure stops only what waits on it, the rest of
-the graph still runs, and every failure is reported, in the graph's order
-whatever order the work finished in. Steps and targets that wait on each other are
-refused (E3502) before anything runs. A step's key covers its declared input
-content, argv, authority, toolchain, probes, signing identity, and
-generated-source hashes.
-
-No step is reused: every `jet build` runs every step, whatever its effects, and
-opens no store, so a step's outputs are always the ones this build made. Reusing
-a step's stored record is off, and no flag, variable or setting turns it on.
-`FS`, `Exec` and `Env` are not ambient effects: the sandbox lets the step read
-only its declared inputs, write only its tree, run only its tool and what is
-mounted (each identified by content in the key), and see only its declared
-variables (their values in the key). `Net`, `Time`, `Rand`, `IO`, `DB`, `Log`
-and `GPU` are. A step must write an output. No step runs outside the sandbox: a
-read of an undeclared file fails the step on every build. Example:
-[`Tests/Cases/BuildEntry/run_steps_run_again_on_every_build.case`](../../Tests/Cases/BuildEntry/run_steps_run_again_on_every_build.case).
-
-When `jet build` runs the graph of a `build: fn`, it leaves two records under
-`.jet/build/` beside the build entry, whether or not the build succeeded. `receipt.json` is
-the `core.build` `BuildGraph` it ran: its targets, steps with their keys, files
-and the compiler's own nodes, with each step that ran marked a cache miss in
-`cache_hit` (`cache_hits` lists none, since no step's outputs come from the
-store). A compile node's key covers the options its target was built with:
-each option not at its stock value (`-O2`, `--inline off`, a `b.optimize`
-of `build: fn` or of a dependency's function it calls, the `os` of the
-target's toolchain) is one more input, `options:<name=value;...>`, and the
-link node follows the compile node's key. Two builds whose options differ in
-one such value have different keys; two builds with the same options have
-the same keys, and a stock build's keys are the plan's (`jet inspect build`).
-`times.json` is its `BuildTimes`: one `BuildTime` row (`name`, `kind`
-`step`, `host`, `image` or `library`, `wall_ms`, `reused`) per step and target,
-in the order each finished. A step's `wall_ms` is the time of the steps that ran
-with it, and `reused` is false, since every image is built. Both are
-JSON objects whose fields are the value's own, in declaration order; after
-them `receipt.json` has `kept`, one `path` and `digest` (`sha256:<hex>`) per
-kept output, of the bytes the build left there, then `generated`, one row per
-module `build: fn` generated, as `jet inspect graph` shows it (`id`, `name`,
-`path`, `digest`, `made_by`, `handoffs`, `authority`, `consent`). A hover in
-`jet self lsp` anywhere in a module under `.jet/generated/` that the last
-build's receipt lists names what made it: the `b.generate` call and its place,
-or the `Compiler` value's call and function, each handoff of that value that
-led there, root first, the `Meta` effect and consent it used, and its identity.
-`jet inspect build --times` shows the last build's rows (`kind`, `name`,
-`wall_ms`, and `made` or `reused`), or the record itself under `--json`;
-before any build has recorded one it fails with E2104. Examples:
-[`Tests/Cases/BuildEntry/run_steps_record_the_graph_and_times.case`](../../Tests/Cases/BuildEntry/run_steps_record_the_graph_and_times.case),
-[`Tests/Cases/LSP/lsp_hover_in_a_generated_module_names_what_made_it.case`](../../Tests/Cases/LSP/lsp_hover_in_a_generated_module_names_what_made_it.case).
-
-There is no ambient execution fallback. On Linux each action runs under
-bubblewrap with private mount, PID, IPC, UTS, and network namespaces. Only
-declared inputs enter its writable tree and only declared outputs leave it.
-Network is unshared unless both source and policy grant `Net`. One resolver
-(`foundation_linux_bwrap`) picks the bubblewrap for every sandboxed action,
-`jet build`, `jet cc` and the Rust bridge alike: the `bwrap` on PATH first,
-because a host that lets only profiled programs create user namespaces
-(Ubuntu's AppArmor profile for `/usr/bin/bwrap`) allows only its own copy;
-then Jet's own hash-pinned static bubblewrap at
-`<hangar>/tools/<sha256>/bwrap`, installed from the `jet-bwrap-<arch>-linux`
-beside jet (a release archive carries it there) or, by a command that runs
-build actions, fetched on first need from `JET_BWRAP_URL` or the jet's
-release. Each must pass its probe. With neither usable the build is E3505,
-whose message names why each failed, not an unsandboxed run. Example:
-[`Tests/Cases/BuildEntry/build_step_without_any_usable_bubblewrap_names_both.case`](../../Tests/Cases/BuildEntry/build_step_without_any_usable_bubblewrap_names_both.case).
-Build authority uses the same
-`--allow <RIGHTS>` and `--deny <RIGHTS>` surface as other commands. Every
-effectful action or probe is inside an active `#Impure("reason")` region;
-signature declaration and effective grant are checked before execution.
-
-`b.generate(name) { ... }` produces the module
-`.jet/generated/<package>/<name>.jet`. `b.generate(name, code)` produces it
-from a `Code` value instead, so a helper function can write the items once as
-`#code { items }` and return them: the module, its path, identity and digest
-are byte for byte the ones the same items written in the call give, and the
-package's hand-written code uses its items alike. The second argument is
-never source text: `b.generate(name, "...")` is E3502 at that argument, since
-items written as text would be read only when the build runs. Example:
-[`Tests/Cases/BuildEntry/generate_helper_value_and_inline_block_are_one_mechanism.case`](../../Tests/Cases/BuildEntry/generate_helper_value_and_inline_block_are_one_mechanism.case).
-Action outputs ending in `.jet` follow
-the same path. Built-in derives, user derives, and build entries share one
-checked expansion pass. Build-only entries and imported build entries are
-removed before runtime code generation, so build handles never reach the built program.
-The `write_generated` build option (stock `off`) says whether `jet build`
-writes each generated module to that path under the package root for
-inspection: `on` writes them, `off` writes none. A module written there that
-was edited by hand since, so its bytes are neither this build's module nor
-the hash the lock records for it, stops the build with E3510 and stays as it
-is. The option is the profile field
-`write_generated: on`, the flag `--write-generated on` and the `build: fn` call
-`b.write_generated(.On)`.
-Example:
-[`Examples/Metaprogramming/BuildTime/BuildWriteGenerated`](../../Examples/Metaprogramming/BuildTime/BuildWriteGenerated/run.jet).
-
-A problem in a generated module is reported against that module's own text,
-under its virtual path `<build-generated>/<package identity>/.jet/generated/…`,
-with a note naming the `b.generate` call that produced it and, for a `Code`
-value, the `#code` its items are written at
-(`` `b.generate("facts")` at main.jet:12 with the `#code` at main.jet:3 ``),
-which `made_by` names alike.
-
-`b.contribute(name, value)` gives a value to a setting the package declares in
-`package.jet` (`settings: { cache_slots: Int = 1 }`). The manifest lists every
-setting and its type, and `build: fn` only computes a value (D-CONF-SPLIT1).
-Before a package that declares settings compiles (`jet build`, `jet run`,
-`jet test`), its `build: fn` runs, and the project lock records each
-contribution as a `[[build.contribution]]` row. Every compile of the package
-reads those rows: `#build.settings.cache_slots` folds to the contributed value
-over the declared default and the selected profile's value. Example:
-[`Examples/Metaprogramming/BuildTime/BuildContribution`](../../Examples/Metaprogramming/BuildTime/BuildContribution/run.jet).
-
-One `build: fn` can build the same source as several outputs, each with its
-own values for the settings the root package declares:
-`b.add_executable("lite", ["main.jet"], [], options: { settings: { max_particles: 500 } })`.
-The `options:` and `toolchain:` labels follow a `b.add_*` call's positional
-arguments. Each executable output's code reads
-its own values through `#build.settings.<key>`, folded when that output is
-built, and a value an output gives is an input of its compile key. A key the
-package does not declare is E3541; a value of another type than the declared
-one is E3542. An output on its own toolchain (`b.toolchain(name, triple)`)
-reads that triple's machine through `#build.target.*` and `#build.cpu.*`, not
-the machine running the build. Examples:
-[`Examples/Metaprogramming/BuildTime/OutputSettings`](../../Examples/Metaprogramming/BuildTime/OutputSettings/run.jet),
-[`Tests/Cases/Cross/build_output_facts_follow_its_toolchain.case`](../../Tests/Cases/Cross/build_output_facts_follow_its_toolchain.case).
-
-A dependency's settings are its options, given a value in the package that
-uses it (D-DEP-FEATURES1, ratified). Each package reads only its own settings:
-`#build.settings.loud` in `tool` is tool's `loud`, and a root setting of the
-same name does not change it. The beginner path keeps tool's defaults, which
-takes nothing, or gives a value in tool's entry in `package.jet`:
-`tool: { path: ../tool, settings: { loud: true } }`. An entry may give only
-the settings the dependency declares, each a value of its declared type.
-Anything else is E0302 at the entry's line, listing the settings the
-dependency declares. The expert path writes the same setting by its qualified
-name, `tool.loud`, wherever the root writes its own: a build profile
-(`settings: { tool.loud: false }`), `b.contribute("tool.loud", false)` in
-`build: fn`, and `--set tool.loud=false`. A qualified name the dependency does
-not declare is E0302, which lists what it declares.
-
-A setting has one value for each output of the build, chosen on seven rungs,
-lowest first: the dependency's declared default, the entries other
-dependencies write for it, the root's own entry, the root's selected profile,
-the output's own `options:`, its `build: fn`, and `--set`. The most explicit
-rung that writes the setting decides. Two dependency entries that disagree are
-E3521, naming both lines,
-unless a higher rung decides; with no value from the root, every build fails
-until the root writes one. Two values on any other rung, such as a profile
-that writes one setting twice, are E3521 whatever rung is above them. Code
-behind an off value is still fetched and checked, so no combination of
-settings ships unchecked, and the image carries none of it. A library that
-needs several variants in one program offers a generic module with a value
-parameter instead.
-
-`jet explain "#build.settings.tool.loud"` lists every writer and marks the
-deciding one effective and each other shadowed. A `jet build` receipt
-(`.jet/build/receipt.json`) records each package's settings under `settings`:
-the value and every writer, with its layer, source, value and state. A value
-other than the default is an input of the check node of each source in its
-package (`setting:tool.loud=true`), so the compile and link keys follow the
-value. A build that keeps every default keeps its keys. Under a `build: fn`,
-the project lock also lists each dependency entry another entry overrides, as
-a `[[build.contribution]]` row at the `dependency entry` layer. Examples:
-[`Tests/Cases/PackageOutputs/dependency_setting_on_its_entry.case`](../../Tests/Cases/PackageOutputs/dependency_setting_on_its_entry.case),
-[`Tests/Cases/PackageOutputs/dependency_setting_typo_names_the_entry.case`](../../Tests/Cases/PackageOutputs/dependency_setting_typo_names_the_entry.case),
-[`Tests/Cases/PackageOutputs/dependency_setting_from_profile_and_build.case`](../../Tests/Cases/PackageOutputs/dependency_setting_from_profile_and_build.case),
-[`Tests/Cases/CompilerAPI/provenance_a_dependency_setting_keys_the_build.case`](../../Tests/Cases/CompilerAPI/provenance_a_dependency_setting_keys_the_build.case).
-
-Generation is additive with one owner per managed path.
-`b.generate(name) { items }` makes one module at
-`.jet/generated/<package>/<name>.jet`; a name keeps
-only letters, digits, `_` and `-` (every other character becomes `_`), so no
-name leaves that folder. Every generated module joins the package's one checked
-compile beside its hand-written sources, so generated modules can use each
-other in any order. Generation follows a schedule built from what each
-producer promises and each step declares it reads, never from the order of
-the calls. Every `b.generate`, `meta.add` and `meta.rewrite_body` module is
-round 1. A step that reads a path another producer promises waits on that
-producer. Reading Jet source (a `.jet` path) is a typed barrier: the step runs
-one round after its producer, once that source is checked. Reading any other
-file is a file barrier in the producer's round. A module a selected step
-reads is written and checked before any step runs, whatever
-`write_generated` says. `jet inspect build --json` lists the schedule under
-`schedule`, ordered by round, then kind (`module`, then `step`), then name.
-Each row gives its round, kind and name, the call that made it and its place
-in the build file (`made_by`, such as `` `b.generate("facts")` at main.jet:3 ``
-or `` `b.run("render")` at main.jet:9 ``, or a `Compiler` value's call as the
-`generated` rows name it), the outputs it promises, and what it waits on:
-each wait's path, its producer and producer kind, and its barrier. The
-schedule, each generated module's identity, digest and `made_by`, the lock's
-`[[comptime_inputs]]` rows, and every refusal and rollback report come from
-the declarations and the build file alone: two runs, a cold run, a warm one,
-any `--threads`, and the same calls declared in another order (which moves
-only each `made_by` place) give the same bytes.
-A build generates in at most 17 rounds (D-META-LADDER1). A step that would
-generate in round 18 or later is E3516, at its `b.run` call, naming the chain
-of steps that leads to it. A module generated twice, two names that share one
-path, and a step that writes a generated module's path are E3511, reported at
-the call that makes the second claim, before any step runs or any generated
-file is written; an empty name or item block is E3502. Steps that wait on Jet
-source they make, alone or through other steps, are E3511 at the `b.run` call
-of the step the cycle starts from; steps that wait on each other only through
-other files are E3502 there. Both are reported before any step runs or any
-file is written. A target source or an input under `.jet/generated/` that no
-`b.generate`, `meta.add` or step output makes is E3515, at the call that
-declared the target or step that uses it. A generated module that would shadow
-a hand-written one is E3510, at its `b.generate` call. A build path that is
-absolute or climbs out with `..`, such as a step's `.writes("../x.jet")`, is
-E3502 at the call that names it, before any step runs or any module is
-written. Each module is written to a staged `<path>.writing` file and renamed
-over its path, so it is whole or absent. A module that can't be written is
-E3502 at its `b.generate` call, and every module the same build had just
-written is put back as it was, so a failed write leaves no module behind.
-Nothing `build: fn` generates is published, written or recorded in the lock
-until the whole function returns, so a build cut short midway, past its step
-limit (E0952), canceled, or ended as memory runs out, leaves the modules,
-program and lock of the last good build as they were, and the next run
-starts clean. A signal from outside jet that ends only the compile-time
-process `build: fn` runs in, as the system's SIGKILL when memory runs out,
-is E3007. Either stop is reported first, ahead of any report on a name the
-build never made.
-When `run` or another hand-written function uses a module the build never
-made because it refused a call, the refusal is reported first and the check
-report follows: a check of the whole package without the modules the build
-never made, so it covers members `build: fn` doesn't reach. The check
-report on a name that a promised module declares carries a note naming both
-ends of the broken promise: the call that promised the module
-(`b.generate("facts")` at its line, or `meta.add` in the function that
-called it) and the function that uses the name. An unknown name that no
-promised module declares gets no such note. `--locked` checks generated input
-and output hashes before materializing and records provenance after the
-complete runtime bundle is checked (D-BUILDENTRY1).
-
-### Remote execution and plugins
-
-The remote cache and execution seam is transport-only. Cache and remote
-execution require explicit policy and a complete sandbox proof binding action
-key, toolchain digest, outputs, provenance, authorized builder, trust domain,
-worker identity, platform, ABI, and a credential-bound worker receipt. Missing
-worker or remote records are errors. `fallback_local` explicitly resumes the
-same sandboxed local executor after remote failure. Timeouts write an
-authenticated cancellation tombstone; late results cannot become cache records.
-
-`jet remote bind`, `jet remote list`, and `jet remote remove` manage host
-bindings; `jet build --builder <name>` selects one. Source text, ordinary flags,
-and environment variables cannot create an endpoint, credential, or trust root.
-Request, result, cache-record, and CAS-blob envelopes use authenticated
-HMAC-SHA256 records. Blobs exist before request, result, or cache publication.
-Every execution has a unique attempt ID bound into request, result, receipt,
-and cancellation marker. Cancellation, publication, and reads share a
-cross-process commit lock; an in-process mutex is not a correctness boundary.
-Cache-only reads may use authenticated transport, but cache writes and
-execution blob exchange require the host-bound worker identity.
-
-WASM build plugins enter through the packaged manifest/component loader or the
-typed in-memory test seam. The loader verifies regular non-symlink files, the
-Component envelope, API version, and SHA-256 digest before application. It
-checks authority per plugin and rolls back rejected contributions, so a plugin
-cannot leave partial actions, targets, or generated modules. Packaged manifests
-are bounded to 64 KiB and components to 64 MiB; request and response pipes are
-bounded too. Production loaders reject symlinks and non-regular package files.
-
-Fleet host overrides are typed values evaluated by the same pure comptime
-engine and cycle checks as computed module fields. Results retain exact source,
-dependency, and purity provenance.
-Host-local generic fields take precedence over enclosing comptime values and
-resolve before service and option expressions, independently of declaration
-order. Option values that are unresolved names, dotted symbolic atoms, or
-string literals retain their written spelling; computed option expressions
-retain their evaluated display value. The referenced System plan is unchanged:
-the host keeps its typed override fields alongside the System reference.
-
-### Compiler and package model APIs
-
-`core.compiler` is a typed, read-only compiler API. `lex`, `parse`, `check`, and
-`source_map` are compile-time-only and retain source, spans, diagnostics,
-semantic facts, and generated-line mappings. `jet inspect compiler` mirrors
-these operations as deterministic JSON with envelope schema and API version 1
-around value records of schema version 2. Runtime
-calls are E0956.
-
-Facts have one reader. `query(source: FactSource, kind: FactKind)` answers the
-executable schema (`schema()`), a checked program (`b.program`) and a recorded
-run (`receipt(path)`) as typed rows, and `jet inspect facts
---store <schema|program|run>` renders that same call: the command checks a
-program that calls `query` and prints the rows it returns, so the command and a
-build read the same rows, with the same identities and errors, on every
-optimization level. No tool or command answers a fact question another way
-(core-library.md, "Fact queries").
-
-Package-model operations use separate schema version 1 views:
-
-| Operation | Value | Ordering and composition |
-| --- | --- | --- |
-| `manifest()` | `CompilerManifest` with schema, file, optional `jet`, `edition`, description, license, repository, layer, target, and dependency/package/output/profile lists | Uncomposed `package.jet`; map keys sorted, declaration lists retain model order |
-| `package()` | `CompilerPackage` with the same fields and optionality | Composed package facts after Config and authority validation; it does not add current-package identity |
-| `lock()` | `CompilerLock` with schema, file, version, root dependencies, and locked packages | Lock model order; package records retain source and digest facts |
-| `profiles()` | `CompilerProfileSet` with schema, file, and profiles | Profile and collision keys sorted; declaration-order extends, packages, and sources retained |
-
-Nested records are fixed: `CompilerDependency` requires `name` and `source`;
-`CompilerPackageTarget` requires `name` and `targets`;
-`CompilerPackageOutput` requires `name` and `kind` and may have `entry`; and
-`CompilerBuildProfile` requires `name`, `optimize`, `debug_info`, and `small`
-and may have `panic`. A locked package requires `name`, `version`, `source_kind`,
-`fingerprint`, and `dependencies`, with optional `source`, `revision`,
-`content_hash`, `layer`, and `inferred_layer`. Empty collections remain empty
-lists. Optional source fields remain optional strings. Git sources redact
-credentials, URL queries, and fragments. Current package identity remains
-available through `#package.name` and `#package.version`, not as a
-repeated field in each view.
-
-Each operation returns a compile-time `Result`. Its error carrier is
-`CompilerPackageError { code, message, file, cause }`. Missing, malformed, changed,
-or escaping files keep their logical file and typed cause; the cause carries
-actionability without absolute authority paths or secret material. Reads are
-restricted to the pinned package root and never become empty views.
-Every consumed manifest, Config, lock, or profile is a relative hashed build
-input and contributes to the cache key. The model does not invent source
-positions. Runtime calls remain E0956.
-
-The selected target and dependency closure plus generated modules form one
-fresh checked runtime bundle for native, cross, web, sandbox, and freestanding
-lowering. `--locked` compares generated hashes before committing provenance;
-drift is E3512 and action outputs roll back. `jet inspect graph`, `jet inspect
-query build`, and `jet inspect explain-build` expose the same typed graph and
-cache provenance without running actions. LSP checking uses the same root
-signature and static graph facts.
+- [Formatting and tests](Reference/formatting-and-tests.md): `jet fmt` and `jet test`.
+- [Builds and language tools](Reference/build-and-language-tools.md): build options,
+  deep checks, size-oriented builds, fault reports, output places, the language
+  server, and the boundary parser contracts.
+- [Interactive and semantic tools](Reference/interactive-tools.md): the REPL,
+  `jet inspect expand`, the semantic index and codemods, semantic source import,
+  the web development dashboard, the Canvas visual editor, the public front-end
+  toolkit, and the command registry.
+- [Packages and programmable builds](Reference/packages-and-builds.md): toolchain
+  pins, package identity, manifest import boundaries and layers, permission
+  purposes, sandboxed WASM packages, and programmable builds.
 
 ## Deliberately absent
 
@@ -9315,4 +6939,4 @@ These are intentional boundaries, not implied promises:
 
 For teaching diagnostics, staged parser errors should point toward the current
 operator spelling—for example, `and` should teach `&&`—rather than accepting a
-foreign form (S14).
+foreign form.
