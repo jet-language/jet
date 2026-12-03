@@ -647,12 +647,19 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
             // The variable's old value ends here when it owns it (a write
             // parameter's or cell's holder owns the value behind the address).
             owned: ir_own(^m, p, ^b, result)
-            had_gap: op == None && binding.write && ir_gap_clear(^b, binding.slot, "")
             if binding.write && ir_kind_of(m, b, binding.slot) == .Aggregate {
                 // The caller's value is replaced in place: unless this write
-                // refills a moved-out gap, its old value closes and ends here,
-                // and the new one's bytes move into its storage.
-                if !had_gap {
+                // refills a moved-out gap (whole or child), its old value closes
+                // and ends here, and the new one's bytes move into its storage.
+                if op == None && ir_gap_has_exact(b, binding.slot, "") {
+                    ^_: ir_gap_clear(^b, binding.slot, "")
+                } else if op == None && ir_gap_has_descendant(b, binding.slot, "") {
+                    if !ir_gap_close_and_drop_intact(^m, p, ^b, binding.slot, b.f.slot_type[binding.slot], binding.slot, "", span) {
+                        return
+                    }
+                    ^_: ir_gap_clear(^b, binding.slot, "")
+                } else {
+                    if op == None { ^_: ir_gap_clear(^b, binding.slot, "") }
                     if !ir_close_fresh(^m, p, ^b, binding.slot, span) {
                         return
                     }
@@ -668,6 +675,7 @@ ir_stmt_body_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, statement: Int, s
                 ir_move_stored(^m, p, ^b, b.f.slot_type[binding.slot], binding.slot, 0)
                 return
             }
+            had_gap: op == None && binding.write && ir_gap_clear(^b, binding.slot, "")
             // A variable that closes its value closes the old one first,
             // while it is still whole, as its scope end does: its drop
             // follows. So does a write parameter's old value behind its
@@ -1834,8 +1842,17 @@ ir_assign_place: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, place: Int, op: B
         // (ir_close_overwritten) or this write refills a moved-out gap.
         // A recursive edge's old value drops with its wrapper box, the
         // aggregate's own; the write gives it a new one.
-        had_gap: if gap_key == .Val(gk) { ir_gap_clear(^b, gk.root, gk.path) } else { false }
-        if !had_gap {
+        if gap_key == .Val(gk) && ir_gap_has_exact(b, gk.root, gk.path) {
+            ^_: ir_gap_clear(^b, gk.root, gk.path)
+        } else if gap_key == .Val(gk) && ir_gap_has_descendant(b, gk.root, gk.path) {
+            old_field: ir_member_read(^m, ^b, base, member)
+            if !ir_gap_close_and_drop_intact(^m, p, ^b, old_field, member.ty, gk.root, gk.path, span) {
+                ir_write_backs(^m, p, ^b, write_backs, span)
+                return
+            }
+            ^_: ir_gap_clear(^b, gk.root, gk.path)
+        } else {
+            if gap_key == .Val(gk) { ^_: ir_gap_clear(^b, gk.root, gk.path) }
             ir_close_overwritten(^m, p, ^b, base, member, span)
             if {
                 member.boxed -> ir_wrapper_drop(p, ^m, ^b, base, member)
@@ -2266,7 +2283,7 @@ ir_condition: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, condition: BodyIfCon
             second: ir_condition(^m, p, ^b, right, span)
             if ir_failed(b) { return -1 }
             ir_emit(^b.f, IROp.Copy, result, second, -1, -1, b.line)
-            then_states: ir_own_states(b, before.len())
+            then_states: ir_own_states(b, before.bindings.len())
             // A box the second test holds (ir_hold) is null where the first
             // test failed, so its drop does nothing there.
             ^hidden: [Int]{}
@@ -4332,7 +4349,7 @@ ir_short_link: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, is_and: Bool, links
     right: ir_short_link(^m, p, ^b, is_and, links, at + 1)
     if ir_failed(b) { return -1 }
     ir_emit(^b.f, IROp.Copy, result, right, -1, -1, b.line)
-    then_states: ir_own_states(b, before.len())
+    then_states: ir_own_states(b, before.bindings.len())
     ir_end(^b.f, b.line)
     ir_set_own_states(^b, before)
     // The rest never yields exactly when its first operand never does.
@@ -5950,14 +5967,14 @@ ir_range_switch: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arm
     // meet innermost first as their Ifs close (ir_close_arms).
     before: ir_own_states(b, b.bindings.len())
     ^tests: [Int]{}
-    ^arm_states: [[IROwnState]]{}
+    ^arm_states: [IROwnSnapshot]{}
     ^arm_leaves: [Bool]{}
     loop arm in arms {
         test: ir_in_range(p, ^m, ^b, value, arm.lo, arm.hi)
         ir_open_if(^b.f, test, b.line)
         ir_stmts(^m, p, ^b, arm.body)
         tests.push(test)
-        arm_states.push(ir_own_states(b, before.len()))
+        arm_states.push(ir_own_states(b, before.bindings.len()))
         arm_leaves.push(ir_stmts_leave(^m, p, b, arm.body))
         ir_else(^b.f, b.line)
         ir_set_own_states(^b, before)
@@ -5978,7 +5995,7 @@ ir_mixed_switch: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arm
     }
     b.subjects.push(value)
     ^tests: [Int]{}
-    ^arm_states: [[IROwnState]]{}
+    ^arm_states: [IROwnSnapshot]{}
     ^arm_leaves: [Bool]{}
     loop arm in arms {
         test: ir_expr(^m, p, ^b, arm.condition)
@@ -5991,7 +6008,7 @@ ir_mixed_switch: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arm
         ir_open_if(^b.f, test, b.line)
         ir_stmts(^m, p, ^b, arm.body)
         tests.push(test)
-        arm_states.push(ir_own_states(b, before.len()))
+        arm_states.push(ir_own_states(b, before.bindings.len()))
         arm_leaves.push(ir_stmts_leave(^m, p, b, arm.body))
         ir_else(^b.f, b.line)
         ir_set_own_states(^b, before)
@@ -6012,7 +6029,7 @@ ir_mixed_switch: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arm
 // Closes the Ifs of a chain of arms (each arm's else holds the next),
 // innermost first: each arm's path meets the rest's (ir_meet_paths), and the
 // rest leaves only when it and every arm inside it leave.
-ir_close_arms: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, tests: [Int], arm_states: [[IROwnState]], arm_leaves: [Bool], rest_leaves: Bool) {
+ir_close_arms: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, tests: [Int], arm_states: [IROwnSnapshot], arm_leaves: [Bool], rest_leaves: Bool) {
     ^rest: rest_leaves
     ^index: tests.len() - 1
     loop index >= 0 {
@@ -6128,7 +6145,7 @@ ir_pattern_test: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, sha
             // alternative's slots, which the arm then binds.
             result: ir_temp(m, ^b, bool_row)
             ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
-            ^opened: [[IROwnState]]{}
+            ^opened: [IROwnSnapshot]{}
             ^leading: [IRPending]{}
             loop (index, alternative) in alternatives {
                 before: b.pending.len()
@@ -6800,7 +6817,7 @@ ir_match: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arms: [Bod
     // meet innermost first as their Ifs close (ir_close_arms).
     before: ir_own_states(b, b.bindings.len())
     ^tests: [Int]{}
-    ^arm_states: [[IROwnState]]{}
+    ^arm_states: [IROwnSnapshot]{}
     ^arm_leaves: [Bool]{}
     loop arm in arms {
         mark: b.bindings.len()
@@ -6812,7 +6829,7 @@ ir_match: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, subject: Int, arms: [Bod
         ir_open_condition(^m, p, ^b, test)
         ir_stmts(^m, p, ^b, arm.body)
         tests.push(test)
-        arm_states.push(ir_own_states(b, before.len()))
+        arm_states.push(ir_own_states(b, before.bindings.len()))
         arm_leaves.push(ir_stmts_leave(^m, p, b, arm.body))
         ir_else(^b.f, b.line)
         ir_truncate_bindings(^b, mark)
@@ -7942,7 +7959,7 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
             else -> ir_release(m, ^b, payload)
         }
     }
-    then_states: ir_own_states(b, before.len())
+    then_states: ir_own_states(b, before.bindings.len())
     ir_set_own_states(^b, before)
     ir_else(^b.f, b.line)
     // A failure handled here ends its journey: drop it before the fallback
@@ -8024,7 +8041,7 @@ ir_or_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, carrier: 
         if ir_failed(b) { return -1 }
         ir_store(^m, p, ^b, result, adapted)
     } else { ir_release(m, ^b, payload) }
-    then_states: ir_own_states(b, before.len())
+    then_states: ir_own_states(b, before.bindings.len())
     ir_set_own_states(^b, before)
     ir_else(^b.f, b.line)
     // A failure handled here ends its journey (ir_or_fallback).
@@ -8191,7 +8208,7 @@ ir_optional_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base
         ir_release(m, ^b, called)
     }
     ir_truncate_bindings(^b, mark)
-    then_states: ir_own_states(b, before.len())
+    then_states: ir_own_states(b, before.bindings.len())
     ir_end(^b.f, b.line)
     ir_set_own_states(^b, before)
     ir_meet_paths(p, ^m, ^b, present, then_states, false, false)

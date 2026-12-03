@@ -13,6 +13,15 @@ Holder: struct {
     token: Token,
 }
 
+Inner: struct {
+    tok: Token,
+    sib: Token,
+}
+
+Outer: struct {
+    inner: Inner,
+}
+
 fail_during_gap: fn(h: ^Holder, nums: [Int], idx: Int) {
     held: h.token.move()
     v: nums[idx]
@@ -20,7 +29,52 @@ fail_during_gap: fn(h: ^Holder, nums: [Int], idx: Int) {
     print("unreachable {held.name}")
 }
 
+branch_refill: fn(h: ^Holder, flag: Bool, nums: [Int], idx: Int) {
+    held: h.token.move()
+    if flag {
+        h.token = Token{name: "then"}
+    } else {
+        v: nums[idx]
+        h.token = Token{name: "else-{v}"}
+    }
+    print("branch_held {held.name}")
+}
+
+parent_refill_then_stop: fn(o: ^Outer, nums: [Int], idx: Int) {
+    held: o.inner.tok.move()
+    o.inner = Inner{tok: Token{name: "p_new"}, sib: Token{name: "p_sib_new"}}
+    print("parent_held {held.name}")
+    _: nums[idx]
+}
+
+whole_refill: fn(i: ^Inner) {
+    held: i.tok.move()
+    i = Inner{tok: Token{name: "w_new"}, sib: Token{name: "w_sib_new"}}
+    print("whole_held {held.name}")
+}
+
+run_branch_refill: fn() {
+    ^bh: Holder{token: Token{name: "b_orig"}}
+    branch_refill(^bh, false, [10, 20], 0)
+    print("branch_after {bh.token.name}")
+}
+
+run_parent_refill: fn() {
+    ^o: Outer{inner: Inner{tok: Token{name: "p_old"}, sib: Token{name: "p_sib_old"}}}
+    parent_refill_then_stop(^o, [10], 0)
+    print("parent_after {o.inner.tok.name}")
+}
+
+run_whole_refill: fn() {
+    ^i: Inner{tok: Token{name: "w_old"}, sib: Token{name: "w_sib_old"}}
+    whole_refill(^i)
+    print("whole_after {i.tok.name}")
+}
+
 run: fn() {
+    run_branch_refill()
+    run_parent_refill()
+    run_whole_refill()
     ^h: Holder{token: Token{name: "original"}}
     defer print("caller_sees {h.token.name}")
     print("before {h.token.name}")
@@ -33,4 +87,21 @@ run: fn() {
         fail_during_gap(^h, [10, 20], 5)
     }
     assert_eq(h.token.name, "original")
+}
+
+#Test("branching else-arm stop restores borrowed place without double-close") {
+    ^h: Holder{token: Token{name: "else_stop_orig"}}
+    .expect_fail {
+        branch_refill(^h, false, [10, 20], 5)
+    }
+    assert_eq(h.token.name, "else_stop_orig")
+}
+
+#Test("parent-field refill clears child gap before a later stop") {
+    ^o: Outer{inner: Inner{tok: Token{name: "p_stop_old"}, sib: Token{name: "p_stop_sib"}}}
+    .expect_fail {
+        parent_refill_then_stop(^o, [10], 5)
+    }
+    assert_eq(o.inner.tok.name, "p_new")
+    assert_eq(o.inner.sib.name, "p_sib_new")
 }
