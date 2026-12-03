@@ -1,6 +1,8 @@
 // Borrowed View<U8> windows from MappedFile and SharedGuard<MappedFile> cannot
 // escape their owner's lifetime or outlive a move of the mapping, bare or
-// nested in a carrier (`Ok(Val(view))`, a record field, a value-`if` arm).
+// nested in a carrier (`Ok(Val(view))`, `View<U8>?{Val(view)}` held in a
+// local, a record field, a value-`if` arm), or carried on the failure rail
+// (`Err(Bad{v: view})`, a propagated failure, a caller's `.Err(e)` or `err`).
 use files: core.files
 
 escape_mapped: fn(path: String) -> View<U8> {
@@ -50,6 +52,73 @@ nested_arm: fn(path: String, first: Bool) -> View<U8>? Missing! {
     m: files.map(path) !! return Err(Missing{})
     w: m.window(0, 4) !! return Err(Missing{})
     if first { Ok(Val(w)) } else { Ok(None) }
+}
+
+typed_mapped: fn(path: String) -> View<U8>? Missing! {
+    m: files.map(path) !! return Err(Missing{})
+    w: m.window(0, 4) !! return Err(Missing{})
+    opt: View<U8>?{Val(w)}
+    Ok(opt)
+}
+
+typed_guard: fn(shared: Shared<files.MappedFile>) -> View<U8>? {
+    g: shared.guard_read()
+    w: g.value.window(0, 4) !! return None
+    opt: View<U8>?{Val(w)}
+    opt
+}
+
+typed_list: fn() -> View<U8>? Missing! {
+    buf: [U8]{1, 2, 3, 4}
+    opt: View<U8>?{Val(buf[0..<4])}
+    Ok(opt)
+}
+
+#Error
+Bad: struct {
+    v: View<U8>,
+}
+
+sink: fn(m: files.MappedFile) {
+    print("sunk {m.len()}")
+}
+
+failure_lent: fn(m: files.MappedFile) -> Int Bad! {
+    w: m.window(0, 4) !! panic("window")
+    Err(Bad{v: w})
+}
+
+failure_local: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    w: m.window(0, 4) !! panic("window")
+    Err(Bad{v: w})
+}
+
+failure_forwarded: fn(path: String) -> Int Bad! {
+    m: files.map(path) !! panic("map")
+    n: failure_lent(m)!
+    n
+}
+
+failure_arm_after_move: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    if failure_lent(m) == {
+        .Ok(n) -> print("ok {n}")
+        .Err(e) -> {
+            sink(m.move())
+            print("byte {e.v[0]}")
+        }
+    }
+}
+
+failure_recovered_after_move: fn(path: String) {
+    m: files.map(path) !! panic("map")
+    n: failure_lent(m) !! {
+        sink(m.move())
+        print("byte {err.v[0]}")
+        0
+    }
+    print(n)
 }
 
 run: fn() {

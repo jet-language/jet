@@ -729,9 +729,9 @@ sema_check_view_summary_method: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 // no borrowed form, a Copy value (copied whole) or a `String` (copying one
 // never copies its bytes), has nothing to lend, so its clause is refused on a
 // parameter, on the declared result, or on a function type written in either.
-// A failure result lends its success value. Each report stands at its clause,
-// read from the module's source text (`module_row`) after the written type,
-// and its edit deletes it.
+// A failure result lends its success value, and its error value when that
+// can hold a view. Each report stands at its clause, read from the module's
+// source text (`module_row`) after the written type, and its edit deletes it.
 sema_check_from_clauses: fn(type_delta: ^[InternerDelta], func: Func, graph: SemaRegistrationGraph, table: SemaCopyFactsTable, module_row: Int?, generic_params: [TGenericParam], diagnostics: ^[Diagnostic]) {
     if func.compiler_generated { return }
     row: module_row ?? return
@@ -755,9 +755,13 @@ sema_check_from_clauses: fn(type_delta: ^[InternerDelta], func: Func, graph: Sem
 
 // Whether a value of `ty` has no borrowed form for a `from` clause to lend: a
 // `String`, a Copy value, an optional one, or a failure result whose success
-// is one.
+// is one and whose error value holds no view.
 sema_type_has_no_borrowed_form: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, table: SemaCopyFactsTable, caller: Int, generic_params: [TGenericParam]) -> Bool {
-    if types_view(graph.interner, type_delta, ty) == .Result(success, _) { return sema_type_has_no_borrowed_form(^type_delta, success, graph, table, caller, generic_params) }
+    if types_view(graph.interner, type_delta, ty) == .Result(success, failure) {
+        ^seen: [U32:Bool]{}
+        if sema_check_type_contains_view(^type_delta, graph, graph.modules[caller].module_identity, failure, ^seen) { return false }
+        return sema_type_has_no_borrowed_form(^type_delta, success, graph, table, caller, generic_params)
+    }
     if types_view(graph.interner, type_delta, ty) == .Option(inner) { return sema_type_has_no_borrowed_form(^type_delta, inner, graph, table, caller, generic_params) }
     if ty == TYPE_ID_STRING { return true }
     ^walk: sema_copy_walk()

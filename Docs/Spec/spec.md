@@ -2637,9 +2637,13 @@ borrowed view, and its owner can't be moved or changed while the view lives
 (E0212). A value with no borrowed form has nothing for a `from` clause to
 lend: a Copy value is copied whole, and copying a `String` never copies its
 bytes (see String storage). A `from` clause on a parameter or result whose type
-is a Copy value or a `String`, alone, optional, or as a failure result's
-success, or on such a function type's result, is E2309, and its edit deletes
-the clause. `x.copy()` is the one copy spelling; it is a compiler-owned method that no type can redefine, and
+is a Copy value or a `String`, alone, optional, or as the success of a failure
+result whose error type holds no view, or on such a function type's result, is
+E2309, and its edit deletes the clause. An error value that holds a view
+(`Err(Bad{v: window})`, `window` a view into `m`) lends it on the failure rail as a success
+value would: its owner stays borrowed by the caller's `err`, `.Err(e)`
+payload, or propagated failure, and an owner local to the function can't be
+lent out (E2305). `x.copy()` is the one copy spelling; it is a compiler-owned method that no type can redefine, and
 it creates an independent owned value. `.clone()` is not user-typable Jet
 syntax. Copying a value that Jet cannot
 duplicate, such as a function or trait value, is E0211. A type declares that

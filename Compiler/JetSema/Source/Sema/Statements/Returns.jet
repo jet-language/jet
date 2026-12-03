@@ -639,23 +639,20 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
     materialized_string_view: sema_string_view_owning_read(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, value, returned_success, check.scopes)
     // An owning materialization returns new storage, not the source window's
     // provenance. A view return must instead prove its original owner. An
-    // `Ok(view)` exit proves its success payload's owners; an `Err(..)` exit
-    // carries no view. A window read at the boundary, or a view binding, is
-    // lifted into the success rail, so it proves its owners as the success view
-    // it is. A `^map[key]` name returned where a `ViewMut` is expected is a
-    // one-value window over that map value (sema_expr_check_ident), bare or
-    // lifted into the success rail; it proves its owner as the window it is.
+    // `Ok(view)` exit proves its success payload's owners. An `Err(..)` exit
+    // proves the owners of the views its error value holds, as the whole
+    // Result it is, and carries no view when the error type holds none. A
+    // window read at the boundary, or a view binding, is lifted into the
+    // success rail, so it proves its owners as the success view it is. A
+    // `^map[key]` name returned where a `ViewMut` is expected is a one-value
+    // window over that map value (sema_expr_check_ident), bare or lifted into
+    // the success rail; it proves its owner as the window it is.
     one_value_window: sema_stmt_is_one_value_window(checked)
     ^recorded_value: value
     ^recorded_ty: checked.ty
     if types_view(program.registration_graph.interner, type_delta, checked.ty) == .Result(ok_ty, _) && (sema_stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) || sema_stmt_view_access(program.registration_graph.interner, type_delta, ok_ty) != None) {
-        if ast_over_expr_kind(tables, check.tables_own, value) == .Ok {
-            ok_view: ast_over_expr_ok(tables, check.tables_own, value)
-            ok_value: ok_view.value
-            recorded_value = ok_value
-            recorded_ty = ok_ty
-        } else if ast_over_expr_kind(tables, check.tables_own, value) == .Call && ast_over_expr_call(tables, check.tables_own, value).call.name == NAME_OK && ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
-            recorded_value = ast_over_expr_call(tables, check.tables_own, value).call.args[0].expr
+        if sema_stmt_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context) == .Val(ok_carrier) && !ok_carrier.failure {
+            recorded_value = ok_carrier.value
             recorded_ty = ok_ty
         } else if checked.kind == .Ok(_) || ast_over_expr_kind(tables, check.tables_own, value) == .Place || one_value_window {
             recorded_ty = ok_ty
@@ -665,21 +662,14 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
         }
     }
     ^failure_exit: false
-    if sema_stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) {
-        if ast_over_expr_kind(tables, check.tables_own, value) == .Err { failure_exit = true }
-        if ast_over_expr_kind(tables, check.tables_own, value) == .Call {
-            call_view: ast_over_expr_call(tables, check.tables_own, value)
-            err_call: call_view.call
-            if err_call.name == NAME_ERR && err_call.args.len() == 1 { failure_exit = true }
+    if sema_stmt_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context) == .Val(carrier) && carrier.failure {
+        result_ty: if !type_is_none(checked.ty) && types_view(program.registration_graph.interner, type_delta, checked.ty) == .Result(_, _) { checked.ty } else { return_type }
+        if !type_is_none(result_ty) && types_view(program.registration_graph.interner, type_delta, result_ty) == .Result(_, failure_ty) && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, failure_ty) {
+            recorded_value = value
+            recorded_ty = result_ty
+        } else if sema_stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) {
+            failure_exit = true
         }
-    }
-    // An error value written with a literal that stores a view
-    // (`Err(Bad{v: window})`) carries that view out on the failure rail, so
-    // it proves the view's owners as the whole Result it is.
-    if failure_exit && sema_stmt_has_struct_view_source(program.registration_graph.interner, ^type_delta, tables, check.tables_own, value) {
-        failure_exit = false
-        recorded_value = value
-        recorded_ty = checked.ty
     }
     may_hold_view: sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, recorded_ty)
     valid: materialized_string_view || failure_exit || sema_stmt_record_return_views(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, recorded_value, recorded_ty, may_hold_view, check.scopes, ^check.state, ^check.context, ^check.diagnostics)

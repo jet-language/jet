@@ -2369,6 +2369,19 @@ sema_ownership_record_pattern_views: fn(type_table: Interner, type_delta: ^[Inte
                 skip
             }
         }
+        // A call subject's payloads hold the views the call hands back, on
+        // either rail: each payload is lent from those views' owners.
+        call_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, check.tables_own, source, check.scopes, check.context)
+        if call_facts.len() > 0 {
+            loop fact in call_facts {
+                loop place in fact.places {
+                    if sema_ownership_record_pattern_view(ast_names, tables, ^check, carrier, span, source, place, access) {
+                        recorded = true
+                    }
+                }
+            }
+            skip
+        }
         if access == AccessConvention.Read && !sema_ownership_pattern_source_borrowed(ast_names, tables, ^check, source) {
             skip
         }
@@ -6393,10 +6406,11 @@ sema_ownership_call_result_views: fn(type_table: Interner, type_delta: ^[Interne
             value: paren_view.value
             sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value)
         }
+        // `value!` keeps its success value: no view its error value holds.
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             value: try_view.value
-            sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value)
+            sema_stmt_success_rail_facts(sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value))
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expr)
@@ -6411,7 +6425,7 @@ sema_ownership_call_result_views: fn(type_table: Interner, type_delta: ^[Interne
         .Err -> {
             err_view: ast_over_expr_err(tables, own, expr)
             value: err_view.value
-            sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value)
+            sema_stmt_failure_rail_facts(sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value))
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
@@ -6440,7 +6454,7 @@ sema_ownership_call_result_views: fn(type_table: Interner, type_delta: ^[Interne
             or_fallback_view: ast_over_expr_or_fallback(tables, own, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            ^sources: sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value)
+            ^sources: sema_stmt_success_rail_facts(sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, value))
             if fallback == .Value(other) {
                 loop fact in sema_ownership_call_result_views(type_table, ^type_delta, ast_names, tables, own, state, other) { sources.push(fact) }
             }

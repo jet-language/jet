@@ -1,7 +1,9 @@
 // A read through the bytes of a MappedFile made in the same expression ends
-// that MappedFile when its index or bounds leave early through `!`: an
-// indexed byte, a View slice, and an owned slice each give the file back,
-// so the next write to it succeeds. The same reads that complete end it once.
+// that MappedFile when its index or bounds leave early: through `!`, or by a
+// panic in the index, in a bound, or at a bound past the end. An indexed
+// byte, a View slice, and an owned slice each give the file back, so the next
+// write to it succeeds; a panic stops only the task that read. The same reads
+// that complete end it once.
 use files: core.files
 
 #Error
@@ -13,6 +15,8 @@ at_or_fail: fn(at: Int, fail: Bool) -> Int Boom! {
     if fail { return Err(Boom{at: "bound"}) }
     at
 }
+
+zero: fn() -> Int { 0 }
 
 view_len: fn(v: View<U8>) -> Int { v.len() }
 
@@ -31,10 +35,50 @@ owned: fn(path: String, fail: Bool) -[FS.Read]> Int Boom! {
     owned_len((files.map(path) !! return Err(Boom{at: "map"})).bytes[0..<at_or_fail(4, fail)!])
 }
 
+divided_index: fn(path: String) -[FS.Read]> Int {
+    byte: (files.map(path) !! panic("map")).bytes[1 /% zero()]
+    Int{byte}
+}
+
+far_index: fn(path: String) -[FS.Read]> Int {
+    byte: (files.map(path) !! panic("map")).bytes[1000]
+    Int{byte}
+}
+
+recovered_index: fn(path: String) -[FS.Read]> Int {
+    byte: (files.map(path) !! panic("map")).bytes[at_or_fail(1, true) !! panic("index")]
+    Int{byte}
+}
+
+divided_bound: fn(path: String) -[FS.Read]> Int {
+    view_len((files.map(path) !! panic("map")).bytes[0..<(3 /% zero())])
+}
+
+recovered_bounds: fn(path: String) -[FS.Read]> Int {
+    view_len((files.map(path) !! panic("map")).bytes[(at_or_fail(0, true) !! panic("start"))..<(at_or_fail(3, true) !! panic("end"))])
+}
+
+far_view: fn(path: String) -[FS.Read]> Int {
+    view_len((files.map(path) !! panic("map")).bytes[0..<1000])
+}
+
+far_owned: fn(path: String) -[FS.Read]> Int {
+    owned_len((files.map(path) !! panic("map")).bytes[0..<1000])
+}
+
 outcome: fn(result: Int Boom!) -> String {
     if result == {
         .Ok(value) -> "ok {value}"
         .Err(e) -> "left at {e.at}"
+    }
+}
+
+joined: fn(handle: ^^Task<Int>) -> String {
+    if handle.join() == {
+        .Ok(value) -> "ok {value}"
+        .Err(.Panicked(_)) -> "panicked"
+        .Err(.Canceled) -> "canceled"
+        .Err(.DeadlineBlown) -> "deadline"
     }
 }
 
@@ -55,4 +99,11 @@ run: fn() {
     print("indexed read: {outcome(indexed(path, false))}, then {rewrite(path, "ebcdef")}")
     print("view read: {outcome(viewed(path, false))}, then {rewrite(path, "fbcdef")}")
     print("owned read: {outcome(owned(path, false))}, then {rewrite(path, "gbcdef")}")
+    print("divided index: {joined(task divided_index(path))}, then {rewrite(path, "hbcdef")}")
+    print("far index: {joined(task far_index(path))}, then {rewrite(path, "ibcdef")}")
+    print("recovered index: {joined(task recovered_index(path))}, then {rewrite(path, "jbcdef")}")
+    print("divided bound: {joined(task divided_bound(path))}, then {rewrite(path, "kbcdef")}")
+    print("recovered bounds: {joined(task recovered_bounds(path))}, then {rewrite(path, "lbcdef")}")
+    print("far view: {joined(task far_view(path))}, then {rewrite(path, "mbcdef")}")
+    print("far owned: {joined(task far_owned(path))}, then {rewrite(path, "nbcdef")}")
 }

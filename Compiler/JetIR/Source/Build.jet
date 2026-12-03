@@ -5269,9 +5269,11 @@ ir_stack_mark: fn(p: IRProgram, m: ^IRModule) -> Int {
 // The stop edge: the cleanup of a return from here (open borrowed-place gaps
 // restored first, then each open transaction's snapshots restored, latest
 // first, then its Stm and handle dropped, whose rollback hooks run, as
-// ir_tx_unwind does; then every owned variable's close and drop), inside one
-// runtime cleanup scope, then a return with no result written (no caller
-// reads it: its own stop check comes first), or -1 from a stop_status body.
+// ir_tx_unwind does; then the guards and temporaries the statements being
+// built hold, as a return ends them (ir_exit_statement_guards); then every
+// owned variable's close and drop), inside one runtime cleanup scope, then a
+// return with no result written (no caller reads it: its own stop check
+// comes first), or -1 from a stop_status body.
 ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
     if ir_stop_cleans(b) {
         b.stopping = true
@@ -5309,6 +5311,7 @@ ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
         }
         b.program = program
         b.transactions = open
+        ir_exit_statement_guards(^b, 0)
         ir_drop_bindings(^m, ^b, 0)
         ir_set_own_states(^b, states)
         _: ir_runtime(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
@@ -5325,6 +5328,9 @@ ir_stop_return: fn(m: ^IRModule, b: ^IRBuilder) {
 // Whether a stop edge from here has cleanup to run.
 ir_stop_cleans: fn(b: IRBuilder) -> Bool {
     if b.transactions.len() > 0 || b.closes.len() > 0 || ir_has_active_gaps(b) { return true }
+    loop guard in b.statement_guards {
+        if ir_statement_guard_held(b.f, guard) { return true }
+    }
     loop binding in b.bindings {
         if binding.owned || binding.cleanup >= 0 { return true }
     }

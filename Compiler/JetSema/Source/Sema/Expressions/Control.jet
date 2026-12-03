@@ -1743,9 +1743,44 @@ sema_expression_auto_propagate: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         fc: sema_failure_callee_of(^type_delta, tables, check.tables_own, Val(expr), method_callee, environment, program, check.scopes)
         sema_failure_marks_require(^type_delta, tables, check.tables_own, expr, payload, conversion, fc, environment, program, check.scopes, check.context, ^check.diagnostics)
     }
+    sema_expression_record_propagated_views(^type_delta, tables, expr, value.ty, span, program, environment, ^check)
     location: sema_expression_panic_location(environment, program, check.scopes, span)
     propagated: sema_tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: value.move(), note: None, convert: conversion, file: location.file, line: location.line, function: location.function}, span)
     sema_expr_expected(^type_delta, propagated, expected, environment, program, ^check.diagnostics)
+}
+
+// A failure passed up (with a written `!`, or by a call root) carries its
+// error value out of the function on the function's own failure rail: each
+// view that value holds proves its owners there, as `Err(value)` would. An
+// error converted into the function's error type holds them somewhere in
+// the converted value, so they prove its whole failure rail.
+sema_expression_record_propagated_views: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, carrier_ty: TypeID, span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    type_table: program.registration_graph.interner
+    if type_is_none(carrier_ty) { return }
+    ^error_ty: type_none()
+    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, carrier_ty)) == .Result(_, carried_error) { error_ty = carried_error }
+    if type_is_none(error_ty) { return }
+    // The carrier the propagation itself chose, read without adopting one.
+    ^outer_error: type_none()
+    if check.scopes.failure_carrier == .Val(declared) && declared == .Result(_, declared_error) {
+        outer_error = declared_error
+    } else if check.scopes.failure_carrier == None && check.context.inferred_failure_carrier == .Val(inferred) && inferred == .Result(_, inferred_error) {
+        outer_error = inferred_error
+    }
+    if type_is_none(outer_error) || !sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, outer_error) { return }
+    ^facts: sema_stmt_call_return_views_for_expr(type_table.names, tables, check.tables_own, value, check.scopes, check.context)
+    if facts.len() == 0 {
+        facts = sema_stmt_local_view_facts_for_expr(type_delta, type_table, type_table.names, tables, ^check.tables_own, value, check.scopes, ^check.state, ^check.context)
+    }
+    same: sema_expr_unwrap_tag(type_table, type_delta, error_ty) == sema_expr_unwrap_tag(type_table, type_delta, outer_error)
+    loop fact in facts {
+        if !sema_stmt_failure_slot(fact.slot) { skip }
+        if same {
+            ^_: sema_stmt_record_call_view_return(check.state, fact, fact.slot, check.scopes, ^check.context, fact.span ?? span, ^check.diagnostics)
+        } else {
+            ^_: sema_stmt_record_call_view_return(check.state, fact, [String]{SEMA_VIEW_FAILURE_SLOT}, check.scopes, ^check.context, fact.span ?? span, ^check.diagnostics)
+        }
+    }
 }
 
 // Whether a call root's checked carrier propagates automatically: only a
@@ -1898,6 +1933,7 @@ sema_expression_try: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: 
             sema_expression_try_declared_conversion(^type_delta, inner, conversion, span, program, environment, ^check) ?? return None
         }
     }
+    sema_expression_record_propagated_views(^type_delta, tables, value, inner.ty, span, program, environment, ^check)
     ^value_tree: sema_expression_propagated(program.registration_graph.interner, type_delta, inner, try_conversion, span) ?? return None
     if context_expr == .Val(context_source) {
         // The note's ownership effects are discarded: it is checked inside a
@@ -2226,7 +2262,13 @@ sema_expression_or_fallback_checked: fn(type_delta: ^[InternerDelta], tables: AS
     enclosing_err_denial: check.context.fallback_err_denial.copy()
     route_diagnostics: check.diagnostics.len()
     route_reasons: check.context.incomplete_reasons.len()
-    route: sema_expression_or_fallback_route(^type_delta, tables, fallback, span, subject.ty, payload, if fallible_spelled { "!!" } else { "??" }, discarded, program, environment, ^check)
+    // The views the failure's error value holds, which `err` holds in turn.
+    ^subject_facts: sema_stmt_call_return_views_for_expr(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context)
+    if subject_facts.len() == 0 {
+        subject_facts = sema_stmt_local_view_facts_for_expr(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, value, check.scopes, ^check.state, ^check.context)
+    }
+    err_facts: sema_stmt_error_value_facts(subject_facts)
+    route: sema_expression_or_fallback_route(^type_delta, tables, fallback, span, subject.ty, payload, if fallible_spelled { "!!" } else { "??" }, discarded, err_facts, program, environment, ^check)
     check.context.autodiff_safe_panic_context = saved_safe_panic_context
     check.context.fallback_err_denial = enclosing_err_denial
     sema_scope_rollback(^check.scopes, fallback_mark)
@@ -2375,8 +2417,10 @@ sema_or_fallback_tail_name: fn(ast_names: NameTable, tables: ASTTables, own: AST
 // The fallback route of `??`, checked in its own frame on the caller's marked
 // scope table; the caller rolls the table back on every path. A `discarded`
 // recovery is a statement: its route may end in a statement that gives no
-// value, or in an empty block, and the recovery is then Unit.
-sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTTables, fallback: OrFallback, span: Span, subject_ty: TypeID, payload: TypeID, operator: String, discarded: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
+// value, or in an empty block, and the recovery is then Unit. `err` holds
+// the views of the failure's error value (`err_facts`), each lent from its
+// owners as a binding's are.
+sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTTables, fallback: OrFallback, span: Span, subject_ty: TypeID, payload: TypeID, operator: String, discarded: Bool, err_facts: ^^[SemaCallReturnViewFact], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaOrFallbackRoute? {
     if sema_body_fallback_exit(program.registration_graph.interner.names, fallback, ^check) { return None }
     ^fallback_payload: payload
     ^fallback_tree: TOrFallback?{None}
@@ -2397,9 +2441,22 @@ sema_expression_or_fallback_route: fn(type_delta: ^[InternerDelta], tables: ASTT
         local_module: sema_scope_environment_module_text(environment, program)
         key: symbol_key_text(SymbolKind.Local, local_module, owner, "err")
         symbol: Symbol{id: sema_symbol_id_of(program, ^check.context, key), kind: SymbolKind.Local, name: "err", module_identity: environment.module_identity, owner: Val(owner), span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, error_type)), visibility: 0}
+        sema_stmt_store_local_view_provenance(key, err_facts, ^check.context)
         frame: check.scopes.current
         sema_scope_push_binding(^check.scopes, SemaScopeBinding{frame: frame, symbol: symbol, key: key, mutable: false, access: AccessConvention.Read, integer_bounds: None, string_view: false, compiler_builtin: false})
         sema_ownership_declare_ambient_binding(^check.state, symbol)
+        ^owned_facts: err_facts
+        owned_facts.reverse()
+        ^owner_facts: [SemaOwnershipCallViewFact]{}
+        loop owned_facts.len() > 0 {
+            fact: owned_facts.pop() ?? break
+            if fact.places.len() > 0 {
+                owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access, places: fact.places.move()})
+            }
+        }
+        if owner_facts.len() > 0 {
+            ^_: sema_ownership_record_call_view_batch(^check.state, "err", span, owner_facts, check.scopes)
+        }
         ambient_err = Val(checked_symbol_local("err", span, symbol.id, error_type))
     }
     ^fallback_reaches_merge: false

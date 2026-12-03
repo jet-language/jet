@@ -8923,29 +8923,38 @@ ir_slice: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, base: Int, s
         if ir_failed(b) || source < 0 { return -1 }
     }
     text: ir_untag(m, p, base_ty) == TYPE_ID_STRING
-    // An early exit out of the bounds ends a fresh handle the List is lent from.
+    // An early exit out of the bounds, or a stop at a bound past the end,
+    // ends a fresh handle the List is lent from.
     guard: ir_guard_lent_handle_base(^m, p, ^b, lent_base, span)
     bounds: ir_slice_bounds(^m, p, ^b, start, end, range, text, span)
-    ir_unguard_lent_handle_base(^b, guard)
-    if ir_failed(b) || bounds.len() != 3 { return -1 }
+    if ir_failed(b) || bounds.len() != 3 {
+        ir_unguard_lent_handle_base(^b, guard)
+        return -1
+    }
     if location.line > 0 { b.line = location.line }
     ^args: [Int]{source}
     loop bound in bounds { args.push(bound) }
     if text {
         loop value in ir_location(p, ^m, ^b, location.line) { args.push(value) }
         result: ir_runtime(^m, ^b, "jet_rt_string_slice_range_into", args, row)
+        ir_unguard_lent_handle_base(^b, guard)
         ir_release(m, ^b, source)
         return result
     }
-    element_row: ir_list_item(^m, p, b, source) ?? return ir_fail_slot(^b, span, "slice of {ir_type_name(m, p, base_ty)}")
+    element_row: ir_list_item(^m, p, b, source) ?? {
+        ir_unguard_lent_handle_base(^b, guard)
+        return ir_fail_slot(^b, span, "slice of {ir_type_name(m, p, base_ty)}")
+    }
     view: ir_is_view(m, p, ty)
     window: ir_list_window(p, ^m, ^b, row, source, element_row, bounds, location.line, view)
     if view {
+        ir_unguard_lent_handle_base(^b, guard)
         if lent_base >= 0 { ir_hold_lent_handle_base(^m, p, ^b, lent_base, span) }
         return window
     }
     // A window borrows the source's buffer, so the List gets one of its own.
     owned: ir_list_clone(^m, p, ^b, window, element_row, row)
+    ir_unguard_lent_handle_base(^b, guard)
     if lent_base >= 0 {
         ir_close_temporary(^m, p, ^b, lent_base, span)
         ir_release(m, ^b, lent_base)
@@ -9024,17 +9033,21 @@ ir_view_new: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver:
     if args.len() != 1 && args.len() != 2 {
         return ir_fail_slot(^b, span, "a view with {args.len()} bounds")
     }
-    // An early exit out of the bounds ends a fresh handle the List is lent from.
+    // An early exit out of the bounds, or a stop at a bound past the end,
+    // ends a fresh handle the List is lent from.
     guard: ir_guard_lent_handle_base(^m, p, ^b, lent_base, span)
     bounds: if args.len() == 1 {
         ir_slice_bounds(^m, p, ^b, args[0], args[0], Val(args[0]), false, span)
     } else {
         ir_slice_bounds(^m, p, ^b, args[0], args[1], None, false, span)
     }
-    ir_unguard_lent_handle_base(^b, guard)
-    if ir_failed(b) || bounds.len() != 3 { return -1 }
+    if ir_failed(b) || bounds.len() != 3 {
+        ir_unguard_lent_handle_base(^b, guard)
+        return -1
+    }
     if line > 0 { b.line = line }
     window: ir_list_window(p, ^m, ^b, row, source, element_row, bounds, line, true)
+    ir_unguard_lent_handle_base(^b, guard)
     if lent_base >= 0 { ir_hold_lent_handle_base(^m, p, ^b, lent_base, span) }
     window
 }

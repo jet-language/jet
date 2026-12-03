@@ -232,8 +232,18 @@ sema_stmt_result_carrier: fn(ast_names: NameTable, tables: ASTTables, own: ASTTa
     Val(SemaStmtResultCarrier{value: call.args[0].expr, failure: call.name == NAME_ERR})
 }
 
-// The single payload of a `Val(x)` written around a value.
+// The single payload of an optional written around a value: `Val(x)`, and
+// `T?{x}`, which checks as `x` against `T?` does (an Option head with a
+// value body). Any other typed literal (`[U8]{v}`, `Int{x}`) converts its
+// value into an owned one.
 sema_stmt_val_payload: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> ExprNode? {
+    if ast_over_expr_kind(tables, own, expr) == .TypedLit {
+        typed_lit: ast_over_expr_typed_lit(tables, own, expr)
+        if typed_lit.head == .Val(head) && head == .Option(_) {
+            if typed_lit.body == .Value(inner) { return Val(inner) }
+        }
+        return None
+    }
     if ast_over_expr_kind(tables, own, expr) != .EnumLit { return None }
     enum_lit: ast_over_expr_enum_lit(tables, own, expr)
     if enum_lit.variant != NAME_VAL || enum_lit.args.len() != 1 { return None }
@@ -241,11 +251,90 @@ sema_stmt_val_payload: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> 
     None
 }
 
+// The first output-slot step of a view a `T E!` value holds on its failure
+// rail: a view of the error value. Its success value's views fill the plain
+// slots, as a `T` would. No field, index (`[..]`) or element (`*`) step is
+// spelled so.
+SEMA_VIEW_FAILURE_SLOT: "!"
+
+// Whether `slot` names a view the failure rail holds.
+sema_stmt_failure_slot: fn(slot: [String]) -> Bool {
+    slot.len() > 0 && slot[0] == SEMA_VIEW_FAILURE_SLOT
+}
+
+// The facts of an error value, as the failure rail of a `T E!` holds them.
+sema_stmt_failure_rail_facts: fn(facts: ^^[SemaCallReturnViewFact]) -> [SemaCallReturnViewFact] {
+    ^owned: facts
+    owned.reverse()
+    ^result: [SemaCallReturnViewFact]{}
+    loop owned.len() > 0 {
+        fact: owned.pop() ?? break
+        ^slot: [String]{SEMA_VIEW_FAILURE_SLOT}
+        ^tail: fact.slot.move()
+        tail.reverse()
+        loop tail.len() > 0 {
+            part: tail.pop() ?? break
+            slot.push(part)
+        }
+        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span})
+    }
+    result
+}
+
+// The facts of the success value alone: `value!`, `value !! fallback` and a
+// call root propagated for its payload keep no view of the error value.
+sema_stmt_success_rail_facts: fn(facts: ^^[SemaCallReturnViewFact]) -> [SemaCallReturnViewFact] {
+    ^owned: facts
+    owned.reverse()
+    ^result: [SemaCallReturnViewFact]{}
+    loop owned.len() > 0 {
+        fact: owned.pop() ?? break
+        if !sema_stmt_failure_slot(fact.slot) { result.push(fact) }
+    }
+    result
+}
+
+// The views of the error value alone, each slot without its failure step:
+// the `err` of a recovery holds these.
+sema_stmt_error_value_facts: fn(facts: ^^[SemaCallReturnViewFact]) -> [SemaCallReturnViewFact] {
+    ^owned: facts
+    owned.reverse()
+    ^result: [SemaCallReturnViewFact]{}
+    loop owned.len() > 0 {
+        fact: owned.pop() ?? break
+        if !sema_stmt_failure_slot(fact.slot) { skip }
+        ^tail: fact.slot.move()
+        tail.reverse()
+        // The failure step comes off first.
+        ^_: tail.pop()
+        ^slot: [String]{}
+        loop tail.len() > 0 {
+            part: tail.pop() ?? break
+            slot.push(part)
+        }
+        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span})
+    }
+    result
+}
+
+// The facts a value of `ty` keeps: a value that is no `T E!` (a payload a
+// call root propagated for) keeps no view of an error value.
+sema_stmt_view_facts_of_type: fn(type_table: Interner, type_delta: [InternerDelta], facts: ^^[SemaCallReturnViewFact], ty: TypeID) -> [SemaCallReturnViewFact] {
+    ^failure: false
+    loop fact in facts {
+        if sema_stmt_failure_slot(fact.slot) { failure = true }
+    }
+    if !failure || type_is_none(ty) || types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, ty)) == .Result(_, _) { return facts }
+    sema_stmt_success_rail_facts(facts)
+}
+
 // A carrier constructor (`Ok`, `Err`, `Val`) holds the views its payload's
-// calls return in the same slot.
+// calls return: `Ok` and `Val` in the same slot, `Err` on the failure rail.
 sema_stmt_call_return_views_for_expr: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext) -> [SemaCallReturnViewFact] {
     if sema_stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
-        return sema_stmt_call_return_views_for_expr(ast_names, tables, own, carrier.value, scopes, context)
+        payload_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, carrier.value, scopes, context)
+        if carrier.failure { return sema_stmt_failure_rail_facts(payload_facts) }
+        return payload_facts
     }
     if sema_stmt_val_payload(tables, own, expr) == .Val(payload) {
         return sema_stmt_call_return_views_for_expr(ast_names, tables, own, payload, scopes, context)
@@ -264,9 +353,9 @@ sema_stmt_call_return_views_for_expr: fn(ast_names: NameTable, tables: ASTTables
         .Paren -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_paren(tables, own, expr).value, scopes, context)
         .Place -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_place(tables, own, expr).value, scopes, context)
         .Tainted -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_tainted(tables, own, expr).value, scopes, context)
-        .Try -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_try(tables, own, expr).value, scopes, context)
+        .Try -> return sema_stmt_success_rail_facts(sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_try(tables, own, expr).value, scopes, context))
         .Present -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_present(tables, own, expr).value, scopes, context)
-        .OrFallback -> return sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_or_fallback(tables, own, expr).value, scopes, context)
+        .OrFallback -> return sema_stmt_success_rail_facts(sema_stmt_call_return_views_for_expr(ast_names, tables, own, ast_over_expr_or_fallback(tables, own, expr).value, scopes, context))
         // A record literal, with or without a written head: each field's call
         // fills its own output slot, and a report names that field's value.
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -336,11 +425,13 @@ sema_stmt_local_view_facts_for_expr_typed: fn(type_delta: [InternerDelta], type_
 
 sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, aggregate: Bool, allow_aggregate: Bool) -> [SemaCallReturnViewFact] {
     // `Ok(x)` stores its payload as `Val(x)` does: its views stay in the
-    // same slot. `Err(x)` stores an error value, which holds views only
-    // through a literal or carrier written in it.
+    // same slot. `Err(x)` stores an error value on the failure rail, which
+    // holds views only through a literal or carrier written in it.
     if allow_aggregate && (ast_over_expr_kind(tables, own, expr) == .Call || ast_over_expr_kind(tables, own, expr) == .Err) {
         if sema_stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
-            return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, carrier.value, scopes, ^state, ^context, aggregate || !carrier.failure, true)
+            payload_facts: sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, carrier.value, scopes, ^state, ^context, aggregate || !carrier.failure, true)
+            if carrier.failure { return sema_stmt_failure_rail_facts(payload_facts) }
+            return payload_facts
         }
     }
     if ast_over_expr_kind(tables, own, expr) == {
@@ -359,6 +450,9 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                 loop part in local_fact.output_path {
                     ^member: part.copy()
                     if part.starts_with(".") { member = part.slice(1, part.len()) }
+                    // The failure rail is no field: the error value stands
+                    // in the carrier itself.
+                    if member == SEMA_VIEW_FAILURE_SLOT { skip }
                     if part.starts_with("[") || part == "*" {
                         projectable = false
                         break
@@ -436,7 +530,7 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
         }
         .Paren -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_paren(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate)
         .Tainted -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_tainted(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate)
-        .Try -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_try(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate)
+        .Try -> return sema_stmt_success_rail_facts(sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_try(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate))
         .Present -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_present(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate)
         .Ok -> return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, ast_over_expr_ok(tables, own, expr).value, scopes, ^state, ^context, aggregate, allow_aggregate)
         .Place -> {
@@ -457,9 +551,12 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
         }
         // `Domain{ value: view }` with a written head: the same named fields,
         // but only those whose declared type holds a view; any other field
-        // stores its own copy.
+        // stores its own copy. `T?{view}` stores its value as `Val(view)` does.
         .TypedLit -> {
             if !allow_aggregate { return [SemaCallReturnViewFact]{} }
+            if sema_stmt_val_payload(tables, own, expr) == .Val(payload) {
+                return sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, payload, scopes, ^state, ^context, true, true)
+            }
             body: ast_over_expr_typed_lit(tables, own, expr).body
             if body == .Fields(fields) {
                 return sema_stmt_local_view_facts_fields(type_delta, type_table, ast_names, tables, ^own, fields, true, scopes, ^state, ^context)
@@ -663,7 +760,17 @@ sema_stmt_report_temporary_view_sources: fn(fact: SemaCallReturnViewFact, diagno
     fact.temporaries.len() > 0
 }
 
-sema_stmt_has_struct_view_source: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
+// Whether `expr` stores a record literal (or a view held by one) that may
+// carry views: the literal itself, a projection of it, or a carrier written
+// around it (the compiler's own `Ok(..)` and `Err(..)`, `Val(..)` and
+// `T?{..}`), which stores it as its payload.
+sema_stmt_has_struct_view_source: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext) -> Bool {
+    if sema_stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
+        return sema_stmt_has_struct_view_source(ast_names, tables, own, carrier.value, scopes, context)
+    }
+    if sema_stmt_val_payload(tables, own, expr) == .Val(payload) {
+        return sema_stmt_has_struct_view_source(ast_names, tables, own, payload, scopes, context)
+    }
     if ast_over_expr_kind(tables, own, expr) == {
         .StructLit -> true
         .TypedLit -> {
@@ -674,60 +781,41 @@ sema_stmt_has_struct_view_source: fn(type_table: Interner, type_delta: ^[Interne
         .Field -> {
             field_view: ast_over_expr_field(tables, own, expr)
             base: field_view.base
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, base)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, base, scopes, context)
         }
         .OptField -> {
             opt_field_view: ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, base)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, base, scopes, context)
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             value: paren_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Place -> {
             place_view: ast_over_expr_place(tables, own, expr)
             value: place_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             value: tainted_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Try -> {
             try_view: ast_over_expr_try(tables, own, expr)
             value: try_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Present -> {
             present_view: ast_over_expr_present(tables, own, expr)
             value: present_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
+            sema_stmt_has_struct_view_source(ast_names, tables, own, value, scopes, context)
         }
-        .Ok -> {
-            ok_view: ast_over_expr_ok(tables, own, expr)
-            value: ok_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
-        }
-        .Err -> {
-            err_view: ast_over_expr_err(tables, own, expr)
-            value: err_view.value
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, value)
-        }
-        // A carrier written around a literal (`Ok(..)`, `Err(..)`, `Val(..)`)
-        // stores it as its payload.
-        .Call -> {
-            call: ast_over_expr_call(tables, own, expr).call
-            if (call.name != NAME_OK && call.name != NAME_ERR) || call.args.len() != 1 || call.args[0].label != None { return false }
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, call.args[0].expr)
-        }
-        .EnumLit -> {
-            payload: sema_stmt_val_payload(tables, own, expr) ?? return false
-            sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, payload)
-        }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .MethodCall | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
+        // A `Call` that is no carrier is a call; a shadowing user `Ok`/`Err`
+        // function returns its own value.
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .MethodCall | .OptMethodCall | .EnumLit | .Ok | .Err | .Absent | .Todo | .NoElse | .PatternTest | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
 }
 
@@ -756,9 +844,11 @@ sema_stmt_copy_operand: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) ->
     }
 }
 
+// A view the failure rail carries out (`Err(Bad{v: window})`) proves its
+// owners whatever the success rail holds.
 sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, ty: TypeID, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     ^call_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, expr, scopes, context)
-    if may_hold_view && sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, expr) {
+    if may_hold_view && sema_stmt_has_struct_view_source(ast_names, tables, own, expr, scopes, context) {
         loop fact in sema_stmt_local_view_facts_for_expr_typed(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, may_hold_view) {
             call_facts.push(fact)
         }
@@ -770,8 +860,9 @@ sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Inte
         ^index: 0
         loop index < call_facts.len() {
             fact: call_facts[index]
-            if !direct_view || fact.slot.len() == 0 {
-                saw_direct = true
+            failure: sema_stmt_failure_slot(fact.slot)
+            if !direct_view || fact.slot.len() == 0 || failure {
+                if !failure { saw_direct = true }
                 temporary: sema_stmt_report_temporary_view_sources(fact, ^diagnostics)
                 if temporary { valid = false }
                 if (!temporary || fact.places.len() > 0) && !sema_stmt_record_call_view_return(state, fact, fact.slot, scopes, ^context, fact.span ?? ast_over_expr_span(tables, own, expr), ^diagnostics) {
@@ -796,8 +887,9 @@ sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Inte
         direct_view: sema_stmt_view_access(type_table, type_delta, ty) != None
         ^saw_direct: false
         loop fact in local_facts {
-            if !direct_view || fact.slot.len() == 0 {
-                saw_direct = true
+            failure: sema_stmt_failure_slot(fact.slot)
+            if !direct_view || fact.slot.len() == 0 || failure {
+                if !failure { saw_direct = true }
                 if !sema_stmt_record_call_view_return(state, fact, fact.slot, scopes, ^context, fact.span ?? ast_over_expr_span(tables, own, expr), ^diagnostics) {
                     valid = false
                 }
@@ -960,7 +1052,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
     ^call_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, binding.init, scopes, context)
     // A copy of a value holding views carries the same views into the binding.
     copied: sema_stmt_copy_operand(tables, own, binding.init)
-    if (may_hold_view && sema_stmt_has_struct_view_source(type_table, ^type_delta, tables, own, binding.init)) || copied != None {
+    if (may_hold_view && sema_stmt_has_struct_view_source(ast_names, tables, own, binding.init, scopes, context)) || copied != None {
         // A struct that stores a view is a new carrier of its places: it
         // conflicts with another live view of them as a window would. A
         // carrier whose open is rejected holds no loan.
@@ -971,6 +1063,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
             call_facts.push(fact)
         }
     }
+    call_facts = sema_stmt_view_facts_of_type(type_table, type_delta, call_facts, init_ty)
     if call_facts.len() > 0 {
         ^owner_facts: [SemaOwnershipCallViewFact]{}
         ^valid: true
@@ -998,7 +1091,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
         sema_stmt_store_local_view_provenance(local_key, call_facts, ^context)
         return valid
     }
-    local_facts: sema_stmt_local_view_facts_for_expr_typed(type_delta, type_table, ast_names, tables, ^own, binding.init, scopes, ^state, ^context, may_hold_view)
+    local_facts: sema_stmt_view_facts_of_type(type_table, type_delta, sema_stmt_local_view_facts_for_expr_typed(type_delta, type_table, ast_names, tables, ^own, binding.init, scopes, ^state, ^context, may_hold_view), init_ty)
     if local_facts.len() > 0 {
         ^owner_facts: [SemaOwnershipCallViewFact]{}
         ^valid: true
