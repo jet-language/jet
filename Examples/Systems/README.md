@@ -51,6 +51,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [Path](Files/Path.jet) — Typed Path API — construction, decomposition, and directory listing.
 - [PathWithin](Files/PathWithin.jet) — Lexical containment compares normalized components.
 - [ReadBytesPaths](Files/ReadBytesPaths.jet)
+- [RunTempFolder](Files/RunTempFolder.jet) — `files.temp_dir` and `files.temp_file` live in the run's own temp folder: `jet-run-<pid>-<nanos>` in the host's temp directory, open only to its owner, made by the first call and removed with everything in it when the run exits, also after a panic or `process.exit`.
 - [WalkFiles](Files/WalkFiles.jet) — File-only traversal keeps the walk policy and drops directories.
 - [WalkOrder](Files/WalkOrder.jet) — `walk` yields the entries in path order, depth first, without sorting the whole tree.
 - [Watcher](Files/Watcher.jet) — core.watcher owns file/process/port watch handles.

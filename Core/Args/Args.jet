@@ -543,12 +543,14 @@ priv CLIValues: struct {
 
 // `status` -1 runs the entry; 0 prints `message` to stdout and returns; any
 // other status prints `message` to stderr and exits with it. `explicit` names
-// the inputs argv gave.
+// the inputs argv gave by name, and `by_position` those it gave by position:
+// neither holds an input an environment variable or a default filled.
 CLIParsed: struct {
     flag_names: [String],
     flags: [Bool],
     options: CLIValues,
     explicit: [String],
+    by_position: [String],
     positionals: [String],
     command: String,
     status: Int,
@@ -723,7 +725,7 @@ priv cli_mark: fn(parsed: ^CLIParsed, name: String) {
 }
 
 priv cli_parsed: fn(status: Int, message: String) -> CLIParsed {
-    CLIParsed{flag_names: [String]{}, flags: [Bool]{}, options: CLIValues{names: [String]{}, values: [String]{}}, explicit: [String]{}, positionals: [String]{}, command: "", status: status, message: message.copy()}
+    CLIParsed{flag_names: [String]{}, flags: [Bool]{}, options: CLIValues{names: [String]{}, values: [String]{}}, explicit: [String]{}, by_position: [String]{}, positionals: [String]{}, command: "", status: status, message: message.copy()}
 }
 
 priv cli_failed: fn(message: String) -> CLIParsed { cli_parsed(2, message) }
@@ -940,6 +942,9 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
                 }
                 loop value in nested.positionals { out.positionals.push(value.copy()) }
                 loop name in nested.explicit { cli_mark(^out, name) }
+                loop name in nested.by_position {
+                    if !out.by_position.contains(name) { out.by_position.push(name.copy()) }
+                }
                 out.command = command.name.copy()
                 break
             }
@@ -966,6 +971,7 @@ priv cli_parse_level: fn(spec: CLISpec, level: CLILevel, argv: [String], start: 
             refusal: cli_store_error(input, value, float_ok)
             if refusal.bytes().len() > 0 { return cli_failed(refusal) }
             cli_store(^out.options, input.name, value)
+            if !out.by_position.contains(input.name) { out.by_position.push(input.name.copy()) }
             bare += 1
         } else if cli_lookup(fallbacks, input.name) == .Val(value) {
             cli_store(^out.options, input.name, value)
@@ -1062,6 +1068,31 @@ cli_command_name: fn(parsed: CLIParsed) -> String { parsed.command.copy() }
 cli_flag: fn(parsed: CLIParsed, name: String) -> Bool { cli_get_flag(parsed, name) ?? false }
 
 cli_explicit: fn(parsed: CLIParsed, name: String) -> Bool { parsed.explicit.contains(name) }
+
+// Whether the user typed the input `name` on the command line, by name or by
+// position, rather than an environment variable or a default filling it.
+cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
+    parsed.explicit.contains(name) || parsed.by_position.contains(name)
+}
+
+#Test("cli_typed names the inputs argv gave by name or position, never a fallback") {
+    // `input` a required positional text, `out` an option an environment
+    // variable fills, `mode` an option with a default.
+    table: "i0-rp--5:input0:i0----e3:out0:i0---d-4:mode0:4:fast"
+    spec: cli_spec(table, "", "", false, [String?]{Val("from-env.txt")})
+    typed: cli_parse_spec(spec, [String]{"wc", "notes.txt"})
+    assert(cli_status(typed) == -1)
+    assert(cli_typed(typed, "input"))
+    assert(!cli_explicit(typed, "input"))
+    assert((cli_value(typed, "out") ?? "") == "from-env.txt")
+    assert(!cli_typed(typed, "out"))
+    assert((cli_value(typed, "mode") ?? "") == "fast")
+    assert(!cli_typed(typed, "mode"))
+    named: cli_parse_spec(spec, [String]{"wc", "--input", "a.txt", "--out", "b.txt"})
+    assert(cli_typed(named, "input"))
+    assert(cli_typed(named, "out"))
+    assert(!cli_typed(named, "mode"))
+}
 
 cli_value: fn(parsed: CLIParsed, name: String) -> String? { cli_lookup(parsed.options, name) }
 

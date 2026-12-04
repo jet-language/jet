@@ -3958,6 +3958,40 @@ file is the program's, so an executable script runs as `./tool.jet args`.
 Every run compiles the script again, even when it is unchanged; no built
 program is kept between runs.
 
+A path the user types on the command line grants reading that path. When a
+program's `#CLI` entry has a `Path` input and the run's command line gives it
+a value, by name (`--input notes.txt`) or by position (`wc.jet notes.txt`),
+the path is designated: it resolves once, before the program starts,
+following `..` and symbolic links, and the run may read exactly the file it
+resolves to, or everything beneath a directory. A run whose reads are
+confined (a scoped `FS.Read("<path>")` in `--allow` or in the package's
+`authority.allow` row) may also read each designated path and nothing else
+new; the host sandbox still refuses a sibling. A designation never grants
+writing, a value an environment variable or a default filled designates
+nothing, a `String` input that holds a path designates nothing, a typed path
+that names nothing designates nothing, and a `deny` still wins: `--deny
+FS.Read` stops the run with E1803. The notice names the designated paths as
+the command line typed them:
+
+```text
+note: wc.jet reads files; reading `notes.txt` is granted by argument (-A hides this)
+```
+
+and `jet run --verbose` adds one line for each, naming the path it resolved
+to: `jet run: reading /work/notes.txt is granted by argument (--input notes.txt)`.
+
+A run's temporary files live in a private folder of its own. The first
+`core.files.temp_dir` or `temp_file` call of a run makes
+`<temp>/jet-run-<pid>-<nanos>`, open only to the running user (mode `0700`
+on Unix), and every later one places its folder or file inside it. The run
+removes that folder and everything in it when it exits: after `run`
+returns, and after a panic, a `process.exit` or an error stops the program,
+so a failed run leaves nothing behind. Making the folder
+needs no grant beyond the `FS` effect the call already names, and a `deny`
+row still refuses it (`--deny FS` stops the run with E1803). A folder
+the program keeps past its run comes from `mkdtemp` or `tmpdir`, which stay
+in the host's temporary directory.
+
 ### Function and block ceilings
 
 A function may omit an effect row; sema still infers its complete transitive

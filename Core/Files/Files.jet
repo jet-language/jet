@@ -2634,8 +2634,11 @@ glob: fn(pattern: Path | String) -[FS]> [String] IOError! {
     Ok(matches)
 }
 
+// A fresh directory in the run's own temp folder (`files_run_temp_root`),
+// removed with everything in it when its last owner drops, and with the
+// folder when the process exits.
 temp_dir: fn(prefix: String) -[FS]> TempDir IOError! {
-    path: files_temp_path(prefix)
+    path: files_run_temp_path(prefix)!
     files8_preflight("FS.Write", .Write, path)!
     rt.temp_dir_raw(path)!
 }
@@ -2647,15 +2650,77 @@ mkdtemp: fn(prefix: String) -[FS]> String IOError! {
 }
 
 priv files_temp_path: fn(prefix: String) -[FS]> String {
+    rt.host_path_join(rt.temp_directory_raw(), files_temp_name(prefix))
+}
+
+// `<prefix>_<pid>_<nanos>`: a temp name no other process or earlier call
+// of this one holds.
+priv files_temp_name: fn(prefix: String) -[FS]> String {
     clean: temp_prefix(prefix)
     clock: rt.temp_clock_raw()
     nanos: if clock.clock_available { clock.nanos } else { "0" }
     pid: rt.process_id_raw()
-    rt.host_path_join(rt.temp_directory_raw(), "{clean}_{pid}_{nanos}")
+    "{clean}_{pid}_{nanos}"
 }
 
+// The run's own temp folder: `jet-run-<pid>-<nanos>` under the host's temp
+// directory, made owner-only on the first `temp_dir` or `temp_file` of the
+// process. The exit-handler queue (Task.jet) removes it with everything in
+// it on every exit a Jet process takes: a return from `run`, an error `run`
+// returns, `process.exit`, a panic, and SIGINT. A process that goes on after
+// a SIGINT gets the folder made again at its next temp path. Only this
+// process's own temp paths live there; `mkdtemp` and `tmpdir` keep naming
+// the host's temp directory, since their caller owns the path past the run.
+priv RunTempRoot: struct {
+    path: String,
+    pid: Int,
+}
+
+priv RUN_TEMP_ROOT: Shared{RunTempRoot{path: "", pid: 0}}
+
+priv files_run_temp_root: fn() -[FS]> String IOError! {
+    ^held: RUN_TEMP_ROOT.guard_edit()
+    pid: rt.process_id_raw()
+    if held.value.path != "" && held.value.pid == pid {
+        if rt.metadata_directory(held.value.path) !! false { return Ok(held.value.path.copy()) }
+        files_run_temp_make(held.value.path)!
+        return Ok(held.value.path.copy())
+    }
+    clock: rt.temp_clock_raw()
+    nanos: if clock.clock_available { clock.nanos } else { "0" }
+    root: rt.host_path_join(rt.temp_directory_raw(), "jet-run-{pid}-{nanos}")
+    files_run_temp_make(root)!
+    removed: root.copy()
+    // The exit queue owns the handler and its captured path for the
+    // process's life. A forked child that never ran exec holds its parent's
+    // queue, so only the process that made the folder removes it.
+    rt.temp_root_exit(fn() {
+        if rt.process_id_raw() == pid {
+            remove_all(removed).drop("an exiting process can't report a temp folder it couldn't remove")
+        }
+    })
+    held.value.path = root.copy()
+    held.value.pid = pid
+    Ok(root)
+}
+
+// Makes the run temp folder `root`, readable and writable by its owner only.
+priv files_run_temp_make: fn(root: String) -[FS]> IOError! {
+    files8_preflight("FS.Write", .Write, root)!
+    ^_: rt.mkdtemp_raw(root)!
+    if rt.os_family() == "unix" { set_mode(root, 448)! }
+    Ok()
+}
+
+priv files_run_temp_path: fn(prefix: String) -[FS]> String IOError! {
+    Ok(rt.host_path_join(files_run_temp_root()!, files_temp_name(prefix)))
+}
+
+// A fresh file in the run's own temp folder (`files_run_temp_root`),
+// removed when its last owner drops, and with the folder when the process
+// exits.
 temp_file: fn(prefix: String) -[FS]> TempFile IOError! {
-    path: files_temp_path(prefix)
+    path: files_run_temp_path(prefix)!
     files8_preflight("FS.Write", .Write, path)!
     rt.temp_file_raw(path)!
 }
