@@ -146,8 +146,33 @@ cli_package_dependency_flag: fn(raw: [String], flag: String) -> String? {
     None
 }
 
-cli_package_dependency_add_spec: fn(raw: [String], name: String?, color: Bool, json_value: Bool) -[FS, Env]> {name: String, spec: DepSpec} PackageDependencyError! {
-    dependency: name ?? return Err(cli_package_dependency_cli_error("E2104", "`jet add` needs a dependency name", Val("try `jet add mylib --path ../mylib`"), color, json_value))
+// `jet add <source>` names the dependency by where it lives: a path
+// (`./lib`, `../lib`, `/lib`, `.` or `..`, written to the manifest verbatim)
+// is named by its own `package.jet`, and `git+<url>#<rev>` is a Git
+// dependency pinned to `<rev>`, named by the URL's last segment without
+// `.git`. `jet add <name> --path <dir>` and `jet add <name> --git <url>`
+// with `--tag`, `--branch` or `--rev` name it explicitly. A relative path
+// resolves against the project `root`.
+cli_package_dependency_add_spec: fn(root: String, raw: [String], name: String?, color: Bool, json_value: Bool) -[FS, Env]> {name: String, spec: DepSpec} PackageDependencyError! {
+    dependency: name ?? return Err(cli_package_dependency_cli_error("E2104", "`jet add` needs a dependency", Val("try `jet add ../mylib`, `jet add git+<url>#<rev>`, or `jet add mylib --path ../mylib`"), color, json_value))
+    if cli_package_dependency_path_source(dependency) || dependency.starts_with("git+") {
+        loop flag in PACKAGE_DEPENDENCY_VALUE_FLAGS {
+            if raw.contains(flag) {
+                return Err(cli_package_dependency_cli_error("E2104", "`jet add {dependency}` already names its source, so it takes no `{flag}`", Val("write `jet add {dependency}` alone, or `jet add <name> --path <dir>` / `jet add <name> --git <url> --rev <rev>` to name the dependency yourself"), color, json_value))
+            }
+        }
+    }
+    if cli_package_dependency_path_source(dependency) {
+        return Ok({name: cli_package_dependency_path_name(root, dependency, color, json_value)!, spec: DepSpec.Path{path: dependency.copy()}})
+    }
+    if dependency.starts_with("git+") {
+        pinned: dependency.removeprefix("git+").split_once("#") ?? return Err(cli_package_dependency_cli_error("E2104", "`jet add {dependency}` needs the revision to pin", Val("write `jet add {dependency}#<rev>`, with the commit to lock"), color, json_value))
+        if pinned.before == "" || pinned.after == "" {
+            return Err(cli_package_dependency_cli_error("E2104", "`jet add {dependency}` needs both a repository URL and a revision", Val("write `jet add git+<url>#<rev>`"), color, json_value))
+        }
+        named: cli_package_dependency_git_name(pinned.before) ?? return Err(cli_package_dependency_cli_error("E2104", "`{pinned.before}` names no dependency", Val("write `jet add <name> --git {pinned.before} --rev {pinned.after}` to name it yourself"), color, json_value))
+        return Ok({name: named, spec: DepSpec.Git{url: pinned.before, selector: GitSelector.Rev(pinned.after)}})
+    }
     if cli_package_dependency_flag(raw, "--path") == .Val(path) {
         return Ok({name: dependency, spec: DepSpec.Path{path: path}})
     }
@@ -168,7 +193,37 @@ cli_package_dependency_add_spec: fn(raw: [String], name: String?, color: Bool, j
         selected: selector ?? return Err(cli_package_dependency_cli_error("E2104", "git dependency `{dependency}` needs one of: --tag, --branch, --rev", None, color, json_value))
         return Ok({name: dependency, spec: DepSpec.Git{url: url, selector: selected}})
     }
-    Err(cli_package_dependency_cli_error("E2104", "`jet add {dependency}` needs --path or --git", Val("try `jet add {dependency} --path ../{dependency}` or `jet add {dependency} --git <url> --tag <tag>`"), color, json_value))
+    Err(cli_package_dependency_cli_error("E2104", "`jet add {dependency}` names no source", Val("try `jet add ../{dependency}`, `jet add git+<url>#<rev>`, or `jet add {dependency} --git <url> --tag <tag>`"), color, json_value))
+}
+
+// A `jet add` word that is a path: `.`, `..`, or one starting `./`, `../`
+// or `/`.
+cli_package_dependency_path_source: fn(word: String) -> Bool {
+    word == "." || word == ".." || word.starts_with("./") || word.starts_with("../") || word.starts_with("/")
+}
+
+// A path dependency's name: the `name` its own `package.jet` declares.
+cli_package_dependency_path_name: fn(root: String, path: String, color: Bool, json_value: Bool) -[FS, Env]> String PackageDependencyError! {
+    directory: if path.starts_with("/") { path } else { files.join(root, path) }
+    loaded: pkg_manifest_load(directory) !! return Err(cli_package_dependency_source_error(files.join(directory, PACKAGE_FILE), "", err.diagnostic))
+    manifest: loaded ?? return Err(cli_package_dependency_cli_error("E2104", "`{path}` has no {PACKAGE_FILE} to name the dependency", Val("point `jet add` at a package directory, or write `jet add <name> --path {path}`"), color, json_value))
+    if !pkg_validate_dependency_name(manifest.package.name) {
+        return Err(cli_package_dependency_cli_error("E2104", "`{path}`'s package name `{manifest.package.name}` can't name a dependency", Val("write `jet add <name> --path {path}` to name it yourself"), color, json_value))
+    }
+    Ok(manifest.package.name.copy())
+}
+
+// A Git dependency's name: the URL's last path segment without `.git`
+// (`https://host/org/geometry.git` names `geometry`); None when that is no
+// valid dependency name.
+cli_package_dependency_git_name: fn(repository: String) -> String? {
+    ^last: ""
+    loop part in repository.split("/") {
+        if part != "" { last = part.copy() }
+    }
+    named: last.removesuffix(".git")
+    if !pkg_validate_dependency_name(named) { return None }
+    Val(named)
 }
 
 cli_package_dependency_read: fn(path: String, color: Bool, json_value: Bool) -[FS, Env]> {raw: String, authority: FoundationFileAuthority} PackageDependencyError! {
@@ -387,7 +442,7 @@ cli_package_dependency: fn(root: String, entry: String, raw: [String], color: Bo
         ^name: ""
         ^spec: DepSpec?{None}
         if command == "add" {
-            selected: cli_package_dependency_add_spec(raw, words.get(1), color, json_value) !! return err.output
+            selected: cli_package_dependency_add_spec(root, raw, words.get(1), color, json_value) !! return err.output
             name = selected.name
             spec = Val(selected.spec)
         } else {

@@ -510,10 +510,11 @@ JET_CLI_ROOT_ENGINE_DISPATCH_PID_ENV: ENV_JET_INTERNAL_ROOT_DISPATCH_PID
 JET_CLI_JETPACK_BIN_ENV: ENV_JETPACK_BIN
 
 // `find_engine_binary`, the one lookup order for an engine: `JETPACK_BIN`
-// (for `jetpack`) when set, then the directory of the running `jet`, then
-// `PATH`, so a `jetpack` shadowed on `PATH` never wins over the one `jet`
+// (for `jetpack`) when set, else the engine in the directory of the running
+// `jet`, where its toolchain ships it. `PATH` is never searched, so a stale or
+// foreign `jetpack` earlier on `PATH` never runs in place of the one `jet`
 // shipped with. A candidate is an executable regular file; a `JETPACK_BIN`
-// that names none is no engine, never a fall-through to the lookup.
+// that names none is no engine, never a fall-through to the one beside `jet`.
 jet_cli_find_engine_binary: fn(name: String) -[FS, Env]> String? {
     jet_cli_find_engine_binary_for(name, cli_sys.executable())
 }
@@ -524,17 +525,8 @@ jet_cli_find_engine_binary_for: fn(name: String, jet: String) -[FS, Env]> String
     if name == JET_CLI_JETPACK_BINARY {
         if jet_cli_named_engine() == .Val(named) { return jet_cli_engine_candidate(named) }
     }
-    ^dirs: [String]{}
-    if jet_cli_parent(jet) == .Val(directory) { dirs.push(directory) }
-    if cli_sys.get("PATH") == .Val(path) {
-        loop directory in path.split(":") { dirs.push(if directory == "" { "." } else { directory }) }
-    }
-    loop directory in dirs {
-        if jet_cli_engine_candidate(jet_cli_authority_path(directory, name)) == .Val(found) {
-            return Val(found)
-        }
-    }
-    None
+    directory: jet_cli_parent(jet) ?? return None
+    jet_cli_engine_candidate(jet_cli_authority_path(directory, name))
 }
 
 // The nonempty JETPACK_BIN, the engine named ahead of the lookup.
@@ -557,34 +549,47 @@ jet_cli_engine_candidate: fn(candidate: String) -[FS]> String? {
 jet_cli_missing_engine: fn(engine: String, verb: String, named: String?) -> JetDriverVerbOutput {
     if named == .Val(path) {
         what: "`{verb}` needs the `{engine}` engine, and `{JET_CLI_JETPACK_BIN_ENV}` names `{path}`, which isn't an executable file"
-        why: "`{JET_CLI_JETPACK_BIN_ENV}` names the engine ahead of the one beside `{JET_CLI_BINARY}` and on `PATH`, so jet doesn't look further"
+        why: "`{JET_CLI_JETPACK_BIN_ENV}` names the engine in place of the one beside `{JET_CLI_BINARY}`, so jet doesn't look further"
         fix: "point `{JET_CLI_JETPACK_BIN_ENV}` at a built `{engine}` binary, or unset it to use the one shipped alongside `{JET_CLI_BINARY}`"
         return jet_cli_report_output("", "E1228", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
     }
-    what: "`{verb}` needs the `{engine}` engine, which isn't installed"
-    why: "`{verb}` is a jetpack engine verb — {JET_CLI_BINARY} execs `{engine}` for it rather than building package-manager logic into the compiler"
-    fix: "install the matching Jet toolchain (the `{engine}` binary ships alongside `{JET_CLI_BINARY}`)"
+    what: "`{verb}` needs the `{engine}` engine, which isn't installed beside this `{JET_CLI_BINARY}`"
+    why: "`{verb}` is a jetpack engine verb — {JET_CLI_BINARY} execs the `{engine}` shipped in its own directory for it, never one on `PATH`, rather than building package-manager logic into the compiler"
+    fix: "install the matching Jet toolchain, whose `{engine}` binary ships in the same directory as `{JET_CLI_BINARY}`"
     jet_cli_report_output("", "E1228", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
 }
 
-// E1227 `engine-version-skew` (`version_skew_message`); `engine_version` is
-// None when the engine gave no usable handshake reply.
-jet_cli_version_skew: fn(engine: String, jet_version: String, engine_version: String?) -> JetDriverVerbOutput {
+// E1364 `engine-broken`: the engine exists but gave no usable answer to the
+// version handshake (it failed, printed nothing or ran past the handshake's
+// time limit). `named` is the JETPACK_BIN path when that chose the engine.
+jet_cli_broken_engine: fn(engine: String, verb: String, named: String?) -> JetDriverVerbOutput {
     bin: JET_CLI_BINARY
-    fix: "Use matching `{bin}`/`{engine}` versions — reinstall the toolchain so both binaries come from the same release"
-    ^what: "`{bin}` {jet_version} and `{engine}` disagree (no protocol reply)"
-    ^why: "`{bin}` and `{engine}` ship as one toolchain and must match exactly; this `{engine}` didn't answer the version handshake, so it predates this protocol"
-    if engine_version == .Val(version) {
-        what = "`{bin}` {jet_version} and `{engine}` {version} disagree"
-        why = "`{bin}` and `{engine}` ship as one toolchain and must match exactly, or the engine may not understand what `{bin}` sends it"
+    why: "`{bin}` runs an engine only after `{engine} {JET_CLI_ENGINE_PROTOCOL_FLAG}` names its protocol version; this one failed, printed nothing or didn't answer in time, so it is damaged or not a `{engine}` engine"
+    if named == .Val(path) {
+        what: "`{verb}` needs the `{engine}` engine, and the one `{JET_CLI_JETPACK_BIN_ENV}` names (`{path}`) didn't answer the version handshake"
+        fix: "point `{JET_CLI_JETPACK_BIN_ENV}` at a working `{engine}` binary, or unset it to use the one shipped alongside `{bin}`"
+        return jet_cli_report_output("", "E1364", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
     }
+    what: "`{verb}` needs the `{engine}` engine, and the one beside this `{bin}` didn't answer the version handshake"
+    fix: "reinstall the Jet toolchain so a working `{engine}` binary ships beside `{bin}`"
+    jet_cli_report_output("", "E1364", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
+}
+
+// E1227 `engine-version-skew` (`version_skew_message`): both sides answered
+// the handshake, with different protocol versions.
+jet_cli_version_skew: fn(engine: String, jet_version: String, engine_version: String) -> JetDriverVerbOutput {
+    bin: JET_CLI_BINARY
+    what: "`{bin}` {jet_version} and `{engine}` {engine_version} disagree"
+    why: "`{bin}` and `{engine}` ship as one toolchain and must match exactly, or the engine may not understand what `{bin}` sends it"
+    fix: "Use matching `{bin}`/`{engine}` versions — reinstall the toolchain so both binaries come from the same release"
     jet_cli_report_output("", "E1227", what, why, fix, false, JET_DRIVER_EXIT_USER_ERROR)
 }
 
 // `query_engine_protocol`: the trimmed stdout of `<engine> --engine-protocol`,
-// or None on any failure (treated as skew, never as compatible).
+// or None on any failure, an empty reply or no reply within the time limit
+// (a broken engine, never a compatible one).
 jet_cli_query_engine_protocol: fn(bin: String) -[Exec, Time.Wait]> String? {
-    receipt: cli_process.cmd([String]{bin, JET_CLI_ENGINE_PROTOCOL_FLAG}).run() !! return None
+    receipt: cli_process.cmd([String]{bin, JET_CLI_ENGINE_PROTOCOL_FLAG}).timeout(30s).run() !! return None
     if !receipt.success { return None }
     reply: receipt.output.trim()
     if reply.len() == 0 { return None }
@@ -594,9 +599,10 @@ jet_cli_query_engine_protocol: fn(bin: String) -[Exec, Time.Wait]> String? {
 // `dispatch`: find the engine, check its protocol version, then run it with
 // inherited stdio and return its exit code (a signal-ended engine exits 1).
 jet_cli_engine_dispatch: fn(engine: String, verb: String, argv: [String]) -[Env, FS, Exec, Time.Wait]> JetDriverVerbOutput {
-    bin: jet_cli_find_engine_binary(engine) ?? return jet_cli_missing_engine(engine, verb, if engine == JET_CLI_JETPACK_BINARY { jet_cli_named_engine() } else { None })
-    reply: jet_cli_query_engine_protocol(bin)
-    if reply != Val(JET_VERSION) { return jet_cli_version_skew(engine, JET_VERSION, reply) }
+    named: if engine == JET_CLI_JETPACK_BINARY { jet_cli_named_engine() } else { None }
+    bin: jet_cli_find_engine_binary(engine) ?? return jet_cli_missing_engine(engine, verb, named)
+    reply: jet_cli_query_engine_protocol(bin) ?? return jet_cli_broken_engine(engine, verb, named)
+    if reply != JET_VERSION { return jet_cli_version_skew(engine, JET_VERSION, reply) }
     ^command: [String]{bin}
     loop argument in argv { command.push(argument.copy()) }
     spec: cli_process.cmd(command).env(JET_CLI_ROOT_ENGINE_DISPATCH_PID_ENV, "{cli_process.current_pid()}").stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)

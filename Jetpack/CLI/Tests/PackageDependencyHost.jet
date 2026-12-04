@@ -49,15 +49,15 @@ use files: core.files
     raw: [String]{"add", "local", "--path", "../local", "--git", "url", "--tag", "tag"}
     words: cli_package_dependency_words(raw, false, false) !! panic("add takes value flags")
     assert_eq(words, [String]{"add", "local"})
-    selected: cli_package_dependency_add_spec(raw, words.get(1), false, false) !! panic("path wins")
+    selected: cli_package_dependency_add_spec("/project", raw, words.get(1), false, false) !! panic("path wins")
     assert_eq(selected, {name: "local", spec: DepSpec.Path{path: "../local"}})
-    git: cli_package_dependency_add_spec([String]{"add", "local", "--git", "url", "--rev", "rev", "--branch", "branch", "--tag", "tag"}, Val("local"), false, false) !! panic("tag wins")
+    git: cli_package_dependency_add_spec("/project", [String]{"add", "local", "--git", "url", "--rev", "rev", "--branch", "branch", "--tag", "tag"}, Val("local"), false, false) !! panic("tag wins")
     assert_eq(git, {name: "local", spec: DepSpec.Git{url: "url", selector: GitSelector.Tag("tag")}})
-    if cli_package_dependency_add_spec([String]{"add"}, None, false, false) == {
+    if cli_package_dependency_add_spec("/project", [String]{"add"}, None, false, false) == {
         .Ok(_) -> { panic("missing dependency name") }
         .Err(error) -> {
             assert_eq(error.output.stdout, "")
-            assert(error.output.stderr.starts_with("Error: Jet.InvalidCommandInput: `jet add` needs a dependency name\n"), error.output.stderr)
+            assert(error.output.stderr.starts_with("Error: Jet.InvalidCommandInput: `jet add` needs a dependency\n"), error.output.stderr)
             assert_eq(error.output.exit_code, EXIT_USER_ERROR)
         }
     }
@@ -70,6 +70,40 @@ use files: core.files
     }
     locked: cli_package_dependency_words([String]{"fetch", "--locked", "--json"}, false, false) !! panic("fetch --locked")
     assert_eq(locked, [String]{"fetch"})
+}
+
+#Test("package dependency host adds a path or pinned git source named by the source") {
+    root: files.tmpdir("jetpack-package-dependency-source-") !! panic("fixture directory")
+    project: files.join(root, "app")
+    geometry: files.join(root, "geometry")
+    files.create_dir_all(project) !! panic("project directory")
+    files.create_dir_all(geometry) !! panic("dependency directory")
+    files.write(files.join(geometry, "package.jet"), "name: \"geometry\"\nversion: \"0.1.0\"\n") !! panic("dependency manifest")
+    path: cli_package_dependency_add_spec(project, [String]{"add", "../geometry"}, Val("../geometry"), false, false) !! panic("a path source names itself")
+    assert_eq(path, {name: "geometry", spec: DepSpec.Path{path: "../geometry"}})
+    git: cli_package_dependency_add_spec(project, [String]{"add", "git+https://example.com/org/shapes.git#abc123"}, Val("git+https://example.com/org/shapes.git#abc123"), false, false) !! panic("a pinned git source names itself")
+    assert_eq(git, {name: "shapes", spec: DepSpec.Git{url: "https://example.com/org/shapes.git", selector: GitSelector.Rev("abc123")}})
+    assert_eq(cli_package_dependency_git_name("file:///work/vendor/shapes/"), Val("shapes"))
+    assert_eq(cli_package_dependency_git_name("https://example.com/.git"), None)
+    assert(cli_package_dependency_path_source(".."))
+    assert(!cli_package_dependency_path_source("geometry"))
+    refusals: [{raw: [String], what: String}]{
+        {raw: [String]{"add", "git+https://example.com/org/shapes.git"}, what: "`jet add git+https://example.com/org/shapes.git` needs the revision to pin"},
+        {raw: [String]{"add", "git+#abc123"}, what: "`jet add git+#abc123` needs both a repository URL and a revision"},
+        {raw: [String]{"add", "../geometry", "--path", "../other"}, what: "`jet add ../geometry` already names its source, so it takes no `--path`"},
+        {raw: [String]{"add", "../missing"}, what: "`../missing` has no package.jet to name the dependency"},
+        {raw: [String]{"add", "geometry"}, what: "`jet add geometry` names no source"},
+    }
+    loop refusal in refusals {
+        if cli_package_dependency_add_spec(project, refusal.raw, refusal.raw.get(1), false, false) == {
+            .Ok(_) -> { panic("{refusal.what}") }
+            .Err(error) -> {
+                assert(error.output.stderr.starts_with("Error: Jet.InvalidCommandInput: {refusal.what}\n"), error.output.stderr)
+                assert_eq(error.output.exit_code, EXIT_USER_ERROR)
+            }
+        }
+    }
+    files.remove_all(root).drop("scratch cleanup")
 }
 
 #Test("package dependency host edits the checked inline carrier and never overwrites a concurrent writer") {

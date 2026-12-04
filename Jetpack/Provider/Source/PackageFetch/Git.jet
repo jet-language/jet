@@ -207,8 +207,20 @@ pkg_fetch_git_node: fn(verification: StoreVerification, roots: HangarRoots, cont
     }
     rev: revision ?? panic("Git revision resolution is exhaustive")
     snapshot: pkg_fetch_git_snapshot(transport, url, rev)!
-    locked: LockedRevision{rev: rev, tree_hash: snapshot.content_hash, last_modified: time.unix_ns() /% 1000000000}
+    locked: LockedRevision{rev: rev, tree_hash: snapshot.content_hash, last_modified: pkg_fetch_git_last_modified(resolver, name, rev, snapshot.content_hash)}
     result: pkg_fetch_source_node(verification, roots, context, ^resolver, name, .Git{url: url, selector: pkg_lock_git_selector_str(selector)}, Val(locked), snapshot, chain)!
     close(snapshot)
     result
+}
+
+// When the locked revision was first fetched: the lock's own time while the
+// same revision still yields the same tree, so refetching or updating an
+// unchanged Git dependency rewrites no lock byte; the clock otherwise.
+pkg_fetch_git_last_modified: fn(resolver: PackageFetchResolver, name: String, rev: String, tree_hash: String) -[Time]> Int {
+    if pkg_fetch_previous_package(resolver, name) == .Val(package) {
+        if package.locked == .Val(locked) {
+            if locked.rev == rev && locked.tree_hash == tree_hash { return locked.last_modified }
+        }
+    }
+    time.unix_ns() /% 1000000000
 }

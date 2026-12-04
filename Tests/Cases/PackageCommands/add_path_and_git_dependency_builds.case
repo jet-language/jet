@@ -1,0 +1,67 @@
+# `jet add` takes a dependency by its source in a fresh `jet new` project: a
+# path (`../geometry`) is named by its own package.jet, and `git+<url>#<rev>`
+# by its repository. Both land in package.jet and the lock, and `jet build`
+# resolves them. The toolchain is staged as it ships, `jetpack` beside `jet`,
+# and PATH holds only `git` and `sh`: no `jetpack` is on it.
+requires: os:unix
+requires: tool:git
+requires: tool:ln
+requires: tool:sh
+fixture: Fixtures/Packages
+mkdir: tc
+mkdir: bin
+mkdir: home
+mkdir: store
+copy: {jet} tc/jet
+copy: {jetpack} tc/jetpack
+unset: JETPACK_BIN
+env: NO_COLOR=1
+env: PATH={work}/bin
+env: HOME={work}/home
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: GIT_CONFIG_NOSYSTEM=1
+env: GIT_AUTHOR_NAME=Jet
+env: GIT_AUTHOR_EMAIL=jet@example.invalid
+env: GIT_COMMITTER_NAME=Jet
+env: GIT_COMMITTER_EMAIL=jet@example.invalid
+step: {tool:ln} -s {tool:git} {work}/bin/git
+exit: 0
+step: {tool:ln} -s {tool:sh} {work}/bin/sh
+exit: 0
+step: {work}/tc/jet new app
+exit: 0
+step: {work}/tc/jet add ../geometry
+cwd: app
+exit: 0
+stdout: ~ "Added `geometry`"
+# The Git dependency is a repository inside the project, pinned to its commit.
+copy: shapes/package.jet app/vendor/shapes/package.jet
+copy: shapes/shapes.jet app/vendor/shapes/shapes.jet
+step: {work}/bin/git init -q
+cwd: app/vendor/shapes
+exit: 0
+step: {work}/bin/git add .
+cwd: app/vendor/shapes
+exit: 0
+step: {work}/bin/git commit -q -m shapes
+cwd: app/vendor/shapes
+exit: 0
+step: {work}/bin/git rev-parse HEAD
+cwd: app/vendor/shapes
+exit: 0
+capture: rev = text stdout.line(0).trim
+step: {work}/tc/jet add git+file://{work}/app/vendor/shapes#{cap:rev}
+cwd: app
+exit: 0
+stdout: ~ "Added `shapes`"
+file: app/package.jet ~ "geometry: ../geometry," # the path source, written verbatim
+file: app/package.jet ~ "shapes: { git: \"file://{work}/app/vendor/shapes\", rev: \"{cap:rev}\" }," # the pinned Git source
+file: app/.jet/lock ~ "source = { path = \"../geometry\" }" # the path dependency is locked
+file: app/.jet/lock ~ "rev = \"{cap:rev}\"" # the Git dependency is locked at its commit
+copy: app-run app/run.jet
+step: {work}/tc/jet build
+cwd: app
+exit: 0
+step: {work}/app/.jet/build/run
+exit: 0
+stdout: ~ "area 12, sides 4" # both dependencies resolved into the binary

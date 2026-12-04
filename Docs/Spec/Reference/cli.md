@@ -99,6 +99,19 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   version bump.
 - **Remembered flags:** Workspace-local remembered CLI defaults live under
   `.jet/` and never silently override explicit command-line flags.
+- **Package engine:** `jet add`, `jet remove`, `jet fetch`, `jet update` and
+  the other jetpack verbs exec the `jetpack` engine shipped in the same
+  directory as the running `jet` (a release carries both), or the one
+  `JETPACK_BIN` names; `PATH` is never searched. No engine there is E1228; an
+  engine that does not answer the `--engine-protocol` handshake is E1364; and
+  E1227 is reported only when both answer with different protocol versions.
+- **Dependency sources:** `jet add <source>` names the dependency by where it
+  lives: a path (`./lib`, `../lib`, `/lib`), written to `package.jet`
+  verbatim and named by its own `package.jet`, or `git+<url>#<rev>`, a Git
+  dependency pinned to `<rev>` and named by the URL's last segment without
+  `.git`. `jet add <name> --path <dir>` and `jet add <name> --git <url>` with
+  `--tag`, `--branch` or `--rev` name the dependency explicitly. Fetching or
+  updating an unchanged dependency rewrites no lock byte.
 - **Test isolation:** Each `#Test` and `Output.Check` runs with fresh module
   state — leftover test tasks settle, mutable module globals (`^name` and
   `#Persist ^name`) restore to their starting values, module `Shared{…}`

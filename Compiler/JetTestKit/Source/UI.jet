@@ -1,6 +1,6 @@
 use {
     files: core.files
-    jet_environment_names.[ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_FRONT_CORE_CARRIED, ENV_JET_FRONT_CORE_OBJECT_OUTPUT, ENV_JET_FRONT_CORE_SOURCE, ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
+    jet_environment_names.[ENV_JETPACK_BIN, ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_FRONT_CORE_CARRIED, ENV_JET_FRONT_CORE_OBJECT_OUTPUT, ENV_JET_FRONT_CORE_SOURCE, ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
 }
 
 // Ordered exactly like uiInvocation: the first invocation row wins. Hook-only
@@ -68,6 +68,13 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet env --trust` in a project whose staged `state/lock` is a
         // malformed workspace lock (E1202).
         {name: "workspace_lock_e1202", argv: ["env", "--trust"], parent: true, exit: "nonzero", streams: "rendered", capability: ""},
+        // `jet fetch` in the project, run by the `jet` under test staged
+        // alone in a directory of its own with JETPACK_BIN unset
+        // (kit_ui_stage_package_engine). Beside it is no `jetpack`
+        // (`@package_engine missing`), one that answers the version
+        // handshake with nothing (`silent`), or one that answers another
+        // version (`disagree`).
+        {name: "package_engine", argv: ["fetch"], parent: true, exit: "nonzero", streams: "rendered", capability: ""},
         // `jetpack hangar verify <digest>` of an object whose payload was
         // rewritten after `jetpack hangar ingest` (kit_ui_hangar_tamper).
         {name: "jetpack_hangar_digest_mismatch", argv: ["hangar", "verify", "--no-color"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
@@ -217,6 +224,13 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         call.unlocked_toolchain = row.name == "jetpack_e1250"
         call.hangar_tamper = row.name == "jetpack_hangar_digest_mismatch"
         call.fetch_first = row.name == "fetched_build_locked"
+        if row.name == "package_engine" {
+            if !kit_expect_named(KIT_UI_PACKAGE_ENGINES, argument) {
+                call.refused = "@package_engine names no engine state: `{argument}` (one of {KIT_UI_PACKAGE_ENGINES.join(", ")})"
+                return call
+            }
+            call.package_engine = argument.copy()
+        }
         call.check_core = row.name == "check_core"
         if call.check_core {
             // FILE, or FILE after "LINE": the anchor keeps its quotes, which
@@ -608,6 +622,13 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
             return [KitOutcome{verdict: kit_expect_verdict("ERROR", "jet fetch exited {fetched.code}: {fetched.stderr}"), run: fetched, tier: "-"}]
         }
     }
+    if call.package_engine != "" {
+        args[0] = kit_ui_stage_package_engine(ctx, call.package_engine) !! {
+            return [KitOutcome{verdict: kit_expect_verdict("ERROR", "{err:Debug}"), run: kit_exec_failed("{err:Debug}"), tier: "-"}]
+        }
+        // The staged directory alone decides the engine: none is named.
+        overlay.push(KitEnvVar{name: ENV_JETPACK_BIN, value: None})
+    }
     ^cwd: if call.parent { work } else { source }
     if call.check_core {
         cwd = kit_ui_stage_core(ctx, text, work, call.core_top, call.core_after) !! {
@@ -624,6 +645,33 @@ kit_ui_outcomes: fn(entry: KitEntry, ctx: KitCtx) -> [KitOutcome] {
         loop outcome in kit_ui_fixed(entry, ctx, source, overlay) { outcomes.push(outcome) }
     }
     outcomes
+}
+
+// The engine states `@package_engine` stages beside `jet`.
+KIT_UI_PACKAGE_ENGINES: [String]{"missing", "silent", "disagree"}
+
+// `@package_engine STATE`'s toolchain directory under the entry's scratch:
+// the `jet` under test alone in it (a hard link, else a copy, of the resolved
+// binary, so the engine lookup beside the running `jet` sees this directory),
+// with the `jetpack` STATE names beside it. Returns the staged `jet`.
+kit_ui_stage_package_engine: fn(ctx: KitCtx, state: String) -> String Err! {
+    toolchain: files.join(ctx.scratch, "package-engine")
+    if files.exists(toolchain) {
+        _: kit_exec_remove_tree(toolchain) !! return Err("@package_engine: reset {toolchain}: {err:Debug}")
+    }
+    files.create_dir_all(toolchain) !! return Err("@package_engine: mkdir {toolchain}: {err:Debug}")
+    original: files.canonicalize(ctx.env.jet) !! return Err("@package_engine: resolve {ctx.env.jet}: {err:Debug}")
+    jet: files.join(toolchain, "jet")
+    files.hard_link(original, jet) !! {
+        // On another filesystem the scratch holds its own copy.
+        kit_exec_copy_file(original, jet)
+    }
+    if state == "missing" { return Ok(jet) }
+    reply: if state == "silent" { "" } else { "echo a0.0.0\n" }
+    engine: files.join(toolchain, "jetpack")
+    kit_exec_write(engine, "#!/bin/sh\n{reply}exit 0\n")
+    files.chmod(engine, 0o755) !! return Err("@package_engine: chmod {engine}: {err:Debug}")
+    Ok(jet)
 }
 
 // `@check_core [FILE]`'s toolchain, under the entry's scratch: the
