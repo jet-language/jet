@@ -48,7 +48,17 @@ jet_cli_pinned_toolchain: fn(cache: ^WorkspaceDeclarationCache, raw: [String], t
     ^found: String?{None}
     if jet_cli_find_package_root_checked(^cache, start) == {
         .Ok(value) -> found = value
-        .Err(_) -> return None
+        // A verb naming a source file loads no manifest of its own, so when
+        // the owning manifest doesn't check, its Core pin is still refused
+        // here (E1215 or E1365) as it is for a manifest that checks.
+        .Err(_) -> {
+            if target == .Val(path) && !cli_files.is_dir(path) {
+                root: jet_cli_manifest_root(start) ?? return None
+                core_pin: trust_core_pin_check(root, jet_cli_selected_core_version(path)) ?? return None
+                return Val(JetCLIPlan.Refused{report: core_pin, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""})
+            }
+            return None
+        }
     }
     root: found ?? return None
     offline: raw.contains("--offline") || raw.contains("--locked")
