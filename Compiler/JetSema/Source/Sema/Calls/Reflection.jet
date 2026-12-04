@@ -862,6 +862,9 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
     // The graph row of the module that declares the marker: its parameter
     // defaults index that module's AST tables.
     ^declaring_index: Int?{None}
+    // A marker declared in another module (a Core marker spelled bare) has
+    // defaults written in that module's scope, not the lookup's.
+    ^foreign: false
     graph: program.registration_graph
     if written != "" {
         ^resolved: sema_marker_module_resolve(graph, environment.module_identity, written)
@@ -872,6 +875,7 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
         }
         declaration = resolved.declaration
         declaring_index = sema_registration_module_index(graph, resolved.declaring_module_identity)
+        foreign = resolved.declaring_module_identity != environment.module_identity
     }
     // A Prelude marker is no type in the program: its record is a compiler
     // value the evaluator holds, and keeps only the defaults that check where
@@ -905,7 +909,14 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
             skip
         }
         declaring: declaring_index ?? skip
-        checked: sema_check_expression(^type_delta, graph.modules[declaring].program.tables, default, type_none(), program, environment, ^check) ?? skip
+        // A foreign marker keeps, as a Prelude one does, only the defaults
+        // that check where the lookup is written.
+        ^foreign_refusals: [Diagnostic]{}
+        if foreign { sema_body_check_swap_diagnostics(^check, ^foreign_refusals) }
+        foreign_checked: sema_check_expression(^type_delta, graph.modules[declaring].program.tables, default, type_none(), program, environment, ^check)
+        if foreign { sema_body_check_swap_diagnostics(^check, ^foreign_refusals) }
+        checked: foreign_checked ?? skip
+        if foreign_refusals.len() > 0 { skip }
         host_args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, param.name), span))
         host_args.push(checked)
     }
