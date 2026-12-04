@@ -429,12 +429,12 @@ touched_paths: fn(dir: String, patch: String) -[Exec, Time.Wait]> [String] {
     ^index: 0
     loop {
         if index >= fields.len() { break }
-        field: fields[index]
+        entry: fields[index]
         index += 1
-        if field == "" { skip }
+        if entry == "" { skip }
         // `added<TAB>deleted<TAB>path`, or `added<TAB>deleted<TAB>` followed by
         // the old and the new path of a rename.
-        counts: field.partition("\t")
+        counts: entry.partition("\t")
         name: counts.tail.partition("\t").tail
         if name != "" {
             if !paths.contains(name) { paths.push(name.copy()) }
@@ -1242,9 +1242,9 @@ census: fn(commit: String, named: [String], passes: Passes) -[Exec, Env, FS, IO,
 // area, with its exit.
 receipt_rows: fn(runs: [PassRun]) -> [Dyn] {
     ^out: [Dyn]{}
-    loop run in runs {
-        if run.name != "" && !REPORTED_PASSES.contains(run.name) {
-            out.push(Dyn.Object([String:Dyn]{"name": Dyn.Text(run.name.copy()), "rc": Dyn.Int(run.rc), "note": Dyn.Text(run.note.copy())}))
+    loop pass_run in runs {
+        if pass_run.name != "" && !REPORTED_PASSES.contains(pass_run.name) {
+            out.push(Dyn.Object([String:Dyn]{"name": Dyn.Text(pass_run.name.copy()), "rc": Dyn.Int(pass_run.rc), "note": Dyn.Text(pass_run.note.copy())}))
         }
     }
     out
@@ -1404,23 +1404,23 @@ build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out
     if !passes.build {
         return PassRun{name: "", rc: 0, seconds: 0, peak: 0, note: "", lines: [String]{}}
     }
-    ^run: compile_pass("build", snap, out, BUILD_MEMORY, 1800, [String]{seed_jet, "{snap}/Tools/Agent/JetEnv.jet", seed_jet, "build", "-O1", "--threads", "12", "Compiler", "--", "--rebuild-core"}, identity, package_dirs, 21)
-    if run.rc != 0 { return run }
+    ^built: compile_pass("build", snap, out, BUILD_MEMORY, 1800, [String]{seed_jet, "{snap}/Tools/Agent/JetEnv.jet", seed_jet, "build", "-O1", "--threads", "12", "Compiler", "--", "--rebuild-core"}, identity, package_dirs, 21)
+    if built.rc != 0 { return built }
     stale: stale_kept(worktree, head, snap, named)
     if stale.len() > 0 {
-        run.rc = 1
-        run.lines.push("STALE: {stale.join(", ")} differ from what `jet build Compiler` generates; build it and commit them")
+        built.rc = 1
+        built.lines.push("STALE: {stale.join(", ")} differ from what `jet build Compiler` generates; build it and commit them")
     }
     receipt: process.cmd([String]{seed_jet, "Tools/Agent/RuntimeGenerators.jet", "--check"}).cwd(snap).env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", snap).timeout(time.duration_seconds(900)).run() !! {
-        run.rc = 1
-        run.lines.push("runtime generators could not run: {err:Debug}")
-        return run
+        built.rc = 1
+        built.lines.push("runtime generators could not run: {err:Debug}")
+        return built
     }
     if receipt.code != 0 || receipt.timed_out {
-        run.rc = 1
-        run.lines.push("STALE: runtime generated tables: {clip("{receipt.output}{receipt.errors}".trim(), 600)}")
+        built.rc = 1
+        built.lines.push("STALE: runtime generated tables: {clip("{receipt.output}{receipt.errors}".trim(), 600)}")
     }
-    run
+    built
 }
 
 // Every guard: GUARD_SHARDS shards of Tests/Guards and each GUARD_PACKAGES
@@ -1470,7 +1470,7 @@ guard_package: fn(snap: String, out: String, jet: String, identity: String, name
 // `jet test` with `args`, run by `jet` behind the dev shell under `memory`,
 // logged at `log`: its failing tests, and whether it finished. A guard that
 // runs the compiler under test finds `jet` as $JET.
-guard_test: fn(snap: String, jet: String, identity: String, log: String, memory: String, args: ^^[String], note: String) -[Exec, FS, Time, Time.Wait]> PassRun {
+guard_test: fn(snap: String, jet: String, identity: String, log: String, memory: String, args: ^^[String], label: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     watch: time.start()
     ^argv: [String]{jet, "{snap}/Tools/Agent/JetEnv.jet", jet, "test"}
     argv.extend(args)
@@ -1479,7 +1479,7 @@ guard_test: fn(snap: String, jet: String, identity: String, log: String, memory:
     code: run_heavy(snap, 2400, memory, CENSUS_CPUS, argv, env, log)
     text: "{files.read("{log}.out") !! ""}{files.read("{log}.err") !! ""}"
     lines: guard_failures(text)
-    PassRun{name: "guards", rc: if code == 0 && lines.len() == 0 { 0 } else { 1 }, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "{note} rc={code}", lines: lines}
+    PassRun{name: "guards", rc: if code == 0 && lines.len() == 0 { 0 } else { 1 }, seconds: time.elapsed(watch).ns /% 1000000000, peak: 0, note: "{label} rc={code}", lines: lines}
 }
 
 // The failing tests of a `jet test` run's output, and a line when it did not
@@ -1633,19 +1633,19 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
     }
     files.remove_all(home) !! ()
     ^updated: known.copy()
-    loop run in checked {
-        area: run.name.removeprefix("area:")
-        if run.peak > 0 {
-            updated = with_peak(updated, area, peak_after(peak_of(known, area), run.peak, run.rc))
+    loop pass_run in checked {
+        area: pass_run.name.removeprefix("area:")
+        if pass_run.peak > 0 {
+            updated = with_peak(updated, area, peak_after(peak_of(known, area), pass_run.peak, pass_run.rc))
         }
     }
     files.write(peaks_path, peak_rows(updated)) !! ()
     ^rc: 0
     ^lines: [String]{}
-    loop run in checked {
-        if run.rc != 0 {
+    loop pass_run in checked {
+        if pass_run.rc != 0 {
             rc = 1
-            lines.extend(run.lines.copy())
+            lines.extend(pass_run.lines.copy())
         }
     }
     ^carried: 0
@@ -1854,9 +1854,9 @@ peak_rows: fn(peaks: [Setting]) -> String {
 // row after the passes) and return census_rc.
 census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int {
     loop name in PASS_ORDER {
-        loop run in runs {
-            if run.name == name {
-                loop line in run.lines { print(line) }
+        loop pass_run in runs {
+            if pass_run.name == name {
+                loop line in pass_run.lines { print(line) }
             }
         }
     }
@@ -1871,18 +1871,18 @@ census_finish: fn(runs: [PassRun], out: String) -[FS, IO]> Int {
 phase_rows: fn(runs: [PassRun]) -> String {
     ^text: "phase\tseconds\trc\tpeak_mb\tnote\n"
     loop name in PASS_ORDER {
-        loop run in runs {
-            if run.name == name { text = "{text}{phase_row(run)}" }
+        loop pass_run in runs {
+            if pass_run.name == name { text = "{text}{phase_row(pass_run)}" }
         }
     }
-    loop run in runs {
-        if run.name.starts_with("area:") { text = "{text}{phase_row(run)}" }
+    loop pass_run in runs {
+        if pass_run.name.starts_with("area:") { text = "{text}{phase_row(pass_run)}" }
     }
     text
 }
 
-phase_row: fn(run: PassRun) -> String {
-    "{run.name}\t{run.seconds}\t{run.rc}\t{run.peak /% 1048576}\t{run.note}\n"
+phase_row: fn(pass_run: PassRun) -> String {
+    "{pass_run.name}\t{pass_run.seconds}\t{pass_run.rc}\t{pass_run.peak /% 1048576}\t{pass_run.note}\n"
 }
 
 // The kept outputs of the build in `snap` (its receipt's `kept` rows) whose
@@ -2194,8 +2194,8 @@ both: fn(ran: Ran) -> String { "{ran.output}{ran.errors}" }
 nul_paths: fn(ran: Ran) -> [String] {
     ^paths: [String]{}
     if ran.code != 0 { return paths }
-    loop field in nul_fields(ran.output) {
-        if field != "" { paths.push(field.copy()) }
+    loop entry in nul_fields(ran.output) {
+        if entry != "" { paths.push(entry.copy()) }
     }
     paths
 }
@@ -2203,8 +2203,8 @@ nul_paths: fn(ran: Ran) -> [String] {
 // The paths with tracked changes in the worktree `dir`.
 dirty_paths: fn(dir: String) -[Exec, Time.Wait]> [String] {
     ^paths: [String]{}
-    loop field in nul_paths(git(dir, [String]{"status", "--porcelain", "-z", "--untracked-files=no"})) {
-        raw: field.bytes()
+    loop entry in nul_paths(git(dir, [String]{"status", "--porcelain", "-z", "--untracked-files=no"})) {
+        raw: entry.bytes()
         // `XY PATH`: two status letters and a space.
         if raw.len() > 3 { paths.push(String.from_bytes_lossy(raw.slice(3, raw.len()))) }
     }
@@ -2229,10 +2229,15 @@ git_paths: fn(dir: String, index: String, args: [String], paths: [String]) -[Exe
 // `jet ARGS...` by the seed in `dir`, with `dir` as its toolchain root, killed
 // after `seconds` (0: no limit); 124 on a timeout.
 seed_run: fn(dir: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wait]> Ran {
+    seed_run_in(dir, dir, args, seconds)
+}
+
+// seed_run with the toolchain root `dir`, run in `cwd`.
+seed_run_in: fn(dir: String, cwd: String, args: [String], seconds: Int) -[Exec, Env, FS, Time.Wait]> Ran {
     seed: seed_dir()
     ^argv: [String]{"{seed}/jet"}
     argv.extend(args.copy())
-    ^spec: process.cmd(argv).cwd(dir).env("JET_COMPILER_IDENTITY", read_identity(seed)).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456)
+    ^spec: process.cmd(argv).cwd(cwd).env("JET_COMPILER_IDENTITY", read_identity(seed)).env("JET_TOOLCHAIN_ROOT", dir).output_limit(268435456)
     if seconds > 0 { spec = spec.timeout(time.duration_seconds(seconds)) }
     receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err:Debug}"}
     code: if {
@@ -2366,9 +2371,9 @@ share_groups: fn(paths: [[String]]) -> [Int] {
             owner[path] = at
         }
     }
-    ^roots: [Int]{}
-    loop at in 0..<paths.len() { roots.push(group_root(group, at)) }
-    roots
+    ^tops: [Int]{}
+    loop at in 0..<paths.len() { tops.push(group_root(group, at)) }
+    tops
 }
 
 // `batch LIST`.
@@ -2402,11 +2407,11 @@ batch_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
 // changes; 5 the precommit failed, or red rows no job owns; 6 the commits
 // could not be made. 5 and 6 leave HEAD and the worktree as they were.
 batch: fn(tools: String, dir: String, jobs: [Job], census_always: Bool) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
-    run: run_root()
-    files.create_dir_all(run) !! ()
-    log: "{run}/batch-land.log"
+    runs_dir: run_root()
+    files.create_dir_all(runs_dir) !! ()
+    log: "{runs_dir}/batch-land.log"
     files.write(log, "") !! ()
-    _held: files.lock("{run}/commit.lock") !! {
+    _held: files.lock("{runs_dir}/commit.lock") !! {
         say(log, "the commit lock cannot be taken: {err:Debug}")
         return 2
     }
@@ -2424,7 +2429,7 @@ batch: fn(tools: String, dir: String, jobs: [Job], census_always: Bool) -[Exec, 
     pre: parsed.output.trim()
     // The train's own directory: the sealed export the tests run on, their
     // logs, and the empty working directory of the gate's checks.
-    work: "{run}/train"
+    work: "{runs_dir}/train"
     files.set_mode("{work}/sealed", 0o755) !! ()
     files.remove_all(work) !! ()
     files.create_dir_all(work) !! {
@@ -2550,8 +2555,8 @@ batch: fn(tools: String, dir: String, jobs: [Job], census_always: Bool) -[Exec, 
     // nothing visible changes until the one compare-and-swap of HEAD.
     ^groups_of: [[String]]{}
     loop item in applied { groups_of.push(item.paths.copy()) }
-    roots: share_groups(groups_of)
-    index: "{run}/batch-land.index.{sys.pid()}"
+    tops: share_groups(groups_of)
+    index: "{runs_dir}/batch-land.index.{sys.pid()}"
     files.remove(index) !! ()
     ^tip: pre.copy()
     ^failure: ""
@@ -2561,10 +2566,10 @@ batch: fn(tools: String, dir: String, jobs: [Job], census_always: Bool) -[Exec, 
     }
     loop group in 0..<applied.len() {
         if failure != "" { break }
-        if roots[group] != group { skip }
+        if tops[group] != group { skip }
         ^members: [Int]{}
         loop at in 0..<applied.len() {
-            if roots[at] == group { members.push(at) }
+            if tops[at] == group { members.push(at) }
         }
         ^message: ""
         ^names: [String]{}
@@ -2738,6 +2743,27 @@ APPLY_FAILURES: [String]{": patch does not apply", ": already exists in working 
 
 RUNTIME_GENERATORS: "Tools/Agent/RuntimeGenerators.jet"
 
+// The generators `jet build Compiler` runs (Compiler/build.jet) whose outputs
+// git keeps: the build rewrites a stale one or refuses it, and the census
+// prints STALE unless it comes out as committed, so every commit keeps them
+// current, as it keeps the RATCHETS generators' outputs. Each `tool` writes
+// its outputs when the seed runs `args` in Compiler/, the build step's
+// working folder, as the build and the tool's own usage line run it.
+BuildGenerator: struct {
+    tool: String,
+    args: [String],
+}
+
+BUILD_GENERATORS: [BuildGenerator]{
+    BuildGenerator{tool: "Compiler/Toolchain/LexerKeywordRows.jet", args: [String]{"run", "--allow", "FS", "Toolchain/LexerKeywordRows.jet", "--", "--write"}},
+    BuildGenerator{tool: "Compiler/Toolchain/CompilerValueMethods.jet", args: [String]{"run", "--allow", "FS", "Toolchain/CompilerValueMethods.jet", "--", "--write"}},
+    BuildGenerator{tool: "Compiler/Toolchain/EnvironmentRows.jet", args: [String]{"run", "--allow", "FS", "Toolchain/EnvironmentRows.jet", "--", "--write"}},
+    BuildGenerator{tool: "Compiler/Toolchain/X64Stencils/Main.jet", args: [String]{"run", "Toolchain/X64Stencils/Main.jet", "--", "--write"}},
+}
+
+// The folder of the checkout a BUILD_GENERATORS tool runs in.
+BUILD_GENERATOR_DIR: "Compiler"
+
 Stage: struct {
     name: String,
     seconds: Int,
@@ -2896,10 +2922,11 @@ compose: fn(dir: String, jobs: [Job], aside: [String], log: String) -[Exec, Env,
     }
     loop tool in generators {
         if tool == RUNTIME_GENERATORS { skip }
-        ^args: [String]{tool.copy()}
-        args.extend(generator_write(files.read(files.join(dir, tool)) !! ""))
-        wrote: seed_run(dir, args, 900)
-        say(log, "{args.join(" ")} rc={wrote.code} {both(wrote).trim_end().last_lines(2).join(" ")}")
+        written: generator_command(dir, tool)
+        cwd: if written.cwd == "" { dir.copy() } else { files.join(dir, written.cwd) }
+        wrote: seed_run_in(dir, cwd, written.args, 900)
+        place: if written.cwd == "" { "" } else { "(in {written.cwd}/) " }
+        say(log, "{place}{written.args.join(" ")} rc={wrote.code} {both(wrote).trim_end().last_lines(2).join(" ")}")
     }
     // The runtime generators' outputs (stop exports, lifecycle) for the batch's runtime sources.
     generated: seed_run(dir, [String]{RUNTIME_GENERATORS}, 900)
@@ -2937,29 +2964,117 @@ file_generator: fn(dir: String, path: String) -[FS]> String {
     generator_of(text)
 }
 
-// The RATCHETS generator a file's `text` names in a header line, among its
-// first GENERATED_HEADER_LINES, that says `generated by TOOL` (a backtick or
-// `jet ` may come before the tool's path), or "". A `BEGIN GENERATED` line
-// opens a generated region of a hand-written file, not a generated file. Only
-// a RATCHETS generator counts: every commit keeps its outputs current, so its
-// run on the composed sources writes the file's one right content.
+// The generator a file's `text` names in a header line, among its first
+// GENERATED_HEADER_LINES, or "": a line that says `generated by TOOL` (a
+// backtick or `jet ` may come before the tool's path, and a tool that is a
+// folder's Main.jet may be named by its folder), or, under a first line that
+// opens with `GENERATED FILE`, a `Source:` or `Regenerate:` line that names
+// TOOL. A `BEGIN GENERATED` line opens a generated region of a hand-written
+// file, and `... are generated by TOOL` says what else TOOL writes (a
+// hand-written test's `assets are generated by`): neither is a generated
+// file. Only a generator whose outputs every commit keeps current counts
+// (known_generator), so its run on the composed sources writes the file's one
+// right content.
 generator_of: fn(text: String) -> String {
+    ^marked: false
     loop (index, line) in text.lines() {
         if index >= GENERATED_HEADER_LINES { break }
         if line.lower().contains("begin generated") { skip }
         words: line.split(" ").to_list()
+        body: header_body(line)
+        if index == 0 && body.starts_with("GENERATED FILE") {
+            marked = true
+            skip
+        }
+        if marked && (body.starts_with("Source:") || body.starts_with("Regenerate:")) {
+            loop word in words {
+                tool: generator_named(word)
+                if tool != "" { return tool }
+            }
+            skip
+        }
         loop at in 1..<words.len() {
             if words[at].lower() != "by" || words[at - 1].lower() != "generated" { skip }
+            if at >= 2 && words[at - 2].lower() == "are" { skip }
             ^next: at + 1
             if next < words.len() && words[next].removeprefix("`") == "jet" { next += 1 }
             if next >= words.len() { skip }
-            cut: words[next].removeprefix("`").partition(".jet")
-            if cut.sep == "" { skip }
-            tool: "{cut.head}.jet"
-            if RATCHETS.contains(tool) || tool == RUNTIME_GENERATORS { return tool }
+            tool: generator_named(words[next])
+            if tool != "" { return tool }
         }
     }
     ""
+}
+
+// A header `line` without its comment opener (`//`, `#`, `/*`, `<!--`) and
+// the blanks around it.
+header_body: fn(line: String) -> String {
+    ^body: line.trim()
+    loop opener in HEADER_OPENERS {
+        if body.starts_with(opener) {
+            body = body.removeprefix(opener).trim()
+            break
+        }
+    }
+    body
+}
+
+HEADER_OPENERS: [String]{"//", "#", "/*", "<!--"}
+
+// The marks that may close a tool's path in a header line.
+PATH_CLOSERS: [String]{"`", ";", ",", ":", ".", ")", "'", "\""}
+
+// The known generator (known_generator) the header word `word` names: a path
+// to a .jet file, or a folder whose Main.jet is one; "" for any other word.
+generator_named: fn(word: String) -> String {
+    ^bare: word.removeprefix("`").removeprefix("(")
+    cut: bare.partition(".jet")
+    if cut.sep != "" {
+        tool: "{cut.head}.jet"
+        if known_generator(tool) { return tool }
+        return ""
+    }
+    ^trimmed: true
+    loop trimmed {
+        trimmed = false
+        loop closer in PATH_CLOSERS {
+            if bare.ends_with(closer) {
+                bare = bare.removesuffix(closer)
+                trimmed = true
+            }
+        }
+    }
+    if bare == "" { return "" }
+    tool: "{bare}/Main.jet"
+    if known_generator(tool) { tool } else { "" }
+}
+
+// Does every commit keep `tool`'s outputs current: a RATCHETS generator, the
+// runtime generators, or a BUILD_GENERATORS step?
+known_generator: fn(tool: String) -> Bool {
+    if RATCHETS.contains(tool) || tool == RUNTIME_GENERATORS { return true }
+    loop row in BUILD_GENERATORS {
+        if row.tool == tool { return true }
+    }
+    false
+}
+
+// How the seed runs the known generator `tool` of the worktree `dir` to write
+// its outputs: a BUILD_GENERATORS step by its args in BUILD_GENERATOR_DIR,
+// any other from the checkout root (`cwd` ""), with its write flag
+// (generator_write).
+GeneratorCommand: struct {
+    cwd: String,
+    args: [String],
+}
+
+generator_command: fn(dir: String, tool: String) -[FS]> GeneratorCommand {
+    loop row in BUILD_GENERATORS {
+        if row.tool == tool { return GeneratorCommand{cwd: BUILD_GENERATOR_DIR, args: row.args.copy()} }
+    }
+    ^args: [String]{tool.copy()}
+    args.extend(generator_write(files.read(files.join(dir, tool)) !! ""))
+    GeneratorCommand{cwd: "", args: args}
 }
 
 // How a generator writes its outputs, from its `source`: with `--write` when
@@ -3120,16 +3235,16 @@ precommit_batch: fn(dir: String, composed: Composed, census_always: Bool, log: S
     args.extend(composed.regenerated.copy())
     checked: seed_run(dir, args, 0)
     ^rows: [String]{}
-    ^census: false
+    ^censused: false
     ^ratchet_failed: false
     loop line in both(checked).lines() {
         if line.starts_with("nm: ") || line.starts_with("skip ") { skip }
-        if line.starts_with("check rc=") { census = true }
+        if line.starts_with("check rc=") { censused = true }
         if line.starts_with("PRECOMMIT: ") && line.contains(" failed") { ratchet_failed = true }
         rows.push(line.copy())
     }
     loop line in last_of(rows, 25) { say(log, line) }
-    Checked{code: checked.code, census: census && !ratchet_failed}
+    Checked{code: checked.code, census: censused && !ratchet_failed}
 }
 
 // The jobs a failed census's rows name, every row in a file one of them
@@ -3526,8 +3641,8 @@ run_probe_suite: fn(tree: String, jet_dir: String, identity: String, suite: Stri
     parse_probe_rows(suite, combined, exit_code(receipt))
 }
 
-probe_counts_text: fn(run: ProbeRun) -> String {
-    "{run.rows.len()} rows ({run.pass_count} PASS, {run.fail_count} FAIL, {run.other_count} other, rc={run.code})"
+probe_counts_text: fn(probe: ProbeRun) -> String {
+    "{probe.rows.len()} rows ({probe.pass_count} PASS, {probe.fail_count} FAIL, {probe.other_count} other, rc={probe.code})"
 }
 
 // Run both probe suites (BackendIce cases and ProcessExitUnmapped golden)
@@ -3827,11 +3942,11 @@ cycle_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
         term.eprint("cycle: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
         return 2
     }
-    run: run_root()
-    queue: "{run}/land-queue"
-    results: "{run}/land-results"
-    lander: "{run}/lander.log"
-    made: [String]{"{queue}/taken", results, "{run}/cycles"}
+    runs_dir: run_root()
+    queue: "{runs_dir}/land-queue"
+    results: "{runs_dir}/land-results"
+    lander: "{runs_dir}/lander.log"
+    made: [String]{"{queue}/taken", results, "{runs_dir}/cycles"}
     loop dir in made {
         files.create_dir_all(dir) !! {
             term.eprint("cycle: {dir} cannot be created: {err:Debug}")
@@ -3840,7 +3955,7 @@ cycle_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     }
     note(lander, "lander up")
     loop {
-        if files.exists("{run}/lander.stop") {
+        if files.exists("{runs_dir}/lander.stop") {
             note(lander, "lander stopping")
             return 0
         }
@@ -4738,11 +4853,11 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
         print("{stamp()} jetpack {short_sha(sha)}: FAILED rc={built.code}")
         return false
     }
-    run: newest[0].path
-    files.copy("{run}/hosted/project/.jet/build/jetpack", "{dir}/.jetpack.tmp") !! return false
+    newest_run: newest[0].path
+    files.copy("{newest_run}/hosted/project/.jet/build/jetpack", "{dir}/.jetpack.tmp") !! return false
     files.set_mode("{dir}/.jetpack.tmp", 0o755) !! return false
     files.rename("{dir}/.jetpack.tmp", "{dir}/jetpack") !! return false
-    receipt: (files.read("{run}/hosted.receipt") !! "").trim_end()
+    receipt: (files.read("{newest_run}/hosted.receipt") !! "").trim_end()
     lead: if receipt == "" { "" } else { "{receipt}\n" }
     files.write("{dir}/.jetpack.receipt.tmp", "{lead}commit: {sha}\nsecs: {epoch() - start}\n") !! ()
     files.rename("{dir}/.jetpack.receipt.tmp", "{dir}/jetpack.receipt") !! ()
@@ -4924,9 +5039,9 @@ short_sha: fn(text: String) -> String {
 }
 
 // A refused launch: the reason, then the census that would admit it.
-refusal: fn(launcher: String, reason: String, seed_dir: String, commit: String) -> String {
+refusal: fn(launcher: String, reason: String, seed: String, commit: String) -> String {
     at: if commit != "" { " at {short_sha(commit)}" } else { "" }
-    "{launcher}: refused: {reason}.\nRun the collect-all preflight in the dev worktree{at} (name each uncommitted file the launch tree carries after it), then launch again:\n  CENSUS_JET_DIR={seed_dir} jet Tools/Agent/Land.jet census"
+    "{launcher}: refused: {reason}.\nRun the collect-all preflight in the dev worktree{at} (name each uncommitted file the launch tree carries after it), then launch again:\n  CENSUS_JET_DIR={seed} jet Tools/Agent/Land.jet census"
 }
 
 // The source identity of COMMIT of the checkout `repo`, from an export of its
@@ -5388,6 +5503,43 @@ int_field: fn(tree: Dyn, name: String) -> Int? {
     assert_eq(generator_of("// hand-written\n"), "")
     assert_eq(generator_write("if args.contains(\"--write\") {{ write() }}"), [String]{"--write"})
     assert_eq(generator_write("run: fn() {{ write() }}"), [String]{})
+}
+
+#Test("every header form of the tree's whole generated files names its generator; a mention in a hand-written header does not") {
+    // Compiler/JetSema/Source/Sema/BodyPacketCodec.jet and PreludeRows.jet: a folder names its Main.jet.
+    assert_eq(generator_of("// The checked-body packet codec, generated by Compiler/Toolchain/BodyCodec;\n// do not edit. Regenerate it from the checkout root with\n// `jet Compiler/Toolchain/BodyCodec/Main.jet --write`.\n"), "Compiler/Toolchain/BodyCodec/Main.jet")
+    assert_eq(generator_of("// The parsed rows of the Prelude texts the compiler carries and of the loop\n// a rule batch runs, generated by Compiler/Toolchain/PreludeRows; do not\n// edit.\n"), "Compiler/Toolchain/PreludeRows/Main.jet")
+    // The build steps' generators: Compiler/JetEnvironmentNames, JetRuntime, JetLexer, JetEval and JetIR.
+    assert_eq(generator_of("// Generated by Compiler/Toolchain/EnvironmentRows.jet, which `jet build Compiler`\n// runs, from JET_ENVIRONMENT_VARIABLES\n"), "Compiler/Toolchain/EnvironmentRows.jet")
+    assert_eq(generator_of("// Generated by Compiler/Toolchain/EnvironmentRows.jet --write from\n// JET_ENVIRONMENT_VARIABLES\n"), "Compiler/Toolchain/EnvironmentRows.jet")
+    assert_eq(generator_of("// This file is generated by Compiler/Toolchain/LexerKeywordRows.jet, which `jet build Compiler`\n"), "Compiler/Toolchain/LexerKeywordRows.jet")
+    assert_eq(generator_of("// This file is generated by Compiler/Toolchain/CompilerValueMethods.jet, which `jet build Compiler`\n"), "Compiler/Toolchain/CompilerValueMethods.jet")
+    assert_eq(generator_of("// This file is generated by Compiler/Toolchain/X64Stencils/Main.jet, which `jet build Compiler`\n"), "Compiler/Toolchain/X64Stencils/Main.jet")
+    // `GENERATED FILE` headers name the generator on their Source: or Regenerate: line.
+    unicode: "// GENERATED FILE — do not hand-edit.\n// It stays committed: the compiler and every program build read it from the\n// checkout, and no build step runs this generator.\n// Source: Tools/Agent/UnicodeTables.jet against pinned Unicode 17.0.0 UCD.\n// Regenerate: jet Tools/Agent/UnicodeTables.jet\n"
+    assert_eq(generator_of(unicode), "Tools/Agent/UnicodeTables.jet")
+    assert_eq(generator_of("// GENERATED FILE — do not hand-edit.\n// It stays committed.\n// checkout.\n// Source: Tools/Agent/CollationTable.jet against the vendored CLDR 48 root\n"), "Tools/Agent/CollationTable.jet")
+    assert_eq(generator_of("// GENERATED FILE — do not hand-edit.\n// Regenerate: jet Tools/Agent/UnicodeTables.jet\n"), "Tools/Agent/UnicodeTables.jet")
+    // A generator whose outputs no commit keeps current is no regeneration.
+    assert_eq(generator_of("// GENERATED FILE — do not hand-edit.\n// It stays committed.\n// checkout.\n// Source: Tools/Agent/XkbTables.jet against the vendored libxkbcommon 1.13.2\n"), "")
+    assert_eq(generator_of("// This file is generated by the runtime pack build (Compiler/Toolchain/RuntimePack.jet); do not edit.\n"), "")
+    // Hand-written headers that mention a generator.
+    assert_eq(generator_of("// The hand-written half of the checked-body codec; BodyCodec.jet, generated\n// by Compiler/Toolchain/BodyCodec, holds a put and a get for each struct and\n"), "")
+    assert_eq(generator_of("// Source: Tools/Agent/UnicodeTables.jet\n"), "")
+    assert_eq(generator_of("// notes\n// GENERATED FILE\n// Source: Tools/Agent/UnicodeTables.jet\n"), "")
+    assert_eq(generator_of("// Rust default width and scalar predicates\n// Unicode 17.0.0 JUCD assets are generated by Tools/Agent/UnicodeTables.jet; no local\n"), "")
+    assert_eq(generator_named("Compiler/Toolchain/BodyCodec;"), "Compiler/Toolchain/BodyCodec/Main.jet")
+    assert_eq(generator_named("`Compiler/Toolchain/PreludeRows`."), "Compiler/Toolchain/PreludeRows/Main.jet")
+    assert_eq(generator_named("Compiler/Toolchain"), "")
+    assert_eq(generator_named(""), "")
+    // How each runs: a build step's generator in Compiler/, every other from the root.
+    assert_eq(generator_command("/nowhere", "Compiler/Toolchain/EnvironmentRows.jet"), GeneratorCommand{cwd: "Compiler", args: [String]{"run", "--allow", "FS", "Toolchain/EnvironmentRows.jet", "--", "--write"}})
+    assert_eq(generator_command("/nowhere", "Compiler/Toolchain/X64Stencils/Main.jet"), GeneratorCommand{cwd: "Compiler", args: [String]{"run", "Toolchain/X64Stencils/Main.jet", "--", "--write"}})
+    assert_eq(generator_command("/nowhere", "Tools/Agent/UnicodeTables.jet"), GeneratorCommand{cwd: "", args: [String]{"Tools/Agent/UnicodeTables.jet"}})
+    loop row in BUILD_GENERATORS {
+        assert(row.tool.starts_with("{BUILD_GENERATOR_DIR}/"))
+        assert(row.args.contains(row.tool.removeprefix("{BUILD_GENERATOR_DIR}/")))
+    }
 }
 
 #Test("the batch compiler is the census build only when the tip's tree is the snapshot's") {
