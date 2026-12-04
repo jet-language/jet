@@ -598,37 +598,75 @@ ir_opt_only_write: fn(f: IRFunction, slot: Int) -> Int {
 // names none, so there every route counts), or the first construct
 // opened, a call met first, or a construct closed on the way holding a
 // stop edge that branches (an inlined body handing its callee's stop on
-// to the poll after it). X64Select.jet ir_x64_stop_point reads it too.
+// to the poll after it) or a path that falls through to its End past a
+// call no poll inside checked (a function value's call whose arms read
+// its form word, BuildCoreClosures.jet ir_closure_code_call).
+// X64Select.jet ir_x64_stop_point reads it too.
 ir_opt_polls_checks_call: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int, at: Int) -> Bool {
     ir_opt_polls_checked(m, f, poll, trap, turn, at) >= 0
 }
 
 // Where the poll at `at` meets the call it checks
 // (ir_opt_polls_checks_call): the call, or the End of the construct whose
-// stop edge hands one on; -1 when it checks none. X64Select.jet
-// ir_x64_zone_holds reads it too.
+// stop edge hands one on or whose unchecked call falls through to it; -1
+// when it checks none. X64Select.jet ir_x64_zone_holds reads it too.
 ir_opt_polls_checked: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int, at: Int) -> Int {
     ^k: at - 1
     loop k >= 0 {
         op: f.op[k]
         if op == .End {
-            if ir_opt_polls_hands_on(f, f.a[k], k) { return k }
+            if ir_opt_polls_hands_on(f, f.a[k], k) || ir_opt_polls_falls_unchecked(m, f, poll, trap, turn, f.a[k], k) { return k }
             k = f.a[k] - 1
             skip
         }
-        if (op == .Call && (f.a[k] < 0 || (f.a[k] != poll && f.a[k] != trap && f.a[k] != turn))) || (op == .CallRuntime && !ir_opt_route_quiet(m, f.a[k])) || op == .CallIndirect {
-            return k
-        }
+        if ir_opt_polls_stopping_call(m, f, poll, trap, turn, k) { return k }
         if op == .Block || op == .Loop || op == .If || op == .Else { return -1 }
         k -= 1
     }
     -1
 }
 
-// Whether runtime route `id` (of `m`'s names) publishes no stop
-// (Build.jet ir_route_can_stop).
-ir_opt_route_quiet: fn(m: IRModule, id: Int) -> Bool {
-    id >= 0 && id < name_count(m.names) && !ir_route_can_stop(m, ir_name_at(m, id))
+// Whether instruction `k` is a call that can publish a stop for a poll
+// after it to check (ir_opt_polls_checked): a call whose callee is no stop
+// point's, a runtime route not proved quiet, or a call through a function
+// value.
+ir_opt_polls_stopping_call: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int, k: Int) -> Bool {
+    op: f.op[k]
+    (op == .Call && (f.a[k] < 0 || (f.a[k] != poll && f.a[k] != trap && f.a[k] != turn))) || (op == .CallRuntime && !ir_opt_route_quiet(m, f.a[k])) || op == .CallIndirect
+}
+
+// Whether a path through the construct from `start` to its End `end`
+// reaches the End past a call (ir_opt_polls_stopping_call) that no stop or
+// turn poll on that path checked after it: the poll after the End then
+// checks that call. A path that returns, branches away or ends unreachable
+// leaves the construct and carries nothing to its End.
+ir_opt_polls_falls_unchecked: fn(m: IRModule, f: IRFunction, poll: Int, trap: Int, turn: Int, start: Int, end: Int) -> Bool {
+    // Per open construct: what the path that skips or already left its
+    // first arm carries to its End (an If with no Else skips its arm).
+    ^carried: [Bool]{}
+    ^unchecked: false
+    loop k in start..<(end + 1) {
+        op: f.op[k]
+        if op == .If {
+            carried.push(unchecked)
+        } else if op == .Block || op == .Loop {
+            carried.push(false)
+        } else if op == .Else {
+            arm: unchecked
+            unchecked = carried[carried.len() - 1]
+            carried[carried.len() - 1] = arm
+        } else if op == .End {
+            other: carried.pop() ?? false
+            unchecked = unchecked || other
+        } else if op == .Return || op == .Unreachable || op == .Br {
+            unchecked = false
+        } else if op == .Call && f.a[k] >= 0 && (f.a[k] == poll || f.a[k] == turn) {
+            unchecked = false
+        } else if ir_opt_polls_stopping_call(m, f, poll, trap, turn, k) {
+            unchecked = true
+        }
+    }
+    unchecked
 }
 
 // Whether a stop edge (an If testing what a call just returned) from
@@ -1161,6 +1199,43 @@ ir_opt_strip_mine_emit: fn(f: ^IRFunction, code: ^IROptCode, plan: IRStripMineLo
             }
             assert_eq(drops, 2)
         }
+    }
+}
+
+// A function value's call whose arms read its form word: r := code(x) in
+// both arms of an If, with no poll inside, then a poll after the End. The
+// poll checks the calls the arms fall through with, so it delivers a stop
+// the callee published for its own task (an exit, a panic) before r is
+// read. With a poll after the call inside each arm, it checks none; an arm
+// that returns carries nothing to the End.
+#Test("A poll after a construct checks the calls its arms fall through with") {
+    loop checked_inside in ([Bool]{false, true}) {
+        ^m: ir_module_new()
+        int_row: ir_scalar_type_row(^m, TYPE_ID_INT)
+        flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+        word: ir_word_row(^m)
+        poll: ir_stop_poll(^m, IR_STOP_POLL_KEY)
+        turn: ir_stop_poll(^m, IR_STOP_TURN_KEY)
+        ^f: ir_function_new(^m, "f", "test:arms.jet.f", "", "arms.jet", 1)
+        x: ir_slot(^f, int_row, IRSlotKind.Param, ir_intern_name(^m, "x"), 1)
+        code: ir_slot(^f, word, IRSlotKind.Param, ir_intern_name(^m, "code"), 1)
+        form: ir_slot(^f, flag, IRSlotKind.Param, ir_intern_name(^m, "form"), 1)
+        f.result = int_row
+        r: ir_slot(^f, int_row, IRSlotKind.Temp, -1, 0)
+        ^_: ir_open_if(^f, form, 2)
+        passed: ir_args(^f, [Int]{x})
+        ^_: ir_emit(^f, IROp.CallIndirect, r, code, passed, 1, 2)
+        if checked_inside { ir_x64_test_stop_edge(^f, flag, poll, IROp.Return, 2) }
+        ir_else(^f, 2)
+        again: ir_args(^f, [Int]{x})
+        ^_: ir_emit(^f, IROp.CallIndirect, r, code, again, 1, 2)
+        if checked_inside { ir_x64_test_stop_edge(^f, flag, poll, IROp.Return, 2) }
+        ir_end(^f, 2)
+        ir_x64_test_stop_edge(^f, flag, poll, IROp.Return, 3)
+        ^_: ir_emit(^f, IROp.Return, -1, r, -1, -1, 4)
+        view: ir_opt_lend(^m)
+        // The last poll: its If, the edge's Return, the End and the Return follow.
+        assert_eq(ir_opt_polls_checks_call(view, f, poll, -1, turn, f.op.len() - 5), !checked_inside)
     }
 }
 

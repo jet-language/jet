@@ -1061,12 +1061,13 @@ sema_call_try_builtin_static: fn(type_delta: ^[InternerDelta], tables: ASTTables
             bindings.push(SemaInferenceBinding{name: name, ty: TYPE_ID_INT, source: "builtin static default"})
         }
     }
-    return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, row.return_type)
-    ^result: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, return_type_id, bindings)
-    if limit == .Val(bound) && types_view(program.registration_graph.interner, type_delta, result) == .Apply(result_name, result_args) {
-        bound_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, bound)
-        result = types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: result_name, args: [TypeID]{result_args[0], bound_id}})
-    }
+    // A bounded store's result keeps its limit: the bindings go into
+    // `Slots<T, N>` itself, so no unbounded `Slots<T>` of the element is
+    // interned, which would widen its IDs (the IR reads every interned store
+    // type for the index width).
+    return_syntax: if limit == .Val(bound) && row.return_type == .Apply(store_name, store_args) && store_args.len() == 1 { Type.Apply{name: store_name, args: [Type]{store_args[0], bound}} } else { row.return_type }
+    return_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, return_syntax)
+    result: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, return_type_id, bindings)
     // E0506: `Set.new()` / `Set.from(list)` / `Tally.new()` need a hashable element.
     if (row.owner == "Set" || row.owner == "Tally") && types_view(program.registration_graph.interner, type_delta, result) == .Apply(_, result_args) && result_args.len() == 1 && !sema_type_hashable(^type_delta, tables, check.tables_own, environment, program, result_args[0]) {
         element_name: type_name(types_syntax(program.registration_graph.interner, type_delta, result_args[0]))

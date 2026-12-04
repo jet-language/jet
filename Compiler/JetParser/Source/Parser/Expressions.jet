@@ -2321,12 +2321,20 @@ parser_parse_task_spawn_body: fn(state: ^JetParserState, depth: Int, head: Span,
     // A brace body holding one tail expression folds into an expression
     // body, so every tier sees one task-value shape. A lone finite loop
     // (`loop i in 0..<n { … }`) stays a statement body: as an expression it
-    // would be a value loop owing a `break value`.
+    // would be a value loop owing a `break value`. So does a lone marked
+    // statement (`#Deadline(40ms) { … }`), as on any other body line: read
+    // as a value it would be a marker value block, which installs no
+    // deadline or context.
     saved_position: state.position
     saved_diagnostics: state.diagnostics.len()
     saved_blocks: state.block_spans.len()
     saved_else_arms: state.else_arms.len()
     open: parser_bump(^state)
+    if parser_marked_statement_ahead(^state) {
+        parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
+        marked: parser_parse_callable_body(^state, true, false)
+        return ParsedExpr{expr: parser_task_spawn(^state, head, take_names, LambdaBody.Block{body: marked.statements}, marked.span), span: parser_cover(head, marked.span)}
+    }
     tail: parser_parse_expression(^state, 1, depth + 1)
     if parser_current_kind(^state) == TOKEN_SEMI && parser_kind_at(^state, 1) == TOKEN_RBRACE {
         parser_bump(^state)

@@ -776,6 +776,14 @@ parser_parse_value_lines: fn(state: ^JetParserState, depth: Int, prepared_value:
     ParsedBlock{span: parser_cover(open.span, close.span), statements: statements, tail: tail}
 }
 
+// Whether the `#` at the cursor opens a marked statement
+// (parser_parse_marked_statement): any marker but a `#Task` form, `#Todo`,
+// a site value and a `#code { … }` value, which start an expression.
+parser_marked_statement_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_HASH || parser_task_marker_group_ahead(^state, 0) || parser_task_marker_ahead(^state) { return false }
+    !(parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == "Todo" || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)))
+}
+
 parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
     parser_skip_semicolons(^state)
     token: parser_current(^state)
@@ -798,8 +806,7 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
             // `#Task(.Group) { … }` opens a task group; any other `#Task`
             // form is a value.
             if parser_task_marker_group_ahead(^state, 0) { return parser_parse_task_marker_group(^state, "", Span{start: token.span.start, end: token.span.start}, token.span) }
-            if parser_task_marker_ahead(^state) { return parser_parse_assignment_or_expression(^state) }
-            if parser_kind_at(^state, 1) == TOKEN_IDENT && (parser_value_at(^state, 1) == "Todo" || parser_site_value_ahead(^state) || parser_code_value_ahead(^state)) { parser_parse_assignment_or_expression(^state) } else { parser_parse_marked_statement(^state) }
+            if parser_marked_statement_ahead(^state) { parser_parse_marked_statement(^state) } else { parser_parse_assignment_or_expression(^state) }
         }
         TOKEN_PREP -> {
             if parser_prep_verb_ahead(^state, 0, TOKEN_KW_IF) { return parser_parse_prep_if(^state) }
