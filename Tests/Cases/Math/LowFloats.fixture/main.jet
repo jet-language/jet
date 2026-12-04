@@ -1,6 +1,11 @@
 // The low-precision floats round-trip and compute with one meaning on every
 // level: F16 and BF16 round each operation once to nearest-even, and the 8-bit
-// storage formats F8E4M3 and F8E5M2 convert both ways exactly.
+// storage formats F8E4M3 and F8E5M2 convert both ways exactly. Arithmetic on
+// an 8-bit value widens each stored operand to F32, computes there, and rounds
+// the result back into the format once: E4M3 has no infinity, so an overflow
+// past 464 is NaN, while E5M2 overflows to inf.
+FOLDED_F8_PRODUCT: #run F8E4M3.from_f32(F8E4M3.from_float(1.75).to_f32() * F8E4M3.from_float(0.3).to_f32()).to_bits()
+
 FOLDED_BF16: #run BF16.from_float(0.1).to_bits()
 
 FOLDED_E4M3: #run F8E4M3.from_float(0.3).to_bits()
@@ -26,6 +31,19 @@ run: fn() {
     print("e5m2 {e5} bits {e5.to_bits()} back {F8E5M2.from_bits(e5.to_bits())} f32 {e5.to_f32()}")
     print("e5m2 edges {F8E5M2.from_float(57344.0)} {F8E5M2.from_float(61440.0)} {F8E5M2.from_float(-1.0 / 0.0)} {F8E5M2.from_bits(U8{1})}")
     print("debug {b.debug()} {e4.debug()} {e5.debug()} e4m3 from_f32 {F8E4M3.from_f32(F32{0.3}).to_bits()}")
+
+    a4: F8E4M3.from_float(1.75)
+    b4: F8E4M3.from_float(0.3)
+    print("e4m3 ops {F8E4M3.from_f32(a4.to_f32() + b4.to_f32())} {F8E4M3.from_f32(a4.to_f32() - b4.to_f32())} {F8E4M3.from_f32(a4.to_f32() * b4.to_f32())} {F8E4M3.from_f32(a4.to_f32() / b4.to_f32())} {F8E4M3.from_f32(-a4.to_f32())} {F8E4M3.from_f32(F8E4M3.from_float(448.0).to_f32() + F32{16.0})} {F8E4M3.from_f32(F8E4M3.from_float(448.0).to_f32() * F32{2.0})}")
+    a5: F8E5M2.from_float(1.75)
+    b5: F8E5M2.from_float(0.3)
+    print("e5m2 ops {F8E5M2.from_f32(a5.to_f32() + b5.to_f32())} {F8E5M2.from_f32(a5.to_f32() - b5.to_f32())} {F8E5M2.from_f32(a5.to_f32() * b5.to_f32())} {F8E5M2.from_f32(a5.to_f32() / b5.to_f32())} {F8E5M2.from_f32(-a5.to_f32())} {F8E5M2.from_f32(F8E5M2.from_float(57344.0).to_f32() * F32{2.0})}")
+    weights: [F8E4M3]{F8E4M3.from_float(0.5), F8E4M3.from_float(-1.25), F8E4M3.from_float(3.0), F8E4M3.from_float(0.1)}
+    inputs: [F8E5M2]{F8E5M2.from_float(2.0), F8E5M2.from_float(0.75), F8E5M2.from_float(-1.5), F8E5M2.from_float(12.0)}
+    ^dot: F32{0.0}
+    loop i in 0..<4 { dot += weights[i].to_f32() * inputs[i].to_f32() }
+    print("f8 dot {dot} stored e4m3 {F8E4M3.from_f32(dot)} e5m2 {F8E5M2.from_f32(dot)}")
+    print("folded ops {FOLDED_F8_PRODUCT}")
 
     ^round_trips: 0
     loop i in 0..<256 {
