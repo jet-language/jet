@@ -192,7 +192,23 @@ runs and one 39-minute full test pass. These rules bind every train:
     compiler, the runtime or Core is tested with the last train's compiler and
     lands on `dev` at once as its own commit, without joining a train. Sweep
     the inbox for such submissions at every landing.
-11. **Release every train.** After a train that changes a compiler, runtime
+11. **Priority-0 `dev` integration — never starve closure behind branch builds.**
+    Do not run N branch integrators concurrently fighting over one global build
+    lock while `dev` waits and zero Tower cards close. Consume disjoint
+    zero-build worker output in small closeable waves directly onto `dev`
+    (Priority 0), build once, fan out parallel read-only fresh-context
+    verifiers, and close every verified card on Tower before kicking off the
+    next wave's build.
+12. **Lock hygiene (builds only, FD-free, atomic updates).** Acquire the heavy
+    build lock *only* for compiler builds and runtime packs — never for
+    read-only `jet check`, file sweeps, or targeted tests. Use an FD-free atomic
+    `mkdir` lock with dead-PID and empty-dir recovery (never `flock` inside
+    agent shells), and update any live lock wrapper via atomic `mv`, never
+    in-place truncation.
+13. **No unfiltered suites in worker runs.** Workers and single-card polish runs
+    must always pass `--filter` for targeted proof; unfiltered `--profile
+    golden`, `ui`, or `cases` runs are reserved for the full-suite cadence.
+14. **Release every train.** After a train that changes a compiler, runtime
     or Core build input lands, `jet run Tools/Release/Main.jet -- admit
     COMMIT` runs on that commit in the next free build slot, alternating with
     trains. Admit writes the owner's current release, so the owner's `jet`

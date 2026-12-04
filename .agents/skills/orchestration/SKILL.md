@@ -68,6 +68,25 @@ suspended near a deadline, after a crash, or for a release:
   criterion's proof and the affected suites. It groups every failure by root
   and sends each owner its complete fix list in one message. Each criterion
   proven there is recorded as evidence, and its card is closed.
+- **Disjoint workers share worktrees; zero per-worker builds.** Multiple coding
+  workers editing strictly disjoint files share one worktree (avoiding worktree
+  explosion) and deliver complete code, targeted single-file checks, and crisp
+  wiring handoffs without running compiler builds or unfiltered suites.
+- **Priority-0 `dev` landing — close cards every wave.** Never launch multiple
+  branch integrators concurrently fighting over the single global compiler build
+  lock while `dev` starves and zero cards close on Tower. Integrate one small,
+  closeable batch (2–5 cards) onto `dev` at Priority 0, rebuild the compiler
+  **once**, immediately fan out parallel read-only fresh-context verifiers on
+  that built `dev` compiler, and **flip every passing criterion/card to
+  `verified`/`done` on Tower before starting the next batch's build**. Keep
+  zero-build coding workers running in parallel on the next wave so the queue
+  never goes idle while verification and closure complete.
+- **Build-lock discipline.** Serialize only heavy builds (`jet build Compiler`,
+  `runtime-pack`, release admit) with an FD-free atomic `mkdir` lock that
+  recovers stale PIDs and stale empty lock dirs — never use `flock` in agent
+  shells (embedded shells leak FDs and deadlock siblings), never wrap read-only
+  `jet check` or file sweeps in the build lock, and never overwrite a running
+  lock script in-place (always replace via atomic `mv`).
 - Never call an unrun runtime, tier, diagnostic, snapshot, or golden criterion
   green.
 

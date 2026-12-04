@@ -190,16 +190,27 @@ A violation stops the affected work until fixed at the root.
   Concurrent writers need disjoint paths. Every commit message body states what
   changed, why, and its proof. Never commit temporary directories, object files,
   or build output (`LaneCheck` refuses them).
-- **Worktree and subagent caps:**
+- **Worktrees, shared disjoint workers, and subagent caps:**
   - At most **5 worktrees** exist at any time (master checkout and `dev`
-    worktree included; git hooks hard-cap at 10). Each worktree has one live
-    owner, holds no commits of its own, and is removed once its work lands.
-  - At most **4 subagents** run at a time (reviewers and helpers included;
-    stay at **1–2** during daytime/peak hours). Workers do not spawn workers.
-- **Machine safety:** Keep build output and scratch outside the repo using
-  `Tools/Agent/roots.env`. Run at most one heavy job (compiler build, full
-  suite, timed benchmark, release admit) on the machine at a time. Never let the
-  scratch disk exceed 75% full; delete scratch once its work is landed on `dev`.
+    worktree included; git hooks hard-cap at 10). Workers on strictly disjoint
+    files share a worktree rather than creating extra worktrees, deliver code +
+    targeted checks + handoffs with **zero per-worker compiler builds**, and
+    never run unfiltered suites. Worktrees hold no long-lived unlanded stacks
+    and are removed once their batch lands.
+  - Default cap is **4 subagents** (stay at **1–2** during daytime/peak hours;
+    higher counts only when explicitly authorized by the owner). Workers do not
+    spawn workers.
+- **Machine safety and Priority-0 landing:** Keep build output and scratch
+  outside the repo using `Tools/Agent/roots.env`. Run at most one heavy job
+  (compiler build, full suite, timed benchmark, release admit) on the machine
+  at a time, serialized with an FD-free atomic `mkdir` lock (never `flock` in
+  agent shells; never wrap read-only `jet check` or file sweeps in the build
+  lock; never overwrite a running lock script in-place). Always keep **`dev`
+  integration at Priority 0** — land a small closeable batch on `dev`, build
+  once, fan out parallel read-only verifiers, and close verified cards on Tower
+  before starting the next wave's build rather than letting parallel branch
+  builds starve `dev`. Never let the scratch disk exceed 75% full; delete
+  scratch once its work is landed on `dev`.
 
 ## Workflow, debugging, and verification
 
