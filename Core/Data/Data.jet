@@ -25,6 +25,7 @@ use {
     core.time.[DateTime, Instant]
     quantile_select.[finite_quantile, select_rank]
     rank_order.[rank_select_prototype, rank_select_range, rank_test_before, rank_test_refusing, rank_test_text_before, rank_test_values]
+    core.prelude.[Transient]
 }
 
 arrow: module
@@ -111,6 +112,17 @@ DataError: struct {
         debug: fn(self) -> String { data_error_text(self) }
     }
 
+    // The same data fails the same check, a limit is a resource stop, `IO`
+    // groups every reader failure, and a stale revision stays stale until
+    // the caller reads again: none may clear on an unchanged request.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self.kind == {
+                .Decode | .Limit | .IO | .Empty | .InvalidArgument | .NonFinite | .Overflow | .State | .Bridge | .Unsupported | .DuplicateKey | .MissingKey | .WrongOwner | .StaleRevision | .InvalidValue -> false
+            }
+        }
+    }
+
     new: fn(kind: DataErrorKind, message: String, path: String) -> DataError {
         return DataError{
             kind: kind,
@@ -133,6 +145,12 @@ data_error: fn(kind: DataErrorKind, message: String, operation: String) -> DataE
         index: None,
         reason: message,
         cause: None,
+    }
+}
+
+#Test("DataError is never transient") {
+    loop kind in [DataErrorKind]{.Decode, .Limit, .IO, .Empty, .InvalidArgument, .NonFinite, .Overflow, .State, .Bridge, .Unsupported, .DuplicateKey, .MissingKey, .WrongOwner, .StaleRevision, .InvalidValue} {
+        assert(!data_error(kind, "bad", "load").transient())
     }
 }
 

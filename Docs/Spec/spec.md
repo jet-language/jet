@@ -2608,6 +2608,35 @@ public diverging function whose return type does not say `Never` gets the
 advisory **L2421**, except in an entry file or a
 dedicated test file, which have no outside callers.
 
+### Failures that may clear (`Transient`)
+
+`Transient` (core.prelude) is the trait a failure type implements to say
+whether the failure may clear if the same request is made again unchanged:
+`transient: fn(self) -[]> Bool`. The answer is true only when the failure
+names a condition outside the program that the library knows may clear
+without any change to the request, and the failure is not a cancellation, a
+resource-limit stop, or an outcome the library knows is ambiguous: an
+exchange cut off after its bytes may have reached the peer (a broken or
+reset connection), or a case named so. A wait that expired or a connection
+that was refused is true. A local closed handle, a free-text case that
+groups failures from both sides of that line, and any deterministic failure
+are false. The answer says nothing about whether a request is safe to send
+twice, or about the time left: a retry reads it, and its own attempt count
+and the caller's deadline bound the attempts.
+
+Every member of the Core error family implements it, `BuildError` aside.
+The true cases are `IOError.TimedOut`, `NetError.ConnectionRefused` and
+`NetError.Timeout`, `HTTPError.Timeout`, `WsError.Timeout` and
+`ServiceError.Partitioned` (with core.service's `Refused`, which answers
+for its reason). Every other case is false, among them each case of the
+parse, codec, archive, crypto, data, compute, environment, module, plugin,
+regex, time, UI host and allocation errors, a full or closed channel, a
+join's `TaskFailure` and a supervised group's `GroupFailure`. A program's
+own `#Error` type implements `Transient` the same way to be retried; Core's
+`#Retry.Retry` wrap marker calls a marked value again while its failure
+answers true ([Wrap markers](Reference/metaprogramming.md#wrap-markers),
+`Examples/ErrorsAndEffects/Errors/TransientRetry.jet`).
+
 ### Scope cleanup (`#Defer`)
 
 `#Defer { … }` registers a cleanup block that runs when a scope exits. Two

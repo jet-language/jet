@@ -509,6 +509,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.reactive.loadable`
 - `core.reflect`
 - `core.regex`
+- `core.retry` — the `#Retry.Retry(attempts:, backoff:)` wrap marker and `retry_run`, which call a value again while its failure's `Transient.transient()` answers true (see [`Examples/ErrorsAndEffects/Errors/TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet))
 - `core.rt`
 - `core.service`
 - `core.states` — `States`: Core's reading of a `States{…}` member of a struct or enum body into its owner's states, moves, and groups (see [`Examples/Types/StatesDSL.jet`](../../../Examples/Types/StatesDSL.jet))

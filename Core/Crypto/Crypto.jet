@@ -20,6 +20,7 @@ use {
     byte_words.[load_le32, push_le32]
     chacha20_core.[chacha20_rounds, chacha20_state, chacha20_words]
     crypto_rt: jet.runtime.crypto
+    core.prelude.[Transient]
 }
 
 // core.crypto - safe envelopes and expert primitives.
@@ -72,6 +73,24 @@ CryptoError: enum {
             }
         }
     }
+
+    // A bad key, tag or length stays bad, and a primitive the host lacks
+    // stays missing: crypto fails closed, never on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .OpenFailed | .VerifyFailed | .KeyRejected | .Length | .Unavailable -> false
+            }
+        }
+    }
+}
+
+#Test("CryptoError is never transient") {
+    assert(!CryptoError.OpenFailed.transient())
+    assert(!CryptoError.VerifyFailed.transient())
+    assert(!CryptoError.KeyRejected.transient())
+    assert(!CryptoError.Length.transient())
+    assert(!CryptoError.Unavailable.transient())
 }
 
 #Error
@@ -97,6 +116,24 @@ FileCryptoError: enum {
             }
         }
     }
+
+    // A sealed file that does not open stays sealed, an existing destination
+    // stays, and the I/O cases group every file failure.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .OpenFailed | .SealFailed | .SourceIO | .DestinationExists | .DestinationIO -> false
+            }
+        }
+    }
+}
+
+#Test("FileCryptoError is never transient") {
+    assert(!FileCryptoError.OpenFailed.transient())
+    assert(!FileCryptoError.SealFailed.transient())
+    assert(!FileCryptoError.SourceIO.transient())
+    assert(!FileCryptoError.DestinationExists.transient())
+    assert(!FileCryptoError.DestinationIO.transient())
 }
 
 Digest256: struct {

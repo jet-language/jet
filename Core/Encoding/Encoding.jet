@@ -40,6 +40,7 @@ use {
     rt: jet.runtime.encoding
     stream: __core_encoding_stream
     time: core.time
+    core.prelude.[Transient]
 }
 
 hex: module
@@ -193,6 +194,16 @@ EncodingError: struct {
         debug: fn(self) -> String { self.display_text() }
     }
 
+    // The same input fails the same way, a limit is a resource stop, and
+    // `IO` groups every reader and writer failure, so none may clear.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self.kind == {
+                .Syntax | .Truncated | .Unsupported | .Limit | .IO | .State -> false
+            }
+        }
+    }
+
     new: fn(format: EncodingFormat, kind: EncodingErrorKind, byte_offset: Int, line: Int?, column: Int?, path: String, reason: String) -> EncodingError {
         EncodingError{format: format, kind: kind, byte_offset: byte_offset, line: line, column: column, path: path, reason: reason, cause: None}
     }
@@ -205,6 +216,12 @@ EncodingError: struct {
 
     display_text: fn(self) -> String {
         encoding_error_text(self.format.as_str(), encoding_kind_name(self.kind), self.byte_offset, self.line, self.column, self.path, self.reason)
+    }
+}
+
+#Test("EncodingError is never transient") {
+    loop kind in [EncodingErrorKind]{.Syntax, .Truncated, .Unsupported, .Limit, .IO, .State} {
+        assert(!EncodingError.new(.JSON, kind, 0, None, None, "", "bad").transient())
     }
 }
 
@@ -270,6 +287,15 @@ HexError: struct {
     }
 
     new: fn(reason: String) -> HexError { HexError{reason: reason} }
+
+    // The same text never decodes on a second try.
+    impl Transient {
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
+#Test("HexError is never transient") {
+    assert(!HexError.new("odd digit count").transient())
 }
 
 /// Convert one nibble to lowercase ASCII. Callers must pass `0..15`.

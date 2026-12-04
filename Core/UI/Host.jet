@@ -5,6 +5,7 @@ use {
     internal.[file_dialog, granted_path, provider_record]
     rt: jet.runtime.ui
     files_rt: jet.runtime.files
+    core.prelude.[Transient]
 }
 
 // core.ui.host — typed host capability leaves for dialogs and metadata.
@@ -91,6 +92,29 @@ UIHostError: enum {
             }
         }
     }
+
+    // A cancellation, a refusal, a bad request or a taken shortcut stays as
+    // it is; `HostFailure` is the provider's free text, and a full queue is
+    // backpressure the caller decides about.
+    impl Transient {
+        transient: fn(self) -[]> Bool {
+            if self == {
+                .Canceled(_) | .CapabilityUnavailable(_) | .CapabilityDenied(_) | .InvalidRequest(_) | .HostFailure(_, _) | .ResourceDenied(_) | .ShortcutConflict(_, _) | .QueueFull(_) -> false
+            }
+        }
+    }
+}
+
+#Test("UIHostError is never transient") {
+    assert(!UIHostError.Canceled(.User).transient())
+    assert(!UIHostError.CapabilityUnavailable{capability: "clipboard"}.transient())
+    assert(!UIHostError.CapabilityDenied{capability: .Clipboard}.transient())
+    assert(!UIHostError.InvalidRequest("empty filter").transient())
+    assert(!UIHostError.HostFailure{service: "dialog", message: "gone"}.transient())
+    assert(!UIHostError.ResourceDenied("/etc").transient())
+    shortcut: UIShortcut{key: "s", modifiers: UIShortcutModifiers{bits: 0}}
+    assert(!UIHostError.ShortcutConflict{shortcut: shortcut, existing_action: "save"}.transient())
+    assert(!UIHostError.QueueFull{service: "events"}.transient())
 }
 
 UICapabilityFact: struct {
