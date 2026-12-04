@@ -4,7 +4,9 @@
 // local, a record field, a value-`if` arm), or carried on the failure rail
 // (`Err(Bad{v: view})`, a propagated failure, a caller's `.Err(e)` or `err`,
 // read after a move, stored into an outer local that is read after a move, or
-// re-wrapped as `Err(e)` / `Err(Bad{v: e.v})`).
+// re-wrapped as `Err(e)` / `Err(Bad{v: e.v})`). A view stored from a nested
+// block, a loop body, a value-`if` arm or into an element of an outer local whose
+// owner ends with that block is refused too.
 use files: core.files
 
 escape_mapped: fn(path: String) -> View<U8> {
@@ -182,6 +184,51 @@ failure_recovered_stored: fn(path: String) {
     }
     sink(m.move())
     if saved == .Val(bad) { print("byte {bad.v[0]} {n}") }
+}
+
+failure_arm_stored_in_block: fn(path: String) -> Int {
+    ^saved: Bad?{None}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        if failure_lent(m) == {
+            .Ok(_) -> {}
+            .Err(e) -> { saved = Val(e) }
+        }
+    }
+    if saved == .Val(bad) { Int{bad.v[0]} } else { 0 }
+}
+
+failure_recovered_stored_in_loop: fn(path: String) -> Int {
+    ^saved: Bad?{None}
+    loop i in 0..<1 {
+        m: files.map(path) !! panic("map")
+        x: failure_lent(m) !! {
+            saved = Val(err)
+            i
+        }
+        print(x)
+    }
+    if saved == .Val(bad) { Int{bad.v[0]} } else { 0 }
+}
+
+element_stored_in_block: fn(path: String, fallback: View<U8>) -> Int {
+    views: [View<U8>]{fallback}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        views[0] = w
+    }
+    Int{views[0][0]}
+}
+
+value_if_stored_in_block: fn(path: String, pick: Bool) -> Int {
+    ^saved: View<U8>?{None}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        saved = if pick { Val(w) } else { None }
+    }
+    if saved == .Val(v) { Int{v[0]} } else { 0 }
 }
 
 run: fn() {

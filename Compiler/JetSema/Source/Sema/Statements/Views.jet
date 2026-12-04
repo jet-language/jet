@@ -44,6 +44,7 @@ use jet_foundation.[
     ast_over_expr_err,
     ast_over_expr_field,
     ast_over_expr_ident,
+    ast_over_expr_if,
     ast_over_expr_index,
     ast_over_expr_kind,
     ast_over_expr_method_call,
@@ -637,7 +638,18 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             }
             return result
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .Err | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> [SemaCallReturnViewFact]{}
+        // A value `if` stores whichever arm's value it picks, so it keeps the
+        // views of both.
+        .If -> {
+            then_value: ast_over_expr_if(tables, own, expr).then_value
+            else_value: ast_over_expr_if(tables, own, expr).else_value
+            ^result: sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, then_value, scopes, ^state, ^context, aggregate, allow_aggregate)
+            loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, else_value, scopes, ^state, ^context, aggregate, allow_aggregate) {
+                result.push(fact)
+            }
+            return result
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptMethodCall | .Absent | .Todo | .NoElse | .PatternTest | .Err | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> [SemaCallReturnViewFact]{}
     }
 }
 
@@ -1177,8 +1189,10 @@ sema_stmt_assignment_view_facts: fn(type_delta: ^[InternerDelta], type_table: In
 }
 
 // The facts sit at `name`'s own depth, so a value stored inside an arm or a
-// recovery block stays a view after the block ends.
-sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id: SymbolID, facts: ^^[SemaCallReturnViewFact], scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext) {
+// recovery block stays a view after the block ends. An owner declared deeper
+// than `name` ends first, so storing a view of it is E2305
+// (sema_stmt_refuse_outliving_owner).
+sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id: SymbolID, facts: ^^[SemaCallReturnViewFact], value_span: Span, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) {
     // `name = name.part()` keeps no view of the value it replaces.
     ^held: false
     loop fact in facts {
@@ -1187,6 +1201,7 @@ sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id:
         }
     }
     if !held { return }
+    if sema_stmt_refuse_outliving_owner(name, carrier_id, facts, value_span, scopes, state, ^diagnostics) { return }
     carrier_row: sema_ownership_declaration_index(state, carrier_id) ?? return
     carrier_depth: state.declarations[carrier_row].scope_depth
     key: sema_scope_resolve_key(scopes, name) ?? return
@@ -1205,5 +1220,69 @@ sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id:
     ^_: sema_ownership_record_call_view_batch(^state, name, name_span, owner_facts, scopes)
     loop index in first..<state.views.len() {
         state.views[index].scope_depth = carrier_depth
+    }
+}
+
+// A view stored into `carrier` (a whole local, or a field or element of one)
+// must not outlive an owner it reads. An owner declared in a block nested
+// deeper than `carrier` is freed when that block ends, while `carrier` is
+// still readable after it, so the stored view would read freed storage
+// (E2305). A root that itself carries views is judged by the owners it reads,
+// and one that carries `carrier`'s own views (`.Val(record)` read out of
+// `carrier`) reads only owners `carrier` already outlives. A root whose own
+// type is a view owns no storage, so it is never the owner that ends.
+sema_stmt_refuse_outliving_owner: fn(carrier: String, carrier_id: SymbolID, facts: [SemaCallReturnViewFact], span: Span, scopes: SemaScopeTable, state: SemaOwnershipState, diagnostics: ^[Diagnostic]) -> Bool {
+    carrier_row: sema_ownership_declaration_index(state, carrier_id) ?? return false
+    carrier_depth: state.declarations[carrier_row].scope_depth
+    ^pending: [SymbolID]{}
+    loop fact in facts {
+        loop place in fact.places {
+            if place.root_id != carrier_id { pending.push(place.root_id) }
+        }
+    }
+    ^seen: [SymbolID]{}
+    ^index: 0
+    loop index < pending.len() {
+        root_id: pending[index]
+        index += 1
+        if seen.contains(root_id) { skip }
+        seen.push(root_id)
+        ^carries: false
+        loop view in state.views {
+            if view.active && view.carrier_id == root_id && view.source.root_id != root_id {
+                carries = true
+                if view.source.root_id != carrier_id { pending.push(view.source.root_id) }
+            }
+        }
+        if carries || sema_stmt_root_is_view(scopes, root_id) { skip }
+        row: sema_ownership_declaration_index(state, root_id) ?? skip
+        if state.declarations[row].scope_depth > carrier_depth {
+            diagnostics.push(sema_error("E2305", span, "`{carrier}` cannot keep a view into `{state.declarations[row].name}`, which ends before it", "`{state.declarations[row].name}` is declared in an inner block and freed when that block ends, while `{carrier}` is still readable after it, so the stored view would point into freed storage", "declare `{state.declarations[row].name}` at `{carrier}`'s level or outside it, or store an owned copy with `.copy()`"))
+            return true
+        }
+    }
+    false
+}
+
+// Whether the binding `root_id` is declared with a view type (a pattern
+// binding read out of an optional view included).
+sema_stmt_root_is_view: fn(scopes: SemaScopeTable, root_id: SymbolID) -> Bool {
+    ^index: scopes.bindings.len() - 1
+    loop index >= 0 {
+        if scopes.bindings[index].symbol.id == root_id {
+            if scopes.bindings[index].symbol.ty == .Val(ty) { return sema_stmt_syntax_type_is_view(ty) }
+            return false
+        }
+        index -= 1
+    }
+    false
+}
+
+// `View<T>`, `ViewMut<T>` and `ViewIter<T>`, or an optional one of them.
+sema_stmt_syntax_type_is_view: fn(ty: Type) -> Bool {
+    if ty == {
+        .Apply(name, _) -> name == "View" || name == "ViewMut" || name == "ViewIter"
+        .Option(inner) -> sema_stmt_syntax_type_is_view(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
     }
 }
