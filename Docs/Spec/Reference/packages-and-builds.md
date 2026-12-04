@@ -343,8 +343,10 @@ artifact exports its top-level `pub fn` items. Each parameter and the result of
 a native `#Export(c)` function is, independently, one C primitive: `Int`
 (`int64_t`), `Float` (`double`), `Bool`, `Text` (the JetText pointer/length
 pair), `I8`–`I64` and `U8`–`U64` (`int8_t`–`uint64_t`), or `F32` (`float`); a
-unit result is `void`. A sandbox export uses the Component shapes above. Both
-boundaries publish the success value of a function's failure contract.
+unit result is `void`. A C caller passes every argument by value, so a native
+export with a written (`^`) parameter is **E3203**. A sandbox export uses the
+Component shapes above. Both boundaries publish the success value of a
+function's failure contract.
 Because foreign C callers may enter from any thread without Jet's structured
 task ownership, an `#Export(c)` function (**E3219**) or foreign C callback
 lambda (**E3203**) cannot directly or transitively read or write an ordinary
@@ -352,8 +354,7 @@ mutable module global. Share cross-thread state across the C boundary through a
 `Shared{…}` holder, or use a raw word whose every write sits inside `#Unsafe`.
 
 An executable is a native artifact too: it exports its `#Export(c)` functions
-after the same checks `jet build --lib` makes, and refuses the build on any
-problem (**E1341**). Every native artifact links the program entry and the Jet
+as `jet build --lib` does. Every native artifact links the program entry and the Jet
 runtime, so two exports under one C symbol, or an export whose C symbol is
 `main`, `_start`, `__jet_start` or a Jet runtime export, is **E1341** in every
 build and in `jet check`; only a runtime provider hook (a scheduler provider's

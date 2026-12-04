@@ -1,8 +1,8 @@
 // The native library feed (the runtime pack's Jet object): the checked
 // functions of a program rooted at the entry module's `#Export(c)`
 // functions, never at a startup entry (a `run: fn` is one more export when
-// it is `#Export(c)`). Its exports are exactly those rows under the C
-// export law; no list, name heuristic or source scan selects them. The
+// it is `#Export(c)`). Its exports are exactly those rows; no list, name
+// heuristic or source scan selects them. The
 // lifecycle list (Compiler/JetRuntime/lifecycle.list) only orders the
 // constructor/destructor hooks among them. The runtime's intrinsics (float
 // bit casts, static texts, export addresses, the fault report's machine
@@ -10,7 +10,7 @@
 // builds each call of one as its machine operation (ir_intrinsic_call).
 use {
     jet_backend.[LINK_FAULT_REPORT, X64DataExport, X64_ALLOC_ROOT_SYMBOL, X64_DEBUG_EVAL_STORAGE, X64_OBSERVE_ROOT_SYMBOL, x64_debug_eval_symbol]
-    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, TYPE_ID_FLOAT, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TYPE_ID_FLOAT32, type_is_none, type_none, body_stmt, type_id_carrier_identity, type_view]
+    jet_foundation.[Interner, AccessConvention, CompilerThreads, DeclTable, NameTable, RUNTIME_PROVIDER_HOOKS, Span, BodyCallArg, SymbolTable, TConstantDef, FnBody, TImplDef, TTypeDef, Type, foundation_json_quote, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, TYPE_ID_FLOAT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TYPE_ID_FLOAT32, type_is_none, type_none, body_stmt, type_id_carrier_identity, type_view]
     jet_sema.[SemaCheckedForeignFunction]
 }
 
@@ -46,10 +46,12 @@ IRExportABI: struct {
     result: IRExportLayout?,
 }
 
-// `errors` are the export, lifecycle and intrinsic problems (the module is
-// empty when there is any); `failures` the functions the builder could not
-// build. `abis` is sorted by symbol. `data` are the global data symbols of
-// the library object: the runtime storage a program's inline code reads.
+// `errors` are the lifecycle and intrinsic problems of the runtime's own
+// rows, each a compiler fault (the module is empty when there is any);
+// `failures` the exports the native object writer can't build
+// (ir_export_rows) or the functions the builder could not build. `abis` is
+// sorted by symbol. `data` are the global data symbols of the library
+// object: the runtime storage a program's inline code reads.
 IRLibraryResult: struct {
     program: IRModule,
     failures: [IRBuildFailure],
@@ -306,18 +308,18 @@ ir_runtime_intrinsic: fn(name: String) -> Bool {
 // Builds the library of `rows` (the entry module's `#Export(c)` rows, in
 // declaration order) and every function they reach, on up to `threads`
 // threads (ir_build_waves); the other inputs as ir_build_program's. A row
-// whose function does not satisfy the C export law is not an export.
+// the native object writer can't export is a failure (ir_export_rows).
 // `lifecycle_rows` are the lines of the lifecycle list (ir_lifecycle_rows).
 ir_build_library: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], rows: [IRLibraryExportRow], lifecycle_rows: [String], threads: CompilerThreads) -> IRLibraryResult {
     ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants, threads)
     ir_foreign_index(^p, foreign, decls)
     p.stop_points = false
     p.zone_table = true
+    if rows.len() == 0 { return ir_library_failed([String]{"the checked NativeLibrary artifact has no #Export(c) rows"}) }
     ^checked: ir_export_rows(p, rows)
-    if checked.rows.len() == 0 {
-        return ir_library_failed([String]{"the checked NativeLibrary artifact has no #Export(c) functions ({rows.len()} export rows: {checked.unchecked} without a checked function, {checked.outside} outside the C export law)"})
+    if checked.failures.len() > 0 {
+        return IRLibraryResult{program: ir_module_new(), failures: checked.failures.move(), errors: [String]{}, exports: [IRLibraryExport]{}, data: [X64DataExport]{}, abis: [IRExportABI]{}}
     }
-    if checked.problems.len() > 0 { return ir_library_failed(checked.problems.move()) }
     exports: checked.rows.move()
     export_rows: checked.functions.move()
     // The wave build's roots: each export's checked function, in row order.
@@ -1086,16 +1088,6 @@ ir_infallible: fn(function: FnBody) -> Bool {
     }
 }
 
-// Whether the value an export publishes exists: the
-// success value of a Result carrier or the plain return; an Optional or
-// diverging carrier has no C result.
-ir_c_export_has_result: fn(function: FnBody) -> Bool {
-    if function.failure_carrier == {
-        .Infallible | .Result(_, _) -> true
-        .Optional(_) | .Diverges(_) -> false
-    }
-}
-
 // That published value's type (a `T Never!` function publishes T, its
 // executable return); None for void (a unit result).
 ir_c_export_result: fn(table: Interner, function: FnBody) -> TypeID {
@@ -1112,84 +1104,84 @@ ir_c_export_result: fn(table: Interner, function: FnBody) -> TypeID {
     ty
 }
 
-ir_c_export_law: fn(table: Interner, function: FnBody) -> Bool {
-    if !ir_top_level(function) || function.generic_params.len() != 0 { return false }
-    loop param in function.params {
-        if ir_c_primitive(table, param.ty) == None { return false }
-    }
-    if !ir_c_export_has_result(function) { return false }
-    result: ir_c_export_result(table, function)
-    if type_is_none(result) { return true }
-    ir_c_primitive(table, result) != None
-}
-
-// The exports among an artifact's `#Export(c)` rows `rows`, in row order:
-// each row whose checked function satisfies the C export law, with its
-// function's row of `p`, the count of rows with no checked function
-// (`unchecked`) and outside the law (`outside`), and every problem that
-// refuses them, collected so one run lists them all. A native library
-// (ir_build_library) and an executable (ir_build_program) export through it.
+// The exports of an artifact's `#Export(c)` rows `rows`, in row order, each
+// with its function's row of `p`. Sema admits only exports a C host can
+// call with a unique symbol, so every row is one unless the native object
+// writer doesn't build its signature yet (a Text, F32 or component value,
+// which sema admits): each such row, and each row that breaks what sema
+// established, is a failure naming the export, collected so one run lists
+// them all, and a compiler fault. A native library (ir_build_library) and an
+// executable (ir_build_program) export through it.
 IRExportRows: struct {
     rows: [IRLibraryExportRow],
     functions: [Int],
-    unchecked: Int,
-    outside: Int,
-    problems: [String],
+    failures: [IRBuildFailure],
 }
 
 ir_export_rows: fn(p: IRProgram, rows: [IRLibraryExportRow]) -> IRExportRows {
     ^exports: [IRLibraryExportRow]{}
     ^functions: [Int]{}
-    ^unchecked: 0
-    ^outside: 0
-    loop row in rows {
-        index: ir_function_row(p, row.key) ?? {
-            unchecked += 1
-            skip
-        }
-        if !ir_c_export_law(p.interner, p.functions[index]) {
-            outside += 1
-            skip
-        }
-        exports.push(IRLibraryExportRow{key: row.key, symbol: row.symbol})
-        functions.push(index)
-    }
-    ^problems: [String]{}
-    ^symbols_keys: name_column_table(exports.len())
-    ^symbols: name_column(exports.len())
-    ^keys_keys: name_column_table(exports.len())
-    ^keys: name_column(exports.len())
-    loop (index, row) in exports {
+    ^failures: [IRBuildFailure]{}
+    ^symbols_keys: name_column_table(rows.len())
+    ^symbols: name_column(rows.len())
+    ^keys_keys: name_column_table(rows.len())
+    ^keys: name_column(rows.len())
+    loop (index, row) in rows {
+        ^problems: [String]{}
         if name_column_get(symbols_keys, symbols, row.symbol) != None {
-            problems.push("duplicate checked export symbol {row.symbol}")
+            problems.push("is a second export under its C symbol")
         } else { name_column_set(^symbols_keys, ^symbols, row.symbol, index) }
         if name_column_get(keys_keys, keys, row.key) != None {
-            problems.push("duplicate checked export function {row.symbol}")
+            problems.push("exports a function another row exports")
         } else { name_column_set(^keys_keys, ^keys, row.key, index) }
-        loop problem in ir_export_signature_problems(p.interner, p.functions[functions[index]]) {
-            problems.push("export {row.symbol} {problem}")
+        at: ir_function_row(p, row.key) ?? -1
+        if at >= 0 {
+            loop problem in ir_export_signature_problems(p.interner, p.functions[at]) { problems.push(problem) }
+            if row.symbol == "jet_rt_alloc_init" && !ir_void_hook(p.interner, p.functions[at]) {
+                problems.push("must take no parameters and return nothing")
+            }
+        } else { problems.push("names no checked function") }
+        if problems.len() == 0 {
+            exports.push(IRLibraryExportRow{key: row.key, symbol: row.symbol})
+            functions.push(at)
+            skip
         }
-        if row.symbol == "jet_rt_alloc_init" && !ir_void_hook(p.interner, p.functions[functions[index]]) {
-            problems.push("jet_rt_alloc_init must take no parameters and return nothing")
+        source_file: if at >= 0 { p.functions[at].source_file.copy() } else { "" }
+        span: if at >= 0 { p.functions[at].source_span } else { Span{start: 0, end: 0} }
+        loop problem in problems {
+            failures.push(IRBuildFailure{key: row.key.copy(), name: row.symbol.copy(), message: "export `{row.symbol}` {problem}", source_file: source_file.copy(), span: span})
         }
     }
-    IRExportRows{rows: exports.move(), functions: functions.move(), unchecked: unchecked, outside: outside, problems: problems.move()}
+    IRExportRows{rows: exports.move(), functions: functions.move(), failures: failures.move()}
 }
 
+// Why the native object writer can't pass a value of type `ty` to or from
+// C; None for a C primitive it builds.
 ir_export_native_type: fn(table: Interner, ty: TypeID) -> String? {
-    primitive: ir_c_primitive(table, ty) ?? return Val("{type_id_carrier_identity(table, ty)} is not a C primitive")
+    primitive: ir_c_primitive(table, ty) ?? return Val("`{type_id_carrier_identity(table, ty)}` is a component value, which the native object writer doesn't build yet")
     if primitive == "Text" || primitive == "F32" {
-        return Val("{primitive} is not lowered by the native runtime object writer")
+        return Val("{primitive} is a value the native object writer doesn't build yet")
     }
     None
 }
 
+// Why the native object writer can't build `function` as a C export, one
+// problem a row; none for an export it builds.
 ir_export_signature_problems: fn(table: Interner, function: FnBody) -> [String] {
     ^problems: [String]{}
     if !ir_top_level(function) || function.generic_params.len() != 0 {
         problems.push("is not a monomorphic top-level function")
     }
-    if !ir_infallible(function) { problems.push("has a failure carrier; a C export cannot fail") }
+    if !ir_infallible(function) {
+        ^unwrapped: false
+        if function.failure_carrier == .Result(_, error) {
+            if error == TYPE_ID_NEVER {
+                problems.push("declares `Never!`, whose Result return the native object writer doesn't unwrap for a C caller yet")
+                unwrapped = true
+            }
+        }
+        if !unwrapped { problems.push("has a failure carrier; a C export cannot fail") }
+    }
     loop param in function.params {
         if param.convention == AccessConvention.Write {
             problems.push("parameter `{param.name}` is written; C exports take primitives by value")

@@ -611,6 +611,7 @@ sema_guest_check_surfaces: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistra
                     failed = true
                 }
                 if module_index == entry_index && sema_function_is_guest_export(graph.interner.names, graph.modules[module_index].program.tables, function) {
+                    if sema_guest_export_written_params(graph.interner.names, function, ^diagnostics) { failed = true }
                     if sema_guest_declared_carrier(graph.interner, type_delta, if function.return_type == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) == .Val(carrier) {
                         diagnostics.push(sema_guest_export_carrier_error(graph.interner.names, function, "declares the carrier `{carrier}`"))
                         failed = true
@@ -720,6 +721,24 @@ sema_guest_export_carrier_error: fn(ast_names: NameTable, function: Func, reason
     why: "`#Import` / `#Export` functions must use types with a stable C ABI at the edge, and a C export is infallible: it returns no failure carrier."
     fix: "Handle every failure inside `{ast_name_text(ast_names, function.name)}` and declare it `Never!`."
     sema_error("E3203", function.name_span, what, why, fix)
+}
+
+// E3203 at each written (`^`) parameter of `#Export(c)` `function`: a C
+// caller passes every argument by value, so a write never reaches it. True
+// when there is one.
+sema_guest_export_written_params: fn(ast_names: NameTable, function: Func, diagnostics: ^[Diagnostic]) -> Bool {
+    ^found: false
+    exported: ast_name_text(ast_names, function.name)
+    loop param in function.params {
+        if param.convention != AccessConvention.Write { skip }
+        name: ast_name_text(ast_names, param.name)
+        what: "`#Export(c)` `{exported}` writes its parameter `{name}`, which a C caller passes by value."
+        why: "`#Import` / `#Export` functions must use types with a stable C ABI at the edge, and a C caller passes every argument by value, so a write to one never reaches the caller."
+        fix: "Take `{name}` without `^` and return what `{exported}` computes."
+        diagnostics.push(sema_error("E3203", param.name_span, what, why, fix))
+        found = true
+    }
+    found
 }
 
 // The C-safe export law over inferred carriers, after the failure solve: an

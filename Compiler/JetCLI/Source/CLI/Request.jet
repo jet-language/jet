@@ -603,17 +603,16 @@ jet_cli_library_export_rows: fn(checked: JetDriverLoweringInputs) -> [IRLibraryE
 
 // A native library built as IR (jet_cli_library_ir): the library, the
 // threads its machine code compiles on, its stops receipt and eval receipt
-// when asked for (else empty), and the issues that stop it. With `refused`
-// they are the export and lifecycle problems the build refuses
-// (ir_build_library's errors), else each is a compiler bug: a function the
-// builder could not build, or an IR Lint finding.
+// when asked for (else empty), and the issues that stop it, each a compiler
+// fault: an export the native object writer can't build, a lifecycle or
+// intrinsic problem (ir_build_library), a function the builder could not
+// build, or an IR Lint finding.
 JetCLILibraryIR: struct {
     library: IRLibraryResult,
     threads: CompilerThreads,
     stops: [String],
     eval_receipt: [String],
     issues: [String],
-    refused: Bool,
 }
 
 // The native library of the checked inputs `checked` (moved in) with the
@@ -642,7 +641,6 @@ jet_cli_library_ir: fn(checked: ^^JetDriverLoweringInputs, rows: [IRLibraryExpor
     ^library: ir_build_library(owned.functions.move(), owned.decls, owned.symbols.move(), owned.interner.move(), declarations.type_defs.move(), declarations.impls.move(), owned.sources.move(), declarations.constants.move(), declarations.foreign.move(), rows, lifecycle_rows, compiler_threads)
     if trace_sink == .Val(sink) { sink.end("ir.build", library.program.functions.len()) }
     ^issues: compiler_take_rows<String>(^library.errors)
-    refused: issues.len() > 0
     loop failure in library.failures {
         issues.push("{failure.name} [{failure.key}]: {failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}")
     }
@@ -667,7 +665,7 @@ jet_cli_library_ir: fn(checked: ^^JetDriverLoweringInputs, rows: [IRLibraryExpor
         }
         if trace_sink == .Val(sink) { sink.end("ir.lint", library.program.functions.len()) }
     }
-    JetCLILibraryIR{library: library.move(), threads: threads, stops: receipt, eval_receipt: eval_receipt, issues: issues.move(), refused: refused}
+    JetCLILibraryIR{library: library.move(), threads: threads, stops: receipt, eval_receipt: eval_receipt, issues: issues.move()}
 }
 
 // The runtime's machine code and object file from its IR `library`, deferring
