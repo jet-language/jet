@@ -1250,6 +1250,7 @@ sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int
     }
     module_row: graph.modules[module_index]
     judge_pub: application.contains(module_row.package_identity)
+    expanded: sema_liveness_expanded_types(module_row.program)
     loop nominal in module_row.nominals {
         if nominal.compiler_owned || nominal.generated_provenance != None { skip }
         type_name: sema_call_reflection_leaf_name(sema_inline_member_source_name(nominal.symbol.name))
@@ -1260,7 +1261,7 @@ sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int
             if item == .Struct(definition) {
                 // A template's struct (an `ExpandItems` expansion) is read by
                 // the code the template wrote beside it, not the author's.
-                if definition.is_published_schema || definition.definition_module != "" || name_find(uses.read_types, type_name) != None {
+                if definition.is_published_schema || expanded.get(definition.name.id) != None || name_find(uses.read_types, type_name) != None {
                     skip
                 }
                 // A `#Web.Form` model's fields are the controls its form
@@ -1289,7 +1290,7 @@ sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int
                 }
             }
             if item == .Enum(definition) {
-                if definition.definition_module != "" || name_find(uses.built_types, type_name) != None || jet_target_layout_enum_backing(module_row.program.tables, definition) != None || jet_target_layout_enum_c_tag(module_row.program.tables, definition) != None {
+                if expanded.get(definition.name.id) != None || name_find(uses.built_types, type_name) != None || jet_target_layout_enum_backing(module_row.program.tables, definition) != None || jet_target_layout_enum_c_tag(module_row.program.tables, definition) != None {
                     skip
                 }
                 loop variant in nominal.variants {
@@ -1306,4 +1307,21 @@ sema_liveness_unused_members: fn(graph: SemaRegistrationGraph, module_index: Int
             }
         }
     }
+}
+
+// The structs and enums of `program` an `ExpandItems` binding generated
+// (`definition_module` set), by name. A registered nominal keeps only its
+// declaration's header, which does not carry `definition_module`, so the
+// program's own items are read for it.
+priv sema_liveness_expanded_types: fn(program: Program) -> [U32:Bool] {
+    ^expanded: [U32:Bool]{}
+    loop item in program.items {
+        if item == .Struct(definition) && definition.definition_module != "" {
+            expanded[definition.name.id] = true
+        }
+        if item == .Enum(definition) && definition.definition_module != "" {
+            expanded[definition.name.id] = true
+        }
+    }
+    expanded
 }

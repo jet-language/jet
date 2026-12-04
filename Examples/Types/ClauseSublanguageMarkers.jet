@@ -85,35 +85,43 @@ Door: enum {
     }
 }
 
-// 3. `Payment: Protocol{…}` whose messages carry struct payloads.
-Hello: struct {
+// 3. `Payment: Protocol{…}` whose messages carry struct payloads, exchanged
+//    over the link the client and server handles share.
+HelloBody: struct {
     version: Int,
 }
 
-Ack: struct {
+AckBody: struct {
     session: Int,
 }
 
-Charge: struct {
+ChargeBody: struct {
     cents: Int,
 }
 
-Receipt: struct {
+ReceiptBody: struct {
     id: Int,
 }
 
 Payment: Protocol{
-    client: Hello(payload: Hello)
-    server: Ack(payload: Ack)
-    client: Charge(payload: Charge)
-    server: Receipt(payload: Receipt)
+    client: Hello(payload: HelloBody)
+    server: Ack(payload: AckBody)
+    client: Charge(payload: ChargeBody)
+    server: Receipt(payload: ReceiptBody)
 }
 
-drive_payment: fn(h: ^^Payment.Client) {
-    h1: h.Hello(Hello{version: 1}) !! panic("hello failed")
-    h2: h1.recv_Ack() !! panic("ack failed")
-    h3: h2.Charge(Charge{cents: 500}) !! panic("charge failed")
-    h3.recv_Receipt()
+drive_payment: fn() {
+    link: Payment.Link.open()
+    client: Payment.Client.client(link)
+    server: Payment.Server.server(link)
+    c1: client.Hello(HelloBody{version: 1}) !! panic("hello failed")
+    s1: server.recv_Hello(fn(hello: Payment.Hello) { print("protocol:hello:{hello.payload.version}") }) !! panic("recv hello failed")
+    s2: s1.Ack(AckBody{session: 41}) !! panic("ack failed")
+    c2: c1.recv_Ack(fn(ack: Payment.Ack) { print("protocol:ack:{ack.payload.session}") }) !! panic("recv ack failed")
+    c3: c2.Charge(ChargeBody{cents: 500}) !! panic("charge failed")
+    s3: s2.recv_Charge(fn(charge: Payment.Charge) { print("protocol:charge:{charge.payload.cents}") }) !! panic("recv charge failed")
+    s3.Receipt(ReceiptBody{id: 9001})
+    c3.recv_Receipt(fn(receipt: Payment.Receipt) { print("protocol:receipt:{receipt.payload.id}") }) !! panic("recv receipt failed")
 }
 
 // 4. `#Defer { }` LIFO blocks and unified `#Defer { close(resource) }` duty.
@@ -159,8 +167,7 @@ run: fn() {
     print("door:{door.label()}")
 
     // Protocol{…}
-    client: Payment.Client.client()
-    drive_payment(client)
+    drive_payment()
     print("protocol:ok")
 
     // #Defer
