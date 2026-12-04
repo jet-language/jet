@@ -16,7 +16,7 @@ cli_hangar_nested: fn(parsed: CLIParsed) -> CLIParsed {
 }
 
 // `jetpack hangar [<subcommand>]`. A bare `hangar` is `hangar du`.
-cli_cmd_hangar: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]>> Int {
+cli_cmd_hangar: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     if parsed.positional.len() == 0 { return cli_hangar_du(verification, theme, parsed) }
     sub: parsed.positional[0]
     if sub == {
@@ -52,7 +52,7 @@ cli_cmd_hangar: fn(verification: StoreVerification, theme: Theme, parsed: CLIPar
 }
 
 // `jetpack hangar list` — show realized store entries.
-cli_cmd_list: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait]> Int {
+cli_cmd_list: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait, State]> Int {
     roots: pkg_resolve_roots()
     entries: store_list_read_only_checked(roots) !! {
         return cli_hangar_report_error(theme, parsed, "E1340", "could not read the Hangar", err.message(), "repair the Hangar journal, then retry listing.")
@@ -91,7 +91,7 @@ cli_cmd_list: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait]> Int
     EXIT_OK
 }
 
-cli_hangar_path: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait]> Int {
+cli_hangar_path: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, State]> Int {
     roots: pkg_resolve_roots()
     store_migrate_legacy_user_hangar(roots) !! {
         return cli_hangar_report_error(theme, parsed, "E2604", err.message(), err.message(), "inspect or remove any incomplete `.hangar-migration.partial` directory and fix escaping links in the legacy Hangar, then retry.")
@@ -104,7 +104,7 @@ cli_hangar_path: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.W
 }
 
 // `jetpack hangar du --all` — machine-wide physical use across every root.
-cli_hangar_du_all: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait]> Int {
+cli_hangar_du_all: fn(theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time.Wait, State]> Int {
     report: store_du_all() !! {
         return cli_hangar_report_error(theme, parsed, "E1340", "could not read machine Hangar disk usage", err.message(), "repair the reported Hangar root, then retry.")
     }
@@ -404,7 +404,7 @@ cli_hangar_referrers: fn(verification: StoreVerification, theme: Theme, parsed: 
 
 // `jetpack hangar clean` — collect stale hangar objects and optimize owned
 // bytes, after one confirmed plan.
-cli_cmd_clean: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, Context.Read, State]>> Int {
+cli_cmd_clean: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Time, Time.Wait, Context.Read, State]> Int {
     roots: pkg_resolve_roots()
     plan: store_clean_plan(verification, roots) !! {
         theme.error("could not plan the hangar clean", err.message(), "check permissions on the hangar root.")
@@ -465,7 +465,7 @@ cli_auto_clean_after_success: fn(verification: StoreVerification, theme: Theme, 
 
 // One Hangar failure: a `jet.status/v1` envelope carrying the coded report
 // under `--json`, else the coded human diagnostic. Always exit 2.
-cli_hangar_report_error: fn(theme: Theme, parsed: CLIParsed, code: String, what: String, why: String, fix: String) -[IO, FS, Env, Time.Wait]> Int {
+cli_hangar_report_error: fn(theme: Theme, parsed: CLIParsed, code: String, what: String, why: String, fix: String) -[IO, FS, Env, Time.Wait, State]> Int {
     if parsed.flags.json {
         print(StatusEnvelope.new("hangar", false).with_report(cli_diagnostic_report(code, what, why, fix)).json() !! return cli_status_encoding_error(err))
     } else { theme.error_coded(code, what, why, fix) }
@@ -479,7 +479,7 @@ cli_hangar_status_json: fn(action: String, fields: StatusFields) -[IO]> ReportEr
 
 // A plan-before-apply gate. Under `--json` without `--yes`, the unapplied
 // plan is the machine result.
-cli_hangar_confirm_apply: fn(theme: Theme, parsed: CLIParsed, action: String) -[IO, Time.Wait, Context.Read]> Bool ReportError! {
+cli_hangar_confirm_apply: fn(theme: Theme, parsed: CLIParsed, action: String) -[IO, Time.Wait, Context.Read, State]> Bool ReportError! {
     if !parsed.flags.json { return Ok(theme.confirm_apply(parsed.flags.assume_yes)) }
     if parsed.flags.assume_yes { return Ok(true) }
     cli_hangar_status_json(action, StatusFields.new().with("applied", Dyn.Bool(false))) !! return Err(err)

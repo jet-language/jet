@@ -10,7 +10,7 @@ PackageProfileLoad: struct {
     plan: PackageProfilePlan,
 }
 
-cli_cmd_profile: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]>> Int {
+cli_cmd_profile: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     ^cache: WorkspaceDeclarationCache.new()
     if (parsed.positional.get(1) ?? "") == TOOL_PROFILE_NAME && parsed.positional.len() > 1 {
         return cli_cmd_tool_profile(verification, theme, parsed)
@@ -32,7 +32,7 @@ cli_cmd_profile: fn(verification: StoreVerification, theme: Theme, parsed: CLIPa
     }
 }
 
-cli_package_profile_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Time.Wait]> Int {
+cli_package_profile_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Time.Wait, State]> Int {
     name: parsed.positional.get(1) ?? {
         theme.error("`jet profile plan` needs a generation name", "planning resolves one source-backed `profile.<name>` declaration and its parents", "try `jet profile plan dev`.")
         return EXIT_USAGE
@@ -112,7 +112,7 @@ cli_sorted_provider_fact_keys: fn(values: [String:ProviderFacts]) -> [String] {
     keys
 }
 
-cli_package_profile_build: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]>> Int {
+cli_package_profile_build: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     name: cli_one_profile_name(theme, parsed, PROFILE_VERB_BUILD) ?? return EXIT_USAGE
     loaded: cli_load_package_profile_plan(^cache, theme, name) ?? return EXIT_USAGE
     plan: loaded.plan
@@ -123,12 +123,12 @@ cli_package_profile_build: fn(verification: StoreVerification, cache: ^Workspace
     EXIT_OK
 }
 
-cli_build_package_generation_locked: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, project_dir: String, plan: PackageProfilePlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]>> Int CLIError! {
+cli_build_package_generation_locked: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, project_dir: String, plan: PackageProfilePlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int CLIError! {
     _lock: cli_package_profile_lock(project_dir, plan.name)!
     cli_build_package_generation(verification, ^cache, theme, parsed, project_dir, plan)!
 }
 
-cli_package_profile_switch: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]>> Int {
+cli_package_profile_switch: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     name: cli_one_profile_name(theme, parsed, PROFILE_VERB_SWITCH) ?? return EXIT_USAGE
     loaded: cli_load_package_profile_plan(^cache, theme, name) ?? return EXIT_USAGE
     plan: loaded.plan
@@ -143,7 +143,7 @@ cli_package_profile_switch: fn(verification: StoreVerification, cache: ^Workspac
 
 // Reuse the newest generation built from this exact plan, else build one,
 // then activate it.
-cli_switch_package_generation_locked: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, project_dir: String, plan: PackageProfilePlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]>> PackageGenerationRecord CLIError! {
+cli_switch_package_generation_locked: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, project_dir: String, plan: PackageProfilePlan) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> PackageGenerationRecord CLIError! {
     _lock: cli_package_profile_lock(project_dir, plan.name)!
     state: cli_package_profile_state_dir(project_dir, plan.name)
     records: cli_read_package_generations(verification, state)!
@@ -258,7 +258,7 @@ cli_package_profile_generations: fn(verification: StoreVerification, cache: ^Wor
 
 // The one profile name a lifecycle verb takes, validated as a single path
 // component.
-cli_one_profile_name: fn(theme: Theme, parsed: CLIParsed, verb: String) -[IO, Time.Wait]> String? {
+cli_one_profile_name: fn(theme: Theme, parsed: CLIParsed, verb: String) -[IO, Time.Wait, State]> String? {
     name: parsed.positional.get(1) ?? {
         theme.error("`jet profile {verb}` needs a generation name", "the name selects one source-backed `profile.<name>` declaration", "try `jet profile {verb} dev`")
         return None
@@ -280,7 +280,7 @@ cli_valid_profile_name: fn(name: String) -> Bool {
 
 // Evaluate `profile.<name>` from the project's env.jet; a read failure or a
 // diagnostic is rendered here.
-cli_load_package_profile_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, name: String) -[IO, FS, Env, Exec, Time.Wait]> PackageProfileLoad? {
+cli_load_package_profile_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, name: String) -[IO, FS, Env, Exec, Time.Wait, State]> PackageProfileLoad? {
     project_dir: cli_project_env_root(^cache, cli_current_dir())
     path: EnvFile.path_in(project_dir)
     source: files.read(path) !! {
@@ -296,7 +296,7 @@ cli_load_package_profile_plan: fn(cache: ^WorkspaceDeclarationCache, theme: Them
 
 // E1335 provider-fact and collision refusals are coded; anything else is a
 // generation failure.
-cli_report_package_generation_error: fn(theme: Theme, error: CLIError) -[IO, Time.Wait]> Int {
+cli_report_package_generation_error: fn(theme: Theme, error: CLIError) -[IO, Time.Wait, State]> Int {
     if error == {
         .ProviderFacts(message) -> {
             theme.error_coded("E1335", message, "package-generation provider facts and exact path collisions must remain explicit", "pin the provider or add an exact collision selection, then rebuild")

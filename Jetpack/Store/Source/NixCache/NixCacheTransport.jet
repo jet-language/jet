@@ -150,7 +150,7 @@ NixCacheEndpoint: struct {
         Ok(NixCacheEndpoint{endpoint: endpoint, trusted_keys: [NixPublicKey]{key}})
     }
 
-    cache_info: fn(self) -[Net, Time.Wait]> CacheInfo NixCacheError! {
+    cache_info: fn(self) -[Net, Time.Wait, State]> CacheInfo NixCacheError! {
         url: self.url("nix-cache-info")!
         bytes: if self.get(url, STORE_NIX_MAX_METADATA_BYTES) == {
             .Ok(found) -> found ?? return Err(NixCacheError.new(.Transport, "Nix cache-info endpoint is absent"))
@@ -175,7 +175,7 @@ NixCacheEndpoint: struct {
     }
 
     // Fetch and verify one narinfo. `None` means the cache has no such path.
-    narinfo: fn(self, store_path: String, store_dir: String) -[Net, Time.Wait]> FetchedInfo? NixCacheError! {
+    narinfo: fn(self, store_path: String, store_dir: String) -[Net, Time.Wait, State]> FetchedInfo? NixCacheError! {
         store_nix_validate_store_path(store_path, store_dir)!
         basename: store_nix_store_basename(store_path)!
         key: basename.slice(0, 32)
@@ -215,7 +215,7 @@ NixCacheEndpoint: struct {
     url: fn(self, relative: String) -> String NixCacheError! { self.object_url(relative)! }
 
     // Open one response. 404 and 410 are absence; callers judge other statuses.
-    open: fn(self, url: String) -[Net, Time.Wait]> HTTPResponse? NixCacheError! {
+    open: fn(self, url: String) -[Net, Time.Wait, State]> HTTPResponse? NixCacheError! {
         request: http_client.request("GET", url).total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
         response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
         if response.status() == 404 || response.status() == 410 { return Ok(None) }
@@ -224,7 +224,7 @@ NixCacheEndpoint: struct {
 
     // Open bytes `first..=last` of one object, unencoded so the range counts
     // the stored bytes. 404 and 410 are absence; callers judge other statuses.
-    open_range: fn(self, url: String, first: Int, last: Int) -[Net, Time.Wait]> HTTPResponse? NixCacheError! {
+    open_range: fn(self, url: String, first: Int, last: Int) -[Net, Time.Wait, State]> HTTPResponse? NixCacheError! {
         request: http_client.request("GET", url).header("Range", "bytes={first}-{last}").header("Accept-Encoding", "identity").total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
         response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
         if response.status() == 404 || response.status() == 410 { return Ok(None) }
@@ -233,7 +233,7 @@ NixCacheEndpoint: struct {
 
     // Bounded metadata GET. Reading stops past `limit` bytes so an oversized
     // response is a metadata failure, not a transport one.
-    get: fn(self, url: String, limit: Int) -[Net, Time.Wait]> [U8]? NixCacheError! {
+    get: fn(self, url: String, limit: Int) -[Net, Time.Wait, State]> [U8]? NixCacheError! {
         response: if self.open(url) == {
             .Ok(found) -> found ?? return Ok(None)
             .Err(error) -> {
@@ -259,7 +259,7 @@ NixCacheEndpoint: struct {
 // the compressed bytes and refusing any byte past the object's size, which
 // must match the signed FileSize when the narinfo has one. A server that
 // ignores the range answers the whole object at once.
-store_nix_download: fn(endpoint: NixCacheEndpoint, url: String, signed_size: Int?, path: String, progress: ProgressHandle?) -[IO, FS, Net, Env, Time.Wait]> {count: Int, digest: String} NixCacheError! {
+store_nix_download: fn(endpoint: NixCacheEndpoint, url: String, signed_size: Int?, path: String, progress: ProgressHandle?) -[IO, FS, Net, Env, Time.Wait, State]> {count: Int, digest: String} NixCacheError! {
     ^output: files.create_new(path) !! return Err(NixCacheError.new(.Admission, "could not stage the Nix cache object: {err:Debug}"))
     ^hasher: crypto.Hasher.new()
     ^count: 0
@@ -350,19 +350,19 @@ store_nix_content_length: fn(response: HTTPResponse) -> Int? {
     }
 }
 
-store_nix_progress_phase: fn(progress: ProgressHandle?, phase: String) -[IO, Env, Time.Wait]> {
+store_nix_progress_phase: fn(progress: ProgressHandle?, phase: String) -[IO, Env, Time.Wait, State]> {
     if progress == .Val(handle) { handle.phase(phase) }
 }
 
-store_nix_progress_objects: fn(progress: ProgressHandle?, done: Int, total: Int) -[IO, Env, Time.Wait]> {
+store_nix_progress_objects: fn(progress: ProgressHandle?, done: Int, total: Int) -[IO, Env, Time.Wait, State]> {
     if progress == .Val(handle) { handle.object_progress(done, total) }
 }
 
-store_nix_progress_discovered: fn(progress: ProgressHandle?, bytes: Int) -[IO, Env, Time.Wait]> {
+store_nix_progress_discovered: fn(progress: ProgressHandle?, bytes: Int) -[IO, Env, Time.Wait, State]> {
     if progress == .Val(handle) { handle.discovered_bytes(bytes) }
 }
 
-store_nix_progress_transferred: fn(progress: ProgressHandle?, bytes: Int) -[IO, Env, Time.Wait]> {
+store_nix_progress_transferred: fn(progress: ProgressHandle?, bytes: Int) -[IO, Env, Time.Wait, State]> {
     if progress == .Val(handle) { handle.transferred_bytes(bytes) }
 }
 

@@ -87,7 +87,7 @@ store_try_entry_output_hash_with_options: fn(verification: StoreVerification, ro
 }
 
 // Memoized canonical output digest for staging and compatibility helpers.
-store_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
+store_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env, State]> String StoreError! {
     stamp: store_object_stamp(files.stat(path)!)
     key: store_output_digest_key(path, store_normalize_memo_root(hangar_root), allow_semantic_xattrs)
     memo: store_verified_digest_get(verification, key)
@@ -115,7 +115,7 @@ store_full_verified_output_hash: fn(verification: StoreVerification, path: Strin
 }
 
 // Doctor's read-only form of the seal decision: never mutates the Hangar.
-store_read_only_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env]> String StoreError! {
+store_read_only_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env, State]> String StoreError! {
     if hangar_root == .Val(root) && store_check_seal(verification, path, root)! == .Val(digest) {
         return Ok(digest)
     }
@@ -158,7 +158,7 @@ store_hash_output_content: fn(path: String, hangar_root: String?, allow_semantic
 }
 
 // Memoized `sha256-<hex>` of one regular file.
-store_verified_file_hash: fn(verification: StoreVerification, path: String) -[FS]> String StoreError! {
+store_verified_file_hash: fn(verification: StoreVerification, path: String) -[FS, State]> String StoreError! {
     stamp: store_object_stamp(files.stat(path)!)
     key: store_file_digest_key(path)
     memo: store_verified_digest_get(verification, key)
@@ -172,7 +172,7 @@ store_verified_file_hash: fn(verification: StoreVerification, path: String) -[FS
     Ok(digest)
 }
 
-store_refresh_verified_digest: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool, digest: String) -[FS, Env]> StoreError! {
+store_refresh_verified_digest: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool, digest: String) -[FS, Env, State]> StoreError! {
     stamp: store_object_stamp(files.stat(path)!)
     key: store_output_digest_key(path, store_normalize_memo_root(Val(hangar_root)), allow_semantic_xattrs)
     store_verified_digest_put(verification, key, VerifiedDigestMemo{path: path, stamp: stamp, digest: digest})
@@ -203,7 +203,7 @@ store_verified_digest_put: fn(verification: StoreVerification, key: String, memo
 }
 
 // Remember the canonical digest a producer just took of the tree at `path`.
-store_remember_output_digest: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, digest: String) -[FS, Env]> StoreError! {
+store_remember_output_digest: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, digest: String) -[FS, Env, State]> StoreError! {
     stamp: store_object_stamp(files.stat(path)!)
     key: store_output_digest_key(path, store_normalize_memo_root(hangar_root), allow_semantic_xattrs)
     store_verified_digest_put(verification, key, VerifiedDigestMemo{path: path, stamp: stamp, digest: digest})
@@ -213,7 +213,7 @@ store_remember_output_digest: fn(verification: StoreVerification, path: String, 
 // keeps its stamp, so a memo for `source` holds for `destination` under the
 // Hangar root. A digest taken without a Hangar root admits no CAS peers, so
 // it implies the Hangar-rooted one.
-store_carry_verified_digest: fn(verification: StoreVerification, source: String, destination: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env]> StoreError! {
+store_carry_verified_digest: fn(verification: StoreVerification, source: String, destination: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env, State]> StoreError! {
     stamp: store_object_stamp(files.stat(destination)!)
     root: store_normalize_memo_root(Val(hangar_root))
     keys: [String]{store_output_digest_key(source, None, allow_semantic_xattrs), store_output_digest_key(source, root, allow_semantic_xattrs)}
@@ -233,7 +233,7 @@ store_content_digest_key: fn(stamp: DigestStamp) -> String {
 }
 
 // Remember the content SHA-256 hex a producer took from a file's bytes.
-store_remember_content_digest: fn(verification: StoreVerification, path: String, digest_hex: String) -[FS]> StoreError! {
+store_remember_content_digest: fn(verification: StoreVerification, path: String, digest_hex: String) -[FS, State]> StoreError! {
     stamp: store_object_stamp(files.stat(path)!)
     store_verified_digest_put(verification, store_content_digest_key(stamp), VerifiedDigestMemo{path: path, stamp: stamp, digest: digest_hex})
 }
@@ -619,7 +619,7 @@ IngestError: enum {
 
     message: fn(self) -> String { self.what() }
 
-    report: fn(self, theme: Theme) -[IO, Time.Wait]> {
+    report: fn(self, theme: Theme) -[IO, Time.Wait, State]> {
         theme.error_coded(self.code(), self.what(), self.why(), self.fix())
     }
 }
@@ -674,12 +674,12 @@ store_ingest_tree: fn(verification: StoreVerification, roots: HangarRoots, reque
 }
 
 // `store_ingest_tree` with a hook run after each copied child source path.
-store_ingest_tree_observed: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_tree_observed: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time, State]> IngestedObject IngestError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar") !! return Err(IngestError.IO("{err:Debug}"))
     store_ingest_tree_unlocked(verification, roots, request, after_child_copy)!
 }
 
-store_ingest_tree_unlocked: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_tree_unlocked: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time, State]> IngestedObject IngestError! {
     if !request.outputs.has_key("out") {
         return Err(IngestError.Invalid("ingest requires a named output `out`"))
     }
@@ -738,7 +738,7 @@ store_ingest_scrub_failed_stage: fn(hangar: String, stage: String, stamp: String
     }
 }
 
-store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, output_names: [String], stage: String, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time]> IngestedObject IngestError! {
+store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: HangarRoots, request: IngestRequest, output_names: [String], stage: String, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, Env, Time, State]> IngestedObject IngestError! {
     hangar: roots.hangar_dir()
     ^named_digests: [String:String]{}
     ^staged_outs: [String:String]{}
@@ -922,11 +922,11 @@ store_directory_snapshot: fn(source: String) -[FS]> [DirectorySnapshotEntry] Ing
     Ok(snapshot)
 }
 
-store_copy_nofollow_tree: fn(source: String, destination: String) -[FS]> IngestError! {
+store_copy_nofollow_tree: fn(source: String, destination: String) -[FS, State]> IngestError! {
     store_copy_nofollow_tree_observed(source, destination, None)!
 }
 
-store_copy_nofollow_tree_observed: fn(source: String, destination: String, after_child_copy: (fn(String) -[FS]>)?) -[FS]> IngestError! {
+store_copy_nofollow_tree_observed: fn(source: String, destination: String, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, State]> IngestError! {
     info: store_source_metadata(source)!
     before: store_stable_meta_identity(info)
     if {
@@ -951,7 +951,7 @@ store_copy_nofollow_tree_observed: fn(source: String, destination: String, after
 
 // Copy each child in name order, then require the directory's entry
 // snapshot to be unchanged.
-store_copy_nofollow_directory: fn(source: String, destination: String, after_child_copy: (fn(String) -[FS]>)?) -[FS]> IngestError! {
+store_copy_nofollow_directory: fn(source: String, destination: String, after_child_copy: (fn(String) -[FS, State]>)?) -[FS, State]> IngestError! {
     files.create_dir_all(destination)!
     children: store_directory_snapshot(source)!
     loop child in children {
