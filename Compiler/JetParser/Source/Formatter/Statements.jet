@@ -1605,11 +1605,13 @@ jfmt_fmt_cond: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, cond: ExprNode)
 // S68 render an `if`-expression branch `{ stmts… value }`.
 // When `inline` is set and the branch holds only its value
 // expression (no leading statements, no inner comment, author wrote it on
-// one line, fits width 100), keep it as `{ value }`. Otherwise expand.
-jfmt_fmt_value_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmts: [StmtNode], value: ExprNode, inline: Bool) {
+// one line, fits width 100), keep it as `{ value }`; a table the author
+// hugged with the branch's braces keeps `{ if r == {` … `} }`. Otherwise
+// expand. True when the branch stayed inline.
+jfmt_fmt_value_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmts: [StmtNode], value: ExprNode, inline: Bool) -> Bool {
     jfmt_write(^f, "{{")
     if inline && jfmt_try_inline_value_block(tables, own, ^f, stmts, value) {
-        return
+        return true
     }
     jfmt_newline(^f)
     f.indent += 1
@@ -1623,12 +1625,15 @@ jfmt_fmt_value_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmts: [
     }
     f.indent -= 1
     jfmt_end_block(^f)
+    false
 }
 
 // Is this if-expression branch (no statements, just `value`)
-// eligible to stay on one line? Mirrors `body_inline_eligible`.
+// eligible to stay on one line? Mirrors `body_inline_eligible`. A branch
+// hugging its table stays inline as well.
 jfmt_value_block_inlineable: fn(tables: ASTTables, own: ASTTables, f: JetFmt, stmts: [StmtNode], value: ExprNode) -> Bool {
     if stmts.len() > 0 { return false }
+    if jfmt_value_block_hugs_table(tables, own, f, value) { return true }
     braces: jfmt_value_block_braces(tables, own, f, value) ?? return false
     if jfmt_span_has_comment(f, braces.open, braces.close) { return false }
     if !jfmt_src_range_valid(f, braces.open, braces.close) { return false }
@@ -1636,6 +1641,23 @@ jfmt_value_block_inlineable: fn(tables: ASTTables, own: ASTTables, f: JetFmt, st
         if (Int{f.src_bytes[index]}) == 10 { return false }
     }
     true
+}
+
+// Whether a branch's value is a table the author hugged with the branch's
+// braces: the table's `if` on the line of the branch's `{` and its closing
+// `}` on the line of the branch's (`else { if r == {` … `} }`). The table
+// breaks its lines inside the hug, as it would standing alone.
+jfmt_value_block_hugs_table: fn(tables: ASTTables, own: ASTTables, f: JetFmt, value: ExprNode) -> Bool {
+    if !jfmt_is_guard_expr(tables, own, f, value) { return false }
+    table: jfmt_if_span(tables, own, value) ?? return false
+    start: jfmt_expr_start(tables, own, value)
+    if start < 0 || table.end > f.src_bytes.len() || start > table.end { return false }
+    open: jfmt_bytes_rfind(f.src_bytes, start, "{{")
+    close: jfmt_bytes_find(f.src_bytes, table.end, "}}")
+    if open < 0 || close < 0 { return false }
+    if jfmt_span_has_comment(f, open + 1, start) || jfmt_span_has_comment(f, table.end, close) { return false }
+    if !jfmt_src_all_whitespace(f, open + 1, start) || !jfmt_src_all_whitespace(f, table.end, close) { return false }
+    !jfmt_bytes_have_newline(f.src_bytes, open + 1, start) && !jfmt_bytes_have_newline(f.src_bytes, table.end, close)
 }
 
 // Render a dispatch body

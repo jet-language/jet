@@ -8,14 +8,18 @@ use jet_foundation.[
     DIAGNOSTIC_LINT,
     Diagnostic,
     ExprNode,
+    Name,
+    NameTable,
+    ParseResult,
     PatternNode,
-    Program,
     StmtNode,
     ast_comptime_generated_name,
     ast_expr_debug,
     ast_pattern_debug,
     ast_stmt_debug,
     diagnostic_headline,
+    name_count,
+    name_text,
 ]
 
 JfmtHandleID: struct {
@@ -40,11 +44,15 @@ jfmt_structure_parse_handle_id: fn(bytes: [U8], at: Int) -> JfmtHandleID {
     JfmtHandleID{ok: false, id: 0, after: at}
 }
 
-jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
+// `shown` with each node handle written as its node and each interned
+// `Name` as its quoted text: two parses intern in first-seen order, so the
+// same spelling can hold different ids.
+jfmt_structure_expand: fn(tables: ASTTables, names: NameTable, shown: String, out: ^[U8]) {
     bytes: shown.bytes()
     expr_head: "ExprNode {{ id: ".bytes()
     stmt_head: "StmtNode {{ id: ".bytes()
     pat_head: "PatternNode {{ id: ".bytes()
+    name_head: "Name {{ id: ".bytes()
     ^at: 0
     loop at < bytes.len() {
         if bytes[at] == (U8{34}) {
@@ -57,7 +65,7 @@ jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
         if named && jfmt_structure_holds(bytes, at, expr_head) {
             parsed: jfmt_structure_parse_handle_id(bytes, at + expr_head.len())
             if parsed.ok && parsed.id > 0 {
-                jfmt_structure_expand(tables, ast_expr_debug(tables, ExprNode{id: U32{parsed.id}}), ^out)
+                jfmt_structure_expand(tables, names, ast_expr_debug(tables, ExprNode{id: U32{parsed.id}}), ^out)
                 at = parsed.after
                 skip
             }
@@ -65,7 +73,7 @@ jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
         if named && jfmt_structure_holds(bytes, at, stmt_head) {
             parsed: jfmt_structure_parse_handle_id(bytes, at + stmt_head.len())
             if parsed.ok && parsed.id > 0 {
-                jfmt_structure_expand(tables, ast_stmt_debug(tables, StmtNode{id: U32{parsed.id}}), ^out)
+                jfmt_structure_expand(tables, names, ast_stmt_debug(tables, StmtNode{id: U32{parsed.id}}), ^out)
                 at = parsed.after
                 skip
             }
@@ -73,7 +81,20 @@ jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
         if named && jfmt_structure_holds(bytes, at, pat_head) {
             parsed: jfmt_structure_parse_handle_id(bytes, at + pat_head.len())
             if parsed.ok && parsed.id > 0 {
-                jfmt_structure_expand(tables, ast_pattern_debug(tables, PatternNode{id: U32{parsed.id}}), ^out)
+                jfmt_structure_expand(tables, names, ast_pattern_debug(tables, PatternNode{id: U32{parsed.id}}), ^out)
+                at = parsed.after
+                skip
+            }
+        }
+        if named && jfmt_structure_holds(bytes, at, name_head) {
+            parsed: jfmt_structure_parse_handle_id(bytes, at + name_head.len())
+            if parsed.ok && parsed.id < name_count(names) {
+                out.push(U8{34})
+                loop byte in name_text(names, Name{id: U32{parsed.id}}).bytes() {
+                    if byte == (U8{34}) || byte == (U8{92}) { out.push(U8{92}) }
+                    out.push(byte)
+                }
+                out.push(U8{34})
                 at = parsed.after
                 skip
             }
@@ -83,7 +104,8 @@ jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
     }
 }
 
-// The structure of `program`: its whole debug form, with what records a
+// The structure of a parse: its program's whole debug form, with each
+// interned name and string written as its text and what records a
 // position or a layout of the text blanked: every `Span`, every node `id`,
 // the offset that ends a label the parser names (`__jet_value_loop_62`), the
 // braced bodies the parser lists by position (`block_spans`, which grows
@@ -103,10 +125,11 @@ jfmt_structure_expand: fn(tables: ASTTables, shown: String, out: ^[U8]) {
 // unit `fn(…) Never!` (a trait slot's and a function type's too) as a
 // function that writes no return.
 // Quoted text is compared as written.
-jfmt_structure: fn(program: Program) -> String {
+jfmt_structure: fn(parsed: ParseResult) -> String {
+    program: parsed.program
     root: "Program {{ imports: {program.imports:Debug}, items: {program.items:Debug}, script_body: {program.script_body:Debug}, fenced_statements: {program.fenced_statements:Debug}, web_target_ceiling: {program.web_target_ceiling:Debug}, no_prelude: {program.no_prelude:Debug}, default_target: {program.default_target:Debug}, html_path: {program.html_path:Debug}, policy_declarations: {program.policy_declarations:Debug}, applied_rules: {program.applied_rules:Debug}, rule_facts: {program.rule_facts:Debug}, used_import_names: {program.used_import_names:Debug}, debug_sites: {program.debug_sites:Debug}, app_route_roots: {program.app_route_roots:Debug}, app_missing_assets: {program.app_missing_assets:Debug}, file_cap: {program.file_cap:Debug}, entry_locals: {program.entry_locals:Debug}, has_scope_member: {program.has_scope_member:Debug} }}"
     ^expanded: [U8]{}
-    jfmt_structure_expand(program.tables, root, ^expanded)
+    jfmt_structure_expand(program.tables, parsed.names, root, ^expanded)
     bytes: expanded
     span_head: "Span {{ start: ".bytes()
     number_heads: [[U8]]{"id: ".bytes(), "name_start: ".bytes(), "contract_at: ".bytes()}
@@ -301,8 +324,8 @@ jfmt_structure_clean: fn(diagnostics: [Diagnostic]) -> Bool {
 
 // Why `formatted` does not mean what `source` means (both parsed the same
 // way), or None when their programs are the same.
-jfmt_structure_change: fn(source: Program, formatted: Program, formatted_diagnostics: [Diagnostic]) -> String? {
-    loop diagnostic in formatted_diagnostics {
+jfmt_structure_change: fn(source: ParseResult, formatted: ParseResult) -> String? {
+    loop diagnostic in formatted.diagnostics {
         if diagnostic.severity != DIAGNOSTIC_LINT {
             return Val("the formatted text does not parse ({diagnostic_headline(diagnostic.code, diagnostic.what)})")
         }
@@ -355,12 +378,12 @@ jfmt_structure_window: fn(bytes: [U8], at: Int) -> String {
 #Test("SoA jfmt_structure ignores layout positions and reports innermost differing node") {
     written_src: "pick: fn(n: Int) -> String {{\n  if {{ n == 1 -> \"one\" else -> \"many\" }}\n}}\n"
     laid_out_src: "pick: fn(n: Int) -> String {{\n    if {{\n        n == 1 -> \"one\"\n        else -> \"many\"\n    }}\n}}\n"
-    written: parse_source(written_src.bytes()).program
-    laid_out: parse_source(laid_out_src.bytes()).program
+    written: parse_source(written_src.bytes())
+    laid_out: parse_source(laid_out_src.bytes())
     assert_eq(jfmt_structure(written), jfmt_structure(laid_out))
-    assert_eq(jfmt_structure_change(written, laid_out, [Diagnostic]{}) ?? "same", "same")
-    changed: parse_source(written_src.replace("n == 1", "n == 2").bytes()).program
-    change: jfmt_structure_change(written, changed, [Diagnostic]{}) ?? ""
+    assert_eq(jfmt_structure_change(written, laid_out) ?? "same", "same")
+    changed: parse_source(written_src.replace("n == 1", "n == 2").bytes())
+    change: jfmt_structure_change(written, changed) ?? ""
     assert(change.starts_with("the first difference is in `Int`: `"))
     assert(change.contains("1"))
     assert(change.contains("` became `2"))
@@ -384,5 +407,5 @@ jfmt_structure_window: fn(bytes: [U8], at: Int) -> String {
     parallel: parse_source_threads(big.bytes(), CompilerThreads{cap: Val(4), cores: 4, memory_available: None}) !! panic("{err:Debug}")
     assert_eq(parallel.diagnostics.len(), 0)
     assert_eq(parallel.program.items.len(), serial.program.items.len())
-    assert_eq(jfmt_structure(serial.program), jfmt_structure(parallel.program))
+    assert_eq(jfmt_structure(serial), jfmt_structure(parallel))
 }

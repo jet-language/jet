@@ -139,7 +139,6 @@ use {
         type_name,
         NAME_MARKER_NO_PRELUDE,
         NAME_MARKER_TARGET,
-        NAME_MARKER_HTML,
         NAME_VAL,
         ast_view_owned,
 ]
@@ -261,6 +260,11 @@ JetFmt: struct {
     // How many interpolation holes (`"…{value}…"`) the writer is inside; a
     // hole's value never breaks across lines.
     interp_depth: Int{0},
+    // How many effect methods (`access: fn(self) -> EffectAccess { … }`) the
+    // writer is inside: their body always prints on the method's one line,
+    // so a value branch written on one line stays there past the width
+    // rather than break inside that line.
+    effect_method_depth: Int{0},
     // Census mode (`jet_format_redundant_grouping`): author grouping parens
     // the printed precedence does not need are left out, their spans kept.
     drop_grouping: Bool{false},
@@ -1995,9 +1999,9 @@ jfmt_value_block_braces: fn(tables: ASTTables, own: ASTTables, f: JetFmt, value:
 }
 
 // Attempt the inline branch `{ value }`; rolls back on overflow. The
-// caller has already emitted the opening `{`. In an interpolation hole the
-// branch stays inline past the width: a line break there would split the
-// string.
+// caller has already emitted the opening `{`. In an interpolation hole or an
+// effect method's one-line body the branch stays inline past the width: a
+// line break there would split the string or the method's line.
 jfmt_try_inline_value_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmts: [StmtNode], value: ExprNode) -> Bool {
     if !jfmt_value_block_inlineable(tables, own, f, stmts, value) { return false }
     saved_out: f.out.len()
@@ -2008,7 +2012,7 @@ jfmt_try_inline_value_block: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, s
     jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
     f.stmt_head_at = saved_head
     jfmt_write(^f, " }}")
-    if f.col <= JFMT_MAX_WIDTH || f.interp_depth > 0 { return true }
+    if f.col <= JFMT_MAX_WIDTH || f.interp_depth > 0 || f.effect_method_depth > 0 { return true }
     jfmt_truncate(^f, saved_out)
     f.col = saved_col
     f.at_line_start = saved_line_start
@@ -3225,6 +3229,13 @@ jfmt_format_program_with_tokens: fn(names: NameTable, prog: Program, src: String
     jfmt_format_program_with(prog.tables, ^f, prog)
 }
 
+// A file rule heads the file (`#NoPrelude`, `#Target(…)`, `#HTML(…)`). The
+// `#HTML` marker's interned name is read by its spelling: the seeded
+// `NAME_MARKER_HTML` spells `Html`, which no written `#HTML` interns as.
+jfmt_is_file_rule_name: fn(f: JetFmt, name: Name) -> Bool {
+    name == NAME_MARKER_NO_PRELUDE || name == NAME_MARKER_TARGET || jfmt_name(f, name) == MARKER_HTML
+}
+
 jfmt_format_program_with: fn(tables: ASTTables, f: ^JetFmt, prog: Program) -> String {
     jfmt_fmt_launch_line(^f)
     ^first: true
@@ -3246,8 +3257,7 @@ jfmt_format_program_with: fn(tables: ASTTables, f: ^JetFmt, prog: Program) -> St
     if !has_ordered_file_rules {
         loop application in prog.rule_facts {
             if application.target != None || !jfmt_rule_at(application, RuleSite.File) { skip }
-            name: application.marker.name
-            if name == NAME_MARKER_NO_PRELUDE || name == NAME_MARKER_TARGET || name == NAME_MARKER_HTML {
+            if jfmt_is_file_rule_name(f, application.marker.name) {
                 file_rules.push(application.marker)
             }
         }
@@ -3355,7 +3365,7 @@ jfmt_fmt_trailing_file_markers: fn(tables: ASTTables, f: ^JetFmt, prog: Program,
     loop application in prog.rule_facts {
         if application.target != None || !jfmt_rule_at(application, RuleSite.File) { skip }
         marker: application.marker
-        if marker.name == NAME_MARKER_NO_PRELUDE || marker.name == NAME_MARKER_TARGET || marker.name == NAME_MARKER_HTML {
+        if jfmt_is_file_rule_name(f, marker.name) {
             skip
         }
         if jfmt_trailing_marker_followed(tables, f, prog, ordered_file_rules, marker.span.start) { skip }
@@ -3469,9 +3479,9 @@ jfmt_format_source_in: fn(src: String, simplify_requested: Bool, library: Bool, 
         // The source with its expanded assignments written as the compound
         // assignments the format printed.
         compared: jfmt_apply_source_edits(src, f.compound_rewrites) ?? src
-        source_program: if library { parse_generated_layout(compared.bytes()).program } else { parse_source_layout(compared.bytes()).program }
+        source_parse: if library { parse_generated_layout(compared.bytes()) } else { parse_source_layout(compared.bytes()) }
         reparsed: if library { parse_generated_layout(text.bytes()) } else { parse_source_layout(text.bytes()) }
-        if jfmt_structure_change(source_program, reparsed.program, reparsed.diagnostics) == .Val(change) {
+        if jfmt_structure_change(source_parse, reparsed) == .Val(change) {
             return JetFormatResult{ok: false, text: "", diagnostics: [Diagnostic]{}, structure_change: Val(change)}
         }
     }

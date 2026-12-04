@@ -292,23 +292,24 @@ jfmt_struct_lit_head_is_redundant: fn(f: JetFmt, struct_type_name: String, type_
 }
 
 // Render an `if`-expression chain with a shared `inline` decision. Each
-// branch sits in braces.
-jfmt_fmt_if_expr: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: ExprNode, inline: Bool) {
-    parts: jfmt_if_parts(tables, own, expr) ?? return
+// branch sits in braces. True when every branch stayed inline.
+jfmt_fmt_if_expr: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: ExprNode, inline: Bool) -> Bool {
+    parts: jfmt_if_parts(tables, own, expr) ?? return false
     jfmt_write(^f, "if ")
     jfmt_fmt_cond(tables, own, ^f, parts.cond)
     jfmt_write(^f, " ")
-    jfmt_fmt_value_block(tables, own, ^f, parts.then_body, parts.then_value, inline)
+    then_inline: jfmt_fmt_value_block(tables, own, ^f, parts.then_body, parts.then_value, inline)
     // An `else` value that is a table of its own (`else { if s == { … } }`)
     // is not the next link of this chain: as `else if s == .A { … }` it
     // would read as a chain of tests.
     if parts.else_body.len() == 0 && jfmt_is_if(tables, own, parts.else_value) && !jfmt_is_guard_expr(tables, own, f, parts.else_value) {
         jfmt_write(^f, " else ")
-        jfmt_fmt_if_expr(tables, own, ^f, parts.else_value, inline)
-        return
+        rest_inline: jfmt_fmt_if_expr(tables, own, ^f, parts.else_value, inline)
+        return then_inline && rest_inline
     }
     jfmt_write(^f, " else ")
-    jfmt_fmt_value_block(tables, own, ^f, parts.else_body, parts.else_value, inline)
+    else_inline: jfmt_fmt_value_block(tables, own, ^f, parts.else_body, parts.else_value, inline)
+    then_inline && else_inline
 }
 
 // The offset of an expression's first source byte. `expr_span` is a
@@ -524,7 +525,7 @@ jfmt_fmt_guard_arm_value: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body
         jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
         return
     }
-    jfmt_fmt_value_block(tables, own, ^f, body, value, body.len() == 0)
+    _: jfmt_fmt_value_block(tables, own, ^f, body, value, body.len() == 0)
 }
 
 // The next arm of a dispatch table: an `else` If that shares the table span.
@@ -792,6 +793,17 @@ jfmt_if_expr_chain_inlineable: fn(tables: ASTTables, own: ASTTables, f: JetFmt, 
         return jfmt_if_expr_chain_inlineable(tables, own, f, parts.else_value)
     }
     jfmt_value_block_inlineable(tables, own, f, parts.else_body, parts.else_value)
+}
+
+// Some branch of an `if`-expression chain hugs its table
+// (jfmt_value_block_hugs_table), so the inline chain spans lines.
+jfmt_if_expr_chain_hugs: fn(tables: ASTTables, own: ASTTables, f: JetFmt, expr: ExprNode) -> Bool {
+    parts: jfmt_if_parts(tables, own, expr) ?? return false
+    if parts.then_body.len() == 0 && jfmt_value_block_hugs_table(tables, own, f, parts.then_value) { return true }
+    if parts.else_body.len() == 0 && jfmt_is_if(tables, own, parts.else_value) && !jfmt_is_guard_expr(tables, own, f, parts.else_value) {
+        return jfmt_if_expr_chain_hugs(tables, own, f, parts.else_value)
+    }
+    parts.else_body.len() == 0 && jfmt_value_block_hugs_table(tables, own, f, parts.else_value)
 }
 
 // ---- types ----
@@ -1777,14 +1789,16 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             if {
                 jfmt_if_expr_chain_inlineable(tables, own, f, expr) -> {
                     mark: jfmt_mark(f)
-                    jfmt_fmt_if_expr(tables, own, ^f, expr, true)
-                    // Never leave a mixed inline/expanded chain.
-                    if jfmt_out_since_has_newline(f, mark.out_len) {
+                    every_inline: jfmt_fmt_if_expr(tables, own, ^f, expr, true)
+                    // Never leave a mixed inline/expanded chain. A branch
+                    // hugging its table stays inline though the table
+                    // breaks lines.
+                    if !every_inline || (jfmt_out_since_has_newline(f, mark.out_len) && !jfmt_if_expr_chain_hugs(tables, own, f, expr)) {
                         jfmt_rollback(^f, mark)
-                        jfmt_fmt_if_expr(tables, own, ^f, expr, false)
+                        _: jfmt_fmt_if_expr(tables, own, ^f, expr, false)
                     }
                 }
-                else -> { jfmt_fmt_if_expr(tables, own, ^f, expr, false) }
+                else -> { _: jfmt_fmt_if_expr(tables, own, ^f, expr, false) }
             }
         }
         .Str -> {
@@ -3012,7 +3026,7 @@ jfmt_fmt_or_fallback: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, fallback
     if fallback == {
         .Value(value) -> { jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK) }
         .Block(body, value, _) -> {
-            if value == .Val(tail) { jfmt_fmt_value_block(tables, own, ^f, body, tail, false) } else {
+            if value == .Val(tail) { _: jfmt_fmt_value_block(tables, own, ^f, body, tail, false) } else {
                 jfmt_write(^f, "{{")
                 jfmt_newline(^f)
                 f.indent += 1
