@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1752,
+  "total": 1763,
   "counts": {
-    "Compiler": 874,
-    "Core": 180,
+    "Compiler": 876,
+    "Core": 181,
     "Docs": 10,
-    "Examples": 46,
+    "Examples": 48,
     "Jetpack": 8,
-    "Tests": 606,
+    "Tests": 612,
     "Tools": 28
   },
   "regions": [
@@ -3147,91 +3147,98 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 76,
+      "line": 92,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 377,
+      "line": 496,
       "column": 5,
       "reason": "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 390,
+      "line": 509,
+      "column": 5,
+      "reason": "the descriptor is this map's own, open for reading and writing under its exclusive lock; mmap creates exactly length shared writable bytes; the map owner alone unmaps them"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
+      "line": 522,
       "column": 5,
       "reason": "the map owner unmaps its own mapping once, after its pages left the sentry's live storage"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 399,
+      "line": 531,
       "column": 5,
       "reason": "closes a temp-file descriptor this map alone owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 407,
+      "line": 539,
       "column": 5,
       "reason": "fcntl releases the lease on the map's own descriptor"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 418,
+      "line": 550,
       "column": 5,
       "reason": "fstatfs writes one 120-byte statfs into the map's 160-byte scratch"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 474,
+      "line": 606,
       "column": 5,
       "reason": "FICLONE shares the file's blocks with the empty unnamed spare this map owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 492,
+      "line": 624,
       "column": 9,
       "reason": "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 507,
+      "line": 639,
       "column": 9,
       "reason": "ftruncate sizes the unnamed temp file this map owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 549,
+      "line": 681,
       "column": 5,
       "reason": "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 601,
+      "line": 733,
       "column": 9,
       "reason": "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 605,
+      "line": 737,
       "column": 9,
       "reason": "written under the map registry mutex, before any lease can name a slot"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 701,
+      "line": 833,
       "column": 5,
       "reason": "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses"
     },
@@ -3567,70 +3574,70 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 34,
+      "line": 49,
       "column": 5,
       "reason": "TCGETS writes its termios into the fresh mapping's scratch at 32 and retains no pointer"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 38,
+      "line": 53,
       "column": 5,
       "reason": "runtime startup publishes the root before any program thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 47,
+      "line": 64,
       "column": 5,
       "reason": "rt_sigaction synchronously borrows the four-word SIG_IGN action; no signal handler or restorer runs for ignored SIGPIPE"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 64,
+      "line": 83,
       "column": 5,
       "reason": "the caller lends length readable bytes for the complete synchronous write"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 81,
+      "line": 100,
       "column": 5,
       "reason": "the caller lends length readable bytes; writev borrows its own LF until return"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 110,
+      "line": 129,
       "column": 5,
       "reason": "cpuid only reports processor identification"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 128,
+      "line": 147,
       "column": 5,
       "reason": "jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 136,
+      "line": 158,
       "column": 5,
       "reason": "the output lock exclusively owns the initialized buffer and length; write borrows its pending bytes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 284,
+      "line": 307,
       "column": 5,
       "reason": "the held host lock lends enough scratch for Linux TCGETS"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 355,
+      "line": 452,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
@@ -4218,35 +4225,35 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 220,
+      "line": 225,
       "column": 5,
       "reason": "only the main thread running jet_rt_main writes its root control"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 312,
+      "line": 317,
       "column": 5,
       "reason": "only the main thread running jet_rt_main writes its root control"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 316,
+      "line": 321,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 328,
+      "line": 333,
       "column": 5,
       "reason": "only the main thread running jet_rt_main writes its root control"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 355,
+      "line": 360,
       "column": 5,
       "reason": "the entry has returned and drained its workers; only the main thread runs here"
     },
@@ -5848,6 +5855,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/VaultGet.jet",
+      "line": 402,
+      "column": 5,
+      "reason": "a once latch: every writer stores the same 1, so at worst two first failures racing on two threads each warn"
+    },
+    {
+      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/VaultTestHooks.jet",
       "line": 29,
       "column": 5,
@@ -6367,63 +6381,63 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Auth/Auth.jet",
-      "line": 255,
+      "line": 257,
       "column": 5,
       "reason": "auth PASETO v4.public verification uses the fixed Ed25519 primitive"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 328,
+      "line": 332,
       "column": 5,
       "reason": "vault key import: construct the typed recipient unlock request"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 334,
+      "line": 338,
       "column": 5,
       "reason": "vault key import: construct the typed passphrase unlock request"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 866,
+      "line": 872,
       "column": 5,
       "reason": "crypto expert: Argon2id password hashing"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 893,
+      "line": 899,
       "column": 5,
       "reason": "crypto expert: Argon2id password verification"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1194,
+      "line": 1200,
       "column": 5,
       "reason": "crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1292,
+      "line": 1298,
       "column": 5,
       "reason": "crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1301,
+      "line": 1307,
       "column": 5,
       "reason": "crypto expert: typed signing keys validate the Ed25519 seed width"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1307,
+      "line": 1313,
       "column": 5,
       "reason": "crypto expert: typed verification validates public key and signature widths before strict verification"
     },
@@ -6542,238 +6556,238 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 265,
+      "line": 276,
       "column": 1,
       "reason": "vault key import: the caller's unlock request borrows the private key's bytes for the unlock only"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 270,
+      "line": 281,
       "column": 1,
       "reason": "vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 291,
+      "line": 304,
       "column": 5,
       "reason": "vault typed load provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 303,
+      "line": 316,
       "column": 5,
       "reason": "vault typed current provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 307,
+      "line": 320,
       "column": 5,
       "reason": "vault typed status provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 312,
+      "line": 325,
       "column": 5,
       "reason": "vault typed versions provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 317,
+      "line": 330,
       "column": 5,
       "reason": "vault typed generation provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 322,
+      "line": 335,
       "column": 5,
       "reason": "vault typed store provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 328,
+      "line": 341,
       "column": 5,
       "reason": "vault key import: signing key material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 336,
+      "line": 349,
       "column": 5,
       "reason": "vault key import: X25519 secret material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 346,
+      "line": 359,
       "column": 5,
       "reason": "vault wrapped import provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 353,
+      "line": 366,
       "column": 5,
       "reason": "vault typed rotation provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 358,
+      "line": 371,
       "column": 5,
       "reason": "vault typed retirement provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 365,
+      "line": 378,
       "column": 5,
       "reason": "vault typed revocation provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 372,
+      "line": 385,
       "column": 5,
       "reason": "vault write authorization provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 379,
+      "line": 392,
       "column": 5,
       "reason": "vault wrapped authorization provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 385,
+      "line": 398,
       "column": 5,
       "reason": "vault typed generation commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 391,
+      "line": 404,
       "column": 5,
       "reason": "vault typed store commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 397,
+      "line": 410,
       "column": 5,
       "reason": "vault key import commit: signing key material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 403,
+      "line": 416,
       "column": 5,
       "reason": "vault key import commit: X25519 secret material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 409,
+      "line": 422,
       "column": 5,
       "reason": "vault wrapped import commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 415,
+      "line": 428,
       "column": 5,
       "reason": "vault typed rotation commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 421,
+      "line": 434,
       "column": 5,
       "reason": "vault typed retirement commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 427,
+      "line": 440,
       "column": 5,
       "reason": "vault typed revocation commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 433,
+      "line": 446,
       "column": 5,
       "reason": "vault passphrase export provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 442,
+      "line": 455,
       "column": 5,
       "reason": "vault recipient export provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 5934,
+      "line": 5951,
       "column": 5,
       "reason": "configure journal_mode pragma for crash-reopen test"
     },
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 5942,
+      "line": 5959,
       "column": 5,
       "reason": "configure synchronous pragma for crash-reopen test"
     },
     {
       "package": "Core",
       "file": "Core/DB/Query.jet",
-      "line": 285,
+      "line": 292,
       "column": 5,
       "reason": "the exact owned query bytes passed the shared strict UTF-8 validator"
     },
     {
       "package": "Core",
       "file": "Core/DB/Query.jet",
-      "line": 301,
+      "line": 308,
       "column": 5,
       "reason": "dsl hook unit test"
     },
     {
       "package": "Core",
       "file": "Core/Data/Data.jet",
-      "line": 4936,
+      "line": 4934,
       "column": 5,
       "reason": "inspect existing private Decode carriers only inside checked Core data source"
     },
     {
       "package": "Core",
       "file": "Core/Data/Data.jet",
-      "line": 5343,
+      "line": 5341,
       "column": 5,
       "reason": "inspect existing private Decode carriers only inside checked Core data source"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/CBOR.jet",
-      "line": 126,
+      "line": 120,
       "column": 5,
       "reason": "inspect private typed carriers without changing public Dyn variants"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/CBOR.jet",
-      "line": 194,
+      "line": 188,
       "column": 5,
       "reason": "validated private carriers retain byte strings for typed Encode"
     },
@@ -6794,14 +6808,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/CSV.jet",
-      "line": 1219,
+      "line": 1221,
       "column": 9,
       "reason": "each completed UTF-8 scalar was validated before its original bytes entered this field"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/CSV.jet",
-      "line": 1382,
+      "line": 1384,
       "column": 25,
       "reason": "every byte of the field is below 128, so it is whole UTF-8"
     },
@@ -6927,7 +6941,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/XMLEngine.jet",
-      "line": 3426,
+      "line": 3428,
       "column": 5,
       "reason": "attribute whitespace compaction preserves the already validated UTF-8 byte sequence"
     },
@@ -6948,23 +6962,30 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 899,
+      "line": 957,
       "column": 1,
       "reason": "compiler store owns the explicit child descriptor slot and retains the held Directory until the process leaf duplicates its descriptor"
     },
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 998,
+      "line": 1056,
       "column": 9,
       "reason": "this test owns both held directories and child descriptor slots 198 and 199 until the child runs"
     },
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 1288,
+      "line": 1346,
       "column": 1,
       "reason": "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Files/Files.jet",
+      "line": 1363,
+      "column": 1,
+      "reason": "no other process truncates or replaces the file while this writable shared mapping is live"
     },
     {
       "package": "Core",
@@ -6990,203 +7011,203 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Jobs/Jobs.jet",
-      "line": 381,
+      "line": 385,
       "column": 13,
       "reason": "match the queue's existing raw wall-clock wait without advancing controlled scheduler time"
     },
     {
       "package": "Core",
       "file": "Core/Jobs/Jobs.jet",
-      "line": 686,
+      "line": 690,
       "column": 5,
       "reason": "publish already committed queue observations through the existing validated Devtools event/sink boundary"
     },
     {
       "package": "Core",
       "file": "Core/Jobs/Jobs.jet",
-      "line": 704,
+      "line": 708,
       "column": 5,
       "reason": "publish source-projected queue status through the existing validated Devtools event/sink boundary"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 109,
+      "line": 111,
       "column": 1,
       "reason": "`addr` is the address of a live, aligned `T` that stays valid for every use of the returned pointer"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 112,
+      "line": 114,
       "column": 1,
       "reason": "`pointer` names a live, aligned, readable `T` for the whole access"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 115,
+      "line": 117,
       "column": 1,
       "reason": "`pointer` names a live, aligned, writable `T` for the whole access"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 121,
+      "line": 123,
       "column": 1,
       "reason": "`to` and `from` each name `count` live, aligned `T`s, and a T that owns a resource has one owner after the copy"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 126,
+      "line": 128,
       "column": 1,
       "reason": "`to` names `count` live, aligned, writable `T`s that hold no value to drop"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 135,
+      "line": 137,
       "column": 1,
       "reason": "`from` names `count` live, aligned `T`s, and a T that owns a resource has one owner after the append"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 144,
+      "line": 146,
       "column": 1,
       "reason": "`to` names `count` live, aligned, writable `T`s that hold no value to drop, and a T that owns a resource has one owner after the copy"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 153,
+      "line": 155,
       "column": 1,
       "reason": "the storage is used only through pointers derived from the result, and `free_raw` releases it exactly once"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 158,
+      "line": 160,
       "column": 1,
       "reason": "`pointer` came unchanged from `alloc_raw`, is not released yet, and no copy of it is used after"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 169,
+      "line": 171,
       "column": 1,
       "reason": "`address` starts a mapping of `bytes` that the caller just made and alone owns"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 172,
+      "line": 174,
       "column": 1,
       "reason": "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 182,
+      "line": 184,
       "column": 1,
       "reason": "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 190,
+      "line": 192,
       "column": 1,
       "reason": "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 229,
+      "line": 231,
       "column": 1,
       "reason": "`pointer` and the T `count` elements past it lie in one live allocation"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 232,
+      "line": 234,
       "column": 1,
       "reason": "`pointer` and the address `bytes` past it lie in one live allocation"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 242,
+      "line": 244,
       "column": 1,
       "reason": "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 245,
+      "line": 247,
       "column": 1,
       "reason": "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 264,
+      "line": 266,
       "column": 9,
       "reason": "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 273,
+      "line": 275,
       "column": 5,
       "reason": "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 307,
+      "line": 309,
       "column": 13,
       "reason": "the region mapped these pages at reserve, and no block of it is used after close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 345,
+      "line": 347,
       "column": 9,
       "reason": "`next`'s bytes now belong to this block, so its release duty is this block's"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 372,
+      "line": 374,
       "column": 5,
       "reason": "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 377,
+      "line": 379,
       "column": 9,
       "reason": "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 423,
+      "line": 425,
       "column": 13,
       "reason": "the block's bytes went back to the allocator that served them"
     },
     {
       "package": "Core",
       "file": "Core/Net/Net.jet",
-      "line": 426,
+      "line": 416,
       "column": 5,
       "reason": "checked IPv4/IPv6 octets transferred into the native address carrier"
     },
     {
       "package": "Core",
       "file": "Core/Net/Net.jet",
-      "line": 497,
+      "line": 487,
       "column": 5,
       "reason": "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier"
     },
@@ -7403,196 +7424,196 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 1458,
+      "line": 1460,
       "column": 5,
       "reason": "test raw command"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1051,
+      "line": 1055,
       "column": 1,
       "reason": "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1254,
+      "line": 1259,
       "column": 1,
       "reason": "posix set_scheduling: the caller owns the CPU share of the process it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1385,
+      "line": 1391,
       "column": 1,
       "reason": "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1486,
+      "line": 1492,
       "column": 5,
       "reason": "posix getpgid: inspect a process group"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1492,
+      "line": 1498,
       "column": 5,
       "reason": "posix getsid: inspect a process session"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1497,
+      "line": 1503,
       "column": 1,
       "reason": "posix getpriority: the caller vouches that `which` names this process or one it controls"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1505,
+      "line": 1511,
       "column": 1,
       "reason": "posix setpriority: the caller owns the scheduling priority of the process it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1510,
+      "line": 1516,
       "column": 1,
       "reason": "posix utime: the caller owns the file whose timestamps it rewrites"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1520,
+      "line": 1526,
       "column": 1,
       "reason": "posix stop: the caller accepts that the process ends here after the shared cleanup boundary"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1530,
+      "line": 1536,
       "column": 1,
       "reason": "posix pipe: the caller owns both returned descriptors and closes each exactly once"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1537,
+      "line": 1543,
       "column": 1,
       "reason": "posix close_fd: the caller owns `fd` and nothing uses it after this call"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1804,
+      "line": 1810,
       "column": 1,
       "reason": "posix mkfifo: the caller owns `path` and removes the named pipe it creates"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1824,
+      "line": 1830,
       "column": 1,
       "reason": "posix mknod: the caller owns `path` and grants every process that may open it access to the device it names"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1845,
+      "line": 1851,
       "column": 1,
       "reason": "posix fork: the caller handles both the parent and the child return and reaps the child"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1848,
+      "line": 1854,
       "column": 1,
       "reason": "posix setsid: the caller owns the process session topology it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1851,
+      "line": 1857,
       "column": 1,
       "reason": "posix wait: the caller owns the child processes it reaps"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1858,
+      "line": 1864,
       "column": 1,
       "reason": "posix waitpid: the caller owns the child process it reaps"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1865,
+      "line": 1871,
       "column": 1,
       "reason": "posix setuid: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1868,
+      "line": 1874,
       "column": 1,
       "reason": "posix setgid: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1892,
+      "line": 1898,
       "column": 1,
       "reason": "posix set_user_ids: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1900,
+      "line": 1906,
       "column": 1,
       "reason": "posix set_group_ids: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2099,
+      "line": 2105,
       "column": 1,
       "reason": "posix setpgrp: the caller owns the process group topology it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2102,
+      "line": 2108,
       "column": 1,
       "reason": "posix setpgid: the caller owns the process group topology it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2107,
+      "line": 2113,
       "column": 1,
       "reason": "posix kill: the caller owns or is entitled to signal the target process"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2115,
+      "line": 2121,
       "column": 1,
       "reason": "posix signal reset: the caller owns the process signal disposition it resets"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2120,
+      "line": 2126,
       "column": 1,
       "reason": "posix initgroups: the caller changes supplementary groups deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2448,
+      "line": 2454,
       "column": 5,
       "reason": "the test owns the files under its temporary directory and its own process's settings, which it puts back"
     },
@@ -7913,6 +7934,20 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
+      "file": "Examples/Systems/Files/FilesMapWrite.jet",
+      "line": 26,
+      "column": 5,
+      "reason": "this program is the file's only process, and nothing truncates it while the map lives"
+    },
+    {
+      "package": "Examples",
+      "file": "Examples/Systems/Files/FilesMapWrite.jet",
+      "line": 53,
+      "column": 5,
+      "reason": "this program is the file's only process"
+    },
+    {
+      "package": "Examples",
       "file": "Examples/Systems/Process/OSCPUTime.jet",
       "line": 40,
       "column": 5,
@@ -7956,7 +7991,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Examples",
       "file": "Examples/Systems/Process/ProcessExitCleanup.jet",
-      "line": 23,
+      "line": 22,
       "column": 5,
       "reason": "the exit callback has no captured state"
     },
@@ -8071,6 +8106,13 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 32,
       "column": 5,
       "reason": "the store test owns the fixture file whose mtime it pins"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/AllocatorFamilies/ContextAllocatorInAFieldOrElementRunsOnEveryTier.fixture/main.jet",
+      "line": 56,
+      "column": 5,
+      "reason": "each counter's kept blocks were claimed from its region, which unmaps them all"
     },
     {
       "package": "Tests",
@@ -8446,14 +8488,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Cases/ControlAndData/ExplicitProcessExitCleanupGoldenMatchesAllExecutionTiers.fixture/process_exit_cleanup.jet",
-      "line": 22,
+      "line": 21,
       "column": 5,
       "reason": "the exit callback has no captured state"
     },
     {
       "package": "Tests",
       "file": "Tests/Cases/ControlAndData/ProcessExitLeavesHeapToKernelAfterUserCleanup.fixture/main.jet",
-      "line": 40,
+      "line": 39,
       "column": 5,
       "reason": "the exit callback has no captured state"
     },
@@ -8879,6 +8921,62 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet",
+      "line": 11,
+      "column": 5,
+      "reason": "gone"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet",
+      "line": 11,
+      "column": 5,
+      "reason": "the resource is already gone; nothing to release"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet",
+      "line": 9,
+      "column": 1,
+      "reason": "voids a freshly-acquired lock whose resource is already gone"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet",
+      "line": 16,
+      "column": 5,
+      "reason": "calling the audited voider"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet",
+      "line": 28,
+      "column": 5,
+      "reason": "the lease's job is done by hand here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet",
+      "line": 35,
+      "column": 5,
+      "reason": "the slot's lease is done by hand here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet",
+      "line": 33,
+      "column": 5,
+      "reason": "the lease's job is done by hand here"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet",
+      "line": 11,
+      "column": 5,
+      "reason": "done with it"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet",
       "line": 3,
       "column": 1,
@@ -9188,7 +9286,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Cases/MemorySemantics/ClosureBoxesFreeAtTheirLastOwner.fixture/main.jet",
-      "line": 313,
+      "line": 312,
       "column": 5,
       "reason": "the exit callback only reads its captured List"
     },
@@ -9226,6 +9324,34 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 47,
       "column": 9,
       "reason": "the child only allocates, resolves and exits; the parent reaps it"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/OSNative/MapWriteIndexStop.fixture/main.jet",
+      "line": 7,
+      "column": 5,
+      "reason": "this test is the file's only process"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/OSNative/MapWriteRefusals.fixture/main.jet",
+      "line": 25,
+      "column": 5,
+      "reason": "this test is the only process that resizes data.bin, and it never does"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/OSNative/MapWriteWeb.fixture/main.jet",
+      "line": 12,
+      "column": 5,
+      "reason": "this program is the file's only process"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/OSNative/MapWriteWhileBuilding.fixture/build.jet",
+      "line": 7,
+      "column": 9,
+      "reason": "the build is the stamp file's only process, and nothing resizes it while the map lives"
     },
     {
       "package": "Tests",
@@ -9282,6 +9408,13 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 6,
       "column": 5,
       "reason": "cell is live on this stack frame"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/PolicyScope/E0355AndExplainNameTheOuterRungByFileLine.fixture/widen.jet",
+      "line": 3,
+      "column": 1,
+      "reason": "reads one byte the caller keeps alive"
     },
     {
       "package": "Tests",
@@ -9345,62 +9478,6 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 28,
       "column": 5,
       "reason": "classify dynamic SQL"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet",
-      "line": 11,
-      "column": 5,
-      "reason": "gone"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet",
-      "line": 11,
-      "column": 5,
-      "reason": "the resource is already gone; nothing to release"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet",
-      "line": 9,
-      "column": 1,
-      "reason": "voids a freshly-acquired lock whose resource is already gone"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet",
-      "line": 16,
-      "column": 5,
-      "reason": "calling the audited voider"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet",
-      "line": 28,
-      "column": 5,
-      "reason": "the lease's job is done by hand here"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet",
-      "line": 35,
-      "column": 5,
-      "reason": "the slot's lease is done by hand here"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet",
-      "line": 33,
-      "column": 5,
-      "reason": "the lease's job is done by hand here"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet",
-      "line": 11,
-      "column": 5,
-      "reason": "done with it"
     },
     {
       "package": "Tests",
@@ -11533,14 +11610,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Run/CoreIO/CleanupMatrix.jet",
-      "line": 35,
+      "line": 34,
       "column": 5,
       "reason": "the stop runs the shared cleanup boundary"
     },
     {
       "package": "Tests",
       "file": "Tests/Run/CoreIO/CleanupMatrix.jet",
-      "line": 83,
+      "line": 82,
       "column": 5,
       "reason": "the exit callbacks have no captured state"
     },
@@ -11554,7 +11631,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Run/FailureFoundation/TransactOSStop.jet",
-      "line": 34,
+      "line": 19,
       "column": 5,
       "reason": "the stop runs the shared cleanup boundary"
     },
@@ -11693,6 +11770,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet",
+      "line": 33,
+      "column": 5,
+      "reason": "the lease's job is done by hand here"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet",
       "line": 11,
       "column": 5,
@@ -11704,13 +11788,6 @@ file in a `Tests/` tree. The ratchet refuses either.
       "line": 16,
       "column": 5,
       "reason": "the window covers exactly the two Int fields, which `cells` keeps"
-    },
-    {
-      "package": "Tests",
-      "file": "Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet",
-      "line": 33,
-      "column": 5,
-      "reason": "the lease's job is done by hand here"
     },
     {
       "package": "Tests",
@@ -12518,14 +12595,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 
 | crate/package | regions |
 | --- | ---: |
-| Compiler | 874 |
-| Core | 180 |
+| Compiler | 876 |
+| Core | 181 |
 | Docs | 10 |
-| Examples | 46 |
+| Examples | 48 |
 | Jetpack | 8 |
-| Tests | 606 |
+| Tests | 612 |
 | Tools | 28 |
-| **total** | **1752** |
+| **total** | **1763** |
 
 ### Regions
 
@@ -12945,19 +13022,20 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/CompilerFS.jet | 277:5 | "name is NUL-terminated and scratch lends 128 writable portable stat-fact bytes" |
 | Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 12:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 164:5 | "page is a fresh private page: the path, then the [type, value] pairs read into it" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 76:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 377:5 | "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 390:5 | "the map owner unmaps its own mapping once, after its pages left the sentry's live storage" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 399:5 | "closes a temp-file descriptor this map alone owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 407:5 | "fcntl releases the lease on the map's own descriptor" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 418:5 | "fstatfs writes one 120-byte statfs into the map's 160-byte scratch" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 474:5 | "FICLONE shares the file's blocks with the empty unnamed spare this map owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 492:9 | "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 507:9 | "ftruncate sizes the unnamed temp file this map owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 549:5 | "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 601:9 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 605:9 | "written under the map registry mutex, before any lease can name a slot" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 701:5 | "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 92:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 496:5 | "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 509:5 | "the descriptor is this map's own, open for reading and writing under its exclusive lock; mmap creates exactly length shared writable bytes; the map owner alone unmaps them" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 522:5 | "the map owner unmaps its own mapping once, after its pages left the sentry's live storage" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 531:5 | "closes a temp-file descriptor this map alone owns" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 539:5 | "fcntl releases the lease on the map's own descriptor" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 550:5 | "fstatfs writes one 120-byte statfs into the map's 160-byte scratch" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 606:5 | "FICLONE shares the file's blocks with the empty unnamed spare this map owns" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 624:9 | "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 639:9 | "ftruncate sizes the unnamed temp file this map owns" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 681:5 | "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 733:9 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 737:9 | "written under the map registry mutex, before any lease can name a slot" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 833:5 | "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses" |
 | Compiler | Compiler/JetRuntime/Source/Comptime.jet | 18:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 107:5 | "the filter is installed once, on the image's only thread, before any call it traps" |
 | Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 159:13 | "the step word is set on the image's only serving thread, before the call that spends it" |
@@ -13005,16 +13083,16 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/FilesPathOps.jet | 37:5 | "the terminated raw path and the 128-byte stat fact row are live for the syscall" |
 | Compiler | Compiler/JetRuntime/Source/FilesStreams.jet | 39:9 | "the freshly opened owned descriptor and the 128-byte stat fact row are live for fstat" |
 | Compiler | Compiler/JetRuntime/Source/FilesWalk.jet | 66:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 34:5 | "TCGETS writes its termios into the fresh mapping's scratch at 32 and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 38:5 | "runtime startup publishes the root before any program thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 47:5 | "rt_sigaction synchronously borrows the four-word SIG_IGN action; no signal handler or restorer runs for ignored SIGPIPE" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 64:5 | "the caller lends length readable bytes for the complete synchronous write" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 81:5 | "the caller lends length readable bytes; writev borrows its own LF until return" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 110:5 | "cpuid only reports processor identification" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 128:5 | "jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 136:5 | "the output lock exclusively owns the initialized buffer and length; write borrows its pending bytes" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 284:5 | "the held host lock lends enough scratch for Linux TCGETS" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 355:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 49:5 | "TCGETS writes its termios into the fresh mapping's scratch at 32 and retains no pointer" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 53:5 | "runtime startup publishes the root before any program thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 64:5 | "rt_sigaction synchronously borrows the four-word SIG_IGN action; no signal handler or restorer runs for ignored SIGPIPE" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 83:5 | "the caller lends length readable bytes for the complete synchronous write" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 100:5 | "the caller lends length readable bytes; writev borrows its own LF until return" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 129:5 | "cpuid only reports processor identification" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 147:5 | "jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 158:5 | "the output lock exclusively owns the initialized buffer and length; write borrows its pending bytes" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 307:5 | "the held host lock lends enough scratch for Linux TCGETS" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 452:5 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/HostDBVfs.jet | 400:5 | "serialized under Core/DB init_os_trace exclusive guard" |
 | Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 40:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 180:9 | "bytes owns cap writable bytes; pread retains no pointer and the caller's Fd keeps the descriptor open" |
@@ -13098,11 +13176,11 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 129:5 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 135:5 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 144:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 220:5 | "only the main thread running jet_rt_main writes its root control" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 312:5 | "only the main thread running jet_rt_main writes its root control" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 316:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 328:5 | "only the main thread running jet_rt_main writes its root control" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 355:5 | "the entry has returned and drained its workers; only the main thread runs here" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 225:5 | "only the main thread running jet_rt_main writes its root control" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 317:5 | "only the main thread running jet_rt_main writes its root control" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 321:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 333:5 | "only the main thread running jet_rt_main writes its root control" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 360:5 | "the entry has returned and drained its workers; only the main thread runs here" |
 | Compiler | Compiler/JetRuntime/Source/MemRegistry.jet | 22:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/NativeLayoutABI.jet | 112:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/NativeLayoutText.jet | 62:5 | "runtime-init (jet_rt_layout_init) runs before any other thread exists" |
@@ -13331,6 +13409,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 102:9 | "written under the host lock" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 141:5 | "a web page's module runs on one thread" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 154:5 | "a web page's module runs on one thread" |
+| Compiler | Compiler/JetRuntime/Source/VaultGet.jet | 402:5 | "a once latch: every writer stores the same 1, so at worst two first failures racing on two threads each warn" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 29:5 | "written under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 34:5 | "written under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 229:5 | "written under the vault test backup mutex" |
@@ -13405,15 +13484,15 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetTestKit/Source/StepsControl.jet | 193:5 | "kill(pid, 0) observes the case-owned child without sending a signal" |
 | Compiler | Compiler/JetTestKit/Source/StepsSessions.jet | 370:5 | "the case explicitly authorizes signaling its own spawned child" |
 | Compiler | Compiler/JetTestKit/Tests/Fixtures/Golden/compiler.jet | 32:9 | "the CLI double stands in for jet, whose internal compiler error alone ends with status 101 (I2); process.exit would report it as 1 (S36)" |
-| Core | Core/Auth/Auth.jet | 255:5 | "auth PASETO v4.public verification uses the fixed Ed25519 primitive" |
-| Core | Core/Crypto/Crypto.jet | 328:5 | "vault key import: construct the typed recipient unlock request" |
-| Core | Core/Crypto/Crypto.jet | 334:5 | "vault key import: construct the typed passphrase unlock request" |
-| Core | Core/Crypto/Crypto.jet | 866:5 | "crypto expert: Argon2id password hashing" |
-| Core | Core/Crypto/Crypto.jet | 893:5 | "crypto expert: Argon2id password verification" |
-| Core | Core/Crypto/Crypto.jet | 1194:5 | "crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing" |
-| Core | Core/Crypto/Crypto.jet | 1292:5 | "crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets" |
-| Core | Core/Crypto/Crypto.jet | 1301:5 | "crypto expert: typed signing keys validate the Ed25519 seed width" |
-| Core | Core/Crypto/Crypto.jet | 1307:5 | "crypto expert: typed verification validates public key and signature widths before strict verification" |
+| Core | Core/Auth/Auth.jet | 257:5 | "auth PASETO v4.public verification uses the fixed Ed25519 primitive" |
+| Core | Core/Crypto/Crypto.jet | 332:5 | "vault key import: construct the typed recipient unlock request" |
+| Core | Core/Crypto/Crypto.jet | 338:5 | "vault key import: construct the typed passphrase unlock request" |
+| Core | Core/Crypto/Crypto.jet | 872:5 | "crypto expert: Argon2id password hashing" |
+| Core | Core/Crypto/Crypto.jet | 899:5 | "crypto expert: Argon2id password verification" |
+| Core | Core/Crypto/Crypto.jet | 1200:5 | "crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing" |
+| Core | Core/Crypto/Crypto.jet | 1298:5 | "crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets" |
+| Core | Core/Crypto/Crypto.jet | 1307:5 | "crypto expert: typed signing keys validate the Ed25519 seed width" |
+| Core | Core/Crypto/Crypto.jet | 1313:5 | "crypto expert: typed verification validates public key and signature widths before strict verification" |
 | Core | Core/Crypto/Expert.jet | 290:1 | "crypto expert: the caller vouches for the password it hands the hash; its bytes stay in this call" |
 | Core | Core/Crypto/Expert.jet | 333:1 | "crypto expert: the caller takes custody of the secret's raw bytes and wipes them" |
 | Core | Core/Crypto/Expert.jet | 336:1 | "crypto expert: the caller takes custody of the shared secret's raw bytes and wipes them" |
@@ -13430,44 +13509,44 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Crypto/Jetc.jet | 312:5 | "Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty" |
 | Core | Core/Crypto/Tests/FileSeal.jet | 64:5 | "crypto expert: construct a legacy JETC v1 envelope for migration test" |
 | Core | Core/Crypto/Tests/FileSeal.jet | 72:5 | "crypto expert: exercise audited migrate_v1 no-overwrite and v1-&gt;v2 migration" |
-| Core | Core/Crypto/Vault.jet | 265:1 | "vault key import: the caller's unlock request borrows the private key's bytes for the unlock only" |
-| Core | Core/Crypto/Vault.jet | 270:1 | "vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only" |
-| Core | Core/Crypto/Vault.jet | 291:5 | "vault typed load provider boundary" |
-| Core | Core/Crypto/Vault.jet | 303:5 | "vault typed current provider boundary" |
-| Core | Core/Crypto/Vault.jet | 307:5 | "vault typed status provider boundary" |
-| Core | Core/Crypto/Vault.jet | 312:5 | "vault typed versions provider boundary" |
-| Core | Core/Crypto/Vault.jet | 317:5 | "vault typed generation provider boundary" |
-| Core | Core/Crypto/Vault.jet | 322:5 | "vault typed store provider boundary" |
-| Core | Core/Crypto/Vault.jet | 328:5 | "vault key import: signing key material" |
-| Core | Core/Crypto/Vault.jet | 336:5 | "vault key import: X25519 secret material" |
-| Core | Core/Crypto/Vault.jet | 346:5 | "vault wrapped import provider boundary" |
-| Core | Core/Crypto/Vault.jet | 353:5 | "vault typed rotation provider boundary" |
-| Core | Core/Crypto/Vault.jet | 358:5 | "vault typed retirement provider boundary" |
-| Core | Core/Crypto/Vault.jet | 365:5 | "vault typed revocation provider boundary" |
-| Core | Core/Crypto/Vault.jet | 372:5 | "vault write authorization provider boundary" |
-| Core | Core/Crypto/Vault.jet | 379:5 | "vault wrapped authorization provider boundary" |
-| Core | Core/Crypto/Vault.jet | 385:5 | "vault typed generation commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 391:5 | "vault typed store commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 397:5 | "vault key import commit: signing key material" |
-| Core | Core/Crypto/Vault.jet | 403:5 | "vault key import commit: X25519 secret material" |
-| Core | Core/Crypto/Vault.jet | 409:5 | "vault wrapped import commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 415:5 | "vault typed rotation commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 421:5 | "vault typed retirement commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 427:5 | "vault typed revocation commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 433:5 | "vault passphrase export provider boundary" |
-| Core | Core/Crypto/Vault.jet | 442:5 | "vault recipient export provider boundary" |
-| Core | Core/DB/DB.jet | 5934:5 | "configure journal_mode pragma for crash-reopen test" |
-| Core | Core/DB/DB.jet | 5942:5 | "configure synchronous pragma for crash-reopen test" |
-| Core | Core/DB/Query.jet | 285:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
-| Core | Core/DB/Query.jet | 301:5 | "dsl hook unit test" |
-| Core | Core/Data/Data.jet | 4936:5 | "inspect existing private Decode carriers only inside checked Core data source" |
-| Core | Core/Data/Data.jet | 5343:5 | "inspect existing private Decode carriers only inside checked Core data source" |
-| Core | Core/Encoding/CBOR.jet | 126:5 | "inspect private typed carriers without changing public Dyn variants" |
-| Core | Core/Encoding/CBOR.jet | 194:5 | "validated private carriers retain byte strings for typed Encode" |
+| Core | Core/Crypto/Vault.jet | 276:1 | "vault key import: the caller's unlock request borrows the private key's bytes for the unlock only" |
+| Core | Core/Crypto/Vault.jet | 281:1 | "vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only" |
+| Core | Core/Crypto/Vault.jet | 304:5 | "vault typed load provider boundary" |
+| Core | Core/Crypto/Vault.jet | 316:5 | "vault typed current provider boundary" |
+| Core | Core/Crypto/Vault.jet | 320:5 | "vault typed status provider boundary" |
+| Core | Core/Crypto/Vault.jet | 325:5 | "vault typed versions provider boundary" |
+| Core | Core/Crypto/Vault.jet | 330:5 | "vault typed generation provider boundary" |
+| Core | Core/Crypto/Vault.jet | 335:5 | "vault typed store provider boundary" |
+| Core | Core/Crypto/Vault.jet | 341:5 | "vault key import: signing key material" |
+| Core | Core/Crypto/Vault.jet | 349:5 | "vault key import: X25519 secret material" |
+| Core | Core/Crypto/Vault.jet | 359:5 | "vault wrapped import provider boundary" |
+| Core | Core/Crypto/Vault.jet | 366:5 | "vault typed rotation provider boundary" |
+| Core | Core/Crypto/Vault.jet | 371:5 | "vault typed retirement provider boundary" |
+| Core | Core/Crypto/Vault.jet | 378:5 | "vault typed revocation provider boundary" |
+| Core | Core/Crypto/Vault.jet | 385:5 | "vault write authorization provider boundary" |
+| Core | Core/Crypto/Vault.jet | 392:5 | "vault wrapped authorization provider boundary" |
+| Core | Core/Crypto/Vault.jet | 398:5 | "vault typed generation commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 404:5 | "vault typed store commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 410:5 | "vault key import commit: signing key material" |
+| Core | Core/Crypto/Vault.jet | 416:5 | "vault key import commit: X25519 secret material" |
+| Core | Core/Crypto/Vault.jet | 422:5 | "vault wrapped import commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 428:5 | "vault typed rotation commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 434:5 | "vault typed retirement commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 440:5 | "vault typed revocation commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 446:5 | "vault passphrase export provider boundary" |
+| Core | Core/Crypto/Vault.jet | 455:5 | "vault recipient export provider boundary" |
+| Core | Core/DB/DB.jet | 5951:5 | "configure journal_mode pragma for crash-reopen test" |
+| Core | Core/DB/DB.jet | 5959:5 | "configure synchronous pragma for crash-reopen test" |
+| Core | Core/DB/Query.jet | 292:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
+| Core | Core/DB/Query.jet | 308:5 | "dsl hook unit test" |
+| Core | Core/Data/Data.jet | 4934:5 | "inspect existing private Decode carriers only inside checked Core data source" |
+| Core | Core/Data/Data.jet | 5341:5 | "inspect existing private Decode carriers only inside checked Core data source" |
+| Core | Core/Encoding/CBOR.jet | 120:5 | "inspect private typed carriers without changing public Dyn variants" |
+| Core | Core/Encoding/CBOR.jet | 188:5 | "validated private carriers retain byte strings for typed Encode" |
 | Core | Core/Encoding/CBORStream.jet | 248:9 | "the retained key copies exactly the already validated text bytes" |
 | Core | Core/Encoding/CBORStream.jet | 357:17 | "the exact CBOR text allocation passed strict UTF-8 validation" |
-| Core | Core/Encoding/CSV.jet | 1219:9 | "each completed UTF-8 scalar was validated before its original bytes entered this field" |
-| Core | Core/Encoding/CSV.jet | 1382:25 | "every byte of the field is below 128, so it is whole UTF-8" |
+| Core | Core/Encoding/CSV.jet | 1221:9 | "each completed UTF-8 scalar was validated before its original bytes entered this field" |
+| Core | Core/Encoding/CSV.jet | 1384:25 | "every byte of the field is below 128, so it is whole UTF-8" |
 | Core | Core/Encoding/Eetf.jet | 617:9 | "inspect private typed carriers without changing public Dyn variants" |
 | Core | Core/Encoding/JSON.jet | 512:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
 | Core | Core/Encoding/JSON.jet | 517:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
@@ -13485,44 +13564,45 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Encoding/Stream.jet | 2302:5 | "owned validated UTF-8 allocation transfers in the encoding source seam" |
 | Core | Core/Encoding/Stream.jet | 2338:5 | "exercise the typed Encode byte carrier at the JSON preflight boundary" |
 | Core | Core/Encoding/XMLEngine.jet | 275:5 | "the caller selected a scalar-aligned window of validated UTF-8 bytes" |
-| Core | Core/Encoding/XMLEngine.jet | 3426:5 | "attribute whitespace compaction preserves the already validated UTF-8 byte sequence" |
+| Core | Core/Encoding/XMLEngine.jet | 3428:5 | "attribute whitespace compaction preserves the already validated UTF-8 byte sequence" |
 | Core | Core/Encoding/YAML.jet | 607:5 | "inspect compiler-private Bytes and typed carriers; public Dyn variants are unchanged" |
 | Core | Core/Files/Data.jet | 272:9 | "native path bytes originate from the host environment and are split at ASCII boundaries" |
-| Core | Core/Files/Files.jet | 899:1 | "compiler store owns the explicit child descriptor slot and retains the held Directory until the process leaf duplicates its descriptor" |
-| Core | Core/Files/Files.jet | 998:9 | "this test owns both held directories and child descriptor slots 198 and 199 until the child runs" |
-| Core | Core/Files/Files.jet | 1288:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
+| Core | Core/Files/Files.jet | 957:1 | "compiler store owns the explicit child descriptor slot and retains the held Directory until the process leaf duplicates its descriptor" |
+| Core | Core/Files/Files.jet | 1056:9 | "this test owns both held directories and child descriptor slots 198 and 199 until the child runs" |
+| Core | Core/Files/Files.jet | 1346:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
+| Core | Core/Files/Files.jet | 1363:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
 | Core | Core/Files/Sealed.jet | 161:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
 | Core | Core/Files/Tests/PathGrammar.jet | 11:5 | "dsl hook unit test" |
 | Core | Core/HTTP/Client.jet | 873:5 | "checked resolver octets and port transferred into the socket carrier" |
-| Core | Core/Jobs/Jobs.jet | 381:13 | "match the queue's existing raw wall-clock wait without advancing controlled scheduler time" |
-| Core | Core/Jobs/Jobs.jet | 686:5 | "publish already committed queue observations through the existing validated Devtools event/sink boundary" |
-| Core | Core/Jobs/Jobs.jet | 704:5 | "publish source-projected queue status through the existing validated Devtools event/sink boundary" |
-| Core | Core/Mem/Mem.jet | 109:1 | "`addr` is the address of a live, aligned `T` that stays valid for every use of the returned pointer" |
-| Core | Core/Mem/Mem.jet | 112:1 | "`pointer` names a live, aligned, readable `T` for the whole access" |
-| Core | Core/Mem/Mem.jet | 115:1 | "`pointer` names a live, aligned, writable `T` for the whole access" |
-| Core | Core/Mem/Mem.jet | 121:1 | "`to` and `from` each name `count` live, aligned `T`s, and a T that owns a resource has one owner after the copy" |
-| Core | Core/Mem/Mem.jet | 126:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop" |
-| Core | Core/Mem/Mem.jet | 135:1 | "`from` names `count` live, aligned `T`s, and a T that owns a resource has one owner after the append" |
-| Core | Core/Mem/Mem.jet | 144:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop, and a T that owns a resource has one owner after the copy" |
-| Core | Core/Mem/Mem.jet | 153:1 | "the storage is used only through pointers derived from the result, and `free_raw` releases it exactly once" |
-| Core | Core/Mem/Mem.jet | 158:1 | "`pointer` came unchanged from `alloc_raw`, is not released yet, and no copy of it is used after" |
-| Core | Core/Mem/Mem.jet | 169:1 | "`address` starts a mapping of `bytes` that the caller just made and alone owns" |
-| Core | Core/Mem/Mem.jet | 172:1 | "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after" |
-| Core | Core/Mem/Mem.jet | 182:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives" |
-| Core | Core/Mem/Mem.jet | 190:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative" |
-| Core | Core/Mem/Mem.jet | 229:1 | "`pointer` and the T `count` elements past it lie in one live allocation" |
-| Core | Core/Mem/Mem.jet | 232:1 | "`pointer` and the address `bytes` past it lie in one live allocation" |
-| Core | Core/Mem/Mem.jet | 242:1 | "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved" |
-| Core | Core/Mem/Mem.jet | 245:1 | "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again" |
-| Core | Core/Mem/Mem.jet | 264:9 | "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close" |
-| Core | Core/Mem/Mem.jet | 273:5 | "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live" |
-| Core | Core/Mem/Mem.jet | 307:13 | "the region mapped these pages at reserve, and no block of it is used after close" |
-| Core | Core/Mem/Mem.jet | 345:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
-| Core | Core/Mem/Mem.jet | 372:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
-| Core | Core/Mem/Mem.jet | 377:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
-| Core | Core/Mem/Mem.jet | 423:13 | "the block's bytes went back to the allocator that served them" |
-| Core | Core/Net/Net.jet | 426:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
-| Core | Core/Net/Net.jet | 497:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
+| Core | Core/Jobs/Jobs.jet | 385:13 | "match the queue's existing raw wall-clock wait without advancing controlled scheduler time" |
+| Core | Core/Jobs/Jobs.jet | 690:5 | "publish already committed queue observations through the existing validated Devtools event/sink boundary" |
+| Core | Core/Jobs/Jobs.jet | 708:5 | "publish source-projected queue status through the existing validated Devtools event/sink boundary" |
+| Core | Core/Mem/Mem.jet | 111:1 | "`addr` is the address of a live, aligned `T` that stays valid for every use of the returned pointer" |
+| Core | Core/Mem/Mem.jet | 114:1 | "`pointer` names a live, aligned, readable `T` for the whole access" |
+| Core | Core/Mem/Mem.jet | 117:1 | "`pointer` names a live, aligned, writable `T` for the whole access" |
+| Core | Core/Mem/Mem.jet | 123:1 | "`to` and `from` each name `count` live, aligned `T`s, and a T that owns a resource has one owner after the copy" |
+| Core | Core/Mem/Mem.jet | 128:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop" |
+| Core | Core/Mem/Mem.jet | 137:1 | "`from` names `count` live, aligned `T`s, and a T that owns a resource has one owner after the append" |
+| Core | Core/Mem/Mem.jet | 146:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop, and a T that owns a resource has one owner after the copy" |
+| Core | Core/Mem/Mem.jet | 155:1 | "the storage is used only through pointers derived from the result, and `free_raw` releases it exactly once" |
+| Core | Core/Mem/Mem.jet | 160:1 | "`pointer` came unchanged from `alloc_raw`, is not released yet, and no copy of it is used after" |
+| Core | Core/Mem/Mem.jet | 171:1 | "`address` starts a mapping of `bytes` that the caller just made and alone owns" |
+| Core | Core/Mem/Mem.jet | 174:1 | "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after" |
+| Core | Core/Mem/Mem.jet | 184:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives" |
+| Core | Core/Mem/Mem.jet | 192:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative" |
+| Core | Core/Mem/Mem.jet | 231:1 | "`pointer` and the T `count` elements past it lie in one live allocation" |
+| Core | Core/Mem/Mem.jet | 234:1 | "`pointer` and the address `bytes` past it lie in one live allocation" |
+| Core | Core/Mem/Mem.jet | 244:1 | "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved" |
+| Core | Core/Mem/Mem.jet | 247:1 | "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again" |
+| Core | Core/Mem/Mem.jet | 266:9 | "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close" |
+| Core | Core/Mem/Mem.jet | 275:5 | "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live" |
+| Core | Core/Mem/Mem.jet | 309:13 | "the region mapped these pages at reserve, and no block of it is used after close" |
+| Core | Core/Mem/Mem.jet | 347:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
+| Core | Core/Mem/Mem.jet | 374:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
+| Core | Core/Mem/Mem.jet | 379:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
+| Core | Core/Mem/Mem.jet | 425:13 | "the block's bytes went back to the allocator that served them" |
+| Core | Core/Net/Net.jet | 416:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
+| Core | Core/Net/Net.jet | 487:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
 | Core | Core/Net/SSL/TLS.jet | 3653:1 | "`key` and `iv` are a vector record's, used for that record only" |
 | Core | Core/Net/SSL/TLS.jet | 3656:5 | "a vector record's key and nonce, used for that record only" |
 | Core | Core/Net/SSL/TLS.jet | 3662:1 | "`key` and `iv` are a vector record's, used for that record only" |
@@ -13553,34 +13633,34 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Net/Tests/URLGrammar.jet | 17:5 | "dsl hook unit test" |
 | Core | Core/Process/Process.jet | 419:5 | "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length" |
 | Core | Core/Process/Process.jet | 525:1 | "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status" |
-| Core | Core/Process/Process.jet | 1458:5 | "test raw command" |
-| Core | Core/Sys/Sys.jet | 1051:1 | "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it" |
-| Core | Core/Sys/Sys.jet | 1254:1 | "posix set_scheduling: the caller owns the CPU share of the process it changes" |
-| Core | Core/Sys/Sys.jet | 1385:1 | "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads" |
-| Core | Core/Sys/Sys.jet | 1486:5 | "posix getpgid: inspect a process group" |
-| Core | Core/Sys/Sys.jet | 1492:5 | "posix getsid: inspect a process session" |
-| Core | Core/Sys/Sys.jet | 1497:1 | "posix getpriority: the caller vouches that `which` names this process or one it controls" |
-| Core | Core/Sys/Sys.jet | 1505:1 | "posix setpriority: the caller owns the scheduling priority of the process it changes" |
-| Core | Core/Sys/Sys.jet | 1510:1 | "posix utime: the caller owns the file whose timestamps it rewrites" |
-| Core | Core/Sys/Sys.jet | 1520:1 | "posix stop: the caller accepts that the process ends here after the shared cleanup boundary" |
-| Core | Core/Sys/Sys.jet | 1530:1 | "posix pipe: the caller owns both returned descriptors and closes each exactly once" |
-| Core | Core/Sys/Sys.jet | 1537:1 | "posix close_fd: the caller owns `fd` and nothing uses it after this call" |
-| Core | Core/Sys/Sys.jet | 1804:1 | "posix mkfifo: the caller owns `path` and removes the named pipe it creates" |
-| Core | Core/Sys/Sys.jet | 1824:1 | "posix mknod: the caller owns `path` and grants every process that may open it access to the device it names" |
-| Core | Core/Sys/Sys.jet | 1845:1 | "posix fork: the caller handles both the parent and the child return and reaps the child" |
-| Core | Core/Sys/Sys.jet | 1848:1 | "posix setsid: the caller owns the process session topology it changes" |
-| Core | Core/Sys/Sys.jet | 1851:1 | "posix wait: the caller owns the child processes it reaps" |
-| Core | Core/Sys/Sys.jet | 1858:1 | "posix waitpid: the caller owns the child process it reaps" |
-| Core | Core/Sys/Sys.jet | 1865:1 | "posix setuid: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 1868:1 | "posix setgid: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 1892:1 | "posix set_user_ids: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 1900:1 | "posix set_group_ids: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 2099:1 | "posix setpgrp: the caller owns the process group topology it changes" |
-| Core | Core/Sys/Sys.jet | 2102:1 | "posix setpgid: the caller owns the process group topology it changes" |
-| Core | Core/Sys/Sys.jet | 2107:1 | "posix kill: the caller owns or is entitled to signal the target process" |
-| Core | Core/Sys/Sys.jet | 2115:1 | "posix signal reset: the caller owns the process signal disposition it resets" |
-| Core | Core/Sys/Sys.jet | 2120:1 | "posix initgroups: the caller changes supplementary groups deliberately" |
-| Core | Core/Sys/Sys.jet | 2448:5 | "the test owns the files under its temporary directory and its own process's settings, which it puts back" |
+| Core | Core/Process/Process.jet | 1460:5 | "test raw command" |
+| Core | Core/Sys/Sys.jet | 1055:1 | "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it" |
+| Core | Core/Sys/Sys.jet | 1259:1 | "posix set_scheduling: the caller owns the CPU share of the process it changes" |
+| Core | Core/Sys/Sys.jet | 1391:1 | "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads" |
+| Core | Core/Sys/Sys.jet | 1492:5 | "posix getpgid: inspect a process group" |
+| Core | Core/Sys/Sys.jet | 1498:5 | "posix getsid: inspect a process session" |
+| Core | Core/Sys/Sys.jet | 1503:1 | "posix getpriority: the caller vouches that `which` names this process or one it controls" |
+| Core | Core/Sys/Sys.jet | 1511:1 | "posix setpriority: the caller owns the scheduling priority of the process it changes" |
+| Core | Core/Sys/Sys.jet | 1516:1 | "posix utime: the caller owns the file whose timestamps it rewrites" |
+| Core | Core/Sys/Sys.jet | 1526:1 | "posix stop: the caller accepts that the process ends here after the shared cleanup boundary" |
+| Core | Core/Sys/Sys.jet | 1536:1 | "posix pipe: the caller owns both returned descriptors and closes each exactly once" |
+| Core | Core/Sys/Sys.jet | 1543:1 | "posix close_fd: the caller owns `fd` and nothing uses it after this call" |
+| Core | Core/Sys/Sys.jet | 1810:1 | "posix mkfifo: the caller owns `path` and removes the named pipe it creates" |
+| Core | Core/Sys/Sys.jet | 1830:1 | "posix mknod: the caller owns `path` and grants every process that may open it access to the device it names" |
+| Core | Core/Sys/Sys.jet | 1851:1 | "posix fork: the caller handles both the parent and the child return and reaps the child" |
+| Core | Core/Sys/Sys.jet | 1854:1 | "posix setsid: the caller owns the process session topology it changes" |
+| Core | Core/Sys/Sys.jet | 1857:1 | "posix wait: the caller owns the child processes it reaps" |
+| Core | Core/Sys/Sys.jet | 1864:1 | "posix waitpid: the caller owns the child process it reaps" |
+| Core | Core/Sys/Sys.jet | 1871:1 | "posix setuid: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 1874:1 | "posix setgid: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 1898:1 | "posix set_user_ids: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 1906:1 | "posix set_group_ids: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 2105:1 | "posix setpgrp: the caller owns the process group topology it changes" |
+| Core | Core/Sys/Sys.jet | 2108:1 | "posix setpgid: the caller owns the process group topology it changes" |
+| Core | Core/Sys/Sys.jet | 2113:1 | "posix kill: the caller owns or is entitled to signal the target process" |
+| Core | Core/Sys/Sys.jet | 2121:1 | "posix signal reset: the caller owns the process signal disposition it resets" |
+| Core | Core/Sys/Sys.jet | 2126:1 | "posix initgroups: the caller changes supplementary groups deliberately" |
+| Core | Core/Sys/Sys.jet | 2454:5 | "the test owns the files under its temporary directory and its own process's settings, which it puts back" |
 | Core | Core/TUI/TUI.jet | 109:5 | "Core TUI reads owned encoded OS environment bytes from the current host; no UTF-8 assumption" |
 | Core | Core/Tasks/Tasks.jet | 118:1 | "`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once" |
 | Core | Core/Testing/Testing.jet | 1779:5 | "all appended bytes came from complete UTF-8 strings or ASCII" |
@@ -13626,13 +13706,15 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Memory/StringStorage.jet | 18:5 | "reads a storage word of a String the caller holds" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentries.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet | 8:5 | "external address must be a live allocation" |
+| Examples | Examples/Systems/Files/FilesMapWrite.jet | 26:5 | "this program is the file's only process, and nothing truncates it while the map lives" |
+| Examples | Examples/Systems/Files/FilesMapWrite.jet | 53:5 | "this program is the file's only process" |
 | Examples | Examples/Systems/Process/OSCPUTime.jet | 40:5 | "posix set_wall_clock: a time before 1970 is refused before it reaches the kernel" |
 | Examples | Examples/Systems/Process/OSIDs.jet | 17:5 | "posix set_user_ids: the effective ID is set to the one it already is, and the out-of-range ID never reaches the kernel" |
 | Examples | Examples/Systems/Process/OSMknod.jet | 29:5 | "make a device file in the temporary directory and remove it" |
 | Examples | Examples/Systems/Process/OSProcessControl.jet | 31:5 | "POSIX process and pipe control for the core.sys surface" |
 | Examples | Examples/Systems/Process/OSScheduling.jet | 26:5 | "posix set_scheduling: the out-of-range priority never reaches the kernel" |
 | Examples | Examples/Systems/Process/OSScheduling.jet | 38:5 | "posix set_scheduling: this program moves itself to batch time sharing and back" |
-| Examples | Examples/Systems/Process/ProcessExitCleanup.jet | 23:5 | "the exit callback has no captured state" |
+| Examples | Examples/Systems/Process/ProcessExitCleanup.jet | 22:5 | "the exit callback has no captured state" |
 | Examples | Examples/Systems/Process/ProcessExitUnmapped.jet | 21:13 | "this child reports a Jet defect status on purpose" |
 | Examples | Examples/Systems/Process/SystemPrivilegedEntry.jet | 10:5 | "run only inside a disposable user namespace with a dedicated test identity" |
 | Examples | Examples/Systems/Process/SystemProjection.jet | 21:5 | "the clock file was created above in this test-owned directory" |
@@ -13649,6 +13731,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Jetpack | Jetpack/Publication/Tests/Index.jet | 346:5 | "the test owns the planted lock file it ages" |
 | Jetpack | Jetpack/Store/Tests/ClosureGraph.jet | 65:13 | "the test owns the journal file it just wrote" |
 | Jetpack | Jetpack/Store/Tests/Seal.jet | 32:5 | "the store test owns the fixture file whose mtime it pins" |
+| Tests | Tests/Cases/AllocatorFamilies/ContextAllocatorInAFieldOrElementRunsOnEveryTier.fixture/main.jet | 56:5 | "each counter's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 12:5 | "sql audit" |
 | Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 16:5 | "html audit" |
 | Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 20:5 | "sh audit" |
@@ -13702,8 +13785,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Context/ContextAllocatorServesTheBlockAndItsLibraryCalls.fixture/served.jet | 61:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Context/ContextScratchBlockRewindsAndMovesWhatLeaves.fixture/scratch.jet | 18:5 | "only reads the address of an item the caller keeps alive" |
 | Tests | Tests/Cases/ControlAndData/ExplicitExitUnmappedKeeps101OnEveryTier.fixture/main.jet | 5:5 | "this case reports a Jet defect status on purpose" |
-| Tests | Tests/Cases/ControlAndData/ExplicitProcessExitCleanupGoldenMatchesAllExecutionTiers.fixture/process_exit_cleanup.jet | 22:5 | "the exit callback has no captured state" |
-| Tests | Tests/Cases/ControlAndData/ProcessExitLeavesHeapToKernelAfterUserCleanup.fixture/main.jet | 40:5 | "the exit callback has no captured state" |
+| Tests | Tests/Cases/ControlAndData/ExplicitProcessExitCleanupGoldenMatchesAllExecutionTiers.fixture/process_exit_cleanup.jet | 21:5 | "the exit callback has no captured state" |
+| Tests | Tests/Cases/ControlAndData/ProcessExitLeavesHeapToKernelAfterUserCleanup.fixture/main.jet | 39:5 | "the exit callback has no captured state" |
 | Tests | Tests/Cases/CoreCryptoArgon2ID/Argon2IDParallelLanesMatchRfcVectorAcrossTiers/Input/run.jet | 8:5 | "fixed Argon2id parallel-lane known-answer vector" |
 | Tests | Tests/Cases/CoreLib/CoreMemRegionsHandOutBlocksAndAWindowChecksItsIndex.fixture/main.jet | 16:5 | "the caller's block holds the bytes and stays unused while the adopted region and its blocks live" |
 | Tests | Tests/Cases/CoreLib/CoreMemRegionsHandOutBlocksAndAWindowChecksItsIndex.fixture/main.jet | 43:5 | "the shelf's blocks were claimed from regions that are closed, and nothing reads them again" |
@@ -13764,6 +13847,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/JetTest/JetTestReportsEachFailingTestAndRunsTheRest.fixture/parked.jet | 35:5 | "the exit callback has no captured state" |
 | Tests | Tests/Cases/LanguageFeatures/CoreGroupImportNamesModuleTraitsAndTypes.fixture/main.jet | 46:5 | "the stack's kept block was claimed from its region, which unmaps it" |
 | Tests | Tests/Cases/LanguageFeatures/ImplMethodInheritsTraitEffectRowOnEveryTier.fixture/main.jet | 33:5 | "the case prints the DSL text" |
+| Tests | Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet | 11:5 | "gone" |
+| Tests | Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet | 11:5 | "the resource is already gone; nothing to release" |
+| Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 9:1 | "voids a freshly-acquired lock whose resource is already gone" |
+| Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 16:5 | "calling the audited voider" |
+| Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 28:5 | "the lease's job is done by hand here" |
+| Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 35:5 | "the slot's lease is done by hand here" |
+| Tests | Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet | 33:5 | "the lease's job is done by hand here" |
+| Tests | Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet | 11:5 | "done with it" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 3:1 | "probe" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 9:5 | "probe" |
 | Tests | Tests/Cases/MemoryKernel/AMappingIsLiveStorageUntilItIsUnmapped.fixture/after_close.jet | 19:5 | "the copy writes into pages the region unmapped, so the sentry stops it before any byte moves" |
@@ -13808,12 +13899,16 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/MemoryKernel/RawHeapStorageIsTakenAndReleased.fixture/kept.jet | 4:5 | "a copy of the pointer is read after its block is released, so the sentry stops the read" |
 | Tests | Tests/Cases/MemoryKernel/RawHeapStorageIsTakenAndReleased.fixture/main.jet | 4:5 | "each block is used only through pointers derived from it, and released once" |
 | Tests | Tests/Cases/MemoryKernel/RawHeapStorageIsTakenAndReleased.fixture/twice.jet | 4:5 | "the second release is refused before the program runs" |
-| Tests | Tests/Cases/MemorySemantics/ClosureBoxesFreeAtTheirLastOwner.fixture/main.jet | 313:5 | "the exit callback only reads its captured List" |
+| Tests | Tests/Cases/MemorySemantics/ClosureBoxesFreeAtTheirLastOwner.fixture/main.jet | 312:5 | "the exit callback only reads its captured List" |
 | Tests | Tests/Cases/MemorySemantics/UnsafeAddressKeepsStringAliveToBlockEnd.fixture/main.jet | 9:5 | "label is live on this frame until this block ends" |
 | Tests | Tests/Cases/ModuleStorage/ModuleGlobalsStartLaidOutUnlessTheyHoldAHandle.fixture/main.jet | 114:5 | "one task writes the globals" |
 | Tests | Tests/Cases/OSNative/CredentialsChangeOnEveryThread.fixture/main.jet | 78:5 | "the process is root of a disposable user namespace; it drops to a mapped user" |
 | Tests | Tests/Cases/OSNative/FilesMapRawLiveWritesAndMapKinds.fixture/main.jet | 43:5 | "test controls the sole external writer process, overwrites in place without truncating while raw is live, and drops raw before truncation" |
 | Tests | Tests/Cases/OSNative/ForkUnderLoadChildCompletes.fixture/main.jet | 47:9 | "the child only allocates, resolves and exits; the parent reaps it" |
+| Tests | Tests/Cases/OSNative/MapWriteIndexStop.fixture/main.jet | 7:5 | "this test is the file's only process" |
+| Tests | Tests/Cases/OSNative/MapWriteRefusals.fixture/main.jet | 25:5 | "this test is the only process that resizes data.bin, and it never does" |
+| Tests | Tests/Cases/OSNative/MapWriteWeb.fixture/main.jet | 12:5 | "this program is the file's only process" |
+| Tests | Tests/Cases/OSNative/MapWriteWhileBuilding.fixture/build.jet | 7:9 | "the build is the stamp file's only process, and nothing resizes it while the map lives" |
 | Tests | Tests/Cases/Observe/PanicContextUsesOnlyLexicallyLiveLocals.fixture/unsafe/panic_lexical_unsafe.jet | 4:5 | "the region only binds and prints a local; it reads and writes no raw memory" |
 | Tests | Tests/Cases/OutputCallable/RunnableContractsAndSelectionFailInSema.fixture/probe3/main.jet | 3:1 | "raw boundary" |
 | Tests | Tests/Cases/PerfRun/NoCounters.fixture/main.jet | 13:1 | "`program` is the address of a live struct sock_fprog whose filter block outlives the call; the kernel copies the filter before it returns" |
@@ -13822,6 +13917,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/PlaceWindowLifetimes/BorrowedWindowStaysCallerOwned.fixture/main.jet | 5:5 | "the borrowed value is live in the caller" |
 | Tests | Tests/Cases/PlaceWindowLifetimes/HeapElementWindowStaysAllocatorOwned.fixture/main.jet | 6:5 | "the list element remains heap-owned" |
 | Tests | Tests/Cases/PlaceWindowLifetimes/StackWindowUsesExpiringSentryAddress.fixture/main.jet | 6:5 | "cell is live on this stack frame" |
+| Tests | Tests/Cases/PolicyScope/E0355AndExplainNameTheOuterRungByFileLine.fixture/widen.jet | 3:1 | "reads one byte the caller keeps alive" |
 | Tests | Tests/Cases/PolicyScope/UnsafeObligationsAreCheckedBeforeCodegen.fixture/run.jet | 5:5 | "local pointer" |
 | Tests | Tests/Cases/ProcessSessions/Subjects/native/session_fixture.jet | 54:5 | "the fixture's descendant rejoins the process group of the tree that spawned it" |
 | Tests | Tests/Cases/ProcessSessions/Subjects/native/session_fixture.jet | 96:9 | "kill -0 only asks whether the killed descendant still exists" |
@@ -13831,14 +13927,6 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/SQL/Fixtures/GuardMissingWhereAndPurge/main.jet | 12:5 | "test runtime missing-WHERE guard" |
 | Tests | Tests/Cases/SQL/Fixtures/RawGateAndTransport/main.jet | 14:5 | "audited dynamic SQL test" |
 | Tests | Tests/Cases/SQL/Fixtures/StatementClass/main.jet | 28:5 | "classify dynamic SQL" |
-| Tests | Tests/Cases/Linear/DropErasesNoUnsafeInCodegen.fixture/source-1.jet | 11:5 | "gone" |
-| Tests | Tests/Cases/Linear/DropInsideUnsafeBlockSatisfiesLinear.fixture/source-1.jet | 11:5 | "the resource is already gone; nothing to release" |
-| Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 9:1 | "voids a freshly-acquired lock whose resource is already gone" |
-| Tests | Tests/Cases/Linear/DropInsideUnsafeFnSatisfiesLinear.fixture/source-1.jet | 16:5 | "calling the audited voider" |
-| Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 28:5 | "the lease's job is done by hand here" |
-| Tests | Tests/Cases/Linear/HolderConsumedCompiles.fixture/main.jet | 35:5 | "the slot's lease is done by hand here" |
-| Tests | Tests/Cases/Linear/HolderDroppedIsE0140.fixture/main.jet | 33:5 | "the lease's job is done by hand here" |
-| Tests | Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet | 11:5 | "done with it" |
 | Tests | Tests/Cases/Taint/OriginFactsClearThroughScrubGate.fixture/main.jet | 8:5 | "audited raw SQL after scrub" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineRejectsDirectMMIOOutsideRegion/main.jet | 4:5 | "this address is intentionally outside the board MMIO region" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineValidatesDirectMMIOAccesses/main.jet | 4:5 | "timer register is mapped by board.sensor_v1" |
@@ -14143,10 +14231,10 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Run/CoreCryptoFoundations/CryptoAeadTamperingIsRejectedAcrossTiers.jet | 64:5 | "fixed AEAD tamper vector" |
 | Tests | Tests/Run/CoreCryptoFoundations/PrimitiveMatrix.jet | 101:5 | "known-answer check reads the RFC 7748 shared secret" |
 | Tests | Tests/Run/CoreCryptoFoundations/PrimitiveMatrix.jet | 166:5 | "expert known-answer vectors need raw key bytes" |
-| Tests | Tests/Run/CoreIO/CleanupMatrix.jet | 35:5 | "the stop runs the shared cleanup boundary" |
-| Tests | Tests/Run/CoreIO/CleanupMatrix.jet | 83:5 | "the exit callbacks have no captured state" |
+| Tests | Tests/Run/CoreIO/CleanupMatrix.jet | 34:5 | "the stop runs the shared cleanup boundary" |
+| Tests | Tests/Run/CoreIO/CleanupMatrix.jet | 82:5 | "the exit callbacks have no captured state" |
 | Tests | Tests/Run/Dyn/NumberInUnsafe.jet | 7:5 | "the literal below is a valid JSON number lexeme" |
-| Tests | Tests/Run/FailureFoundation/TransactOSStop.jet | 34:5 | "the stop runs the shared cleanup boundary" |
+| Tests | Tests/Run/FailureFoundation/TransactOSStop.jet | 19:5 | "the stop runs the shared cleanup boundary" |
 | Tests | Tests/Run/PatternsAndFields/FixedSizeListWidensAtCoreCall.jet | 5:5 | "fixed signature vector" |
 | Tests | Tests/Run/TextUnicode/StringSlicesShareBytes.jet | 16:5 | "reads a storage word of a String the caller holds" |
 | Tests | Tests/Run/UnsafeAndRuntime/AsmSevenInputsPushToTheStack.jet | 7:1 | "the syscall may read at most four initialized stack words and retains no pointer; all pushes are balanced before return" |
@@ -14166,9 +14254,9 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/E3114RawAddressIntoKernel/run.jet | 18:5 | "kernel code hands the address of a live Int" |
 | Tests | Tests/UI/Effects/export_c_touches_module_state_is_e3219.jet | 10:5 | "raw word" |
 | Tests | Tests/UI/GatesLoadPackageCeiling/run.jet | 2:5 | "audited load-only gate" |
+| Tests | Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet | 33:5 | "the lease's job is done by hand here" |
 | Tests | Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet | 11:5 | "the cells hold no resource, so spending them frees nothing" |
 | Tests | Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet | 16:5 | "the window covers exactly the two Int fields, which `cells` keeps" |
-| Tests | Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet | 33:5 | "the lease's job is done by hand here" |
 | Tests | Tests/UI/SecretsExpiry/expiring_secret_loan_rejects_move_variadic_and_drop_paths_3.jet | 13:9 | "attempt to discard a loan" |
 | Tests | Tests/UI/Taint/external_boundaries_seed_origin_facts.jet | 5:5 | "audit" |
 | Tests | Tests/UI/Taint/external_boundaries_seed_origin_facts_2.jet | 5:5 | "audit" |

@@ -15,7 +15,7 @@ jet run [-A] [<file.jet|dir>] [--no-prepare] [-- <args>] Run a program or projec
 jet build [<file.jet|dir>]           Create a native executable
 jet check [<file.jet|dir>]           Check code without creating a binary
 jet inspect <command>                Explore code, builds, packages, and bindings
-jet test [<file.jet|dir>] [<filter>] [--profile <name>] [--filter <text>] [--shard <i/n>] [--list] [--results <file>] [-O0|-O1|-O2...] [--time-limit <duration>] [--compiler <jet>] [--capture <failed|all|none>] [--docs] [-u] Run tests
+jet test [<file.jet|dir>] [<filter>] [--profile <name>] [--filter <text>] [--shard <i/n>] [--list] [--results <file>] [-O0|-O1|-O2...] [--time-limit <duration>] [--compiler <jet>] [--capture <failed|all|none>] [--deny-warnings] [--docs] [-u] Run tests
 jet fmt [args]                       Format Jet and configured project files
 jet explain <NAME|FACT> [file]       Explain a diagnostic, build fact, generic-module value, or typed cost
 jet dev [<file.jet|dir>] [-- <args>] Watch and run a program

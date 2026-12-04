@@ -186,6 +186,20 @@ byte_text: fn(bytes: [U8], start: Int, end: Int) -> String {
     String.from_bytes(bytes.slice(start, end)) !! panic("byte_text: slice {start}..<{end} splits a UTF-8 sequence")
 }
 
+// Whether the bytes at `at` spell `text`; compared byte by byte, so a window
+// that ends inside a multi-byte character (a line opening `// …`) is no match
+// rather than a stop.
+bytes_spell: fn(bytes: [U8], at: Int, text: String) -> Bool {
+    want: text.bytes()
+    if at < 0 || at + want.len() > bytes.len() { return false }
+    ^index: 0
+    loop index < want.len() {
+        if bytes[at + index] != want[index] { return false }
+        index += 1
+    }
+    true
+}
+
 code_at: fn(bytes: [U8], at: Int) -> Int { Int{bytes[at]} }
 
 skip_space: fn(bytes: [U8], start: Int) -> Int {
@@ -406,7 +420,7 @@ struct_fields: fn(bytes: [U8], open: Int) -> DeclaredStruct {
             return unsupported("its member {word} has no `:`")
         }
         value: skip_space(bytes, colon + 1)
-        if value + 2 <= bytes.len() && byte_text(bytes, value, value + 2) == "fn" && (value + 2 == bytes.len() || !word_byte(code_at(bytes, value + 2))) {
+        if bytes_spell(bytes, value, "fn") && (value + 2 == bytes.len() || !word_byte(code_at(bytes, value + 2))) {
             at = member_end(bytes, value)
             private = false
             skip
@@ -464,15 +478,15 @@ struct_sites: fn(paths: [String], texts: [String:String]) -> [String:[StructSite
             loop at < bytes.len() && (code_at(bytes, at) == 32 || code_at(bytes, at) == 9) {
                 at += 1
             }
-            if at + 4 <= bytes.len() && byte_text(bytes, at, at + 4) == "pub " { at += 4 }
+            if bytes_spell(bytes, at, "pub ") { at += 4 }
             ^carrier: false
-            if at + 5 <= bytes.len() && byte_text(bytes, at, at + 5) == "priv " {
+            if bytes_spell(bytes, at, "priv ") {
                 at += 5
                 carrier = path == "Core/Builtins/Builtins.jet"
             }
             ^end: at
             loop end < bytes.len() && word_byte(code_at(bytes, end)) { end += 1 }
-            if !carrier && end > at && upper_byte(code_at(bytes, at)) && end + 8 <= bytes.len() && byte_text(bytes, end, end + 8) == ": struct" {
+            if !carrier && end > at && upper_byte(code_at(bytes, at)) && bytes_spell(bytes, end, ": struct") {
                 brace: skip_space(bytes, end + 8)
                 open: if brace < bytes.len() && code_at(bytes, brace) == 123 { brace } else { -1 }
                 name: byte_text(bytes, at, end)
