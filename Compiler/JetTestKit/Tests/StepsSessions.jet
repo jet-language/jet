@@ -1,5 +1,6 @@
 use {
     files: core.files
+    sys: core.sys
     time: core.time
 }
 
@@ -43,10 +44,10 @@ use {
     assert_eq(cases_test_advanced(root, "frames", frames)!.verdict.status, "PASS")
     raw: "session peer raw: cat\nsend peer: \"ready\\n\"\nrecv peer until = \"ready\\n\" timeout 5s\nstdout: = \"ready\\n\"\nsend peer: \"rest\"\nclose peer\nstdout: = \"rest\"\n"
     assert_eq(cases_test_advanced(root, "raw", raw)!.verdict.status, "PASS")
-    late: cases_test_advanced(root, "deadline", "session peer raw: cat\nrecv peer until ~ \"never\" timeout 100ms # waits for absent output\nclose peer\n")!
+    late: cases_test_advanced(root, "deadline", "session peer raw: jet -c 'while :; do :; done'\nrecv peer until ~ \"never\" within 100ms # the peer works without answering\nclose peer\n")!
     assert_eq(late.verdict.status, "FAIL")
-    assert(late.verdict.detail.starts_with("recv deadline exceeded"))
-    assert_eq(cases_test_advanced(root, "optional", "session peer raw: cat\nrecv peer until ~ \"never\" within 100ms every 10ms optional # startup output is not asserted\nclose peer\n")!.verdict.status, "PASS")
+    assert(late.verdict.detail.starts_with("recv deadline exceeded: cpu limit 100 ms: used "), late.verdict.detail)
+    assert_eq(cases_test_advanced(root, "optional", "session peer raw: jet -c 'printf start; while :; do :; done'\nrecv peer until ~ \"never\" within 100ms every 10ms optional # startup output is not asserted\nsignal peer: KILL\nclose peer\nexit: any # the busy peer is stopped\n")!.verdict.status, "PASS")
     ended: cases_test_advanced(root, "ended", "session peer raw: printf done\nrecv peer until = \"other\" timeout 5s\nclose peer\n")!
     assert_eq(ended.verdict.status, "FAIL")
     assert(ended.verdict.detail.starts_with("stdout ended"))
@@ -58,6 +59,55 @@ use {
         assert_eq(cases_test_advanced(root, "invalid", source)!.verdict.status, "REFUSED")
     }
     files.remove_all(root) !! panic("remove receive scratch")
+}
+
+#Test("a recv's deadline is the session's CPU time: within D is the answer's whole cost, timeout D is D on each core, and the wall clock is a far-out guard") {
+    env: KitEnv{root: "root", scratch: "scratch", jet: "jet", jetpack: "", timeout: 600s, cpu_limit: Val(60s), memory_limit: 0}
+    within: kit_steps_recv_form("recv debug line until ~ \"done\" within 250ms") ?? panic("a valid within recv")
+    assert(within.cost)
+    claimed: kit_steps_recv_limits(within, env)
+    assert_eq(claimed.cpu, 250000000)
+    assert_eq(claimed.wall, 10250000000)
+    waited: kit_steps_recv_form("recv app until = \"ready\" timeout 30s") ?? panic("a valid timeout recv")
+    assert(!waited.cost)
+    bounded: kit_steps_recv_limits(waited, env)
+    assert_eq(bounded.cpu, 30000000000 * sys.cpu_count())
+    assert_eq(bounded.wall, 300000000000)
+    plain: kit_steps_recv_limits(kit_steps_recv_form("recv app") ?? panic("a valid recv"), env)
+    assert_eq(plain.cpu, 60000000000)
+    assert_eq(plain.wall, 600000000000)
+    ^known: env
+    known.answer_limit = KIT_KNOWN_ANSWER_LIMIT
+    capped: kit_steps_recv_limits(kit_steps_recv_form("recv app timeout 600s") ?? panic("a valid long recv"), known)
+    assert_eq(capped.cpu, KIT_KNOWN_ANSWER_LIMIT)
+    assert_eq(capped.wall, KIT_KNOWN_ANSWER_LIMIT)
+    // A deadline near Int's range saturates instead of overflowing.
+    huge: kit_steps_recv_limits(kit_steps_recv_form("recv app timeout 100000000m") ?? panic("a valid huge recv"), env)
+    assert_eq(huge.wall, 9223372036854775807)
+    assert(huge.cpu >= 6000000000000000000)
+    assert_eq(kit_steps_recv_exceeded(claimed, 260000000, 300000000), "recv deadline exceeded: cpu limit 250 ms: used 260 ms CPU in 300 ms wall")
+    assert_eq(kit_steps_recv_exceeded(claimed, 20000000, 10250000000), "recv deadline exceeded: wall-clock guard 10250 ms: used 20 ms CPU in 10250 ms wall")
+    assert_eq(kit_steps_recv_exceeded(claimed, 20000000, 5000000000), "")
+    assert_eq(kit_steps_recv_exceeded(KitRecvLimits{cpu: 0, wall: 250000000}, 0, 260000000), "recv deadline exceeded: wall-clock limit 250 ms: used 0 ms CPU in 260 ms wall")
+}
+
+#Test("a recv whose answer a stalled host delays passes on its own small cost, and only a silent session meets the wall-clock guard") {
+    root: cases_test_root("session-recv-cpu")
+    // A host too loaded to run the peer looks like this: the answer comes a
+    // second late on the wall clock, after a few milliseconds of work.
+    stalled: cases_test_advanced(root, "stalled", "session peer raw: jet -c 'sleep 1; printf ready; exec cat'\nrecv peer until = \"ready\" within 200ms # the peer's own work is a few ms\nclose peer\n")!
+    assert(stalled.verdict.status == "PASS", "{stalled.verdict.status}: {stalled.verdict.detail}")
+    // The guard is ten times the deadline and at least 10 s past it; the
+    // session child's own wall-clock guard is set past that.
+    ^context: cases_test_context(root, files.join(root, "scratch-silent"))
+    context.env.timeout = 60s
+    cases_test_source(root, "silent", "session peer raw: cat\nrecv peer until ~ \"never\" within 100ms # the peer waits without working\nclose peer\n")
+    started: time.instant()
+    silent: kit_cases_run(cases_test_entry("silent"), context)![0]
+    assert_eq(silent.verdict.status, "FAIL")
+    assert(silent.verdict.detail.starts_with("recv deadline exceeded: wall-clock guard 10100 ms: used "), silent.verdict.detail)
+    assert(started.elapsed().ns >= 10100000000)
+    files.remove_all(root) !! panic("remove recv cpu scratch")
 }
 
 #Test("parallel sends are concurrent and wait keeps stdin open while explicit signals are expected stops") {

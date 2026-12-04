@@ -174,10 +174,19 @@ sessions read raw bytes. Without `until` the step's stdout is the next unit
 predicates hold, lines accumulate through the first line that holds, and
 frames before the first matching frame are discarded; `collect` tests the
 newline-joined units gathered so far. Predicates are `$PATH = JSON`,
-`ndjson …` or stdout assertion forms joined by `&&`. Without a deadline the
-run's step timeout applies; `optional` passes with partial output at the
-deadline instead of failing. A later `close` or `wait` reports only the stdout
-no `recv` consumed.
+`ndjson …` or stdout assertion forms joined by `&&`. A recv's deadline counts
+the CPU time the session's whole process tree uses while the recv waits
+(`core.sys.tree_cpu_time`), which other load on the host does not raise:
+`within D` claims the answer's own cost, D of CPU time in all, so a promise
+such as `within 250ms` judges the program only while it had the CPU;
+`timeout D` bounds the wait as `--timeout` bounds a step, D on each core.
+Without a deadline the run's step limits apply. The wall clock is only the
+guard for a session that waits without working: ten times D, and at least
+10 s past it. A miss FAILs with the limit it hit (`cpu limit`, or
+`wall-clock guard`) and the CPU and wall milliseconds the recv waited; on a
+host that can't read the tree's CPU time, D is a `wall-clock limit`.
+`optional` passes with partial output at the deadline instead of failing. A
+later `close` or `wait` reports only the stdout no `recv` consumed.
 `send LABEL: FILE` writes FILE (or a quoted literal) to a live session's
 stdin, framed as the session frames its messages: a Content-Length header on
 a Content-Length session, a newline on a `line` session. `send LABEL raw:`

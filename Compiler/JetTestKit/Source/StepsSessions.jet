@@ -8,10 +8,69 @@ KitRecvForm: struct {
     line: Bool,
     collect: Bool,
     predicates: [KitAssertion],
-    // Nanoseconds; 0 uses the run's step timeout.
+    // Nanoseconds; 0 uses the run's step limits.
     deadline: Int,
+    // `within`: the deadline is the answer's whole CPU budget; `timeout`: it
+    // is CPU time on each core, as a step's limit is (kit_steps_recv_limits).
+    cost: Bool,
     every: Int,
     optional: Bool,
+}
+
+// How long a recv may wait, in nanoseconds: the CPU time the session's
+// process tree may use meanwhile, and the wall-clock guard.
+KitRecvLimits: struct {
+    cpu: Int,
+    wall: Int,
+}
+
+// A recv's wall-clock guard is ten times its deadline (KIT_WALL_GUARD), and
+// at least this far past it: room for a loaded host to stall an answer whose
+// own work fits its deadline many times over.
+KIT_RECV_WALL_FLOOR: 10000000000
+
+// A recv samples its session's CPU time at most this often.
+KIT_RECV_CPU_SAMPLE_NS: 10000000
+
+// `value` times `factor`, saturating at the largest Int.
+kit_steps_recv_scaled: fn(value: Int, factor: Int) -> Int {
+    if factor > 0 && value > 9223372036854775807 /% factor { return 9223372036854775807 }
+    value * factor
+}
+
+// A recv's limits. `within D` claims the answer's own cost: the session's
+// process tree may use D of CPU time in all before it answers. `timeout D`
+// bounds the wait as a step's limit bounds a step: D of CPU time on each
+// core, all the work D of wall time holds on an idle host. No deadline takes
+// the run's step limits. Other load on the host moves neither count, so a
+// loaded host slows a recv without failing it; the wall clock is only the
+// hang guard, for a session that waits without working. A known-failing case
+// lowers both to its answer limit.
+kit_steps_recv_limits: fn(form: KitRecvForm, env: KitEnv) -> KitRecvLimits {
+    if form.deadline <= 0 {
+        cpu: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
+        return KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, env.timeout.ns)}
+    }
+    cpu: if form.cost { form.deadline } else { kit_steps_recv_scaled(form.deadline, sys.cpu_count()) }
+    scaled: kit_steps_recv_scaled(form.deadline, KIT_WALL_GUARD)
+    floor: if form.deadline > 9223372036854775807 - KIT_RECV_WALL_FLOOR { 9223372036854775807 } else { form.deadline + KIT_RECV_WALL_FLOOR }
+    KitRecvLimits{cpu: kit_steps_answer_deadline(env, cpu), wall: kit_steps_answer_deadline(env, if scaled > floor { scaled } else { floor })}
+}
+
+// The FAIL detail of a recv that ran past a limit, or "": past `cpu` of the
+// session's CPU time, or past `wall` on the wall clock. `cpu` 0 (no CPU
+// limit, or a host whose process tree's CPU time cannot be read) leaves the
+// deadline a plain wall-clock limit.
+kit_steps_recv_exceeded: fn(limits: KitRecvLimits, used: Int, waited: Int) -> String {
+    detail: "used {used /% 1000000} ms CPU in {waited /% 1000000} ms wall"
+    if limits.cpu > 0 && used >= limits.cpu {
+        return "recv deadline exceeded: cpu limit {limits.cpu /% 1000000} ms: {detail}"
+    }
+    if waited >= limits.wall {
+        kind: if limits.cpu > 0 { "wall-clock guard" } else { "wall-clock limit" }
+        return "recv deadline exceeded: {kind} {limits.wall /% 1000000} ms: {detail}"
+    }
+    ""
 }
 
 KitRecvUnit: struct {
@@ -24,7 +83,7 @@ KitRecvUnit: struct {
 kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
     words: kit_steps_tokens(kit_steps_body(text)) ?? return None
     if words.len() < 2 || words[0].text != "recv" { return None }
-    ^form: KitRecvForm{line: false, collect: false, predicates: [KitAssertion]{}, deadline: 0, every: 0, optional: false}
+    ^form: KitRecvForm{line: false, collect: false, predicates: [KitAssertion]{}, deadline: 0, cost: false, every: 0, optional: false}
     ^cursor: 2
     if cursor < words.len() && words[cursor].text == "line" {
         form.line = true
@@ -72,6 +131,7 @@ kit_steps_recv_form: fn(text: String) -> KitRecvForm? {
             if deadline != "" { return None }
             deadline = key
             form.deadline = duration
+            form.cost = key == "within"
         } else if key == "every" {
             if form.every > 0 { return None }
             form.every = if duration > 0 { duration } else { 1 }
@@ -164,7 +224,10 @@ kit_steps_recv_tail: fn(text: String) -> String {
 // is the step's stdout; with `until` raw output accumulates until it holds,
 // lines accumulate through the first line that holds, and frames before the
 // first frame that holds are skipped; `collect` gathers every unit and tests
-// the collection.
+// the collection. The wait ends at its limits (kit_steps_recv_limits): the
+// CPU time the session's process tree uses from the recv's start, sampled
+// every KIT_RECV_CPU_SAMPLE_NS, and the wall-clock guard. A host that can't
+// read the tree's CPU time judges the deadline on the wall clock alone.
 kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStepState) -> KitStepResult {
     ^state: previous
     form: kit_steps_recv_form(step.instruction) ?? return kit_steps_action_error(state, "invalid recv")
@@ -178,7 +241,12 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
     if index < 0 { return kit_steps_action_error(state, "session label unavailable") }
     pending: state.children[index]
     unit: if pending.step.session_mode == "content-length" { "frame" } else if form.line || pending.step.session_mode == "line" { "line" } else { "raw" }
-    limit: kit_steps_answer_deadline(context.env, if form.deadline > 0 { form.deadline } else { context.env.timeout.ns })
+    pid: pending.child.id()
+    base: if sys.tree_cpu_time(pid) == .Ok(spent) { spent.ns } else { -1 }
+    limits: if base >= 0 { kit_steps_recv_limits(form, context.env) } else { KitRecvLimits{cpu: 0, wall: kit_steps_answer_deadline(context.env, if form.deadline > 0 { form.deadline } else { context.env.timeout.ns })} }
+    ^used: 0
+    ^sample_due: 0
+    ^overrun: ""
     interval: if form.every > 0 { form.every } else { 5000000 }
     ^check: context
     check.bless.all = false
@@ -240,7 +308,13 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             failure = "stdout ended before recv was satisfied"
             break
         }
-        if started.elapsed().ns >= limit {
+        waited: started.elapsed().ns
+        if base >= 0 && waited >= sample_due {
+            sample_due = waited + KIT_RECV_CPU_SAMPLE_NS
+            if sys.tree_cpu_time(pid) == .Ok(spent) { used = if spent.ns > base { spent.ns - base } else { 0 } }
+        }
+        overrun = kit_steps_recv_exceeded(limits, used, waited)
+        if overrun != "" {
             failure = "deadline"
             break
         }
@@ -273,7 +347,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
             return KitStepResult{state: state, verdict: kit_expect_verdict("PASS", "")}
         }
         if failure.starts_with("recv predicate:") { return kit_steps_action_error(state, failure) }
-        detail: if failure == "deadline" { "recv deadline exceeded after {elapsed / 1000000}ms" } else { failure }
+        detail: if failure == "deadline" { overrun } else { failure }
         return KitStepResult{state: state, verdict: kit_expect_verdict("FAIL", "{detail}; stdout seen: {kit_steps_recv_tail(seen)}")}
     }
     state.last = KitRun{stdout: output, stderr: "", code: 0, signal: None, timed_out: false, error: "", elapsed_ns: elapsed}

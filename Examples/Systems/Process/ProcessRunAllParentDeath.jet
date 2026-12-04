@@ -35,10 +35,10 @@ run: fn() {
     files.create_dir_all(directory) !! panic("mkdir failed: {err}")
     pid_file: "{directory}/job.pid"
     owner: process.cmd([String]{sys.executable(), "--pool-owner", pid_file}).spawn() !! panic("owner spawn failed: {err}")
-    ^waits: 0
+    // The wait is on the job's start or the owner's end, never on the clock: a
+    // loaded host slows the start without failing it.
     loop !files.exists(pid_file) {
-        if waits >= 6000 { panic("the pool's job never started") }
-        waits += 1
+        if (owner.exited() !! true) && !files.exists(pid_file) { panic("the pool's job never started") }
         time.sleep(10ms)
     }
     pid: (files.read(pid_file) !! panic("read {pid_file} failed: {err}")).trim().copy()
@@ -49,7 +49,7 @@ run: fn() {
     // A killed job can take a while to leave a busy host's run queue or a
     // stalled disk read, so this waits up to 10 minutes; a job the mark
     // missed would still be sleeping for the rest of its hour.
-    waits = 0
+    ^waits: 0
     loop running(pid) && waits < 60000 {
         waits += 1
         time.sleep(10ms)
