@@ -895,7 +895,7 @@ jet_cli_codemod_forest: fn(nodes: [SemNode], source: String) -> JetCLICodemodFor
             loop at in cursor..<node.span.end { scalar.push(bytes[at]) }
         }
         ^signature: [String]{}
-        loop token in jet_cli_codemod_normalized(String.from_bytes(scalar) !! "")! {
+        loop token in jet_cli_codemod_normalized(String.from_bytes(scalar) !! panic("jet_cli_codemod_forest: whole characters of UTF-8 text are UTF-8"))! {
             if token != "," { signature.push(token) }
         }
         trees.push(JetCLICodemodTypedTree{class: node.class.copy(), shape: node.shape.copy(), span: node.span, signature: signature, slots: slots})
@@ -1636,7 +1636,7 @@ jet_cli_codemod_validate_units: fn(batch: JetCLICodemodBatch, units: [JetCLICode
                     return Err(jet_cli_codemod_error("fixture `{unit.entry}` no longer produces a diagnostic"))
                 }
                 at: jet_cli_codemod_file_index(plan.files, unit.entry)
-                source: String.from_bytes(plan.files.staged[at]) !! ""
+                source: String.from_bytes(plan.files.staged[at]) !! return Err(jet_cli_codemod_error("`{unit.entry}` is not UTF-8"))
                 bytes: diagnostic_render_all(unit.entry, source, errors, false).bytes()
                 stderr: jet_cli_codemod_with_extension(unit.entry, "stderr")
                 stderr_at: jet_cli_codemod_file_index(plan.files, stderr)
@@ -1697,7 +1697,8 @@ jet_cli_codemod_plan_batch: fn(batch: JetCLICodemodBatch, run: ^JetCLICodemodRun
 
 // `\n` separated, a final `\r` dropped, no empty tail.
 jet_cli_codemod_lines: fn(bytes: [U8]) -> [String] {
-    text: String.from_bytes(bytes) !! ""
+    // A file's bytes need not be UTF-8; the diff shows them with U+FFFD.
+    text: String.from_bytes_lossy(bytes)
     ^lines: [String]{}
     if text == "" { return lines }
     parts: text.split("\n").to_list()

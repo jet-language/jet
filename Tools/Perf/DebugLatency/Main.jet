@@ -364,6 +364,26 @@ latency_answered: fn(text: String, until: LatencyUntil) -> Bool {
     !until.line || parts[parts.len() - 1].contains("\n")
 }
 
+// The length of `bytes` without a trailing UTF-8 sequence that is still
+// missing bytes.
+latency_whole_prefix: fn(bytes: [U8]) -> Int {
+    ^lead: bytes.len()
+    loop lead > 0 && bytes.len() - lead < 4 {
+        lead -= 1
+        byte: Int{bytes[lead]}
+        if byte < 128 || byte >= 192 {
+            width: if {
+                byte < 128 -> 1
+                byte < 224 -> 2
+                byte < 240 -> 3
+                else -> 4
+            }
+            return if lead + width > bytes.len() { lead } else { bytes.len() }
+        }
+    }
+    bytes.len()
+}
+
 // Sends `command` (none when empty) to the debugger `child` and reads its
 // output until the answer `until` names has arrived: the answer, and the
 // microseconds from the send to its last byte.
@@ -375,8 +395,9 @@ latency_ask: fn(child: ProcessChild, command: String, until: LatencyUntil) -[Exe
     ^bytes: [U8]{}
     loop {
         us: time.elapsed(watch).ns /% 1000
-        // A read may end inside a UTF-8 sequence; the next completes it.
-        text: String.from_bytes(bytes) !! ""
+        // A read may end inside a UTF-8 sequence: decode up to it, and the
+        // next read completes it. Bytes that are never UTF-8 are an error.
+        text: String.from_bytes(bytes.slice(0, latency_whole_prefix(bytes))) !! return Err("the debugger's answer to `{command.trim()}` is not UTF-8")
         if latency_answered(text, until) { return Ok(LatencyAnswer{text: text, us: us}) }
         if until.refused != "" && text.contains(until.refused) && text.after(until.refused).contains("\n") {
             return Err("`{command.trim()}` was refused: {text.trim()}")

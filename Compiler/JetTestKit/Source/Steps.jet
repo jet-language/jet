@@ -206,7 +206,10 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             skip
         }
         if key == "host-port" {
-            port: Int.parse(value) !! 0
+            port: Int.parse(value) !! {
+                plan.error = "line {line_number}: host-port needs one header port in 1..65535"
+                return plan
+            }
             if port < 1 || port > 65535 || plan.host_port != 0 || plan.steps.len() != 0 {
                 plan.error = "line {line_number}: host-port needs one header port in 1..65535"
                 return plan
@@ -698,7 +701,10 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                     return plan
                 }
                 name: kit_steps_byte_slice(bound, 0, equals)
-                amount: Int.parse(kit_steps_byte_slice(bound, equals + 1, bound.count_bytes())) !! 0
+                amount: Int.parse(kit_steps_byte_slice(bound, equals + 1, bound.count_bytes())) !! {
+                    plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
+                    return plan
+                }
                 if amount <= 0 || (name != "time" && name != "cpu" && name != "memory" && name != "resident") {
                     plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
                     return plan
@@ -783,7 +789,10 @@ kit_steps_parse: fn(source: String) -> KitPlan {
                 plan.error = "line {line_number}: elapsed needs B <= k * A"
                 return plan
             }
-            factor: Float.parse(relation[2]) !! 0.0
+            factor: Float.parse(relation[2]) !! {
+                plan.error = "line {line_number}: invalid elapsed factor or label"
+                return plan
+            }
             if !(factor > 0.0) || !kit_steps_known_label(plan, relation[0], i + 1) || !kit_steps_known_label(plan, relation[4], i + 1) {
                 plan.error = "line {line_number}: invalid elapsed factor or label"
                 return plan
@@ -1272,13 +1281,14 @@ kit_steps_exit_status: fn(expected: String, code: Int) -> KitVerdict {
         return kit_expect_verdict("PASS", "")
     }
     if expected.starts_with("!=") {
-        forbidden: Int.parse(kit_steps_byte_slice(expected, 2, expected.count_bytes()).trim()) !! 0
+        forbidden: Int.parse(kit_steps_byte_slice(expected, 2, expected.count_bytes()).trim()) !! return kit_expect_verdict("FAIL", "exit status `{expected}` is not `!= N`")
         if code == forbidden {
             return kit_expect_verdict("FAIL", "exit equals forbidden status {forbidden}")
         }
         return kit_expect_verdict("PASS", "")
     }
-    if code != (Int.parse(expected) !! 0) {
+    expected_code: Int.parse(expected) !! return kit_expect_verdict("FAIL", "exit status `{expected}` is not nonzero, any, `!= N` or a number")
+    if code != expected_code {
         return kit_expect_verdict("FAIL", "exit {code}; expected {expected}")
     }
     kit_expect_verdict("PASS", "")

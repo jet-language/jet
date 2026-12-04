@@ -97,7 +97,7 @@ jet_driver_parse_dependency_entries: fn(source: String, source_path: String, tok
                     cursor == value_index + 1 && jet_driver_is_manifest_string(tokens[value_index].kind) -> token_decoded(tables, tokens[value_index])
                     else -> {
                         value_start: tokens[value_index].span.start
-                        if value_start >= 0 && value_end >= value_start && value_end <= source_bytes.len() { (String.from_bytes(source_bytes[value_start..<value_end]) !! "").trim() } else { "" }
+                        if value_start >= 0 && value_end >= value_start && value_end <= source_bytes.len() { (String.from_bytes(source_bytes[value_start..<value_end]) !! panic("jet_driver_parse_dependency_entries: a span of UTF-8 source is UTF-8")).trim() } else { "" }
                     }
                 }
                 duplicate: loop existing in dependencies {
@@ -222,11 +222,11 @@ jet_driver_manifest_field_value: fn(source: String, tokens: [Token], start_index
         end: token.span.end
         if start < 0 || end < start || end > source_bytes.len() { skip }
         if previous_end >= 0 && start > previous_end {
-            text = "{text}{String.from_bytes(source_bytes[previous_end..<start]) !! ""}"
+            text = "{text}{String.from_bytes(source_bytes[previous_end..<start]) !! panic("jet_driver_manifest_field_value: a span of UTF-8 source is UTF-8")}"
         }
         previous_end = end
         if token.kind != TOKEN_LINE_COMMENT && token.kind != TOKEN_BLOCK_COMMENT {
-            text = "{text}{String.from_bytes(source_bytes[start..<end]) !! ""}"
+            text = "{text}{String.from_bytes(source_bytes[start..<end]) !! panic("jet_driver_manifest_field_value: a span of UTF-8 source is UTF-8")}"
         }
     }
     JetDriverManifestFieldValue{text: text.trim(), next_index: cursor}
@@ -243,8 +243,8 @@ jet_driver_parse_allocator_bytes: fn(value: String, span: Span, diagnostics: ^[D
     ^digits_text: value
     ^multiplier: 1
     if dot >= 0 {
-        digits_text = String.from_bytes(value_bytes[0..<dot]) !! ""
-        suffix: String.from_bytes(value_bytes[dot + 1..<value_bytes.len()]) !! ""
+        digits_text = String.from_bytes(value_bytes[0..<dot]) !! panic("jet_driver_parse_allocator_bytes: a cut at an ASCII dot of UTF-8 text is UTF-8")
+        suffix: String.from_bytes(value_bytes[dot + 1..<value_bytes.len()]) !! panic("jet_driver_parse_allocator_bytes: a cut at an ASCII dot of UTF-8 text is UTF-8")
         // `.bytes` is the base's manifest spelling. The DataSize family holds
         // no `bytes` member: one would mint the unit type `Bytes`, which is
         // Core's byte buffer.
@@ -316,13 +316,13 @@ jet_driver_top_level_commas: fn(body: String) -> [String] {
                 current.push(byte)
             }
             code == 44 && depth == 0 -> {
-                parts.push(String.from_bytes(current) !! "")
+                parts.push(String.from_bytes(current) !! panic("jet_driver_top_level_commas: a cut at ASCII delimiters of UTF-8 text is UTF-8"))
                 current = [U8]{}
             }
             else -> current.push(byte)
         }
     }
-    last: String.from_bytes(current) !! ""
+    last: String.from_bytes(current) !! panic("jet_driver_top_level_commas: a cut at ASCII delimiters of UTF-8 text is UTF-8")
     if last.trim() != "" { parts.push(last) }
     parts
 }
@@ -334,7 +334,7 @@ jet_driver_parse_program_allocator: fn(value: String, span: Span, diagnostics: ^
     if compact.starts_with(prefix) && compact.ends_with(")") {
         bytes: compact.bytes()
         prefix_len: prefix.bytes().len()
-        inner: String.from_bytes(bytes[prefix_len..<bytes.len() - 1]) !! ""
+        inner: String.from_bytes(bytes[prefix_len..<bytes.len() - 1]) !! panic("jet_driver_parse_program_allocator: a cut at ASCII delimiters of UTF-8 text is UTF-8")
         args: jet_driver_top_level_commas(inner)
         if args.len() == 0 || args[0] != "mem.Heap" || args.len() > 2 {
             diagnostics.push(jet_driver_diagnostic("E1222", span, "invalid hosted program allocator", "`mem.Counting.over` wraps `mem.Heap` and accepts only the optional `cap:` argument", "use `allocator: mem.Heap` or wrap it with `allocator: mem.Counting.over(mem.Heap, cap: 2.gb)`"))
@@ -411,8 +411,8 @@ jet_driver_version_selector_matches: fn(selector: String, version: String) -> Bo
     if bytes.len() > 0 {
         first: Int{bytes[0]}
         if first == 94 || first == 126 || first == 61 {
-            mode = String.from_bytes([bytes[0]]) !! ""
-            core = String.from_bytes(bytes.slice(1, bytes.len())) !! ""
+            mode = String.from_bytes([bytes[0]]) !! panic("jet_driver_version_selector_matches: an ASCII mode byte is UTF-8")
+            core = String.from_bytes(bytes.slice(1, bytes.len())) !! panic("jet_driver_version_selector_matches: a cut after an ASCII mode byte of UTF-8 text is UTF-8")
         }
     }
     if mode == "" { return false }

@@ -373,7 +373,7 @@ pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [Process
     ^keys: [String]{}
     loop path in paths { keys.push(kit_history_key(suite, path)) }
     available: kit_exec_available_memory()
-    requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") !! 0
+    requested: suite_memory_request()
     jobs: kit_claim_jobs(0, PACKAGE_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, specs.len())
     schedule: kit_schedule_claims(keys, history, PACKAGE_MEMORY, jobs, kit_execute_budget(requested, available), available)
     runs: kit_pool_run(specs, schedule)!
@@ -1139,7 +1139,7 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
         }
         ^cwd: directory.copy()  // copy: every check and run of this file starts in this directory
         if text.contains("__NUL__") {
-            files.write(files.join(scratch, name), text.replace("__NUL__", String.from_bytes([U8]{0}) !! "")) !! {
+            files.write(files.join(scratch, name), text.replace("__NUL__", String.from_bytes([U8]{0}) !! panic("fuzz_programs: NUL is UTF-8"))) !! {
                 rows.fail(id, "couldn't write its scratch copy: {err:Debug}")
                 skip
             }
@@ -1176,8 +1176,16 @@ fuzz_pins: fn(directory: String) -> [String:String] {
 // How many fuzz checks or runs go at once: the packages suite's sizing, with
 // a FUZZ_MEMORY claim each.
 fuzz_jobs: fn(count: Int) -> Int {
-    requested: Int.parse(sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? "") !! 0
+    requested: suite_memory_request()
     kit_claim_jobs(kit_execute_budget(requested, kit_exec_available_memory()), FUZZ_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, count)
+}
+
+// The memory budget in bytes `jet test` hands the suite in
+// JET_TEST_SUITE_MEMORY; 0 (size from the machine) when it is unset.
+suite_memory_request: fn() -> Int {
+    text: sys.get(ENV_JET_TEST_SUITE_MEMORY) ?? return 0
+    if text == "" { return 0 }
+    Int.parse(text) !! panic("suite_memory_request: jet test sets {ENV_JET_TEST_SUITE_MEMORY} to whole bytes, not `{text}`")
 }
 
 // A child jet on one fuzz program `cwd` holds, bounded by FUZZ_TIMEOUT_MS.

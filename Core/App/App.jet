@@ -42,7 +42,7 @@ use {
     sys: core.sys
     process: core.process
     net: core.net
-    core.net.[UnixListener, UnixStream]
+    core.net.[NetError, UnixListener, UnixStream]
     builtin: jet_builtins
     core.ui.[UINode]
     core.ui.host.drag_drop.[UIDropItem]
@@ -4391,7 +4391,9 @@ priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Tim
     ^stream: net.unix_connect(socket) !! return false
     message: live_json.to_string<[String]>([String]{link, token}) !! return false
     net.unix_write(^stream, "{message}\n") !! return false
-    _: app_launch_line(^stream)
+    // They are sent: the answer only paces the close, so a failed wait for it
+    // still hands them over.
+    _: app_launch_line(^stream) !! ""
     net.unix_close(stream) !! return true
     true
 }
@@ -4414,7 +4416,13 @@ priv app_launch_listen: fn(graph: App, socket: String) -[FS.Read, Net, Time.Wait
 priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Time.Wait]> {
     loop {
         ^peer: net.unix_accept(listener) !! return
-        given: live_json.decode<[String]>(app_launch_line(^peer)) !! [String]{}
+        // A launch whose connection fails mid-line asked for nothing: it gets
+        // no `ok`, so it knows the handoff failed.
+        line: app_launch_line(^peer) !! {
+            net.unix_close(peer) !! skip
+            skip
+        }
+        given: live_json.decode<[String]>(line) !! [String]{}
         if given.len() == 2 {
             if given[0] != "" { _: graph.open_link(given[0]) }
             ^held: APP_GRAPH.guard_edit()
@@ -4426,16 +4434,17 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
 }
 
 // The next line `stream` gives, without its end; what came when it ends or
-// goes quiet first.
-priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String {
+// goes quiet first. A wait or read that fails is an error, never an end.
+priv app_launch_line: fn(stream: ^UnixStream) -[Net, Time.Wait]> String NetError! {
     ^text: ""
     loop !text.contains("\n") {
-        if !(net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS) !! false) { break }
-        part: net.unix_read(^stream) !! break
+        ready: net.unix_wait(^stream, C_APP_HANDOFF_WAIT_NS)!
+        if !ready { break }
+        part: net.unix_read(^stream)!
         if part == "" { break }
         text = "{text}{part}"
     }
-    text.removesuffix("\n")
+    Ok(text.removesuffix("\n"))
 }
 
 // Starts the graph's background work (`App.background`) as this process
