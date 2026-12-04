@@ -51,6 +51,7 @@ use jet_foundation.[
     ast_over_expr_place,
     ast_over_expr_span,
     ast_over_expr_tainted,
+    ast_over_expr_typed_lit,
     ast_over_stmt_expr,
     ast_over_stmt_kind,
     TYPE_ID_NEVER,
@@ -212,7 +213,16 @@ sema_stmt_return_expr_is_carrier: fn(type_delta: ^[InternerDelta], tables: ASTTa
         // source); a table of plain arms and calls takes the payload route,
         // where each call propagates.
         .If -> return types_view(program.registration_graph.interner, type_delta, normalized) == .Option(_) || (sema_stmt_return_if_builds_carrier(^type_delta, tables, value, return_type, program, environment, check) && sema_stmt_return_if_arms_fit_carrier(^type_delta, tables, value, return_type, program, environment, check))
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
+        // A typed literal names its own type, so one written with the
+        // carrier's head (`T?{None}`) is the carrier itself, not a payload.
+        .TypedLit -> {
+            typed_lit_view: ast_over_expr_typed_lit(tables, check.tables_own, value)
+            if typed_lit_view.head == .Val(head) {
+                return sema_stmt_return_types_are_carriers(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, head), required)
+            }
+            return false
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .EnumLit | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
     }
     if types_view(program.registration_graph.interner, type_delta, normalized) == {
         .Result(_, error) -> {
