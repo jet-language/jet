@@ -9088,13 +9088,20 @@ sema_effect_region_inferred: fn(type_table: Interner, type_delta: ^[InternerDelt
 // (sema_effect_library_irreversible_reached) is E0746 here unless its
 // declared row already met the wall with an irreversible Prelude effect. A
 // lambda's body and a call through a function value are no call of the block.
-sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], solved: [[String]], owner: Int, function: FnBody, span: Span, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
+sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[InternerDelta], nodes: [SemaEffectNode], inputs: [SemaEffectModuleInput], solved: [[String]], owner: Int, function: FnBody, span: Span, facts: SemaEffectCallIndex, module_facts: [SemaCallSiteFact], module_index: Int, diagnostics: ^[Diagnostic]) {
     walked: sema_effect_region_walk(type_table, ^type_delta, nodes, owner, function, span, "Transact", facts, module_facts, module_index)
     loop call in walked.memory_calls {
         target: sema_effect_node_index(facts.node_by_key, call.callee) ?? skip
         label: sema_effect_decl_label(call.callee)
+        // A package effect the callee's module declares irreversible, by
+        // its own row's name.
+        library: inputs[nodes[target].module_index].library_effects
         if nodes[target].has_declared_row {
             if nodes[target].declared.any(fn(effect_name) { sema_effect_vocabulary_irreversible(effect_name) }) { skip }
+            if sema_effect_package_irreversible_written(nodes[target].declared, library) == .Val(written) {
+                diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
+                skip
+            }
             if sema_effect_library_irreversible_reached(nodes, target) == .Val(written) {
                 diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
             }
@@ -9109,10 +9116,25 @@ sema_effect_check_transact_calls: fn(type_table: Interner, type_delta: ^[Interne
             break
         }
         if reported { skip }
+        if sema_effect_package_irreversible_written(solved[target], library) == .Val(written) {
+            diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
+            skip
+        }
         if sema_effect_library_irreversible_reached(nodes, target) == .Val(written) {
             diagnostics.push(sema_effect_transaction_wall_library_diagnostic(label, written, call.span))
         }
     }
+}
+
+// The written name of the first effect of `row` that `library_effects`
+// declares can't be rolled back (sema_effect_irreversible_named); None when
+// none does.
+sema_effect_package_irreversible_written: fn(row: [String], library_effects: [SemaLibraryEffectName]) -> String? {
+    loop effect_name in row {
+        if !sema_effect_irreversible_named(effect_name, library_effects) { skip }
+        return Val(sema_effect_library_written_name(effect_name, library_effects) ?? effect_name)
+    }
+    None
 }
 
 // Whether `effect_name` can't be rolled back, by the `irreversible` fact
@@ -9871,7 +9893,7 @@ sema_effect_check_module_passes_range: fn(type_table: Interner, modules: [SemaGr
     ^call_diags: [Diagnostic]{}
     loop module_index in from..<to {
         module_row: inputs[module_index]
-        sema_effect_check_module_regions(type_table, ^type_delta, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, module_row, module_index, source_indices[module_index], solved, calls, nodes, ^region_diags)
+        sema_effect_check_module_regions(type_table, ^type_delta, modules[module_row.module_index].functions, modules[module_row.module_index].call_facts, inputs, module_row, module_index, source_indices[module_index], solved, calls, nodes, ^region_diags)
         sema_effect_check_discarded(modules[module_row.module_index].call_facts, module_row, nodes, calls.node_by_key, calls.symbols, solved, ^call_diags)
         sema_effect_check_hole_headers(modules[module_row.module_index].call_facts, module_row, nodes, calls, solved, ^call_diags)
     }
@@ -10409,7 +10431,7 @@ sema_effect_shared_facts: fn(call_facts: [SemaCallSiteFact]) -> [SemaCallSiteFac
 // Every `#FX(…)` region of the functions of input module `module_index` stays
 // within its caps, and every `#Transact` block's calls within the transaction
 // wall.
-sema_effect_check_module_regions: fn(type_table: Interner, type_delta: ^[InternerDelta], functions: [FnBody], module_facts: [SemaCallSiteFact], module_row: SemaEffectModuleInput, module_index: Int, source_index: SemaEffectSourceIndex, solved: [[String]], calls: SemaEffectCallIndex, nodes: [SemaEffectNode], diagnostics: ^[Diagnostic]) {
+sema_effect_check_module_regions: fn(type_table: Interner, type_delta: ^[InternerDelta], functions: [FnBody], module_facts: [SemaCallSiteFact], inputs: [SemaEffectModuleInput], module_row: SemaEffectModuleInput, module_index: Int, source_index: SemaEffectSourceIndex, solved: [[String]], calls: SemaEffectCallIndex, nodes: [SemaEffectNode], diagnostics: ^[Diagnostic]) {
     ^region_diagnostics: [Diagnostic]{}
     loop function in functions {
         at: sema_effect_source_position(function, source_index) ?? skip
@@ -10433,7 +10455,7 @@ sema_effect_check_module_regions: fn(type_table: Interner, type_delta: ^[Interne
             }
         }
         loop span in source.transact_spans {
-            sema_effect_check_transact_calls(type_table, ^type_delta, nodes, solved, node_index, function, span, calls, module_facts, module_index, ^region_diagnostics)
+            sema_effect_check_transact_calls(type_table, ^type_delta, nodes, inputs, solved, node_index, function, span, calls, module_facts, module_index, ^region_diagnostics)
         }
     }
     sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, region_diagnostics)
