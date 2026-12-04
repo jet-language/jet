@@ -1662,25 +1662,28 @@ ir_close_temporary: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, spa
 }
 
 // `read` is a part of `base` (a field, a List element or a Map value), and
-// `base` is a fresh temporary (`make().rows.len()`, `make()[0]`) that ends
-// once the part is read. At the top level of the statement being built it
-// is held until the statement ends (ir_stmt) or an early exit leaves it
-// (ir_exit_statement_guards). Anywhere else the part is copied out
-// (ir_copy_value) and the temporary dropped now. A temporary that closes,
-// and a part with a drop and no clone, which a read moves out, are not
-// ended here.
+// `base` is a fresh temporary (`make().rows.len()`, `make()[0]`,
+// `(rx.receive() !! stop).id`) that ends once the part is read. At the top
+// level of the statement being built it is held until the statement ends
+// (ir_stmt) or an early exit leaves it (ir_exit_statement_guards). Anywhere
+// else the part is copied out (ir_copy_value) and the temporary ends now. A
+// temporary that closes closes once, before its drop, on either path. A part
+// with a drop and no clone, which a read moves out, is not ended here.
 ir_end_read_base: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, base: Int, read: Int, span: Span) -> Int {
-    if read < 0 || !b.fresh[base] || !ir_has_drop(m, b, base) || b.views.get(base) != None || ir_lent(b, base) {
+    if read < 0 || !b.fresh[base] || b.views.get(base) != None || ir_lent(b, base) {
         return read
     }
+    drops: ir_has_drop(m, b, base)
+    glue: ir_close_glue(^m, p, ^b, b.f.slot_type[base], false, span)
+    if ir_failed(b) || (glue < 0 && !drops) { return read }
     if ir_has_drop(m, b, read) && ir_row_lacks_clone(^m, p, b.f.slot_type[read]) { return read }
-    if ir_close_glue(^m, p, ^b, b.f.slot_type[base], false, span) >= 0 || ir_failed(b) { return read }
     if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
         b.fresh[base] = false
-        ir_hold_statement_guard(^b, base, -1, true)
+        ir_hold_statement_guard(^b, base, glue, drops)
         return read
     }
     copied: ir_copy_value(^m, p, ^b, read, span)
+    if glue >= 0 { ir_close_call(^b, glue, base) }
     ir_release(m, ^b, base)
     b.fresh[copied] = true
     copied

@@ -5354,9 +5354,9 @@ uses `^` for write arguments and optional `^^name` for whole-name takes).
 `Shared` and `Cell` retain their synchronized and local-only semantics.
 
 The example and golden output are `Examples/Concurrency/FreezeCapture.jet`
-and `freeze_capture.out`; UI fixtures are
-`Tests/UI/frozen_write.jet`, `frozen_capture_use_after_move.jet`, and
-`freeze_shared_source.jet`.
+and `FreezeCapture.out`; the UI fixtures of every freeze refusal are
+`Tests/UI/task_freeze_*.jet`, and those of the detach rules below are
+`Tests/UI/task_detach_*.jet`.
 
 ### Task completion and cancellation
 
