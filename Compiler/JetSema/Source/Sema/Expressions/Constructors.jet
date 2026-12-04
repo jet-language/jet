@@ -4076,8 +4076,8 @@ sema_expression_typed_literal_single_value: fn(type_delta: ^[InternerDelta], tab
     }
     if sema_expr_is_numeric(program.registration_graph.interner, type_delta, result_head) {
         if sema_expression_numeric_carrier_leaf(program.registration_graph.interner, type_delta, checked.ty) == .Val(src_leaf) {
-            if src_leaf == "F16" {
-                checked = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.PreciseBuiltin{type_name: "F16", function: "to_float", args: [TExpr]{checked}}, checked.span)
+            if sema_expression_low_float_leaf(src_leaf) {
+                checked = sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_FLOAT, TExprKind.PreciseBuiltin{type_name: src_leaf, function: "to_float", args: [TExpr]{checked}}, checked.span)
             } else {
                 getter: ast_add_expr_method_call(^check.tables_own, ExprNode{id: value.id}, NAME_GET, ast_over_expr_span(tables, check.tables_own, value), [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
                 checked = sema_check_expression(^type_delta, tables, getter, type_none(), program, environment, ^check) ?? return None
@@ -4125,24 +4125,29 @@ sema_expression_typed_literal_single_value: fn(type_delta: ^[InternerDelta], tab
     sema_expr_expected_owned(^type_delta, typed, expected, environment, program, ^check.diagnostics)
 }
 
-// Leaf name of a core.math scalar carrier struct (`F16` or fixed-endian
-// `U16be`..`F64le`), or None for any other type.
+// Leaf name of a core.math scalar carrier struct (the low floats `F16` and
+// `BF16`, or fixed-endian `U16be`..`F64le`), or None for any other type.
 sema_expression_numeric_carrier_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
     unwrapped: sema_expr_unwrap_tag(type_table, type_delta, ty)
     if types_view(type_table, type_delta, unwrapped) == .Named(name) {
         ^leaf: name
         if name.cut_last(".") == .Val(parts) { leaf = parts.after }
-        if leaf == "F16" || leaf == "U16be" || leaf == "U16le" || leaf == "U32be" || leaf == "U32le" || leaf == "U64be" || leaf == "U64le" || leaf == "I16be" || leaf == "I16le" || leaf == "I32be" || leaf == "I32le" || leaf == "I64be" || leaf == "I64le" || leaf == "F32be" || leaf == "F32le" || leaf == "F64be" || leaf == "F64le" {
+        if sema_expression_low_float_leaf(leaf) || leaf == "U16be" || leaf == "U16le" || leaf == "U32be" || leaf == "U32le" || leaf == "U64be" || leaf == "U64le" || leaf == "I16be" || leaf == "I16le" || leaf == "I32be" || leaf == "I32le" || leaf == "I64be" || leaf == "I64le" || leaf == "F32be" || leaf == "F32le" || leaf == "F64be" || leaf == "F64le" {
             return Val(leaf)
         }
     }
     None
 }
 
-// Native host scalar type corresponding to `F16` or a fixed-endian carrier.
+// Whether carrier `leaf` is a low float (`F16`, `BF16`): a number whose
+// operations widen to Float through its core.math role functions
+// (`F16FromFloat`, `BF16ToFloat`, ...) rather than a `get`/`new` pair.
+sema_expression_low_float_leaf: fn(leaf: String) -> Bool { leaf == "F16" || leaf == "BF16" }
+
+// Native host scalar type corresponding to a low float or a fixed-endian carrier.
 sema_expression_numeric_carrier_scalar: fn(leaf: String) -> TypeID {
     if leaf == {
-        "F16" | "F64be" | "F64le" -> TYPE_ID_FLOAT
+        "F16" | "BF16" | "F64be" | "F64le" -> TYPE_ID_FLOAT
         "F32be" | "F32le" -> TYPE_ID_FLOAT32
         "U16be" | "U16le" -> TYPE_ID_U16
         "U32be" | "U32le" -> TYPE_ID_U32
@@ -4157,18 +4162,19 @@ sema_expression_numeric_carrier_scalar: fn(leaf: String) -> TypeID {
 // Whether `leaf` is one of the 16 fixed-endian numeric carrier types.
 sema_expression_endian_leaf: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
     leaf: sema_expression_numeric_carrier_leaf(type_table, type_delta, ty) ?? return None
-    if leaf == "F16" { return None }
+    if sema_expression_low_float_leaf(leaf) { return None }
     Val(leaf)
 }
 
-// Construct `F16{arg}` or `U16be{arg}`..`F64le{arg}` by converting `arg` to
-// the carrier's native scalar type and encoding it into the carrier struct.
+// Construct `F16{arg}`, `BF16{arg}` or `U16be{arg}`..`F64le{arg}` by
+// converting `arg` to the carrier's native scalar type and encoding it into
+// the carrier struct.
 sema_expression_numeric_carrier_construct: fn(type_delta: ^[InternerDelta], tables: ASTTables, leaf: String, result_head: TypeID, arg: ExprNode, word: String?, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
     native_ty: sema_expression_numeric_carrier_scalar(leaf)
     if type_is_none(native_ty) { return None }
-    if leaf == "F16" {
+    if sema_expression_low_float_leaf(leaf) {
         native_val: sema_expression_typed_literal_single_value(^type_delta, tables, native_ty, native_ty, arg, word, false, span, native_ty, program, environment, ^check) ?? return None
-        encoded: sema_tree_node(program.registration_graph.interner, type_delta, result_head, TExprKind.PreciseBuiltin{type_name: "F16", function: "from_float", args: [TExpr]{native_val}}, span)
+        encoded: sema_tree_node(program.registration_graph.interner, type_delta, result_head, TExprKind.PreciseBuiltin{type_name: leaf, function: "from_float", args: [TExpr]{native_val}}, span)
         return sema_expr_expected_owned(^type_delta, encoded, expected, environment, program, ^check.diagnostics)
     }
     typed_arg: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(native_ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, native_ty)) }, TypedLitBody.Value{value: arg}, span, AST_NODE_GENERATED)

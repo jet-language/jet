@@ -1,0 +1,42 @@
+// The low-precision floats round-trip and compute with one meaning on every
+// level: F16 and BF16 round each operation once to nearest-even, and the 8-bit
+// storage formats F8E4M3 and F8E5M2 convert both ways exactly.
+FOLDED_BF16: #run BF16.from_float(0.1).to_bits()
+
+FOLDED_E4M3: #run F8E4M3.from_float(0.3).to_bits()
+
+run: fn() {
+    h: F16{0.1}
+    g: F16{3.0}
+    print("f16 {h} bits {h.to_bits()} back {F16.from_bits(h.to_bits())} f32 {h.to_f32()} from_f32 {F16.from_f32(h.to_f32()).to_bits()}")
+    print("f16 ops {h + g} {g - h} {h * g} {g / h} {-g} {h < g} {h == F16{0.1}}")
+    print("f16 edges {F16{65504.0}} {F16{65520.0}} {F16.from_bits(U16{1})} {F16{1.0e-8}}")
+
+    b: BF16{0.1}
+    c: BF16{3.0}
+    print("bf16 {b} bits {b.to_bits()} back {BF16.from_bits(b.to_bits())} f32 {b.to_f32()} from_f32 {BF16.from_f32(b.to_f32()).to_bits()}")
+    print("bf16 ops {b + c} {c - b} {b * c} {c / b} {-c} {b < c} {b == BF16{0.1}}")
+    print("bf16 ties {(BF16{1.0} + BF16{0.00390625}).to_bits()} {(BF16{1.0} + BF16{0.01171875}).to_bits()} widen {Float{b + c}}")
+    print("bf16 edges {BF16.from_bits(U16{0x7F7F})} {BF16{3.4e38}} {BF16.from_bits(U16{1})} folded {FOLDED_BF16}")
+
+    e4: F8E4M3.from_float(0.3)
+    print("e4m3 {e4} bits {e4.to_bits()} back {F8E4M3.from_bits(e4.to_bits())} f32 {e4.to_f32()}")
+    print("e4m3 edges {F8E4M3.from_float(448.0)} {F8E4M3.from_float(464.0)} {F8E4M3.from_float(465.0)} {F8E4M3.from_float(-1.0 / 0.0)} {F8E4M3.from_bits(U8{1})} folded {FOLDED_E4M3}")
+    e5: F8E5M2.from_f32(F32{0.3})
+    print("e5m2 {e5} bits {e5.to_bits()} back {F8E5M2.from_bits(e5.to_bits())} f32 {e5.to_f32()}")
+    print("e5m2 edges {F8E5M2.from_float(57344.0)} {F8E5M2.from_float(61440.0)} {F8E5M2.from_float(-1.0 / 0.0)} {F8E5M2.from_bits(U8{1})}")
+    print("debug {b.debug()} {e4.debug()} {e5.debug()} e4m3 from_f32 {F8E4M3.from_f32(F32{0.3}).to_bits()}")
+
+    ^round_trips: 0
+    loop i in 0..<256 {
+        e4m3: F8E4M3.from_bits(wrapping(U8{i}))
+        if F8E4M3.from_float(e4m3.to_float()).to_bits() == e4m3.to_bits() { round_trips += 1 }
+        e5m2: F8E5M2.from_bits(wrapping(U8{i}))
+        if F8E5M2.from_float(e5m2.to_float()).to_bits() == e5m2.to_bits() { round_trips += 1 }
+    }
+    loop i in 0..<65536 {
+        bf: BF16.from_bits(wrapping(U16{i}))
+        if BF16.from_float(bf.to_float()).to_bits() == bf.to_bits() { round_trips += 1 }
+    }
+    print("round trips {round_trips} of {256 * 2 + 65536}")
+}

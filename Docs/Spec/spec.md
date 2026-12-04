@@ -384,9 +384,18 @@ vocabulary](vocabulary.md).
   `Quaternion{1 + 2i + 3j + 4k}` a `Quaternion`
   whose `*` operator computes the Hamilton product and whose
   `Quaternion.from_axis_angle` and `.rotate(Vec3)` perform 3D rotations.
-- `F16` represents IEEE 754 binary16 half-precision floats (`F16{1.5}` constructs
-  and displays `1.5`, with exact round-to-nearest-even conversion to and from
-  `Float` and `F32`). Fixed-endian numeric types (`U16be`/`U16le`,
+- `F16` (IEEE 754 binary16) and `BF16` (bfloat16: binary32's sign and 8-bit
+  exponent with a 7-bit fraction) are low-precision float numbers: `F16{1.5}`
+  and `BF16{1.5}` construct and display `1.5`, conversion to and from `Float`
+  and `F32` rounds to nearest-even and reads back exactly, and each `+`, `-`,
+  `*`, `/` and unary `-` computes in `Float` and rounds the exact result once,
+  so it is the correctly rounded operation on every level. `F8E4M3` and
+  `F8E5M2` are the OCP 8-bit storage formats: `from_float`/`from_f32` and
+  `to_float`/`to_f32` convert, `from_bits`/`to_bits` give the byte, and they
+  carry no arithmetic. `F8E5M2` keeps IEEE infinities and NaNs (largest
+  finite value 57344); `F8E4M3` has no infinity and one NaN pattern per sign,
+  so its largest finite value is 448 and an infinity or a value that rounds
+  past 448 converts to NaN. Fixed-endian numeric types (`U16be`/`U16le`,
   `U32be`/`U32le`, `U64be`/`U64le`, `I16be`/`I16le`, `I32be`/`I32le`,
   `I64be`/`I64le`, `F32be`/`F32le`, `F64be`/`F64le`) store their value in the
   declared wire byte order with natural scalar size and alignment in structs

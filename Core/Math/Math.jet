@@ -10335,7 +10335,12 @@ impl Quaternion.DSL {
 }
 
 // =============================================================================
-// F16 (IEEE 754 binary16 half-precision floating-point)
+// Low-precision floats. F16 (IEEE 754 binary16) and BF16 (bfloat16: binary32's
+// sign and 8-bit exponent with a 7-bit fraction) are numbers: each operation
+// computes in Float and rounds the exact result to nearest-even, so `a + b`
+// equals the correctly rounded sum on every level. F8E4M3 and F8E5M2 (the OCP
+// 8-bit formats) are storage only: they convert to and from Float and F32 and
+// carry no arithmetic.
 // =============================================================================
 
 F16: struct {
@@ -10391,86 +10396,228 @@ F16: struct {
 }
 
 #Builtin.Role(.F16FromFloat) priv __f16_from_float: fn(value: Float) -> F16 {
-    u: wrapping(U64{__to_bits_i64(value)})
-    sign: (u >> U64{63}) & U64{1}
-    exp: Int{(u >> U64{52}) & U64{0x7FF}}
-    frac: u & U64{0xFFFFFFFFFFFFF}
-    sign_bits: sign << U64{15}
-    if exp == 0x7FF {
-        if frac != 0 {
-            payload: (frac >> U64{42}) & U64{0x1FF}
-            return F16{bits: wrapping(U16{sign_bits | U64{0x7E00} | payload})}
-        }
-        return F16{bits: wrapping(U16{sign_bits | U64{0x7C00}})}
-    }
-    if exp == 0 {
-        return F16{bits: wrapping(U16{sign_bits})}
-    }
-    unbiased: exp - 1023
-    if unbiased > 15 {
-        return F16{bits: wrapping(U16{sign_bits | U64{0x7C00}})}
-    }
-    if unbiased >= -14 {
-        ^h_exp: U64{unbiased + 15}
-        ^mant: frac >> U64{42}
-        round_bit: (frac >> U64{41}) & U64{1}
-        sticky: (frac & ((U64{1} << U64{41}) - U64{1})) != 0
-        if round_bit == 1 && (sticky || (mant & U64{1}) == 1) {
-            mant += U64{1}
-            if mant == 1024 {
-                mant = U64{0}
-                h_exp += U64{1}
-                if h_exp >= 31 {
-                    return F16{bits: wrapping(U16{sign_bits | U64{0x7C00}})}
-                }
-            }
-        }
-        return F16{bits: wrapping(U16{sign_bits | (h_exp << U64{10}) | mant})}
-    }
-    if unbiased >= -25 {
-        sig: (U64{1} << U64{52}) | frac
-        shift: U64{28 - unbiased}
-        ^mant: sig >> shift
-        round_shift: shift - U64{1}
-        round_bit: (sig >> round_shift) & U64{1}
-        sticky: (sig & ((U64{1} << round_shift) - U64{1})) != 0
-        if round_bit == 1 && (sticky || (mant & U64{1}) == 1) {
-            mant += U64{1}
-        }
-        return F16{bits: wrapping(U16{sign_bits | mant})}
-    }
-    F16{bits: wrapping(U16{sign_bits})}
+    F16{bits: wrapping(U16{__low_float_encode(value, 5, 10, false)})}
 }
 
 #Builtin.Role(.F16ToFloat) priv __f16_to_float: fn(value: F16) -> Float {
-    bits: U64{value.bits}
-    sign: (bits >> U64{15}) & U64{1}
-    exp: (bits >> U64{10}) & U64{0x1F}
-    frac: bits & U64{0x3FF}
-    sign64: sign << U64{63}
-    if exp == 0 {
-        if frac == 0 {
-            return __from_bits_i64(wrapping(I64{sign64}))
+    __low_float_decode(Int{value.bits}, 5, 10, false)
+}
+
+BF16: struct {
+    bits: U16,
+
+    from_bits: fn(bits: U16) -> BF16 { BF16{bits: bits} }
+
+    to_bits: fn(self) -> U16 { self.bits }
+
+    from_float: fn(value: Float) -> BF16 { __bf16_from_float(value) }
+
+    from_f32: fn(value: F32) -> BF16 { __bf16_from_float(Float.from_f32(value)) }
+
+    to_float: fn(self) -> Float { __bf16_to_float(self) }
+
+    to_f32: fn(self) -> F32 { F32{__bf16_to_float(self)} }
+
+    impl Display {
+        display: fn(self) -> String { "{__bf16_to_float(self)}" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "{__bf16_to_float(self)}" }
+    }
+
+    impl Add {
+        add: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) + __bf16_to_float(rhs)) }
+    }
+
+    impl Sub {
+        sub: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) - __bf16_to_float(rhs)) }
+    }
+
+    impl Mul {
+        mul: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) * __bf16_to_float(rhs)) }
+    }
+
+    impl Div {
+        div: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) / __bf16_to_float(rhs)) }
+    }
+
+    impl Neg {
+        neg: fn(self) -> BF16 { __bf16_from_float(-__bf16_to_float(self)) }
+    }
+
+    impl Equatable {
+        equal: fn(self, rhs: BF16) -> Bool { __bf16_to_float(self) == __bf16_to_float(rhs) }
+    }
+
+    impl Comparable {
+        compare: fn(self, rhs: BF16) -> Ordering { __bf16_to_float(self) <=> __bf16_to_float(rhs) }
+    }
+}
+
+#Builtin.Role(.BF16FromFloat) priv __bf16_from_float: fn(value: Float) -> BF16 {
+    BF16{bits: wrapping(U16{__low_float_encode(value, 8, 7, false)})}
+}
+
+#Builtin.Role(.BF16ToFloat) priv __bf16_to_float: fn(value: BF16) -> Float {
+    __low_float_decode(Int{value.bits}, 8, 7, false)
+}
+
+// OCP E4M3: 4 exponent bits (bias 7) and 3 fraction bits. It has no
+// infinity and one NaN pattern per sign (all ones), so its largest finite
+// value is 448; a value that rounds past it, and an infinity, convert to NaN.
+F8E4M3: struct {
+    bits: U8,
+
+    from_bits: fn(bits: U8) -> F8E4M3 { F8E4M3{bits: bits} }
+
+    to_bits: fn(self) -> U8 { self.bits }
+
+    from_float: fn(value: Float) -> F8E4M3 { F8E4M3{bits: wrapping(U8{__low_float_encode(value, 4, 3, true)})} }
+
+    from_f32: fn(value: F32) -> F8E4M3 { F8E4M3.from_float(Float.from_f32(value)) }
+
+    to_float: fn(self) -> Float { __low_float_decode(Int{self.bits}, 4, 3, true) }
+
+    to_f32: fn(self) -> F32 { F32{self.to_float()} }
+
+    impl Display {
+        display: fn(self) -> String { "{self.to_float()}" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "{self.to_float()}" }
+    }
+}
+
+// OCP E5M2: binary16's sign and 5-bit exponent with a 2-bit fraction, with
+// IEEE infinities and NaNs; its largest finite value is 57344.
+F8E5M2: struct {
+    bits: U8,
+
+    from_bits: fn(bits: U8) -> F8E5M2 { F8E5M2{bits: bits} }
+
+    to_bits: fn(self) -> U8 { self.bits }
+
+    from_float: fn(value: Float) -> F8E5M2 { F8E5M2{bits: wrapping(U8{__low_float_encode(value, 5, 2, false)})} }
+
+    from_f32: fn(value: F32) -> F8E5M2 { F8E5M2.from_float(Float.from_f32(value)) }
+
+    to_float: fn(self) -> Float { __low_float_decode(Int{self.bits}, 5, 2, false) }
+
+    to_f32: fn(self) -> F32 { F32{self.to_float()} }
+
+    impl Display {
+        display: fn(self) -> String { "{self.to_float()}" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "{self.to_float()}" }
+    }
+}
+
+// The bits of `value` rounded to nearest-even in a binary float of
+// `exponent` exponent bits and `fraction` fraction bits. An IEEE format
+// keeps its top exponent for infinities and NaNs (a NaN stays quiet and keeps
+// its payload's top bits); a `finite_only` one spends it on normals but the
+// all-ones pattern, its NaN, which an infinity and an overflow become.
+// Float subnormals are far below every such format's range and round to zero.
+priv __low_float_encode: fn(value: Float, exponent: Int, fraction: Int, finite_only: Bool) -> Int {
+    u: wrapping(U64{__to_bits_i64(value)})
+    sign: Int{(u >> U64{63}) & U64{1}}
+    exp: Int{(u >> U64{52}) & U64{0x7FF}}
+    frac: u & U64{0xFFFFFFFFFFFFF}
+    bias: (1 << (exponent - 1)) - 1
+    top: (1 << exponent) - 1
+    mant_mask: (1 << fraction) - 1
+    sign_bits: sign << (exponent + fraction)
+    infinity: sign_bits | (top << fraction)
+    nan: if finite_only { infinity | mant_mask } else { infinity | (1 << (fraction - 1)) }
+    if exp == 0x7FF {
+        if frac != U64{0} && !finite_only {
+            return nan | (Int{frac >> U64{52 - fraction}} & ((1 << (fraction - 1)) - 1))
         }
-        ^m: frac
-        ^e: -14
-        norm_bit: U64{0x400}
-        loop m < norm_bit {
-            m = m << U64{1}
+        return if finite_only { nan } else { infinity }
+    }
+    if exp == 0 { return sign_bits }
+    unbiased: exp - 1023
+    overflow: if finite_only { nan } else { infinity }
+    if unbiased > top - bias { return overflow }
+    if unbiased >= 1 - bias {
+        ^field: unbiased + bias
+        ^mant: Int{frac >> U64{52 - fraction}}
+        round_bit: Int{(frac >> U64{51 - fraction}) & U64{1}}
+        sticky: (frac & ((U64{1} << U64{51 - fraction}) - U64{1})) != U64{0}
+        if round_bit == 1 && (sticky || (mant & 1) == 1) {
+            mant += 1
+            if mant > mant_mask {
+                mant = 0
+                field += 1
+            }
+        }
+        if field > top || (field == top && (!finite_only || mant == mant_mask)) { return overflow }
+        return sign_bits | (field << fraction) | mant
+    }
+    if unbiased >= -bias - fraction {
+        sig: (U64{1} << U64{52}) | frac
+        shift: 53 - bias - fraction - unbiased
+        ^mant: Int{sig >> U64{shift}}
+        round_bit: Int{(sig >> U64{shift - 1}) & U64{1}}
+        sticky: (sig & ((U64{1} << U64{shift - 1}) - U64{1})) != U64{0}
+        if round_bit == 1 && (sticky || (mant & 1) == 1) { mant += 1 }
+        return sign_bits | mant
+    }
+    sign_bits
+}
+
+// The exact Float value of `bits` in the format __low_float_encode writes.
+priv __low_float_decode: fn(bits: Int, exponent: Int, fraction: Int, finite_only: Bool) -> Float {
+    bias: (1 << (exponent - 1)) - 1
+    top: (1 << exponent) - 1
+    mant_mask: (1 << fraction) - 1
+    sign64: U64{(bits >> (exponent + fraction)) & 1} << U64{63}
+    field: (bits >> fraction) & top
+    mant: bits & mant_mask
+    if field == 0 {
+        if mant == 0 { return __from_bits_i64(wrapping(I64{sign64})) }
+        ^m: mant
+        ^e: 1 - bias
+        loop m <= mant_mask {
+            m = m << 1
             e -= 1
         }
-        m = m & U64{0x3FF}
-        out_bits: sign64 | (U64{e + 1023} << U64{52}) | (m << U64{42})
-        return __from_bits_i64(wrapping(I64{out_bits}))
+        return __from_bits_i64(wrapping(I64{sign64 | (U64{e + 1023} << U64{52}) | (U64{m & mant_mask} << U64{52 - fraction})}))
     }
-    if exp == 31 {
-        if frac == 0 {
-            return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52})}))
-        }
-        return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52}) | (frac << U64{42})}))
+    if field == top && (!finite_only || mant == mant_mask) {
+        return __from_bits_i64(wrapping(I64{sign64 | (U64{0x7FF} << U64{52}) | (U64{mant} << U64{52 - fraction})}))
     }
-    out_bits: sign64 | ((exp + U64{1008}) << U64{52}) | (frac << U64{42})
-    __from_bits_i64(wrapping(I64{out_bits}))
+    __from_bits_i64(wrapping(I64{sign64 | (U64{field - bias + 1023} << U64{52}) | (U64{mant} << U64{52 - fraction})}))
+}
+
+#Test("low floats round to nearest-even and read back their exact value") {
+    assert_eq(F16.from_float(1.5).to_bits(), U16{0x3E00})
+    assert_eq(F16.from_float(65520.0).to_bits(), U16{0x7C00})
+    assert_eq(F16.from_bits(U16{0x0001}).to_float(), 0.000000059604644775390625)
+    assert_eq(BF16.from_float(1.0).to_bits(), U16{0x3F80})
+    assert_eq(BF16.from_float(PI).to_bits(), U16{0x4049})
+    assert_eq(BF16.from_float(1.0 / 3.0).to_bits(), U16{0x3EAB})
+    assert_eq(BF16.from_bits(U16{0x7F7F}).to_float(), 3.3895313892515355e38)
+    assert_eq((BF16{1.0} + BF16{0.00390625}).to_bits(), U16{0x3F80})
+    assert_eq((BF16{3.0} / BF16{2.0}).to_float(), 1.5)
+    assert_eq(F8E4M3.from_float(448.0).to_bits(), U8{0x7E})
+    assert_eq(F8E4M3.from_float(464.0).to_bits(), U8{0x7E})
+    assert(is_nan(F8E4M3.from_float(465.0).to_float()))
+    assert(is_nan(F8E4M3.from_float(INFINITY).to_float()))
+    assert_eq(F8E4M3.from_bits(U8{0x01}).to_float(), 0.001953125)
+    assert_eq(F8E5M2.from_float(57344.0).to_bits(), U8{0x7B})
+    assert_eq(F8E5M2.from_float(61440.0).to_bits(), U8{0x7C})
+    assert_eq(F8E5M2.from_bits(U8{0x01}).to_float(), 0.0000152587890625)
+    loop i in 0..<256 {
+        e4m3: F8E4M3.from_bits(wrapping(U8{i})).to_float()
+        if !is_nan(e4m3) { assert_eq(Int{F8E4M3.from_float(e4m3).to_bits()}, i) }
+        e5m2: F8E5M2.from_bits(wrapping(U8{i})).to_float()
+        if !is_nan(e5m2) { assert_eq(Int{F8E5M2.from_float(e5m2).to_bits()}, i) }
+    }
 }
 
 // =============================================================================
