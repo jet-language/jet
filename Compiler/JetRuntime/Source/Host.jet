@@ -3,10 +3,11 @@
 // All state is protected by the same lock, including the cached TTY fact.
 // The runtime object's init/fini arrays own startup and normal-exit draining.
 // Layout: lock @0, stdout length @8, TTY @16, a print line's elision @24,
-// ioctl scratch @32, the program-main word @112 (HOST_PROGRAM_MAIN), the
-// latest stdout write failure @120 (HOST_STDOUT_FAILURE), HOST_STDOUT_BYTES
-// stdout bytes @128, then the number formatting workspace
-// (HOST_FORMAT_SCRATCH). The mapping is process-lifetime runtime metadata.
+// ioctl scratch @32, the failed-print claim @104 (HOST_PRINT_FAILED), the
+// program-main word @112 (HOST_PROGRAM_MAIN), the latest stdout write
+// failure @120 (HOST_STDOUT_FAILURE), HOST_STDOUT_BYTES stdout bytes @128,
+// then the number formatting workspace (HOST_FORMAT_SCRATCH). The mapping
+// is process-lifetime runtime metadata.
 ^host_root: I64{0}
 
 // The stdout buffer's bytes: a file or pipe is written 64 KiB at a time, a
@@ -26,6 +27,11 @@ HOST_STDOUT_FAILURE: I64{120}
 // (jet_rt_stdout_flush). A host that loads the runtime as a library keeps
 // its own exit status.
 HOST_PROGRAM_MAIN: I64{112}
+
+// The thread id of the first print whose stdout write failed
+// (host_print_failed): one claim wins, so the process writes one
+// `error: stdout:` line however many tasks print at once.
+HOST_PRINT_FAILED: I64{104}
 
 // Where a print holding the output lock formats a Float's shortest digits
 // (Display.jet display_scratch): its DISPLAY_SCRATCH_BYTES follow the
@@ -383,6 +389,15 @@ HOST_EXIT_BROKEN_PIPE: I64{141}
 host_print_failed: fn(failure: I64) {
     if (failure == I64{0} || host_stdout_direct != I64{0}) {
         return
+    }
+    if (host_root != I64{0}) {
+        tid: thread_tid()
+        owner: sync_cas(wrapping(host_root + HOST_PRINT_FAILED), I64{0}, tid)
+        if (owner != I64{0} && owner != tid) {
+            // Another thread's failed print owns the report and the exit:
+            // park until its exit_group ends the process, writing nothing.
+            loop { ^_: trap_syscall(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+        }
     }
     status: if (failure == HOST_EPIPE) { HOST_EXIT_BROKEN_PIPE } else { EXIT_USER_ERROR }
     line: jet_rt_string_builder_new()
