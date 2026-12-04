@@ -120,6 +120,7 @@ jet_driver_find_module_import_target: fn(ast_names: NameTable,
                 return None
             }
         }
+        jet_driver_dependency_shadow_check(source_units, source_unit, module_name, span, ^diagnostics)
         candidate_paths: [String]{"{selected_dependency.name}.jet", "{selected_dependency.name}/run.jet"}
         // Only this lookup's own problems stop the fallbacks; earlier imports' errors don't.
         lookup_start: diagnostics.len()
@@ -164,6 +165,22 @@ jet_driver_find_module_import_target: fn(ast_names: NameTable,
     searched: jet_driver_searched_paths("", candidate_paths)
     diagnostics.push(jet_driver_diagnostic("E0603", span, "can't find module `{module_name}`", "searched the package root `{if root_prefix == "" { "./" } else { root_prefix }}` for {searched}, then the package's declared modules, and `{module_name}` is not a declared dependency", "create `{root_prefix}{module_name}.jet`, or declare `{module_name}` as a dependency in `deps:`"))
     None
+}
+
+// A declared dependency is consulted before the importer's own root, so a
+// module file of the dependency's name there (`greet.jet`, `Greet.jet`,
+// `greet/run.jet`) is one `use greet` can never reach: the dependency
+// silently wins over it (L0538). The importer itself is no shadow: a file
+// named for the dependency may import it.
+jet_driver_dependency_shadow_check: fn(source_units: [JetDriverSourceUnit], source_unit: JetDriverSourceUnit, module_name: String, span: Span, diagnostics: ^[Diagnostic]) {
+    if source_unit.embedded { return }
+    pascal_path: jet_driver_pascal_segment(module_name)
+    candidate_paths: [String]{"{module_name}.jet", "{pascal_path}.jet", "{module_name}/run.jet", "{pascal_path}/run.jet"}
+    loop unit in source_units {
+        if unit.root_index != source_unit.root_index || unit.relative_path == source_unit.relative_path || !candidate_paths.contains(unit.relative_path) { skip }
+        diagnostics.push(jet_driver_diagnostic("L0538", span, "The dependency `{module_name}` silently shadows the local module file `{unit.relative_path}`", "Two names in scope share `{module_name}`: `use {module_name}` always takes the declared dependency, so the local file of that name is never the module a reader may expect.", "Rename `{unit.relative_path}`, or give the dependency another name in `deps:` and import it by that name."))
+        return
+    }
 }
 
 // An unquoted module name is searched for from the package root down, so a
