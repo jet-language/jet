@@ -132,7 +132,7 @@ making the long form the only path.
 | Teach first | Keep beside it as expert |
 | --- | --- |
 | `#CLI` typed entry arguments | Raw `process.args()` walks |
-| `para_map` / `task.group` | Hand-rolled channels, tasks, and joins |
+| `para_map` / `#Task(.Group)` | Hand-rolled channels, tasks, and joins |
 | `files.open(...).lines()` streaming | Materializing all file text before processing |
 
 [`Basics/FirstHour.jet`](Basics/FirstHour.jet) and its

@@ -227,7 +227,7 @@ meaning, plus an optional live event projection:
   out of this source-authoring surface. Facts include module scope, associated
   types, canonical method signatures, required/default status, effect row, and
   source span.
-- `task_flows` contains `task` spawn/join/channel and `task.group` facts for
+- `task_flows` contains `task` spawn/join/channel and `#Task(.Group)` facts for
   asynchronous rails.
 
 Rails are display facts only. They project control flow, data flow, fallible

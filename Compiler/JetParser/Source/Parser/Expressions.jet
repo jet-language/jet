@@ -2177,8 +2177,8 @@ parser_task_spawn: fn(state: ^JetParserState, head: Span, take_names: [NamedSpan
     parser_task_call(^state, head, TaskForm.Spawn, head, body_lambda, body_span)
 }
 
-// Only the complete `task` surface spawns: `task {`, `task ^^name`, a
-// `task.all/race/any/group/timeout` selector, or an atom or control operand.
+// Only the complete `task` surface spawns: `task {`, `task ^^name`,
+// `task.timeout`, or an atom or control operand.
 // Followed by `(`, `[`, another `.`, or an operator, `task` is an ordinary name.
 parser_task_surface_ahead: fn(state: ^JetParserState) -> Bool {
     next: parser_kind_at(^state, 1)
@@ -2192,9 +2192,7 @@ parser_task_surface_ahead: fn(state: ^JetParserState) -> Bool {
     }
     if next == TOKEN_DOT {
         selector: parser_lookahead(^state, 2)
-        if selector.kind != TOKEN_IDENT { return false }
-        name: parser_value(state, selector)
-        return name == "all" || name == "race" || name == "any" || name == "group" || name == "timeout"
+        return selector.kind == TOKEN_IDENT && parser_value(state, selector) == "timeout"
     }
     if next == TOKEN_LPAREN || next == TOKEN_LBRACKET || next == TOKEN_MINUS || next == TOKEN_BANG || next == TOKEN_TILDE || next == TOKEN_STAR || next == TOKEN_AMP {
         return false
@@ -2202,29 +2200,18 @@ parser_task_surface_ahead: fn(state: ^JetParserState) -> Bool {
     parser_starts_expression(next)
 }
 
-// One `task` word owns single-task
-// spawn (`task { … }`, `task name.move() { … }`, `task value`), `task.timeout(d)`
-// and the `all`/`race`/`any` combinators. Named `task.all` branches build a
-// tuple, positional ones a list; mixing the two is E1117.
+// One `task` word owns single-task spawn (`task { … }`, `task ^^name { … }`,
+// `task value`) and `task.timeout(d)`.
 parser_parse_task_surface: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
     head: parser_bump(^state).span
     if parser_current_kind(^state) == TOKEN_DOT {
         parser_bump(^state)
         selector: parser_expect_name(^state, "after `task.`")
-        name: parser_value(state, selector)
-        if name == "group" {
-            parser_add_error(^state, selector.span, "`task.group` is a statement, not a value", "a task group owns a block and its children until the closing brace", "write `task.group name {{ … }}`")
-            unit_id: parser_node_id(^state)
-            return ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], head, unit_id), span: head}
-        }
-        if name == "timeout" {
-            parser_expect(^state, TOKEN_LPAREN, "after `task.timeout`")
-            argument: parser_parse_expression(^state, 1, depth + 1)
-            close: parser_expect(^state, TOKEN_RPAREN, "to finish `task.timeout`")
-            span: parser_cover(head, close.span)
-            return ParsedExpr{expr: parser_task_call(^state, head, TaskForm.Timeout, selector.span, argument.expr.move(), argument.span), span: span}
-        }
-        return parser_parse_task_branches(^state, depth, head, name, selector.span, false)
+        parser_expect(^state, TOKEN_LPAREN, "after `task.timeout`")
+        argument: parser_parse_expression(^state, 1, depth + 1)
+        close: parser_expect(^state, TOKEN_RPAREN, "to finish `task.timeout`")
+        span: parser_cover(head, close.span)
+        return ParsedExpr{expr: parser_task_call(^state, head, TaskForm.Timeout, selector.span, argument.expr.move(), argument.span), span: span}
     }
     // `task ^^name { … }` consumes one enclosing binding.
     take_names: parser_parse_task_take_names(^state)
@@ -2243,10 +2230,9 @@ parser_parse_task_take_names: fn(state: ^JetParserState) -> [NamedSpan] {
     take_names
 }
 
-// The braced branches of a task combinator: `all`, `race` or `any`. Branches
-// are separated by commas; `line_separated` (the `#Task` marker) also takes
-// one branch per line.
-parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, name: String, selector_span: Span, line_separated: Bool) -> ParsedExpr {
+// The braced branches of a `#Task` mode: `all`, `race` or `any`. Branches
+// are separated by commas or lines.
+parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, name: String, selector_span: Span) -> ParsedExpr {
     open: parser_expect(^state, TOKEN_LBRACE, "after the task selector")
     ^named: [TupleField]{}
     ^positional: [ExprNode]{}
@@ -2289,7 +2275,7 @@ parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, n
                 separated = true
             }
             if parser_current_kind(^state) == TOKEN_RBRACE { break }
-            if !(line_separated && separated && parser_current_kind(^state) != TOKEN_COMMA) {
+            if !(separated && parser_current_kind(^state) != TOKEN_COMMA) {
                 parser_expect(^state, TOKEN_COMMA, "between task branches")
                 parser_skip_semicolons(^state)
             }
@@ -2299,8 +2285,7 @@ parser_parse_task_branches: fn(state: ^JetParserState, depth: Int, head: Span, n
     close: parser_expect(^state, TOKEN_RBRACE, "to close the task combinator")
     list_span: parser_cover(open.span, close.span)
     if mixed == .Val(mixed_span) {
-        surface: if line_separated { "#Task" } else { "task.all" }
-        parser_add_fatal_code(^state, "E1117", mixed_span, "`{surface}` branches must all be named or all positional.", "Jet gives named results stable record fields and keeps positional results as ordered lists; mixing the two shapes would make the result type ambiguous.", "Use `{surface} {{ first: work(), second: other() }}`, or remove every branch label.")
+        parser_add_fatal_code(^state, "E1117", mixed_span, "`#Task` branches must all be named or all positional.", "Jet gives named results stable record fields and keeps positional results as ordered lists; mixing the two shapes would make the result type ambiguous.", "Use `#Task {{ first: work(), second: other() }}`, or remove every branch label.")
     }
     // One node id either way, taken before the branch as before.
     argument_id: parser_node_id(^state)
@@ -2345,10 +2330,11 @@ parser_task_marker_ahead: fn(state: ^JetParserState) -> Bool {
     parser_current_kind(^state) == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_value_at(^state, 1) == "Task" && parser_current(^state).span.end == parser_lookahead(^state, 1).span.start
 }
 
-// `#Task { … }` and `#Task(.All|.Race|.Any) { … }` join concurrent branches
-// exactly as `task.all`, `task.race` and `task.any` do. Inside a task-group
-// body or a function taking a `Group`, a bare `#Task { … }`, `#Task value` or
-// `#Task ^^name { … }` spawns one child of the group exactly as `task` does.
+// `#Task { … }` and `#Task(.All|.Race|.Any) { … }` join concurrent branches:
+// every result (fail-fast), the first success, or the first completion.
+// Inside a task-group body or a function taking a `Group`, a bare
+// `#Task { … }`, `#Task value` or `#Task ^^name { … }` spawns one child of the
+// group exactly as `task` does.
 // The group form `#Task(.Group …)` is a statement
 // (parser_parse_task_marker_group).
 parser_parse_task_marker: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
@@ -2397,7 +2383,7 @@ parser_parse_task_marker: fn(state: ^JetParserState, depth: Int) -> ParsedExpr {
         take_names: parser_parse_task_take_names(^state)
         return parser_parse_task_spawn_body(^state, depth, head, take_names)
     }
-    parser_parse_task_branches(^state, depth, head, mode, head, true)
+    parser_parse_task_branches(^state, depth, head, mode, head)
 }
 
 parser_task_tail_is_finite_loop: fn(tables: ASTTables, tail: ExprNode) -> Bool {

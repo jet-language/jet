@@ -982,8 +982,8 @@ ir_program_new: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTab
         ir_program_take_sources(^p, ^^index)
         return p
     }
-    task.group ir_program_sources {
-        indexing: task ir_source_index(owned_sources)
+    ir_program_sources: #Task(.Group) {
+        indexing: #Task ir_source_index(owned_sources)
         ^p: ir_program_declared(type_defs, impl_defs, constant_defs, functions, symbols, interner)
         ir_program_bind(^p, functions, decls, threads, skip_signature_unions: true)
         index: compiler_threads_joined(indexing)
@@ -1232,12 +1232,12 @@ ir_program_bind_parallel: fn(p: ^IRProgram, owned: [FnBody], decls: DeclTable, w
         check_boxed.push(owned[index].generic_params.len() == 0 && ir_owner_binders(p, owned[index]).len() == 0)
     }
     ^scanned: IRBodyScanPart{spawns: [IRBodyScanSpawn]{}, boxed: [IRBodyScanBoxed]{}}
-    task.group ir_program_bind_tasks {
-        t_rows: task ir_first_function_rows(owned)
-        t_traits: task ir_trait_methods(interner_ref, owned, symbols_ref, type_rows_keys_ref, type_rows_ref, types_ref, impl_slots_keys_ref, impl_slots_ref, impl_traits_ref)
-        t_decls: task ir_bind_decl_parts(owned, decls, symbols_ref, workers)
-        t_intrinsics: task ir_core_intrinsics(interner_ref, owned)
-        t_scan: task ir_body_scan_collect(owned, check_boxed, interner_ref, threads)
+    ir_program_bind_tasks: #Task(.Group) {
+        t_rows: #Task ir_first_function_rows(owned)
+        t_traits: #Task ir_trait_methods(interner_ref, owned, symbols_ref, type_rows_keys_ref, type_rows_ref, types_ref, impl_slots_keys_ref, impl_slots_ref, impl_traits_ref)
+        t_decls: #Task ir_bind_decl_parts(owned, decls, symbols_ref, workers)
+        t_intrinsics: #Task ir_core_intrinsics(interner_ref, owned)
+        t_scan: #Task ir_body_scan_collect(owned, check_boxed, interner_ref, threads)
         loop (index, function) in owned {
             if function.role != "" { core_roles.push(index) }
             if function.name != "display" && function.name != "close" && function.name != "compare" && function.name != "key" {
@@ -1629,8 +1629,8 @@ ir_bind_decl_threads: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolT
         return [IRBindDeclPart]{ir_bind_decl_range(functions, decls, symbols, starts[at], ends[at])}
     }
     ^out: [IRBindDeclPart]{}
-    task.group ir_bind_decl_group {
-        head: task ir_bind_decl_range(functions, decls, symbols, starts[at], ends[at])
+    ir_bind_decl_group: #Task(.Group) {
+        head: #Task ir_bind_decl_range(functions, decls, symbols, starts[at], ends[at])
         ^rest: ir_bind_decl_threads(functions, decls, symbols, starts, ends, at + 1)
         out.push(compiler_threads_joined(head))
         compiler_transfer_rows<IRBindDeclPart>(^out, ^rest)
@@ -1830,8 +1830,8 @@ ir_body_scan_parts: fn(functions: [FnBody], check_boxed: [Bool], interner: Inter
         return [IRBodyScanPart]{ir_body_scan_range(functions, check_boxed, interner, bounds[part], bounds[part + 1])}
     }
     ^parts: [IRBodyScanPart]{}
-    task.group ir_body_scan_threads {
-        head: task ir_body_scan_range(functions, check_boxed, interner, bounds[part], bounds[part + 1])
+    ir_body_scan_threads: #Task(.Group) {
+        head: #Task ir_body_scan_range(functions, check_boxed, interner, bounds[part], bounds[part + 1])
         rest: ir_body_scan_parts(functions, check_boxed, interner, bounds, part + 1)
         first: compiler_threads_joined(head)
         parts.push(first)
@@ -1889,7 +1889,7 @@ ir_body_scan_collect: fn(functions: [FnBody], check_boxed: [Bool], interner: Int
 
 // The spawn sites of each file (p.spawn_sites): the reports number a file's
 // spawn sites 0, 1, ... in source order, keyed by the spawned body's span
-// start (the checker's site is the `task` word, which a `task.all` shares).
+// start (the checker's site is the `task` word, which a `#Task` shares).
 // `print` is where a block sets a print style (p.print_style); `installs`
 // the key words of the effects `#Context` blocks install handlers for
 // (p.effect_installs).
@@ -4798,8 +4798,8 @@ ir_recursion_scan_ranges: fn(functions: [IRFunction], bounds: [Int], count: Int,
         return [IRRecursionScan]{ir_recursion_scan_range(functions, bounds[at], end, count)}
     }
     ^scans: [IRRecursionScan]{}
-    task.group ir_recursion_scan_threads {
-        head: task ir_recursion_scan_range(functions, bounds[at], end, count)
+    ir_recursion_scan_threads: #Task(.Group) {
+        head: #Task ir_recursion_scan_range(functions, bounds[at], end, count)
         rest: ir_recursion_scan_ranges(functions, bounds, count, at + 1)
         scans.push(compiler_threads_joined(head))
         loop item in rest { scans.push(item) }
@@ -4832,8 +4832,8 @@ ir_recursion_walks: fn(count: Int, recursive: [Bool], parts: ^^[IRRecursionPart]
         return rest
     }
     ^done: [IRRecursionPart]{}
-    task.group ir_recursion_threads {
-        head: task ir_recursion_part(count, recursive, ^^last)
+    ir_recursion_threads: #Task(.Group) {
+        head: #Task ir_recursion_part(count, recursive, ^^last)
         done = ir_recursion_walks(count, recursive, ^^rest)
         done.push(compiler_threads_joined(head))
     }

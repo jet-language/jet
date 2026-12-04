@@ -71,7 +71,7 @@ such a value is never placed in static data.
 
 Compile-time code runs as native O0 code over the program's own runtime, so
 what a run does works the same while building: Shared cells, tasks and
-`task.all`, a select over channels, runtime kernels such as Core math and
+`#Task`, a select over channels, runtime kernels such as Core math and
 SHA-256, and allocation in a fixed backing
 ([`native_o0_shared_tasks_select`](../../../Tests/Cases/Comptime/native_o0_shared_tasks_select.case)).
 A foreign (`#FFI`) function is not linked into compile-time code, so a call

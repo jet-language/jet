@@ -282,7 +282,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
     ^stepping: false
     ^compiling: 0
     { sender: done, receiver: finished }: channel<JetCLIBuildDone>()
-    task.group build_nodes {
+    build_nodes: #Task(.Group) {
         loop {
             ^ready_steps: [Int]{}
             ^ready_targets: [Int]{}
@@ -312,7 +312,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                     states[jet_cli_build_step_node(nodes, step)] = JET_CLI_BUILD_RUNNING
                 }
                 stepping = true
-                task jet_cli_build_steps_task(plan, ^^ready_steps, grants, probes, jobs, traces, step_threads, graph, root, trace_sink, done)!
+                #Task jet_cli_build_steps_task(plan, ^^ready_steps, grants, probes, jobs, traces, step_threads, graph, root, trace_sink, done)!
             }
             running_steps: jet_cli_build_running_steps(nodes, states)
             loop index in ready_targets {
@@ -322,7 +322,7 @@ jet_cli_build_run_nodes: fn(nodes: [JetCLIBuildNode], plan: HermeticBuildPlan?, 
                 }
                 states[index] = JET_CLI_BUILD_RUNNING
                 compiling += 1
-                task jet_cli_build_target_task(index, nodes[index], graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color, done)!
+                #Task jet_cli_build_target_task(index, nodes[index], graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color, done)!
             }
             if !stepping && compiling == 0 { break }
             message: finished.receive() !! break
@@ -480,8 +480,8 @@ jet_cli_build_steps_task: fn(plan: HermeticBuildPlan?, ready: ^^[Int], grants: [
     executor: plan ?? panic("a build with steps lowered them to the executor")
     steps: ready.move()
     ^joined: [JetCLIBuildDone]{}
-    task.group build_steps {
-        running: task jet_cli_build_steps_done(executor, steps, grants, probes, jobs, traces, threads, graph, root, trace_sink)
+    build_steps: #Task(.Group) {
+        running: #Task jet_cli_build_steps_done(executor, steps, grants, probes, jobs, traces, threads, graph, root, trace_sink)
         joined.push(running.join() !! JetCLIBuildDone.Stopped{reason: compiler_threads_failure_text(err)})
     }
     sent: joined.pop() ?? panic("the build's steps lost their report")
@@ -499,8 +499,8 @@ jet_cli_build_steps_done: fn(executor: HermeticBuildPlan, ready: [Int], grants: 
 jet_cli_build_target_task: fn(index: Int, node: JetCLIBuildNode, graph: BuildPlanExecution, selected: BuildPlanSelection, needs: JetCLIBuildNeeds, root: String, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, generated: [JetDriverGeneratedModule], trace_sink: JetCLITraceSink?, color: Bool, done: Sender<JetCLIBuildDone>) Err! {
     ^joined: [JetCLIBuildDone]{}
     compiler_threads_join()
-    task.group build_target {
-        compiling: task jet_cli_build_target_done(index, node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)!
+    build_target: #Task(.Group) {
+        compiling: #Task jet_cli_build_target_done(index, node, graph, selected, needs, root, options, threads, invocation, generated, trace_sink, color)!
         joined.push(compiling.join() !! JetCLIBuildDone.Stopped{reason: compiler_threads_failure_text(err)})
     }
     compiler_threads_leave()

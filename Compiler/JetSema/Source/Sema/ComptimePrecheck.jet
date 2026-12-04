@@ -989,8 +989,8 @@ sema_comptime_precheck_enter_spawn: fn(environment: SemaScopeEnvironment, progra
         sema_comptime_precheck_enter_place(^entered, ^placed)
         return
     }
-    task.group sema_precheck_enter_threads {
-        head: task sema_comptime_precheck_enter_worker(environment, program, module_identities, start, count, version, queue)
+    sema_precheck_enter_threads: #Task(.Group) {
+        head: #Task sema_comptime_precheck_enter_worker(environment, program, module_identities, start, count, version, queue)
         sema_comptime_precheck_enter_spawn(environment, program, module_identities, start, count, version, queue, from + 1, workers, ^placed)!
         ^entered: compiler_threads_joined(head)
         sema_comptime_precheck_enter_place(^entered, ^placed)
@@ -1204,8 +1204,8 @@ sema_comptime_precheck_claimers: fn(type_delta: ^[InternerDelta], program: SemaP
         }
         return
     }
-    task.group sema_precheck_threads {
-        head: task sema_comptime_precheck_claimed(program, available, sources, services, module_environments, module_slots, plan)
+    sema_precheck_threads: #Task(.Group) {
+        head: #Task sema_comptime_precheck_claimed(program, available, sources, services, module_environments, module_slots, plan)
         sema_comptime_precheck_claimers(^type_delta, program, available, sources, services, module_environments, module_slots, plan, threads, from + 1, workers, ^done, ^memory_plan)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
@@ -1537,15 +1537,15 @@ sema_comptime_walk_start: fn(type_table: Interner, type_delta: ^[InternerDelta],
     if fanout < 1 { fanout = 1 }
     walk.free -= fanout
     walk.fanouts[slot] = walk.fanouts[slot] + fanout
-    task sema_comptime_walk_module(inputs, slot, walk.entries[slot].module_identity, walk.entries[slot].version, fanout, walk.entries[slot].claims, walk.answer)!
+    #Task sema_comptime_walk_module(inputs, slot, walk.entries[slot].module_identity, walk.entries[slot].version, fanout, walk.entries[slot].claims, walk.answer)!
 }
 
 // One module task of a walk, watched: when it stops before its threads run,
 // its failure reaches the driver as an answer (sema_comptime_walk_take), which
 // stops the walk with it.
 sema_comptime_walk_module: fn(inputs: SemaComptimeWalkInputs, slot: Int, module_identity: ModuleID, version: Int, fanout: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
-    task.group sema_comptime_walk_module_guard {
-        run: task sema_comptime_walk_module_run(inputs, slot, module_identity, version, fanout, claims, answers)!
+    sema_comptime_walk_module_guard: #Task(.Group) {
+        run: #Task sema_comptime_walk_module_run(inputs, slot, module_identity, version, fanout, claims, answers)!
         // A refused answer means the driver is gone, with no one left to tell.
         run.join() !! sema_comptime_walk_answer(answers, sema_comptime_walk_failed(slot, err)) !! ()
     }
@@ -1577,8 +1577,8 @@ sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaCompti
         sema_comptime_walk_watched(inputs, scope, slot, claims, answers)!
         return
     }
-    task.group sema_comptime_walk_module_threads {
-        head: task sema_comptime_walk_watched(inputs, scope, slot, claims, answers)!
+    sema_comptime_walk_module_threads: #Task(.Group) {
+        head: #Task sema_comptime_walk_watched(inputs, scope, slot, claims, answers)!
         sema_comptime_walk_threads(inputs, scope, slot, claims, answers, from + 1, workers)!
         compiler_threads_joined(head)
     }
@@ -1588,8 +1588,8 @@ sema_comptime_walk_threads: fn(inputs: SemaComptimeWalkInputs, scope: SemaCompti
 // (sema_comptime_walk_checks), so a failure that stops them reaches the driver
 // as an answer, and the driver does not wait for their job forever.
 sema_comptime_walk_watched: fn(inputs: SemaComptimeWalkInputs, scope: SemaComptimeModuleScope, slot: Int, claims: Receiver<SemaComptimeFunctionJob>, answers: Sender<SemaComptimeWalkAnswer>) Err! {
-    task.group sema_comptime_walk_watch {
-        checks: task sema_comptime_walk_checks(inputs, scope, slot, claims, answers)!
+    sema_comptime_walk_watch: #Task(.Group) {
+        checks: #Task sema_comptime_walk_checks(inputs, scope, slot, claims, answers)!
         // A refused answer means the driver is gone, with no one left to tell.
         checks.join() !! sema_comptime_walk_answer(answers, sema_comptime_walk_failed(slot, err)) !! ()
     }

@@ -1179,9 +1179,9 @@ census: fn(commit: String, named: [String], passes: Passes) -[Exec, Env, FS, IO,
     // the chain stages do (Chain.jet build_stage). The check reads no build
     // output, so it runs beside it.
     files.remove_all("{snap}/Compiler/JetCLI/.jet/build") !! ()
-    task.group phase_a(limit: 2) {
-        checking: task compile_pass("check", snap, out, CHECK_MEMORY, 0, [String]{seed_jet, "check", "--threads", "12", "Compiler/JetCLI"}, identity, package_dirs, 21)
-        building: task build_pass(passes, worktree, head, snap, out, seed_jet, identity, package_dirs, named)
+    phase_a: #Task(.Group, limit: 2) {
+        checking: #Task compile_pass("check", snap, out, CHECK_MEMORY, 0, [String]{seed_jet, "check", "--threads", "12", "Compiler/JetCLI"}, identity, package_dirs, 21)
+        building: #Task build_pass(passes, worktree, head, snap, out, seed_jet, identity, package_dirs, named)
         runs.push(checking.join() !! lost_pass("check"))
         runs.push(building.join() !! lost_pass("build"))
     }
@@ -1207,15 +1207,15 @@ census: fn(commit: String, named: [String], passes: Passes) -[Exec, Env, FS, IO,
 
     // Phase B. The guards start first, so the areas size their lanes with
     // the guards' memory already in use.
-    task.group phase_b(limit: 4) {
-        guarding: task guards_by(snap, out, guard, identity)
+    phase_b: #Task(.Group, limit: 4) {
+        guarding: #Task guards_by(snap, out, guard, identity)
         runs.push(core_bodies_pass(out, self_jet, identity))
         runs.push(codegen_pass(snap, out, self_jet, identity))
         loop name in LANE_CHECKS { runs.push(lane_check_pass(snap, out, self_jet, identity, name)) }
         if passes.selfcheck {
-            self_checking: task compile_pass("selfcheck", snap, out, CHECK_MEMORY, 1200, [String]{self_jet, "check", "--threads", "12", "Compiler/JetCLI"}, identity, package_dirs, 11)
+            self_checking: #Task compile_pass("selfcheck", snap, out, CHECK_MEMORY, 1200, [String]{self_jet, "check", "--threads", "12", "Compiler/JetCLI"}, identity, package_dirs, 11)
             // Every Core body, called or not, whatever the self-check finds.
-            core_checking: task compile_pass("selfcheck-core", snap, out, CORE_MEMORY, 1200, [String]{self_jet, "check", "--threads", "12", "Core"}, identity, package_dirs, 11)
+            core_checking: #Task compile_pass("selfcheck-core", snap, out, CORE_MEMORY, 1200, [String]{self_jet, "check", "--threads", "12", "Core"}, identity, package_dirs, 11)
             runs.extend(area_runs(snap, out, r14, self_jet, identity, named))
             runs.push(self_checking.join() !! lost_pass("selfcheck"))
             runs.push(core_checking.join() !! lost_pass("selfcheck-core"))
@@ -1429,9 +1429,9 @@ build_pass: fn(passes: Passes, worktree: String, head: String, snap: String, out
 guards_by: fn(snap: String, out: String, guard: GuardJet, identity: String) -[Exec, FS, Time, Time.Wait]> PassRun {
     jet: guard.jet
     ^shard_runs: [PassRun]{}
-    task.group guarding(limit: GUARD_SHARDS + GUARD_PACKAGES.len()) {
-        shards: [loop at in 0..<GUARD_SHARDS { task guard_shard(snap, out, jet, identity, at + 1) }]
-        packages: [loop name in GUARD_PACKAGES { task guard_package(snap, out, jet, identity, name) }]
+    guarding: #Task(.Group, limit: GUARD_SHARDS + GUARD_PACKAGES.len()) {
+        shards: [loop at in 0..<GUARD_SHARDS { #Task guard_shard(snap, out, jet, identity, at + 1) }]
+        packages: [loop name in GUARD_PACKAGES { #Task guard_package(snap, out, jet, identity, name) }]
         loop shard in shards { shard_runs.push(shard.join() !! lost_pass("guards")) }
         loop package in packages { shard_runs.push(package.join() !! lost_pass("guards")) }
     }
@@ -1614,8 +1614,8 @@ area_runs: fn(snap: String, out: String, r14: String, self_jet: String, identity
     files.create_dir_all("{state}/jetpack-bootstrap") !! ()
     files.create_dir_all("{home}/cwd") !! ()
     ^checked: [PassRun]{}
-    task.group area_lanes(limit: if lanes.len() > 0 { lanes.len() } else { 1 }) {
-        handles: [loop lane in lanes { task area_lane(lane.areas.copy(), reached.copy(), caps.copy(), snap.copy(), state.copy(), home.copy(), self_jet.copy(), identity.copy()) }]
+    area_lanes: #Task(.Group, limit: if lanes.len() > 0 { lanes.len() } else { 1 }) {
+        handles: [loop lane in lanes { #Task area_lane(lane.areas.copy(), reached.copy(), caps.copy(), snap.copy(), state.copy(), home.copy(), self_jet.copy(), identity.copy()) }]
         loop handle in handles { checked.extend(handle.join() !! [PassRun]{lost_pass("areas")}) }
     }
     loop at in 0..<checked.len() {

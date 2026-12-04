@@ -219,7 +219,7 @@ directories, that runs staged on disk share. A run staged in memory keeps its
 own FFI directory beside its rows and drops it with them: a cold helper builds
 there in about a second, while a shared on-disk directory under host I/O load
 charged its first row over a minute.
-Selected entries run in one `task.group`. Measured entries start longest
+Selected entries run in one `#Task(.Group)`. Measured entries start longest
 first, after every unmeasured one. An entry starts once fewer than `--jobs N`
 run and its claim fits in the memory budget beside the running ones'; the
 first always starts. Each running entry holds two of the kit's scheduler

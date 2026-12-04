@@ -100,8 +100,8 @@ double: fn(n: Int) -> Int { n * 2 }
 join_cell: fn(base: Int) {
     t: task double(21)
     print("join: explicit {t.join() !! -1}")
-    task.group g {
-        both: task.all {double(base), double(base + 1)} !! panic("all")
+    g: #Task(.Group) {
+        both: #Task(.All) {double(base), double(base + 1)} !! panic("all")
         print("join: scope-owned {both[0]} {both[1]}")
     }
     print("join: group closed")
@@ -124,11 +124,11 @@ sibling: fn(done: Sender<Int>) -> Int Err! {
     1
 }
 
-// task.all: first failure keeps its identity; the sibling is canceled at
+// #Task: first failure keeps its identity; the sibling is canceled at
 // its sleep wait point and never reports completion.
 failfast_cell: fn() Err! {
     { sender: done_tx, receiver: done }: channel<Int>(capacity: 2)
-    _: task.all {fail_fast("first"), fail_late("second"), sibling(done_tx)!} !! {
+    _: #Task {fail_fast("first"), fail_late("second"), sibling(done_tx)!} !! {
         print("failfast: error {failure_label(err)}")
         [0, 0, 0]
     }
@@ -150,8 +150,8 @@ cancel_sentinel: fn() -> Int {
 // however late the race sees its winner: the sentinel ends canceled only
 // then. The held cancel then stops the loser at the shield's exit.
 shielded: fn(entered: Sender<Int>) -> Int Err! {
-    task.group watch {
-        sentinel: task cancel_sentinel()
+    watch: #Task(.Group) {
+        sentinel: #Task cancel_sentinel()
         #Shield {
             entered.send(1)!
             if sentinel.join() == {
@@ -172,8 +172,8 @@ quick: fn(entered: Receiver<Int>) -> Int {
 
 shield_cell: fn() Err! {
     { sender: entered_tx, receiver: entered }: channel<Int>(capacity: 1)
-    task.group g {
-        winner: task.race {shielded(entered_tx)!, quick(entered)} !! panic("race")
+    g: #Task(.Group) {
+        winner: #Task(.Race) {shielded(entered_tx)!, quick(entered)} !! panic("race")
         print("shield: winner {winner}")
     }
 }

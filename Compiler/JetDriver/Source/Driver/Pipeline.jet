@@ -2859,7 +2859,7 @@ jet_driver_comptime_prefetch: fn(environments: [SemaScopeEnvironment], programs:
     inputs: sema_comptime_walk_inputs(environments[0], programs[0], available, values, memory_plan[0], host_hooks)
     ^walk: sema_comptime_walk_open(programs[0], host_hooks, workers)
     ^kept: 0
-    task.group jet_driver_comptime_prefetch_threads {
+    jet_driver_comptime_prefetch_threads: #Task(.Group) {
         jet_driver_comptime_walk(jet_driver_comptime_prefetch_threads, inputs, ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, seeds, ^seen, ^kept, follows: true)!
     }
     kept
@@ -2968,7 +2968,7 @@ jet_driver_comptime_prefetch_landed: fn(environments: [SemaScopeEnvironment], pr
     inputs: sema_comptime_walk_inputs(environments[0], programs[0], available, values, memory_plan[0], host_hooks)
     ^walk: sema_comptime_walk_open(programs[0], host_hooks, workers)
     ^kept: 0
-    task.group jet_driver_comptime_prefetch_landed_threads {
+    jet_driver_comptime_prefetch_landed_threads: #Task(.Group) {
         jet_driver_comptime_walk(jet_driver_comptime_prefetch_landed_threads, inputs, ^programs[0], sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: true)!
     }
     kept
@@ -3008,7 +3008,7 @@ jet_driver_comptime_closure_prefetch: fn(environment: SemaScopeEnvironment, prog
     inputs: sema_comptime_walk_inputs(environment, program, available, values, memory_plan[0], host_hooks)
     ^walk: sema_comptime_walk_open(program, host_hooks, workers)
     ^kept: 0
-    task.group jet_driver_comptime_closure_prefetch_threads {
+    jet_driver_comptime_closure_prefetch_threads: #Task(.Group) {
         jet_driver_comptime_walk(jet_driver_comptime_closure_prefetch_threads, inputs, ^program, sema_comptime_available_version(available), ^index, values.len(), ^walk, jobs, ^seen, ^kept, follows: false)!
     }
 }
@@ -3132,8 +3132,8 @@ jet_driver_comptime_prefetch_refs_ranges: fn(graph: SemaRegistrationGraph, snaps
         return [[[JetDriverComptimeFunctionRef]]]{jet_driver_comptime_prefetch_refs_chunk(graph, snapshot, done, eligible, ranges[at], ranges[at + 1])}
     }
     ^out: [[[JetDriverComptimeFunctionRef]]]{}
-    task.group jet_driver_comptime_prefetch_refs_group {
-        head: task jet_driver_comptime_prefetch_refs_chunk(graph, snapshot, done, eligible, ranges[at], ranges[at + 1])
+    jet_driver_comptime_prefetch_refs_group: #Task(.Group) {
+        head: #Task jet_driver_comptime_prefetch_refs_chunk(graph, snapshot, done, eligible, ranges[at], ranges[at + 1])
         rest: jet_driver_comptime_prefetch_refs_ranges(graph, snapshot, done, eligible, ranges, at + 1)!
         out.push(compiler_threads_joined(head))
         loop part in rest { out.push(part) }
@@ -8816,8 +8816,8 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     ^repeated_rows: [Bool]{}
     ^registered_function_keys: if compiler_threads_admit(request.compiler_threads, checked_graph.modules.len(), checked_graph.modules.len(), 32, 0, 0) > 1 {
         ^out: [JetDriverRegisteredKeys]{}
-        task.group driver_prelower_owners_index {
-            reg_task: task jet_driver_registered_function_keys(registration_graph)
+        driver_prelower_owners_index: #Task(.Group) {
+            reg_task: #Task jet_driver_registered_function_keys(registration_graph)
             repeated_rows = jet_driver_checked_repeated_rows(checked_graph.modules)
             out.push(compiler_threads_joined(reg_task))
         }
@@ -9208,12 +9208,12 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     ^rust_foreign: jet_driver_rust_foreign_empty()
     if compiler_threads_admit(request.compiler_threads, sema_functions.len(), sema_functions.len(), 256, 0, 0) > 1 {
         if run_budget { jet_driver_trace_step_begin(request.trace_sink, "driver.result.budget") }
-        task.group driver_result_parallel {
-            t_req: task {
+        driver_result_parallel: #Task(.Group) {
+            t_req: #Task {
                 if entry_key == .Val(key) { jet_driver_required_effects(sema_functions, key) } else { [String]{} }
             }
-            t_foreign: task jet_driver_foreign_link_facts(runtime_semantic_modules, load.source_files, interner)
-            t_rust: task {
+            t_foreign: #Task jet_driver_foreign_link_facts(runtime_semantic_modules, load.source_files, interner)
+            t_rust: #Task {
                 if jet_driver_rust_foreign_present(registration_graph) { jet_driver_rust_foreign_facts(registration_graph, interner.names) } else { jet_driver_rust_foreign_empty() }
             }
             if run_budget {
@@ -9966,8 +9966,8 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
     ^owners: [String]{}
     ^rows: [Int]{}
     rows.try_reserve(functions.len()) !! ()
-    task.group jet_driver_budget_prep {
-        t_keys: task ir_first_function_rows(functions)
+    jet_driver_budget_prep: #Task(.Group) {
+        t_keys: #Task ir_first_function_rows(functions)
         loop loaded in load.modules {
             if loaded.source_unit_index < 0 || loaded.source_unit_index >= load.source_units.len() || module_rows.has_key(loaded.module_identity.id) {
                 skip
@@ -10009,8 +10009,8 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
         b4: (fn_count * 4) /% 6
         b5: (fn_count * 5) /% 6
         ^chunks: [JetDriverBudgetEdgeChunk]{}
-        task.group jet_driver_budget_edges {
-            t0: task {
+        jet_driver_budget_edges: #Task(.Group) {
+            t0: #Task {
                 ^cs: [[Int]]{}
                 ^es: [[Int]]{}
                 cs.try_reserve(b1) !! ()
@@ -10034,7 +10034,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 }
                 jet_driver_budget_edge_chunk(^^cs, ^^es)
             }
-            t1: task {
+            t1: #Task {
                 ^cs: [[Int]]{}
                 ^es: [[Int]]{}
                 cs.try_reserve(b2 - b1) !! ()
@@ -10058,7 +10058,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 }
                 jet_driver_budget_edge_chunk(^^cs, ^^es)
             }
-            t2: task {
+            t2: #Task {
                 ^cs: [[Int]]{}
                 ^es: [[Int]]{}
                 cs.try_reserve(b3 - b2) !! ()
@@ -10082,7 +10082,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 }
                 jet_driver_budget_edge_chunk(^^cs, ^^es)
             }
-            t3: task {
+            t3: #Task {
                 ^cs: [[Int]]{}
                 ^es: [[Int]]{}
                 cs.try_reserve(b4 - b3) !! ()
@@ -10106,7 +10106,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 }
                 jet_driver_budget_edge_chunk(^^cs, ^^es)
             }
-            t4: task {
+            t4: #Task {
                 ^cs: [[Int]]{}
                 ^es: [[Int]]{}
                 cs.try_reserve(b5 - b4) !! ()
@@ -10342,8 +10342,8 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
     ^summaries: [PackageEffectSummary]{}
     ^solved: [[String]]{}
     if threads.cap != Val(1) && sited.len() >= 1024 && !overflow {
-        task.group driver_budget_maps {
-            t_summaries: task {
+        driver_budget_maps: #Task(.Group) {
+            t_summaries: #Task {
                 ^out_s: summaries.move()
                 loop index in sited {
                     function: functions[index]
@@ -10360,7 +10360,7 @@ jet_driver_package_effect_rows: fn(load: JetDriverLoadResult, functions: [FnBody
                 }
                 out_s.move()
             }
-            t_solved: task {
+            t_solved: #Task {
                 ^out_v: solved.move()
                 loop index in sited {
                     ^effects: [String]{}
@@ -10591,8 +10591,8 @@ jet_driver_tidy_pass_a_threads: fn(functions: [FnBody], decls: DeclTable, symbol
         return [JetDriverTidyPartA]{jet_driver_tidy_pass_a_range(functions, decls, symbols, interner, starts[at], ends[at], collect_cost)}
     }
     ^out: [JetDriverTidyPartA]{}
-    task.group driver_tidy_a {
-        head: task jet_driver_tidy_pass_a_range(functions, decls, symbols, interner, starts[at], ends[at], collect_cost)
+    driver_tidy_a: #Task(.Group) {
+        head: #Task jet_driver_tidy_pass_a_range(functions, decls, symbols, interner, starts[at], ends[at], collect_cost)
         ^rest: jet_driver_tidy_pass_a_threads(functions, decls, symbols, interner, starts, ends, at + 1, collect_cost)!
         out.push(compiler_threads_joined(head))
         compiler_transfer_rows<JetDriverTidyPartA>(^out, ^rest)
@@ -10606,8 +10606,8 @@ jet_driver_tidy_pass_b_threads: fn(functions: [FnBody], bodies: [Int?], decls: D
         return [[[Int]]]{jet_driver_recursion_calls_range(functions, bodies, decls, starts[at], ends[at])}
     }
     ^out: [[[Int]]]{}
-    task.group driver_tidy_b {
-        head: task jet_driver_recursion_calls_range(functions, bodies, decls, starts[at], ends[at])
+    driver_tidy_b: #Task(.Group) {
+        head: #Task jet_driver_recursion_calls_range(functions, bodies, decls, starts[at], ends[at])
         ^rest: jet_driver_tidy_pass_b_threads(functions, bodies, decls, starts, ends, at + 1)!
         out.push(compiler_threads_joined(head))
         compiler_transfer_rows<[[Int]]>(^out, ^rest)
@@ -10754,8 +10754,8 @@ jet_driver_verify_owners_ranges: fn(modules: [SemaGraphModuleResult], registered
         return [[JetDriverBadOwner]]{jet_driver_verify_owners_chunk(modules, registered_function_keys, bounds[at], bounds[at + 1])}
     }
     ^out: [[JetDriverBadOwner]]{}
-    task.group jet_driver_verify_owners_group {
-        head: task jet_driver_verify_owners_chunk(modules, registered_function_keys, bounds[at], bounds[at + 1])
+    jet_driver_verify_owners_group: #Task(.Group) {
+        head: #Task jet_driver_verify_owners_chunk(modules, registered_function_keys, bounds[at], bounds[at + 1])
         rest: jet_driver_verify_owners_ranges(modules, registered_function_keys, bounds, at + 1)
         out.push(compiler_threads_joined(head))
         loop part in rest { out.push(part) }

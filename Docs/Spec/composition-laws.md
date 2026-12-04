@@ -267,13 +267,13 @@ enclosing construct falls into one of three classes:
 | Class | Constructs | Rule |
 |---|---|---|
 | Sealed | `#Defer`, `#Off`, `#On(.Deep)`, `#run { … }`, `#Pre(…)`, `#Post(…)` | No jump may leave the body. A jump that targets outside it is a build error. Propagation inside must be handled inside. |
-| Unwinding | `task.group`, `#Task`, `#Transact`, `#Context`, `#Frame` | Jumps may leave. Every exited scope runs its cleanup in LIFO order before control transfers. `#Transact` rolls back on any non-normal exit. |
+| Unwinding | `#Task`, `#Transact`, `#Context`, `#Frame` | Jumps may leave. Every exited scope runs its cleanup in LIFO order before control transfers. `#Transact` rolls back on any non-normal exit. |
 | Transparent | plain blocks, `if`, `loop`, arms, other marked blocks | Jumps pass through freely. |
 
 **Adversarial gaps.**
 - **G8.1.** `#run` is sealed because it runs at build time. A `return` there would
   return from a build-time evaluation into run-time code. State this as the reason.
-- **G8.2.** `#Task` and `task.group` unwinding must define what a `break` out of a
+- **G8.2.** `#Task(.Group)` unwinding must define what a `break` out of a
   group does to sibling tasks. Settled and live: failure cancels, ordinary exits
   wait. A failure (`return Err(…)`, `!` propagation) or a stop leaving a group
   cancels its unfinished children, joins them, then continues; a fallthrough,
@@ -291,9 +291,9 @@ enclosing construct falls into one of three classes:
   `.Statement` site writes it in `Compiler/Prelude/Markers.jet`, and the
   compiler build refuses a row that leaves it out. The sealed check for
   `#Off`, `#On`, `#Pre`, `#Post` and any other switched marker reads the row.
-  `#run { … }`, `#Task` and `task.group` are compiler forms, not registry
-  rows, so their class stays with the compiler (sealed for the first, unwinding
-  for the last two). A package marker can't set `jumps` (E0936).
+  `#run { … }` and `#Task` are compiler forms, not registry rows, so their
+  class stays with the compiler (sealed for the first, unwinding for the
+  second). A package marker can't set `jumps` (E0936).
 
 ## Law 9: Uniform coverage
 

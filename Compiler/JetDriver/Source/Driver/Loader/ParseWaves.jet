@@ -46,8 +46,8 @@ jet_driver_lex_claimers: fn(claims: Receiver<JetDriverLexStageJob>, names: NameT
     if from >= workers {
         return
     }
-    task.group lex_threads {
-        head: task jet_driver_lex_claimed(claims, names)!
+    lex_threads: #Task(.Group) {
+        head: #Task jet_driver_lex_claimed(claims, names)!
         jet_driver_lex_claimers(claims, names, from + 1, workers, ^placed)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
@@ -75,8 +75,8 @@ jet_driver_parse_claimers: fn(claims: Receiver<JetDriverParseStageJob>, from: In
     if from >= workers {
         return
     }
-    task.group parse_threads {
-        head: task jet_driver_parse_claimed(claims)!
+    parse_threads: #Task(.Group) {
+        head: #Task jet_driver_parse_claimed(claims)!
         jet_driver_parse_claimers(claims, from + 1, workers, ^placed)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
@@ -417,15 +417,15 @@ jet_driver_parse_stream_send: fn(
 
 // Starts `count` more worker threads of the load in its `group`.
 jet_driver_parse_stream_spawn: fn(group: Group, count: Int, claims: Receiver<JetDriverParseStreamJob>, done: Sender<JetDriverParseStreamed>) Err! {
-    loop _ in 0..<count { task jet_driver_parse_stream_thread(claims.copy(), done.copy())! }
+    loop _ in 0..<count { #Task jet_driver_parse_stream_thread(claims.copy(), done.copy())! }
 }
 
 // One worker thread of the load. Its work runs on a task of its own
 // (jet_driver_parse_stream_parse), so a failure reaches the load as an answer,
 // and the load does not wait forever.
 jet_driver_parse_stream_thread: fn(claims: ^^Receiver<JetDriverParseStreamJob>, done: ^^Sender<JetDriverParseStreamed>) Err! {
-    task.group jet_driver_parse_stream_guard {
-        parses: task jet_driver_parse_stream_parse(^^claims, done.copy())!
+    jet_driver_parse_stream_guard: #Task(.Group) {
+        parses: #Task jet_driver_parse_stream_parse(^^claims, done.copy())!
         // A refused answer means the load is gone, with no one left to tell.
         parses.join() !! jet_driver_parse_stream_answer(done, JetDriverParseStreamed{position: -1, failure: Val(err)}) !! ()
     }

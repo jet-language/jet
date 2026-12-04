@@ -1043,8 +1043,8 @@ ir_x64_compile_module_logged: fn(program: ^^IRModule, threads: CompilerThreads, 
     outputs.try_reserve(count) !! ()
     loop _ in 0..<count { outputs.push(None) }
     ^tables_box: [IRX64Tables]{}
-    task.group ir_x64_select_and_tables {
-        starting: task {
+    ir_x64_select_and_tables: #Task(.Group) {
+        starting: #Task {
             ^t: ir_x64_tables_start(m)
             ir_x64_debug_types(m, ^t)
             t.move()
@@ -1659,8 +1659,8 @@ ir_x64_reclaim: fn(inputs: ^IRX64Inputs, rows: ^^[Int]) {
 ir_x64_claimers: fn(m: IRModule, names: [String], inputs: IRX64Inputs, seat: Int, tasks: Int, stops: ^[String]) -> [[IRX64Selected]] {
     if tasks <= 0 { return [[IRX64Selected]]{} }
     ^parts: [[IRX64Selected]]{}
-    task.group ir_x64_threads {
-        head: task ir_x64_claimed(m, names, inputs, seat)
+    ir_x64_threads: #Task(.Group) {
+        head: #Task ir_x64_claimed(m, names, inputs, seat)
         parts = ir_x64_claimers(m, names, inputs, seat + 1, tasks - 1, ^stops)
         part: head.join() !! ir_x64_stopped(inputs, seat, err, m.functions.len(), ^stops)
         parts.push(part)
@@ -1745,9 +1745,9 @@ ir_x64_write_with_release: fn(owned_in: ^^IRX64Result, program: ^^X64ObjectModul
     }
     all: compiler_take_rows<IRFunction>(^rest.program.functions)
     ^objects: [X64ExecutableResult]{}
-    task.group ir_x64_object_release {
-        rest_dropped: task ^^rest { rest.functions.len() }
-        dropped: task ^^all { ir_x64_release_runs(all) }
+    ir_x64_object_release: #Task(.Group) {
+        rest_dropped: #Task ^^rest { rest.functions.len() }
+        dropped: #Task ^^all { ir_x64_release_runs(all) }
         objects.push(x64_object_functions_threads(program, functions, debug_value, exports, data_exports, threads, debug_info, own_sections, split))
         _: compiler_threads_joined(rest_dropped)
         _: compiler_threads_joined(dropped)
@@ -1776,8 +1776,8 @@ ir_x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false})
     ways: ir_x64_release_ways(owned.program, threads)
     ^programs: [X64ObjectModule]{}
     if ways > 1 {
-        task.group ir_x64_object_prep {
-            reached: task ir_x64_reached_pair(^^functions, ^^debug_value, kept_roots, has_main)
+        ir_x64_object_prep: #Task(.Group) {
+            reached: #Task ir_x64_reached_pair(^^functions, ^^debug_value, kept_roots, has_main)
             programs.push(ir_x64_object_module(^owned))
             pair: compiler_threads_joined(reached)
             functions = pair.functions.move()
@@ -2057,8 +2057,8 @@ ir_x64_release_chunks: fn(chunks: ^[[IRFunction]]) -> Int {
     head: chunks.pop() ?? return 0
     if chunks.len() == 0 { return head.len() }
     ^count: 0
-    task.group ir_x64_release_threads {
-        dropping: task ^^head { head.len() }
+    ir_x64_release_threads: #Task(.Group) {
+        dropping: #Task ^^head { head.len() }
         count = ir_x64_release_chunks(^chunks)
         count += compiler_threads_joined(dropping)
     }

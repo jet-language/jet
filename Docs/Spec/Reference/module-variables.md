@@ -40,9 +40,9 @@ program, and every rule below reads that one record:
 |Access|Result|Code|
 |---|---|---|
 |a loop over the variable, with a call in its body that may change it|refused|E0212|
-|a task started outside a lexical `task.group`, a detached task or a child spawned through a `Group` parameter that touches it|refused, naming the variable and the call chain|E1102|
-|`task.group` children that change the same variable, or the group's opener touching what a child changes|refused|E1101|
-|`task.all`, `task.race`, `task.any` branches or `para_*` workers that change it|refused|E1101|
+|a task started outside a lexical `#Task(.Group)`, a detached task or a child spawned through a `Group` parameter that touches it|refused, naming the variable and the call chain|E1102|
+|`#Task(.Group)` children that change the same variable, or the group's opener touching what a child changes|refused|E1101|
+|`#Task`, `#Task(.Race)`, `#Task(.Any)` branches or `para_*` workers that change it|refused|E1101|
 |an `#Export(c)` function or a C callback that touches it|refused: C may call it on any thread|E3219|
 |a `-[]>` function or a `#Memo` function that reads or changes it|refused|E0740, E0938|
 |a local `#run` value that reads it|computed when the program runs it, never while building|—|

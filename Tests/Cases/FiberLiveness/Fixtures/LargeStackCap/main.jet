@@ -38,8 +38,8 @@ check_loop: fn(jobs: Receiver<Int>, answers: Sender<Int>) -> Int {
 
 watched_worker: fn(jobs: Receiver<Int>, answers: Sender<Int>) -> Int {
     ^done: 0
-    task.group watch {
-        inner: task check_loop(jobs, answers)
+    watch: #Task(.Group) {
+        inner: #Task check_loop(jobs, answers)
         done = inner.join() !! 0
     }
     done
@@ -49,12 +49,12 @@ run_complete: fn() {
     { sender: job_tx, receiver: job_rx }: channel<Int>(capacity: 1)
     { sender: ans_tx, receiver: ans_rx }: channel<Int>(capacity: 1)
     ^sum: 0
-    task.group compile_stack(stack: COMPILE_STACK) {
+    compile_stack: #Task(.Group, stack: COMPILE_STACK) {
         ^handles: [Task<Int>]{}
         loop _ in 0..<WORKERS {
-            handles.push(task watched_worker(job_rx, ans_tx)!)
+            handles.push(#Task watched_worker(job_rx, ans_tx)!)
         }
-        driver: task {
+        driver: #Task {
             loop i in 0..<JOBS { job_tx.send(i) !! break }
             job_tx.close()
         }!
@@ -86,10 +86,10 @@ grow_until_oom: fn() -> Int {
 run_oom: fn() {
     limit: vm_size_bytes() + 67108864
     sys.set_memory_limit(limit, limit) !! panic("set_memory_limit")
-    task.group compile_stack(stack: COMPILE_STACK) {
+    compile_stack: #Task(.Group, stack: COMPILE_STACK) {
         ^workers: [Task<Int>]{}
         loop _ in 0..<4 {
-            workers.push(task grow_until_oom()!)
+            workers.push(#Task grow_until_oom()!)
         }
         ^total: 0
         loop worker in workers { total += worker.join() !! 0 }

@@ -692,12 +692,12 @@ on every tier (see `Examples/Basics/ModuleVariables.jet` and
 mutable module global borrows it for its whole body, so a call in that body
 that may write the global, itself or through any function it calls, is
 refused (E0212); loop over a copy, or make the changes after the loop.
-Inside a lexical `task.group`, children borrow sendable globals for reading
+Inside a lexical `#Task(.Group)`, children borrow sendable globals for reading
 with zero copies and may disjointly write separate globals (conflicts report
-E1101; detaching a child that borrows a global reports E1106); `task.all`,
-`task.race`, `task.any`, and `para_*` workers borrow sendable globals for
+E1101; detaching a child that borrows a global reports E1106); `#Task`,
+`#Task(.Race)`, `#Task(.Any)`, and `para_*` workers borrow sendable globals for
 reading and refuse writes (E1101). Outliving tasks outside a lexical
-`task.group` (or spawned through a `Group` parameter) cannot touch a mutable
+`#Task(.Group)` (or spawned through a `Group` parameter) cannot touch a mutable
 module global, `#Persist` included (E1102, naming the global and the call that
 reaches it). `#Export(c)` functions and C callbacks, which C may call on any
 thread, cannot touch an ordinary mutable global (E3219), and pure (`-[]>`)
@@ -2260,7 +2260,7 @@ parameter its own callee keeps. A local with no copy (a `Close`
 value or another resource) moves into an escaping lambda instead, which then
 changes the only value there is. Group children hold loans until join, and
 overlapping writers are refused: passing a lambda that changes an outer name
-to a callee whose `task.group` children or task combinator branches run it
+to a callee whose `#Task(.Group)` children or task combinator branches run it
 is **E0234**, since those calls could run at the same time as each other or
 as the caller; the call also lends what the lambda changes, so another
 argument of the same call can't reach it. A task
@@ -5666,7 +5666,7 @@ call's failure stays in the task's own element and never leaves the spawning
 function, so the call takes no `!` mark. Its join is `(T E!) TaskFailure!` and
 matches `.Ok(.Ok(v))`, `.Ok(.Err(e))`, and `.Err(failure)` directly;
 `h.join() !! …` or `h.join()!` settles the task rail and yields `T E!`.
-`task.all`, `task.race`, and `task.any` take such branches like any other. A
+`#Task`, `#Task(.Race)`, and `#Task(.Any)` take such branches like any other. A
 call on the default `Err` route and a marked `task f()!` keep passing the
 failure out of the body. The example and golden output are
 `Examples/Concurrency/TaskNestedJoin.jet` and `TaskNestedJoin.out`.
@@ -5705,9 +5705,9 @@ iteration or call. A task canceled before it starts never runs its body: its
 join reports the cancel. A `#Shield` holds a cancel that comes while the task
 is inside the block until the block ends. A canceled
 receive unwinds instead of returning `Closed`. A busy race loser stops at its
-next iteration, so `task.race` returns once its winner does. A canceled
-`task.all` member reports `Canceled`. Canceling a task also cancels every
-unfinished child of each `task.group` it has open outside `#Shield`, and
+next iteration, so `#Task(.Race)` returns once its winner does. A canceled
+`#Task` member reports `Canceled`. Canceling a task also cancels every
+unfinished child of each `#Task(.Group)` it has open outside `#Shield`, and
 through their own groups every unfinished descendant, even when the cancel
 arrives while the task waits at a group's closing brace.
 A deadline (`#Deadline(limit)`, `task.timeout`) that passes is delivered
@@ -6141,41 +6141,43 @@ while direct or transitive writes to changeable module globals report **E1101**.
 
 ### Structured tasks and combinators
 
-`all`, `race`, `any`, and `group` become concurrency combinators only after
-`task.`. Each branch starts one child.
+The `#Task` marker writes structured concurrency. `#Task { … }` (mode `.All`,
+the default, also written `#Task(.All) { … }`), `#Task(.Race) { … }` and
+`#Task(.Any) { … }` run branches, each branch starting one child;
+`#Task(.Group) { … }` opens a task group. `task` spawns one child.
 
 ```jet
 one: task work()
 two: task { work_again() }
-results: (task.all { work_a(), work_b() }) !! []
-winner: (task.race { fast(), slow() }) !! panic("every racer failed")
-first: (task.any { read_cache(), read_network() }) !! fallback
+results: (#Task { work_a(), work_b() }) !! []
+winner: (#Task(.Race) { fast(), slow() }) !! panic("every racer failed")
+first: (#Task(.Any) { read_cache(), read_network() }) !! fallback
 ```
 
-`task.all` waits for every branch and fail-fast cancels remaining children.
-`task.race` returns the first successful result and cancels losers.
-`task.any` returns the first completed result and cancels the remaining
+`#Task` waits for every branch and fail-fast cancels remaining children.
+`#Task(.Race)` returns the first successful result and cancels losers.
+`#Task(.Any)` returns the first completed result and cancels the remaining
 children. The combinators consume their children and have no handle-list twin.
 
-`task.all` may name all branches:
+`#Task` may name all branches:
 
 ```jet
-results: (task.all {
+results: (#Task {
     text: load_text(),
     count: count_items()
-}) !! panic("task.all failed")
+}) !! panic("#Task failed")
 print(results.text, results.count)
 ```
 
 The named form returns an anonymous named tuple or record. Named and positional
 branches cannot be mixed; that is **E1117**. Child evaluation and assembly
-retain source order. `race` and `any` remain positional.
+retain source order. `.Race` and `.Any` remain positional.
 
-`task.group name { ... }` creates a lexical group; the name is optional
-(`task.group { ... }`, `task.group(limit: n) { ... }`) and is needed only to
-pass the handle to a `Group` parameter. `task.group name(limit: n)
+`name: #Task(.Group) { ... }` creates a lexical group; the name is optional
+(`#Task(.Group) { ... }`, `#Task(.Group, limit: n) { ... }`) and is needed only to
+pass the handle to a `Group` parameter. `name: #Task(.Group, limit: n)
 { ... }` limits active children; a limit below one is clamped to one before
-admission. `task.group name(stack: bytes) { ... }` gives each child at least
+admission. `name: #Task(.Group, stack: bytes) { ... }` gives each child at least
 `bytes` of stack, and the groups and tasks a child opens inherit it unless
 they name their own; every other task gets the system's stack size (the soft
 `RLIMIT_STACK`), at least 8 MiB. The runtime caps a request at 8 GiB, and
@@ -6228,20 +6230,16 @@ handle. A method receiver does not retain the group, and a spawn through a
 
 #### The `#Task` marker
 
-`#Task` writes the same structured concurrency as one marker. `#Task { … }`
-(mode `.All`, the default, also written `#Task(.All) { … }`),
-`#Task(.Race) { … }` and `#Task(.Any) { … }` run their branches exactly as
-`task.all`, `task.race` and `task.any` do, with the same results, failures
-and **E1117** rule for named branches. Branches are separated by commas or
-by lines. `#Task(.Group) { … }` opens a task group exactly as `task.group`
-does, with `limit:` and `stack:` after the mode
-(`#Task(.Group, limit: 4) { … }`); `g: #Task(.Group) { … }` names the
-handle for a `Group` parameter. Inside a group body, or in a function that
-takes a `Group` parameter, a bare `#Task { … }`, `#Task value` or
-`#Task ^^name { … }` spawns one child exactly as `task` does; an explicit
-mode there still opens branches. Elsewhere a bare `#Task` opens branches, so
-a `#Task value` or `#Task ^^name` spawn with no enclosing group, and any mode
-other than `.All`, `.Race`, `.Any` or `.Group`, is **E0003**.
+Branches of `#Task`, `#Task(.Race)` and `#Task(.Any)` are separated by commas
+or by lines. `#Task(.Group)` takes `limit:` and `stack:` after the mode
+(`#Task(.Group, limit: 4) { … }`); `g: #Task(.Group) { … }` names the handle
+for a `Group` parameter. Inside a group body, or in a function that takes a
+`Group` parameter, a bare `#Task { … }`, `#Task value` or `#Task ^^name { … }`
+spawns one child exactly as `task` does; an explicit mode there still opens
+branches. Elsewhere a bare `#Task` opens branches, so a `#Task value` or
+`#Task ^^name` spawn with no enclosing group, and any mode other than `.All`,
+`.Race`, `.Any` or `.Group`, is **E0003**. The `#Task` marker is the one
+spelling of branches and groups: `task.` takes only `timeout`.
 
 ```jet
 both: #Task { square(3), square(4) } !! panic("#Task failed")
@@ -6270,7 +6268,7 @@ children reaching one place report **E1101**.
 A non-copyable capture, such as a function value or a struct holding one, is
 borrowed the same way and is never taken from its owner: a loop that spawns a
 child calling the same function value on every turn keeps that value. A
-branch of `task.all`, `task.race` or `task.any` borrows reads the same way
+branch of `#Task`, `#Task(.Race)` or `#Task(.Any)` borrows reads the same way
 until the combinator returns. A child takes a non-copyable capture it writes,
 or one whose owner the group cannot outlive, as any task does.
 
@@ -6286,14 +6284,14 @@ An owner declared inside the group drops before the group can join it, and a
 **E1102**. Channels and task bodies still require sendable owned values.
 
 Mutable module globals (`^name: value` and `#Persist ^name: value`) participate
-in the same group-loan discipline. Inside a lexical `task.group`, children may
+in the same group-loan discipline. Inside a lexical `#Task(.Group)`, children may
 borrow sendable mutable globals for reading with zero copies and may disjointly
 write separate globals (or provably separate projected places) until the group
 joins; direct or transitive sibling conflicts, or an opener read or write while
 a child holds a global loan, report **E1101**, and detaching a group child that
-borrows a mutable global reports **E1106**. Branches of `task.all`, `task.race`,
-and `task.any` may borrow sendable globals for reading while refusing direct or
-transitive writes with **E1101**. A task started outside a lexical `task.group`
+borrows a mutable global reports **E1106**. Branches of `#Task`, `#Task(.Race)`,
+and `#Task(.Any)` may borrow sendable globals for reading while refusing direct or
+transitive writes with **E1101**. A task started outside a lexical `#Task(.Group)`
 (or through a `Group` parameter) can outlive its starter and cannot directly or
 transitively read or write a mutable module global (**E1102**); pass a value in,
 freeze a snapshot, or share state through `Shared{…}`. See

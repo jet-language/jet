@@ -430,8 +430,8 @@ x64_object_text_parts: fn(functions: [X64CompiledFunction], offsets: [Int], size
         done.push(x64_object_text_part(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[0], bounds[1], head))
         return done
     }
-    task.group x64_object_text_threads {
-        building: task ^^head { x64_object_text_part(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[part], bounds[part + 1], head) }
+    x64_object_text_threads: #Task(.Group) {
+        building: #Task ^^head { x64_object_text_part(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds[part], bounds[part + 1], head) }
         done = x64_object_text_parts(functions, offsets, sizes, function_rows, exported, extended, data_offsets, function_symbols, data_symbols, provider_hooks, runtime_symbols, bounds, ^codes)
         done.push(compiler_threads_joined(building))
     }
@@ -453,8 +453,8 @@ x64_object_text_finalize_items: fn(items: ^^[X64ObjectTextFinalize]) -> [X64Obje
     head: owned.pop() ?? return [X64ObjectTextRows]{}
     if owned.len() == 0 { return [X64ObjectTextRows]{x64_object_text_finalize_one(head)} }
     ^out: [X64ObjectTextRows]{}
-    task.group x64_object_text_finalize_threads {
-        done_head: task x64_object_text_finalize_one(head)
+    x64_object_text_finalize_threads: #Task(.Group) {
+        done_head: #Task x64_object_text_finalize_one(head)
         rest: x64_object_text_finalize_items(owned)
         first: compiler_threads_joined(done_head)
         out.push(first)
@@ -982,16 +982,16 @@ x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64Com
             laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
         }
         own_sections -> {
-            task.group x64_object_dwarf_thread {
-                dwarfing: task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+            x64_object_dwarf_thread: #Task(.Group) {
+                dwarfing: #Task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
                 laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
                 dwarf_rows.push(compiler_threads_joined(dwarfing))
             }
         }
         else -> {
-            task.group x64_object_dwarf_thread {
-                zoning: task x64_object_zone_spans(functions, offsets, false)
-                dwarfing: task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
+            x64_object_dwarf_thread: #Task(.Group) {
+                zoning: #Task x64_object_zone_spans(functions, offsets, false)
+                dwarfing: #Task x64_dwarf_sections(program, functions, debug_value, offsets, sizes, text_size, dwarf_symbols, threads, debug_info)
                 laid_rows.push(x64_object_lay(program, functions, ^codes, exports, data_exports, threads, own_sections, guard_sections, offsets, sizes, weights, function_rows, exported, provider_hooks, data_rows, function_symbols))
                 dwarf_rows.push(compiler_threads_joined(dwarfing))
                 zone_spans = compiler_threads_joined(zoning)
@@ -1013,10 +1013,10 @@ x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64Com
         return assembled
     }
     ^files: [X64ExecutableResult]{}
-    task.group x64_object_release_group {
-        drop_fns: task ^^functions { functions.len() }
-        drop_dbg: task ^^debug_value { debug_value.len() }
-        drop_prog: task ^^program { program.data.len() }
+    x64_object_release_group: #Task(.Group) {
+        drop_fns: #Task ^^functions { functions.len() }
+        drop_dbg: #Task ^^debug_value { debug_value.len() }
+        drop_prog: #Task ^^program { program.data.len() }
         files.push(x64_object_file_assembled(dwarf, laid.text, text_align, laid.data, laid.data_align, laid.rodata, laid.rodata_align, laid.rela_text, laid.symtab, laid.xindex, laid.strtab, laid.first_global, laid.data_relas, exports, guard_sections, laid.own, zone_spans, true, split))
         _: compiler_threads_joined(drop_fns)
         _: compiler_threads_joined(drop_dbg)
@@ -1415,8 +1415,8 @@ x64_object_materialize_parallel: fn(items: ^^[X64ObjectSection]) -> [[U8]] {
     head: owned.pop() ?? return [[U8]]{}
     if owned.len() == 0 { return [[U8]]{x64_object_materialize_one(head)} }
     ^out: [[U8]]{}
-    task.group x64_object_materialize_threads {
-        done_head: task ^^head { x64_object_materialize_one(head) }
+    x64_object_materialize_threads: #Task(.Group) {
+        done_head: #Task ^^head { x64_object_materialize_one(head) }
         rest: x64_object_materialize_parallel(owned)
         first: compiler_threads_joined(done_head)
         out.push(first)
@@ -1489,12 +1489,12 @@ x64_object_file_assembled: fn(dwarf: X64DwarfSections, text: [X64ObjectPiece], t
     ^rela_addr_sec: X64ObjectSection{name: ".rela.debug_addr", kind: 4, flags: 0x40, bytes: [U8]{}, link: ELF64_OBJECT_SYMTAB, info: ELF64_OBJECT_DEBUG_ADDR, align: 8, entry_size: ELF64_RELA_SIZE}
     if {
         parallel_relas && (data_relas.len() + dwarf.eh_relas.len() + dwarf.info_relas.len() + dwarf.line_relas.len() + dwarf.jet_line_relas.len() + dwarf.addr_relas.len()) >= 16384 -> {
-            task.group x64_object_rela_threads {
-                t_data: task x64_object_encode_relas(data_relas)
-                t_eh: task x64_object_encode_relas(dwarf.eh_relas)
-                t_info: task x64_object_encode_relas(dwarf.info_relas)
-                t_line: task x64_object_encode_relas(dwarf.line_relas)
-                t_jet: task x64_object_encode_relas(dwarf.jet_line_relas)
+            x64_object_rela_threads: #Task(.Group) {
+                t_data: #Task x64_object_encode_relas(data_relas)
+                t_eh: #Task x64_object_encode_relas(dwarf.eh_relas)
+                t_info: #Task x64_object_encode_relas(dwarf.info_relas)
+                t_line: #Task x64_object_encode_relas(dwarf.line_relas)
+                t_jet: #Task x64_object_encode_relas(dwarf.jet_line_relas)
                 b_addr: x64_object_encode_relas(dwarf.addr_relas)
                 b_data: compiler_threads_joined(t_data)
                 b_eh: compiler_threads_joined(t_eh)

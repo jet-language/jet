@@ -1,5 +1,5 @@
 // Task-group expansion inside concurrency services: multiple sequential and
-// nested bounded `task.group` blocks, `task.all` list and named-tuple
+// nested bounded `#Task(.Group)` blocks, `#Task` list and named-tuple
 // combinators, and generic service workers (plain, stateful, and batched) must
 // each receive a unique JetIR function identity and reach the exact expected
 // output across O0, O1, and O2.
@@ -25,47 +25,47 @@ compute_chunk: fn(x: Int) -> Int {
 
 compute_pair: fn(v: Int) -> Int {
     ^inner_sum: 0
-    task.group inner(limit: 2) {
-        pair: task.all {compute_chunk(v), compute_chunk(v + 1)} !! panic("inner all")
+    inner: #Task(.Group, limit: 2) {
+        pair: #Task(.All) {compute_chunk(v), compute_chunk(v + 1)} !! panic("inner all")
         inner_sum = pair[0] + pair[1]
     }
     inner_sum
 }
 
-// Reuses the same `group` name across two sequential bounded `task.group`
-// blocks and spawns children that open nested `task.group` blocks.
+// Reuses the same `group` name across two sequential bounded `#Task(.Group)`
+// blocks and spawns children that open nested `#Task(.Group)` blocks.
 process_item: fn(item: WorkItem) -> Int Err! {
     ^first_sum: 0
-    task.group group(limit: 2) {
+    group: #Task(.Group, limit: 2) {
         ^handles: [Task<Int>]{}
         loop v in item.values {
-            handles.push(task compute_pair(v)!)
+            handles.push(#Task compute_pair(v)!)
         }
         loop h in handles {
             first_sum += h.join() !! panic("join group 1")
         }
     }
     ^second_sum: 0
-    task.group group(limit: 2) {
-        parts: task.all {compute_chunk(item.id), compute_chunk(item.id + 10)} !! panic("group 2 all")
+    group: #Task(.Group, limit: 2) {
+        parts: #Task(.All) {compute_chunk(item.id), compute_chunk(item.id + 10)} !! panic("group 2 all")
         second_sum = parts[0] + parts[1]
     }
     first_sum + second_sum
 }
 
 // Second worker with the same `WorkItem -> Int` signature, exercising named
-// `task.all` plus sequential bounded `task.group` expansions.
+// `#Task` plus sequential bounded `#Task(.Group)` expansions.
 process_named: fn(item: WorkItem) -> Int {
     ^named_sum: 0
-    task.group group(limit: 2) {
-        pair: task.all {left: compute_chunk(item.id), right: compute_chunk(item.id + 1)} !! panic("named all")
+    group: #Task(.Group, limit: 2) {
+        pair: #Task(.All) {left: compute_chunk(item.id), right: compute_chunk(item.id + 1)} !! panic("named all")
         named_sum = pair.left + pair.right
     }
     ^extra_sum: 0
-    task.group group(limit: 2) {
+    group: #Task(.Group, limit: 2) {
         ^handles: [Task<Int>]{}
         loop v in item.values {
-            handles.push(task compute_chunk(v))
+            handles.push(#Task compute_chunk(v))
         }
         loop h in handles {
             extra_sum += h.join() !! panic("join named extra")
@@ -74,28 +74,28 @@ process_named: fn(item: WorkItem) -> Int {
     named_sum + extra_sum
 }
 
-// Stateful worker whose handler expands its own bounded `task.group` inside
-// `core.service`'s supervised `task.group`.
+// Stateful worker whose handler expands its own bounded `#Task(.Group)` inside
+// `core.service`'s supervised `#Task(.Group)`.
 tally_stateful: fn(acc: ^Int, n: Int) -> Int Err! {
     ^delta: 0
-    task.group group(limit: 2) {
-        vals: task.all {n * 2, n * 3} !! panic("state all")
+    group: #Task(.Group, limit: 2) {
+        vals: #Task(.All) {n * 2, n * 3} !! panic("state all")
         delta = vals[0] + vals[1]
     }
     acc += delta
     acc
 }
 
-// Batched worker whose handler expands a bounded `task.group` inside
-// `core.service`'s batched `hand_over` `task.group`.
+// Batched worker whose handler expands a bounded `#Task(.Group)` inside
+// `core.service`'s batched `hand_over` `#Task(.Group)`.
 flush_batch: fn(items: [BatchItem]) {
     if items.len() == 0 { return }
     ^sum: 0
-    task.group group(limit: 2) {
+    group: #Task(.Group, limit: 2) {
         ^handles: [Task<Int>]{}
         loop it in items {
             v: it.value
-            handles.push(task compute_chunk(v))
+            handles.push(#Task compute_chunk(v))
         }
         loop h in handles {
             sum += h.join() !! panic("join batch")

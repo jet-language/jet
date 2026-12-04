@@ -1430,12 +1430,6 @@ policy_is_task_expression: fn(tables: ASTTables, expression: ExprNode, only_all:
     loop true {
         bare: policy_without_parens(tables, current)
         if ast_expr_kind(tables, bare) == {
-            .Call -> {
-                call_view: ast_expr_call(tables, bare)
-                call: call_view.call.move()
-                if call.name == "task.all" { return true }
-                return !only_all && (call.name == "task.race" || call.name == "task.any")
-            }
             .MethodCall -> {
                 method_call_view: ast_expr_method_call(tables, bare)
                 receiver: method_call_view.receiver.move()
@@ -1444,16 +1438,14 @@ policy_is_task_expression: fn(tables: ASTTables, expression: ExprNode, only_all:
                     if form == TaskForm.All { return true }
                     return !only_all && (form == TaskForm.Race || form == TaskForm.Any)
                 }
-                if !policy_ident_is(tables, receiver, "task") { return false }
-                if method == "all" { return true }
-                return !only_all && (method == "race" || method == "any")
+                return false
             }
             .OrFallback -> {
                 or_fallback_view: ast_expr_or_fallback(tables, bare)
                 value: or_fallback_view.value.move()
                 current = value
             }
-            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
+            .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
         }
     }
 }
@@ -2392,7 +2384,7 @@ policy_evaluate_program: fn(manifest: PolicyManifest, path: String, row: PolicyS
     if policy_applies(manifest, path, row, "task-one-child") {
         loop fact in facts.task_groups {
             if fact.matches {
-                violations.push(policy_occurrence(path, "task-one-child", "stmt:task.group", fact.span))
+                violations.push(policy_occurrence(path, "task-one-child", "stmt:#Task(.Group)", fact.span))
             }
         }
     }
@@ -2867,8 +2859,8 @@ policy_ast_test_reintroduced_ceremony: fn() PolicyError! {
         PolicyShapeCase{path: "Examples/Basics/reintroduced_effect.jet", source: "use fs: core.files\nrun: fn() -[FS, IO]> {{\n    path: \"input.txt\"\n    text: fs.read(path)\n    print(text)\n}}", rule: "effect-row-inference", present: true},
         PolicyShapeCase{path: "Examples/Concurrency/Parallel/ParallelScan.jet", source: "use fs: core.files\nrun: fn() {{\n    path: \"input.txt\"\n    text: fs.read(path.copy())\n}}", rule: "readonly-copy", present: true},
         PolicyShapeCase{path: "Examples/Systems/reintroduced.jet", source: "use fs: core.files\nrun: fn() {{\n    path: \"input.txt\"\n    text: fs.read(path) ?? return Err(\"read\")\n}}", rule: "error-identity", present: true},
-        PolicyShapeCase{path: "Examples/Concurrency/reintroduced.jet", source: "run: fn() {{\n    task.group g {{\n        task.race {{1, 2}}\n    }}\n}}", rule: "task-one-child", present: true},
-        PolicyShapeCase{path: "Examples/Concurrency/reintroduced.jet", source: "run: fn() {{\n    task.group g {{\n        task.any {{1, 2}}\n    }}\n}}", rule: "task-one-child", present: true},
+        PolicyShapeCase{path: "Examples/Concurrency/reintroduced.jet", source: "run: fn() {{\n    g: #Task(.Group) {{\n        #Task(.Race) {{1, 2}}\n    }}\n}}", rule: "task-one-child", present: true},
+        PolicyShapeCase{path: "Examples/Concurrency/reintroduced.jet", source: "run: fn() {{\n    g: #Task(.Group) {{\n        #Task(.Any) {{1, 2}}\n    }}\n}}", rule: "task-one-child", present: true},
         PolicyShapeCase{path: "Tests/AgentWorkloads/adapters/reintroduced.jet", source: "run: fn() {{\n    ^line_number: 0\n    loop item in items {{\n        line_number += 1\n        seen: line_number\n    }}\n}}", rule: "indexed-sequence", present: true},
         PolicyShapeCase{path: "Tools/Gauntlet/Entries/Bulkrename/Jet/run.jet", source: "run: fn() {{\n    value: Regex{{\"IMG\"}}\n}}", rule: "regex-capture-recipe", present: true},
     }
@@ -3167,7 +3159,7 @@ policy_ast_test_planted_rule_pairs: fn() PolicyError! {
         PolicyPlantedPair{rule: "entry-explicit", kind: "stmt:top-level", rejected: "print(\"hello\")", clean: "run: fn() {{ print(\"hello\") }}"},
         PolicyPlantedPair{rule: "codable-structural", kind: "type:Record", rejected: "#Codable\nRecord: struct {{ value: Int }}", clean: "Record: struct {{ value: Int }}"},
         PolicyPlantedPair{rule: "effect-row-inference", kind: "fn:run", rejected: "run: fn() -[IO]> {{ print(\"hello\") }}", clean: "run: fn() {{ print(\"hello\") }}"},
-        PolicyPlantedPair{rule: "task-one-child", kind: "stmt:task.group", rejected: "run: fn() {{ task.group g {{ task.race {{1, 2}} }} }}", clean: "run: fn() {{ task.race {{1, 2}} }}"},
+        PolicyPlantedPair{rule: "task-one-child", kind: "stmt:#Task(.Group)", rejected: "run: fn() {{ g: #Task(.Group) {{ #Task(.Race) {{1, 2}} }} }}", clean: "run: fn() {{ #Task(.Race) {{1, 2}} }}"},
         PolicyPlantedPair{rule: "indexed-sequence", kind: "loop:manual-counter", rejected: "run: fn() {{\n    ^count: 0\n    loop item in items {{\n        count += 1\n        print(count)\n    }}\n}}", clean: "run: fn() {{ loop (index, item) in items {{ print(index) }} }}"},
         PolicyPlantedPair{rule: "dyn-domain-policy", kind: "fn:duplicate", rejected: "duplicate: fn(left: Dyn, right: Dyn) -> Bool {{ true }}", clean: "duplicate: fn(left: Dyn, right: Dyn) -> Bool {{ left.equal_unordered(right) }}"},
         PolicyPlantedPair{rule: "walk-files-filter", kind: "call:fs.walk", rejected: "use fs: core.files\nrun: fn() {{ loop entry in fs.walk(root) {{ if !entry.is_dir {{ print(entry.path) }} }} }}", clean: "use fs: core.files\nrun: fn() {{ loop entry in fs.walk_files(root) {{ print(entry.path) }} }}"},

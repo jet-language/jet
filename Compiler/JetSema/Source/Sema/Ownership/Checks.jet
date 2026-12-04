@@ -227,7 +227,7 @@ SemaOwnershipViewFact: struct {
     reborrow_parent: Int{-1},
     lexical: Bool{false},
     // A window opened over a conflict already reported (E0212) inside a
-    // `task.group` body: it is kept so a child capturing it is judged against
+    // `#Task(.Group)` body: it is kept so a child capturing it is judged against
     // its place, but it neither blocks nor is blocked by other views.
     contested: Bool{false},
     // A payload binding a pattern arm opened over its subject
@@ -360,7 +360,7 @@ SemaOwnershipLoan: struct {
     statement_window: Bool{false},
 }
 
-// A place a running `task.group` child holds through a captured window
+// A place a running `#Task(.Group)` child holds through a captured window
 // (TaskGroups.jet publishes those borrows here). The child keeps it past the
 // window binding's last lexical use, until `group` joins.
 SemaOwnershipGroupLoan: struct {
@@ -3627,7 +3627,7 @@ sema_ownership_drop_unwritten_marks_of_values: fn(graph: SemaRegistrationGraph, 
 // caret at the move site, so the reader sees both where the value went and
 // the later use. The reuse stays the primary span. A one-pass source has no
 // copy to give, so a note names its materializer or a fresh source instead;
-// a function value has none either, so its fix names a `task.group` child,
+// a function value has none either, so its fix names a `#Task(.Group)` child,
 // which borrows the value, when a task took it.
 sema_ownership_diag_moved: fn(type_table: Interner, type_delta: [InternerDelta], place: String, origin: SemaOwnershipMoveOrigin, span: Span) -> Diagnostic {
     consumer: origin.consumer
@@ -3635,7 +3635,7 @@ sema_ownership_diag_moved: fn(type_table: Interner, type_delta: [InternerDelta],
     label: if same_site { "`{place}` moved to {consumer} here on an earlier loop iteration" } else { "`{place}` moved to {consumer} here" }
     ^fix: "Stop using `{place}` after the move, or give {consumer} a copy with `{place}.copy()` where it moved."
     if (!type_is_none(origin.moved_ty) && types_view(type_table, type_delta, origin.moved_ty) == .Fn(_, _, _, _, _, _)) {
-        fix = if consumer == "a task that captures it" { "Stop using `{place}` after the move, or spawn the task in a `task.group`, whose child borrows `{place}` until the join: a function value has no copy to give." } else { "Stop using `{place}` after the move: a function value has no copy to give, so make another one for {consumer}." }
+        fix = if consumer == "a task that captures it" { "Stop using `{place}` after the move, or spawn the task in a `#Task(.Group)`, whose child borrows `{place}` until the join: a function value has no copy to give." } else { "Stop using `{place}` after the move: a function value has no copy to give, so make another one for {consumer}." }
     }
     diagnostic: sema_error(
         "E0121",
@@ -4422,14 +4422,14 @@ sema_ownership_report_assignment_capability: fn(ast_names: NameTable, tables: AS
     }
 }
 
-// A change to a place a running `task.group` child still holds: the child
+// A change to a place a running `#Task(.Group)` child still holds: the child
 // keeps its loan until the group joins, so a write, move or reset here would
 // race the child or free memory it reads.
 sema_ownership_report_group_loan_change: fn(state: SemaOwnershipState, changed: SemaOwnershipPlace, action: String, span: Span, diagnostics: ^[Diagnostic]) -> Bool {
     loop held in state.group_loans {
         if sema_ownership_places_overlap(held.place, changed) {
             changed_name: sema_ownership_place_name(changed)
-            diagnostics.push(sema_error("E1101", span, "`{changed_name}` cannot {action} while `{held.name}` is lent to a task in `{held.group}`", "a task.group joins its children at the end of the block, so `{held.name}` stays borrowed until `{held.group}` joins — changing `{changed_name}` now would race a running task or free memory it still reads", "do this after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
+            diagnostics.push(sema_error("E1101", span, "`{changed_name}` cannot {action} while `{held.name}` is lent to a task in `{held.group}`", "a #Task(.Group) joins its children at the end of the block, so `{held.name}` stays borrowed until `{held.group}` joins — changing `{changed_name}` now would race a running task or free memory it still reads", "do this after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
             return true
         }
     }

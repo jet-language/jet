@@ -2358,7 +2358,7 @@ sema_effect_collect_tracked_storage_touches: fn(nodes: [SemaEffectNode], index: 
 }
 
 // Whether a `BodyCoreClosureKind.Spawn` is unscoped: either started outside
-// any `task.group` (`group == None`) or spawned through a `Group` parameter
+// any `#Task(.Group)` (`group == None`) or spawned through a `Group` parameter
 // (whose opener cannot see the child's borrows).
 sema_effect_spawn_is_unscoped: fn(function: FnBody, group: Int?) -> Bool {
     group_node: group ?? return true
@@ -2385,8 +2385,8 @@ sema_effect_unscoped_task_storage_diagnostic: fn(nodes: [SemaEffectNode], path: 
     leaf: nodes[path[path.len() - 1]]
     touch: sema_effect_node_tracked_storage_touch(leaf, raw_words) ?? TEffectSpan{name: leaf.name, span: spawn_span, storage: true}
     chain: [loop step in path { nodes[step].chain_name }]
-    why: "a task started outside a lexical `task.group` may outlive its starter and race other accesses to `{touch.name}` ({chain.join(" → ")})"
-    diagnostic: sema_error("E1102", spawn_span, "this task reaches changeable module state `{touch.name}` through `{nodes[path[0]].chain_name}`", why, "spawn the task inside a `task.group`, pass `{touch.name}` in by value, or keep shared state in `Shared{{…}}`")
+    why: "a task started outside a lexical `#Task(.Group)` may outlive its starter and race other accesses to `{touch.name}` ({chain.join(" → ")})"
+    diagnostic: sema_error("E1102", spawn_span, "this task reaches changeable module state `{touch.name}` through `{nodes[path[0]].chain_name}`", why, "spawn the task inside a `#Task(.Group)`, pass `{touch.name}` in by value, or keep shared state in `Shared{{…}}`")
     diagnostic_with_rights(diagnostic, "task", chain, [String]{}, None)
 }
 
@@ -2403,7 +2403,7 @@ sema_effect_combinator_write_diagnostic: fn(nodes: [SemaEffectNode], path: [Int]
     leaf: nodes[path[path.len() - 1]]
     write: sema_effect_node_tracked_storage_write(leaf, raw_words) ?? TEffectSpan{name: leaf.name, span: span, storage: true}
     chain: [loop step in path { nodes[step].chain_name }]
-    why: "branches of `task.all`, `task.race`, and `task.any` run concurrently, and {chain.join(" → ")} writes changeable module state `{write.name}`"
+    why: "branches of `#Task`, `#Task(.Race)`, and `#Task(.Any)` run concurrently, and {chain.join(" → ")} writes changeable module state `{write.name}`"
     diagnostic: sema_error("E1101", span, "`{write.name}` cannot be written inside a concurrent task combinator", why, "read `{write.name}` only, move the write after the combinator, or share it with `Shared{{…}}`")
     diagnostic_with_rights(diagnostic, "task", chain, [String]{}, None)
 }
@@ -2484,7 +2484,7 @@ sema_effect_node_call_mut_borrow_leaves: fn(tree: BodyTree, kind: NodeKind, trac
 }
 
 // Collects direct tracked storage reads and writes inside a BodyTree expression
-// or statement block (for matching against transitive writes in `task.group`).
+// or statement block (for matching against transitive writes in `#Task(.Group)`).
 sema_effect_collect_direct_storage_in_expr: fn(tree: BodyTree, node_id: Int, tracked: NameTable, calls: SemaEffectCallIndex, reads: ^[String], writes: ^[String], skip_spawns: Bool) {
     node: body_node(tree, node_id)
     if node.kind == .CoreClosureCall(closure_kind) {
@@ -2590,7 +2590,7 @@ sema_effect_collect_lambda_targets: fn(tree: BodyTree, lambda: BodyLambda, calls
     }
 }
 
-// Checks a single `task.group` body for data races involving at least one
+// Checks a single `#Task(.Group)` body for data races involving at least one
 // transitive storage global touch through a called function (direct-vs-direct
 // races are already reported at expression spans in TaskGroups.jet), for
 // transitive non-sendable storage globals (`E1102`), and for `.detach()` on a
@@ -2822,7 +2822,7 @@ sema_effect_group_check_stmts: fn(tree: BodyTree, group_name: String, stmts: [In
 }
 
 // Checks `#Export(c)`, combinator branches, parallel collection callbacks,
-// unscoped task spawns, and lexical `task.group` transitive races against
+// unscoped task spawns, and lexical `#Task(.Group)` transitive races against
 // tracked (non-raw-word) changeable module storage globals.
 sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inputs: [SemaEffectModuleInput], nodes: [SemaEffectNode], calls: SemaEffectCallIndex, raw_words: NameTable, state_seen: ^[Bool], state_visited: ^[Int], diagnostics: ^[Diagnostic]) {
     // 1. `#Export(c)` functions may be called by a C host on any thread, so
@@ -2837,7 +2837,7 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
         sema_effect_publish_diagnostics(^diagnostics, inputs[nodes[node_index].module_index].source_segments, export_diagnostics)
     }
     // Collect all tracked storage global names referenced in the program for
-    // matching direct reads/writes inside `task.group` bodies.
+    // matching direct reads/writes inside `#Task(.Group)` bodies.
     ^tracked_names: name_table_sized(8)
     loop node in nodes {
         rare: node.rare ?? skip
@@ -2850,7 +2850,7 @@ sema_effect_check_storage_concurrency: fn(modules: [SemaGraphModuleResult], inpu
     }
     if name_count(tracked_names) == 0 { return }
     // 2-5. Task combinators, parallel callbacks, unscoped spawns, and lexical
-    // `task.group` transitive races.
+    // `#Task(.Group)` transitive races.
     loop input_index in 0..<inputs.len() {
         module_row: inputs[input_index]
         ^module_diags: [Diagnostic]{}
@@ -4189,8 +4189,8 @@ sema_effect_function_nodes_parts: fn(modules: [SemaGraphModuleResult], inputs: [
         done.push(sema_effect_function_nodes_part(modules, inputs, calls, from, to))
         return done
     }
-    task.group sema_effect_function_node_threads {
-        head: task sema_effect_function_nodes_part(modules, inputs, calls, from, to)
+    sema_effect_function_node_threads: #Task(.Group) {
+        head: #Task sema_effect_function_nodes_part(modules, inputs, calls, from, to)
         rest: sema_effect_function_nodes_parts(modules, inputs, calls, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
@@ -4261,8 +4261,8 @@ sema_effect_resolve_edge_parts: fn(nodes: [SemaEffectNode], calls: SemaEffectCal
         done.push(sema_effect_resolve_edge_part(nodes, calls, from, to))
         return done
     }
-    task.group sema_effect_resolve_edge_threads {
-        head: task sema_effect_resolve_edge_part(nodes, calls, from, to)
+    sema_effect_resolve_edge_threads: #Task(.Group) {
+        head: #Task sema_effect_resolve_edge_part(nodes, calls, from, to)
         rest: sema_effect_resolve_edge_parts(nodes, calls, bounds, at + 1)
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
@@ -8000,8 +8000,8 @@ sema_effect_stack_bodies_claimers: fn(type_table: Interner, modules: [SemaGraphM
     if from >= workers {
         return
     }
-    task.group sema_effect_stack_threads {
-        head: task sema_effect_stack_bodies_claimed(type_table, modules, nodes, calls, types, jobs, bounds, queue)
+    sema_effect_stack_threads: #Task(.Group) {
+        head: #Task sema_effect_stack_bodies_claimed(type_table, modules, nodes, calls, types, jobs, bounds, queue)
         sema_effect_stack_bodies_claimers(type_table, modules, nodes, calls, types, jobs, bounds, queue, from + 1, workers, ^parts)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {
@@ -9305,7 +9305,7 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
             }
         }
         // `#Export(c)`, combinator branches, parallel callbacks, unscoped task
-        // spawns, and `task.group` transitive races against tracked (non-raw-word)
+        // spawns, and `#Task(.Group)` transitive races against tracked (non-raw-word)
         // changeable module storage globals.
         if any_storage_globals {
             raw_words: sema_effect_raw_storage_words(nodes)
@@ -9507,8 +9507,8 @@ sema_effects_check_modules: fn(type_delta: ^[InternerDelta], modules: ^[SemaGrap
     ^heaps: [String]{}
     ^stacks: [String]{}
     if compiler_threads_admit(threads, 2, nodes.len(), SEMA_EFFECT_LOOKUPS_PER_THREAD, 0, 0) > 1 {
-        task.group sema_effect_bounds {
-            heaps_task: task sema_effect_heap_bounds(nodes, called)
+        sema_effect_bounds: #Task(.Group) {
+            heaps_task: #Task sema_effect_heap_bounds(nodes, called)
             stacks = sema_effect_stack_bounds(^stack, frames, nodes, called)
             heaps = compiler_threads_joined(heaps_task)
         }
@@ -9674,8 +9674,8 @@ sema_effect_check_nodes_spawn: fn(nodes: [SemaEffectNode], inputs: [SemaEffectMo
         pure_rows.extend(done.pure_rows.move())
         return
     }
-    task.group sema_effect_node_checks {
-        head: task sema_effect_check_nodes_range(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, from, to)
+    sema_effect_node_checks: #Task(.Group) {
+        head: #Task sema_effect_check_nodes_range(nodes, inputs, solved, secret_reach, library_reach, dispatch_reach, from, to)
         ^rest_diags: [Diagnostic]{}
         ^rest_pure_nodes: [Int]{}
         ^rest_pure_rows: [[String]]{}
@@ -9704,9 +9704,9 @@ sema_effect_solve_reaches: fn(nodes: [SemaEffectNode], callers: [[Int]], inputs:
     ^secret: [Bool]{}
     ^dispatch: [Bool]{}
     ^library_box: [SemaLibraryEffectReach]{}
-    task.group sema_effect_reaches {
-        secret_task: task sema_effect_secret_reach(nodes, callers)
-        dispatch_task: task sema_effect_dispatch_reach(nodes, callers)
+    sema_effect_reaches: #Task(.Group) {
+        secret_task: #Task sema_effect_secret_reach(nodes, callers)
+        dispatch_task: #Task sema_effect_dispatch_reach(nodes, callers)
         library_box.push(sema_library_effect_reach(nodes, callers, inputs))
         secret = compiler_threads_joined(secret_task)
         dispatch = compiler_threads_joined(dispatch_task)
@@ -9748,8 +9748,8 @@ sema_effect_check_trait_bounds_spawn: fn(type_table: Interner, type_delta: [Inte
         diagnostics.extend(sema_effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, from, to))
         return
     }
-    task.group sema_effect_trait_bound_checks {
-        head: task sema_effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, from, to)
+    sema_effect_trait_bound_checks: #Task(.Group) {
+        head: #Task sema_effect_check_trait_bounds_range(type_table, modules, inputs, source_indices, nodes, calls, solved, from, to)
         ^rest: [Diagnostic]{}
         sema_effect_check_trait_bounds_spawn(type_table, type_delta, modules, inputs, source_indices, nodes, calls, solved, part + 1, workers, ^rest)!
         diagnostics.extend(compiler_threads_joined(head))
@@ -9793,8 +9793,8 @@ sema_effect_check_module_passes_spawn: fn(type_table: Interner, type_delta: ^[In
         call_diags.extend(done.call_diags.move())
         return
     }
-    task.group sema_effect_module_pass_checks {
-        head: task sema_effect_check_module_passes_range(type_table, modules, inputs, source_indices, solved, calls, nodes, from, to)
+    sema_effect_module_pass_checks: #Task(.Group) {
+        head: #Task sema_effect_check_module_passes_range(type_table, modules, inputs, source_indices, solved, calls, nodes, from, to)
         ^rest_regions: [Diagnostic]{}
         ^rest_calls: [Diagnostic]{}
         sema_effect_check_module_passes_spawn(type_table, ^type_delta, modules, inputs, source_indices, solved, calls, nodes, part + 1, workers, ^rest_regions, ^rest_calls)!
@@ -9856,8 +9856,8 @@ sema_effect_build_tfacts_parts: fn(modules: [SemaGraphModuleResult], inputs: [Se
         done.push(sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to))
         return done
     }
-    task.group sema_effect_tfacts_group {
-        head: task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to)
+    sema_effect_tfacts_group: #Task(.Group) {
+        head: #Task sema_effect_build_tfacts_range(modules, inputs, function_nodes, nodes, solved, solved_writes, from, to)
         rest: sema_effect_build_tfacts_parts(modules, inputs, function_nodes, nodes, solved, solved_writes, bounds, at + 1)!
         done.push(compiler_threads_joined(head))
         loop part in rest.move() { done.push(part) }
@@ -10256,8 +10256,8 @@ sema_effect_collect_claimers: fn(type_table: Interner, type_delta: ^[InternerDel
     if from >= workers {
         return
     }
-    task.group sema_effect_threads {
-        head: task sema_effect_collect_claimed(type_table, modules, nodes, calls, jobs, bounds, queue)
+    sema_effect_threads: #Task(.Group) {
+        head: #Task sema_effect_collect_claimed(type_table, modules, nodes, calls, jobs, bounds, queue)
         sema_effect_collect_claimers(type_table, ^type_delta, modules, nodes, calls, jobs, bounds, queue, from + 1, workers, ^parts)!
         ^claimed: compiler_threads_joined(head)
         loop claimed.len() > 0 {

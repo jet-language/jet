@@ -814,7 +814,6 @@ parser_parse_statement: fn(state: ^JetParserState) -> StmtNode {
         TOKEN_IDENT -> {
             if parser_skip_statement_ahead(^state) { return parser_parse_skip_statement(^state) }
             word: parser_value(state, token)
-            if parser_task_group_ahead(^state) { return parser_parse_task_group(^state) }
             // `g: #Task(.Group) { … }` names the group handle `g`.
             if parser_kind_at(^state, 1) == TOKEN_COLON && parser_task_marker_group_ahead(^state, 2) {
                 name_token: parser_bump(^state)
@@ -877,71 +876,12 @@ parser_scope_member_ahead: fn(state: ^JetParserState) -> Bool {
     }
 }
 
-// `task.group g { … }`, or with arguments,
-// `task.group g(limit: n, stack: bytes) { … }`, opens a structured task scope.
-// The group name is optional (`task.group { … }`, `task.group(limit: n) { … }`)
-// when no child is spawned through the handle by name.
-parser_task_group_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_value_at(^state, 0) != "task" || parser_kind_at(^state, 1) != TOKEN_DOT { return false }
-    selector: parser_lookahead(^state, 2)
-    if selector.kind != TOKEN_IDENT || parser_value(state, selector) != "group" { return false }
-    named: parser_kind_at(^state, 3)
-    if named == TOKEN_LBRACE || named == TOKEN_LPAREN { return true }
-    if named != TOKEN_IDENT { return false }
-    opener: parser_kind_at(^state, 4)
-    opener == TOKEN_LBRACE || opener == TOKEN_LPAREN
-}
-
-// The arguments are `limit:` (the most children running at once) and
-// `stack:` (the least stack, in bytes, each child runs on), each at most
-// once, in either order. An anonymous group carries the empty name and a
-// zero-width name span at the end of `group`.
-parser_parse_task_group: fn(state: ^JetParserState) -> StmtNode {
-    start: parser_bump(^state)
-    parser_expect(^state, TOKEN_DOT, "after `task`")
-    selector: parser_expect_name(^state, "for the `group` selector")
-    ^group_name: ""
-    ^group_span: Span{start: selector.span.end, end: selector.span.end}
-    if parser_current_kind(^state) == TOKEN_IDENT {
-        name: parser_expect_name(^state, "for the task group name")
-        group_name = parser_value(state, name)
-        group_span = name.span
-    }
-    ^args: TaskGroupArgs{}
-    if parser_current_kind(^state) == TOKEN_LPAREN {
-        parser_bump(^state)
-        loop parser_current_kind(^state) != TOKEN_RPAREN && parser_current_kind(^state) != TOKEN_EOF {
-            at: state.position
-            label: parser_expect_name(^state, "for a task-group argument label")
-            label_name: parser_value(state, label)
-            parser_expect(^state, TOKEN_COLON, "after `{label_name}`")
-            value: parser_parse_expression(^state, 1, 0)
-            if {
-                label_name == "limit" && args.limit == None -> args.limit = Val(value.expr)
-                label_name == "stack" && args.stack == None -> args.stack = Val(value.expr)
-                label_name == "limit" || label_name == "stack" -> {
-                    parser_add_error_code(^state, "E0003", label.span, "task-group argument `{label_name}` is given twice", "each task-group argument is given at most once", "keep one `{label_name}:`")
-                }
-                else -> {
-                    parser_add_error_code(^state, "E0003", label.span, "task-group parameter `{label_name}` is not supported", "a task group takes `limit:`, the most children running at once, and `stack:`, the least stack in bytes each child runs on", "write `limit: n` or `stack: bytes`")
-                }
-            }
-            if parser_current_kind(^state) == TOKEN_RPAREN || state.position == at { break }
-            parser_expect(^state, TOKEN_COMMA, "between task-group arguments")
-        }
-        parser_expect(^state, TOKEN_RPAREN, "after the task-group arguments")
-    }
-    state.task_group_depth += 1
-    body: parser_parse_block(^state)
-    state.task_group_depth -= 1
-    interned_name_935_0: parser_intern(^state, group_name)
-    ast_add_stmt_task_group(^state.ast[0], interned_name_935_0, group_span, args, body.statements.move(), parser_cover(start.span, body.span))
-}
-
 // `#Task(.Group) { … }`, with optional `limit:` and `stack:` arguments after
-// the mode, opens a structured task group exactly as `task.group` does. A
-// binding `g: #Task(.Group) { … }` names the group handle; `name` is empty
-// otherwise. `start` is where the statement begins.
+// the mode, opens a structured task scope; its closing brace joins every
+// child. A binding `g: #Task(.Group) { … }` names the group handle; `name` is
+// empty otherwise. `start` is where the statement begins. `limit:` is the most
+// children running at once and `stack:` the least stack, in bytes, each child
+// runs on, each at most once, in either order.
 parser_parse_task_marker_group: fn(state: ^JetParserState, name: String, name_span: Span, start: Span) -> StmtNode {
     parser_bump(^state)
     parser_bump(^state)

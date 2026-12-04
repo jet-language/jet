@@ -193,12 +193,12 @@ ir_build_waves_parted: fn(program: ^^IRProgram, roots: ^^[IRWaveJob], entry: Boo
             loop fns.len() > cut { q1.push(fns.pop() ?? break) }
         }
         ^result_box: [IRBuildResult]{}
-        task.group ir_build_drop_program {
-            d0: task ^^old_program { old_program.types.len() }
-            d1: task ^^fns { fns.len() }
-            d2: task ^^q1 { q1.len() }
-            d3: task ^^q2 { q2.len() }
-            d4: task ^^q3 { q3.len() }
+        ir_build_drop_program: #Task(.Group) {
+            d0: #Task ^^old_program { old_program.types.len() }
+            d1: #Task ^^fns { fns.len() }
+            d2: #Task ^^q1 { q1.len() }
+            d3: #Task ^^q2 { q2.len() }
+            d4: #Task ^^q3 { q3.len() }
             result_box.push(ir_build_waves_finish(^^jobs, ^^built_parts, ^^parts, ^^preps, ^^base_interner, rooted, entry, entry_root.move(), ^^entry_failures, trace_sink))
             _: compiler_threads_joined(d0)
             _: compiler_threads_joined(d1)
@@ -361,8 +361,8 @@ ir_build_round: fn(p: IRProgram, seats: [IRBuildSeat], parts: ^[IRWavePart]) -> 
     ^done: [IRWaveRound]{}
     head: parts.pop() ?? return done
     part: head.part
-    task.group ir_build_threads {
-        building: task ^^head { ir_build_round_part(p, seats, head) }
+    ir_build_threads: #Task(.Group) {
+        building: #Task ^^head { ir_build_round_part(p, seats, head) }
         done = ir_build_round(p, seats, ^parts)
         done.push(building.join() !! IRWaveRound{part: part, modules: [IRModule]{}, built: [IRWaveBuilt]{}, stop: compiler_threads_failure_text(err), job: seats[part].job.load()})
     }
@@ -444,8 +444,8 @@ ir_waves_glues: fn(p: IRProgram, slots: ^[[IRModule]], at: Int) -> [IRWaveGlued]
         done.push(ir_wave_glues(p, head_modules))
         return done
     }
-    task.group ir_build_threads {
-        head: task ^^head_modules { ir_wave_glues(p, head_modules) }
+    ir_build_threads: #Task(.Group) {
+        head: #Task ^^head_modules { ir_wave_glues(p, head_modules) }
         rest: ir_waves_glues(p, ^slots, at + 1)
         done.push(compiler_threads_joined(head))
         loop item in rest.move() { done.push(item) }
@@ -475,8 +475,8 @@ ir_build_stop_test_run: fn(count: Int) -> String {
 #Test("a build part that fails ends the build, naming the function it was building") {
     loop count in 2..<4 {
         ^stop: ""
-        task.group ir_build_stop_test {
-            run: task ir_build_stop_test_run(count)
+        ir_build_stop_test: #Task(.Group) {
+            run: #Task ir_build_stop_test_run(count)
             stop = run.join() !! compiler_threads_failure_text(err)
         }
         assert(stop.contains("the IR build of test:stop.jet.gone stopped: "), stop)
@@ -487,8 +487,8 @@ ir_build_stop_test_run: fn(count: Int) -> String {
 // reading row 0 of a program that holds no function.
 #Test("a one-part build runs on the calling thread, so its failure is the job's own") {
     ^stop: ""
-    task.group ir_build_stop_test {
-        run: task ir_build_stop_test_run(1)
+    ir_build_stop_test: #Task(.Group) {
+        run: #Task ir_build_stop_test_run(1)
         stop = run.join() !! compiler_threads_failure_text(err)
     }
     assert(stop.contains("position 0 doesn't exist") && !stop.contains("the IR build of"), stop)

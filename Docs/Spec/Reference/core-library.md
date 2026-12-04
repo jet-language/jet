@@ -85,7 +85,7 @@ Terms such as stream, reader and event are used as
   interfere.
 - **Global-state safety (`^name:` module globals):** Changeable module globals
   stay owned by the main task and are safe across concurrency, purity, caching,
-  and tests: scoped `task.group` workers may read module globals in parallel or
+  and tests: scoped `#Task(.Group)` workers may read module globals in parallel or
   borrow disjoint fields/indices for writing (`E1101` on overlap), while
   outliving tasks (`E1102`), detached group children (`E1106`), foreign C
   callbacks (`E3203`) and `#Export(c)` functions (`E3219`) are refused unless
@@ -94,7 +94,7 @@ Terms such as stream, reader and event are used as
   changing it `State.Replace`, so a pure `-[]>` function that does either is
   `E0740`; `#Memo` functions cannot do either (`E0938`). A browser
   refuses task groups, so on the web only the main task touches a global; a
-  `#run` value's group workers, `task.all` branches and `para_*` workers read
+  `#run` value's group workers, `#Task` branches and `para_*` workers read
   globals while building as they do at run time. `jet test` resets mutable
   module globals, `Shared{...}` holders and `#Memo` caches between tests, which
   run in separate processes by default and in one process under `--serial`,

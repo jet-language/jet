@@ -13,7 +13,7 @@ LexicalEntry: struct {
 LEXICAL_LEDGER: [LexicalEntry]{
     {spelling: ":"},
     {spelling: "^name: value", meaning: "changeable binding: `^` before the name marks a name that `=` and the compound assignments may change; a changeable name nothing writes is an error whose fix removes the `^`; `{{^a, b}}: v` marks only some destructured names, `loop ^i: 0, …` a state loop's counter"},
-    {spelling: "^name: value (file scope)", meaning: "changeable module global at file scope: starts from any storable value its initializer computes while building, held as program data with no startup copy, which an assignment replaces; only a value holding a runtime handle, such as a `Shared` cell, is built on the global's first use; ordinary functions read and write it directly, `task.group` children may read sendable globals and write disjoint ones, and `task.all`/`task.race`/`task.any`/`para_*` may read sendable globals, while conflicting task accesses, outliving or detached tasks, pure `-[]>` functions, `#Memo` functions, and `#Export(c)` or C callbacks are build errors, and `#Test` runs reset changeable globals between tests"},
+    {spelling: "^name: value (file scope)", meaning: "changeable module global at file scope: starts from any storable value its initializer computes while building, held as program data with no startup copy, which an assignment replaces; only a value holding a runtime handle, such as a `Shared` cell, is built on the global's first use; ordinary functions read and write it directly, `#Task(.Group)` children may read sendable globals and write disjoint ones, and `#Task` branches and `para_*` may read sendable globals, while conflicting task accesses, outliving or detached tasks, pure `-[]>` functions, `#Memo` functions, and `#Export(c)` or C callbacks are build errors, and `#Test` runs reset changeable globals between tests"},
     {spelling: "place.in_place()", meaning: "write window: a compiler-owned method, read only as a binding's value (`slot: xs[0].in_place()`), a match subject (`if shape.in_place() == …`) or a loop source (`loop x in items.in_place()`); writes through it change the place; it ends the place, a window can't be re-pointed, and no function may take the name (E0436)"},
     {spelling: "use {{ … }} / use alias: path", meaning: "import block: one row per line, each a module path, `alias: path`, a \"file\" path or `alias: \"file\"`; `alias: owner.x` where `owner.x` names no module binds the member `x` that `owner` declares; several blocks per scope; a row binds only locally, and a re-export is the bare-path declaration `name: module.member`"},
     {spelling: "x.copy()", meaning: "the one deliberate copy: a compiler-owned method returning an independent owned value"},
@@ -127,34 +127,21 @@ MARKER_EXPORT: "Export"
 // Concurrency surface. Rows for forms that implementation cards will make
 // parseable belong here now; parser and sema support land on those cards.
 // TaskOutcome, TaskStatus, trace, and exception have no rows.
-/// The one contextual word for structured task spawning.
+/// The contextual word for one task spawn outside a task group (`task value`,
+/// `task { … }`, `task ^^name { … }`) and for `task.timeout(duration)`.
 KW_CONC_TASK: "task"
 
-// This rule adds no second token for consuming captures: `task ^^name`
+// This rule adds no second token for consuming captures: `#Task ^^name`
 // reuses SIGIL_MOVE (`^^`) as task-capture syntax on a group child.
 // The child owns the value; later use of the name is ordinary E0121.
-/// `task.all` is the one fan-out
-/// selector that accepts either positional branches or uniformly named
-/// branches; named branches return the existing anonymous tuple carrier.
-TASK_ALL: "task.all"
-
-/// Qualified fan-out selector.
-TASK_RACE: "task.race"
-
-/// Qualified fan-out selector.
-TASK_ANY: "task.any"
-
-/// Qualified fan-out selector.
-TASK_GROUP: "task.group"
-
 /// The structured-concurrency block marker. `#Task { … }` (mode `.All`, the
 /// default), `#Task(.All) { … }`, `#Task(.Race) { … }` and `#Task(.Any) { … }`
-/// run their branches concurrently and join them like `task.all`, `task.race`
-/// and `task.any`; branches are separated by commas or lines.
-/// `#Task(.Group, limit: n, stack: bytes) { … }` opens a task group like
-/// `task.group` (bound as `g: #Task(.Group) { … }` to pass the handle); inside
-/// it, or in a function taking a `Group`, a bare `#Task { … }`, `#Task value`
-/// or `#Task ^^name { … }` spawns one child like `task`.
+/// run their branches concurrently and join them; branches are separated by
+/// commas or lines, and `.All` branches may all be named, which returns the
+/// anonymous tuple carrier. `#Task(.Group, limit: n, stack: bytes) { … }`
+/// opens a task group (bound as `g: #Task(.Group) { … }` to pass the handle);
+/// inside it, or in a function taking a `Group`, a bare `#Task { … }`,
+/// `#Task value` or `#Task ^^name { … }` spawns one child of the group.
 MARKER_TASK: "Task"
 
 /// All mode, the default: every branch's result, fail-fast.

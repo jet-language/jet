@@ -1269,34 +1269,23 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
             span: policy_view.span
             jfmt_fmt_block_body(tables, own, ^f, body, span.end)
         }
-        // `task.group g(limit: n, stack: bytes) { … }`; the name is optional.
+        // `#Task(.Group, limit: n, stack: bytes) { … }`, or bound,
+        // `g: #Task(.Group) { … }`; either argument may be left out.
         .TaskGroup -> {
             task_group_view: ast_over_stmt_task_group(tables, own, stmt)
             name: task_group_view.name
             args: task_group_view.args
             body: task_group_view.body
-            span: task_group_view.span
-            // `#Task(.Group, limit: n) { … }`, or bound, `g: #Task(.Group) { … }`.
-            marker: !jfmt_bytes_starts_at(f.src_bytes, span.start, "task.group")
-            if {
-                marker && name == name_empty() -> jfmt_write(^f, "#Task(.Group")
-                marker -> jfmt_write(^f, "{jfmt_name(f, name)}: #Task(.Group")
-                else -> jfmt_write(^f, if name == name_empty() { "task.group" } else { "task.group {jfmt_name(f, name)}" })
+            jfmt_write(^f, if name == name_empty() { "#Task(.Group" } else { "{jfmt_name(f, name)}: #Task(.Group" })
+            if args.limit == .Val(value) {
+                jfmt_write(^f, ", limit: ")
+                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
-            if args.limit != None || args.stack != None {
-                jfmt_write(^f, if marker { ", " } else { "(" })
-                if args.limit == .Val(value) {
-                    jfmt_write(^f, "limit: ")
-                    jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
-                }
-                if args.stack == .Val(value) {
-                    if args.limit != None { jfmt_write(^f, ", ") }
-                    jfmt_write(^f, "stack: ")
-                    jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
-                }
-                if !marker { jfmt_write(^f, ")") }
+            if args.stack == .Val(value) {
+                jfmt_write(^f, ", stack: ")
+                jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
-            if marker { jfmt_write(^f, ")") }
+            jfmt_write(^f, ")")
             jfmt_write(^f, " {{")
             jfmt_newline(^f)
             f.indent += 1

@@ -61,7 +61,7 @@ Every change to the package's sources rebuilds it; a failed rebuild prints its
 report and keeps the last good build served. A full-stack
 `App` entry is a server, and `jet dev` runs it natively. Under node the host
 file system is the program's; a page has none, so file calls fail with
-ENOSYS. The build refuses a `task.group` with `E-WEB-UNSUPPORTED`.
+ENOSYS. The build refuses a `#Task(.Group)` with `E-WEB-UNSUPPORTED`.
 
 A program that waits does not block the page. Where the JavaScript engine
 has promise integration (`WebAssembly.Suspending` and

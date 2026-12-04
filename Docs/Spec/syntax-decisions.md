@@ -410,6 +410,17 @@ an explicit source read of the task context (`context.<field>`,
 `context.get(key)`) reaches `Context.Read` on every tier. It needs no grant;
 context-aware `#Memo` keying stays.
 
+### The `#Task` marker
+
+Branches and task groups have one spelling, the `#Task` marker:
+`#Task { … }` (mode `.All`, the default), `#Task(.Race) { … }`,
+`#Task(.Any) { … }`, and `#Task(.Group) { … }` with `limit:` and `stack:`
+after the mode and an optional `name:` binding for a `Group` parameter. A
+bare `#Task` inside a group body, or in a function that takes a `Group`
+parameter, spawns one child. The `task` keyword keeps the spawn outside a
+group (`task value`, `task { … }`, `task ^^name { … }`) and
+`task.timeout(duration)`; `timeout` is the only selector after `task.`.
+
 ## Awaiting a ballot
 
 **One module declaration and one comptime parameter list** *(card #7065; the
