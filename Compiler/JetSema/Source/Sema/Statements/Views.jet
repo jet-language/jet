@@ -10,6 +10,7 @@ use jet_foundation.[
     ExprNode,
     Interner,
     InternerDelta,
+    LValue,
     Lambda,
     ModuleID,
     NAME_COPY,
@@ -494,9 +495,15 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             }
             // A range binding records its owner in the ownership state rather
             // than the call-provenance table. Preserve its nested output slot.
-            if aggregate && result.len() == 0 {
+            // A local a store filled (`inner.push(w)`, `inner[0] = w`,
+            // sema_stmt_keep_stored_views) holds its views there too, at the
+            // slot the store reached, so a value stored from it keeps them; a
+            // whole-value view of a collection covers each element.
+            if (aggregate || elements) && result.len() == 0 {
+                collection: !aggregate && sema_stmt_ident_is_collection(ast_names, tables, own, expr, scopes, context)
                 loop fact in state.views {
                     if fact.carrier_id != symbol.id || !fact.active { skip }
+                    if !aggregate && fact.output_path.len() == 0 && !collection { skip }
                     ^slot: [String]{}
                     loop part in fact.output_path {
                         slot.push(if part.starts_with(".") { part.slice(1, part.len()) } else { part })
@@ -1329,23 +1336,146 @@ sema_stmt_stored_value_view_facts: fn(type_delta: [InternerDelta], type_table: I
 
 // A call that writes `carrier` (a `^self` receiver or a `^` argument) can keep
 // in it each value it is handed: `views.push(w)`, `h.vs.push(w)`,
-// `fill(^views, w)`. Each value is judged over its whole source span as
+// `fill(^views, w)`. Each value is judged over its whole written span as
 // `carrier = value` would be (sema_stmt_refuse_outliving_owner), against the
 // root local of `carrier`. A refused call still counts as a write of
-// `carrier`, so its `^` mark is not reported unused as well (E0514).
-sema_stmt_refuse_call_stored_views: fn(type_delta: [InternerDelta], tables: ASTTables, program: SemaProgramTables, check: ^SemaBodyCheck, carrier: ExprNode, values: [ExprNode], value_types: [TypeID]) -> Bool {
+// `carrier`, so its `^` mark is not reported unused as well (E0514). A kept
+// value's views stay in the root local (sema_stmt_keep_stored_views): at the
+// element slot `[]` below `carrier` where `elements` marks the value as one
+// element of a collection receiver, else at `carrier` itself.
+sema_stmt_refuse_call_stored_views: fn(type_delta: [InternerDelta], tables: ASTTables, program: SemaProgramTables, check: ^SemaBodyCheck, carrier: ExprNode, values: [ExprNode], value_types: [TypeID], elements: [Bool]) -> Bool {
     if values.len() == 0 { return false }
     root: sema_expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, carrier) ?? return false
     root_index: sema_scope_resolve_index(check.scopes, root) ?? return false
     carrier_id: check.scopes.bindings[root_index].symbol.id
+    ^kept: [SemaCallReturnViewFact]{}
     loop index in 0..<values.len() {
         stored: sema_stmt_stored_value_view_facts(type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, values[index], value_types[index], check.scopes, ^check.state, ^check.context)
-        if sema_stmt_refuse_outliving_owner(root, carrier_id, stored, ast_over_expr_source_span(tables, check.tables_own, values[index]), check.scopes, check.state, ^check.diagnostics) {
+        if sema_stmt_refuse_outliving_owner(root, carrier_id, stored, sema_shared_access_written_span(tables, check.tables_own, values[index]), check.scopes, check.state, ^check.diagnostics) {
             sema_ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, carrier, check.scopes)
             return true
         }
+        element: index < elements.len() && elements[index]
+        loop fact in stored.move() {
+            ^slot: [String]{}
+            sema_stmt_place_slot_path(program.registration_graph.interner.names, tables, check.tables_own, carrier, check.context, ^slot)
+            if element { slot.push("[]") }
+            loop part in fact.slot.move() { slot.push(part) }
+            kept.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access, places: fact.places.move(), sources: fact.sources.move()})
+        }
+    }
+    if sema_stmt_keep_stored_views(root, ast_over_expr_source_span(tables, check.tables_own, carrier), carrier_id, ^^kept, check.scopes, ^check.state) {
+        loop value in values {
+            sema_stmt_note_carried_view_take(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context, ^check.state)
+        }
     }
     false
+}
+
+// `place = value` for a field or element place: the views `value` holds stay
+// in the place's root local at the slot the place reaches
+// (sema_stmt_keep_stored_views), as a call's stored values do.
+sema_stmt_keep_place_stored_views: fn(tables: ASTTables, program: SemaProgramTables, check: ^SemaBodyCheck, target: LValue, value: ExprNode, facts: ^^[SemaCallReturnViewFact]) {
+    if facts.len() == 0 || target == .Local(_, _) { return }
+    root: sema_stmt_transaction_lvalue_root(program.registration_graph.interner.names, tables, check.tables_own, target) ?? return
+    root_index: sema_scope_resolve_index(check.scopes, root) ?? return
+    carrier_id: check.scopes.bindings[root_index].symbol.id
+    ^kept: [SemaCallReturnViewFact]{}
+    loop fact in facts.move() {
+        ^slot: [String]{}
+        sema_stmt_lvalue_slot_path(program.registration_graph.interner.names, tables, check.tables_own, target, check.context, ^slot)
+        loop part in fact.slot.move() { slot.push(part) }
+        kept.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access, places: fact.places.move(), sources: fact.sources.move()})
+    }
+    if sema_stmt_keep_stored_views(root, ast_over_expr_span(tables, check.tables_own, value), carrier_id, ^^kept, check.scopes, ^check.state) {
+        sema_stmt_note_carried_view_take(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context, ^check.state)
+    }
+}
+
+// A store (`views.push(w)`, `h.vs.push(w)`, `fill(^views, w)`, `inner[0] = w`)
+// leaves each view it keeps in the carrier's root local `name`, at the
+// fact's slot. The facts add to those the root already holds, since the
+// store keeps the root's other values, and sit at the root's own depth, as
+// an assignment's do (sema_stmt_record_assignment_views): moving or changing
+// an owner while the root is still read is E0212, and storing the root's
+// views where an owner ends first is E2305. A root whose own type is a view
+// (a window with no owner of its own on record) owns no storage to keep.
+// False when a view could not be kept, so its owner stays the one a take of
+// the stored value reaches.
+sema_stmt_keep_stored_views: fn(name: String, name_span: Span, carrier_id: SymbolID, facts: ^^[SemaCallReturnViewFact], scopes: SemaScopeTable, state: ^SemaOwnershipState) -> Bool {
+    carrier_row: sema_ownership_declaration_index(state, carrier_id) ?? return false
+    carrier_depth: state.declarations[carrier_row].scope_depth
+    first: state.views.len()
+    ^kept: true
+    loop fact in facts.move() {
+        path: sema_stmt_view_owner_path(fact.slot)
+        loop place in fact.places.move() {
+            if place.root_id == carrier_id || sema_stmt_root_is_view(scopes, place.root_id) { skip }
+            if !sema_ownership_record_view_fact_inner(^state, name, name_span, place, path, fact.access, scopes, -1) { kept = false }
+        }
+    }
+    loop index in first..<state.views.len() {
+        state.views[index].scope_depth = carrier_depth
+    }
+    kept
+}
+
+// A view a store hands over by name (`View`, `ViewMut`, `ViewIter` or an
+// optional one) carries its loan into the carrier that now holds its views
+// (sema_stmt_keep_stored_views), as a whole `ViewMut` does: taking it moves
+// the window, not the storage it reads (sema_ownership_mark_move_with_gap).
+sema_stmt_note_carried_view_take: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, value: ExprNode, scopes: SemaScopeTable, context: SemaCheckContext, state: ^SemaOwnershipState) {
+    if ast_over_expr_kind(tables, own, value) != .Ident { return }
+    ident_view: ast_over_expr_ident(tables, own, value)
+    index: sema_scope_resolve_index(scopes, sema_check_name_text(ast_names, context, ident_view.name)) ?? return
+    if scopes.bindings[index].symbol.ty == .Val(ty) {
+        if sema_stmt_syntax_type_is_view(ty) { state.carried_view_takes.push(sema_ownership_span_key(ident_view.span)) }
+    }
+}
+
+// The slot a written place reaches below its root local, spelled as a view
+// fact's output path: `h.vs` is `.vs`, `grid[i]` is `[]`, a bare local none.
+sema_stmt_place_slot_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, place: ExprNode, context: SemaCheckContext, path: ^[String]) {
+    kind: ast_over_expr_kind(tables, own, place)
+    if {
+        kind == .Place -> {
+            place_view: ast_over_expr_place(tables, own, place)
+            inner: place_view.value
+            sema_stmt_place_slot_path(ast_names, tables, own, inner, context, ^path)
+        }
+        kind == .Paren -> {
+            paren_view: ast_over_expr_paren(tables, own, place)
+            inner: paren_view.value
+            sema_stmt_place_slot_path(ast_names, tables, own, inner, context, ^path)
+        }
+        kind == .Field -> {
+            field_view: ast_over_expr_field(tables, own, place)
+            sema_stmt_place_slot_path(ast_names, tables, own, field_view.base, context, ^path)
+            path.push(".{sema_check_name_text(ast_names, context, field_view.member)}")
+        }
+        kind == .Index -> {
+            index_view: ast_over_expr_index(tables, own, place)
+            sema_stmt_place_slot_path(ast_names, tables, own, index_view.base, context, ^path)
+            path.push("[]")
+        }
+        else -> {}
+    }
+}
+
+// The slot an assignment's field or element place reaches below its root
+// local (sema_stmt_place_slot_path).
+sema_stmt_lvalue_slot_path: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, target: LValue, context: SemaCheckContext, path: ^[String]) {
+    if target == {
+        .Local(_, _) -> {}
+        .Field(base, field, _) -> {
+            sema_stmt_place_slot_path(ast_names, tables, own, base, context, ^path)
+            path.push(".{sema_check_name_text(ast_names, context, field)}")
+        }
+        .Index(base, _, _, _) -> {
+            sema_stmt_place_slot_path(ast_names, tables, own, base, context, ^path)
+            path.push("[]")
+        }
+    }
 }
 
 // A declared callee's body is not summarized at its calls, so a `^self`
@@ -1373,7 +1503,7 @@ sema_stmt_refuse_bound_call_stored_views: fn(type_delta: ^[InternerDelta], table
         }
     }
     loop carrier in carriers {
-        if sema_stmt_refuse_call_stored_views(type_delta, tables, program, ^check, carrier, values, value_types) {
+        if sema_stmt_refuse_call_stored_views(type_delta, tables, program, ^check, carrier, values, value_types, [Bool]{}) {
             // Every carrier the refused call writes counts as written (E0514).
             loop written in carriers {
                 sema_ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, written, check.scopes)

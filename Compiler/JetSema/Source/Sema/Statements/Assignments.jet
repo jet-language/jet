@@ -1824,12 +1824,14 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         tree_op = Val(operator)
     }
     // A view written into a field or element of a local must not outlive its
-    // owner, as for a whole local (sema_stmt_refuse_outliving_owner).
+    // owner, as for a whole local (sema_stmt_refuse_outliving_owner); once the
+    // write is accepted the local holds it (sema_stmt_keep_place_stored_views).
     owned_copy: checked.kind == .MaterializeView(_)
+    ^stored_views: [SemaCallReturnViewFact]{}
     if op == None && !owned_copy && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, place.ty) {
         if sema_stmt_transaction_lvalue_root(program.registration_graph.interner.names, tables, check.tables_own, target) == .Val(root) && sema_scope_resolve_index(check.scopes, root) == .Val(root_index) {
-            stored: sema_stmt_assignment_view_facts(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, expr, place.ty, true, check.scopes, ^check.state, ^check.context)
-            if sema_stmt_refuse_outliving_owner(root, check.scopes.bindings[root_index].symbol.id, stored, ast_over_expr_span(tables, check.tables_own, expr), check.scopes, check.state, ^check.diagnostics) {
+            stored_views = sema_stmt_assignment_view_facts(^type_delta, program.registration_graph.interner, program.registration_graph.interner.names, tables, ^check.tables_own, expr, place.ty, true, check.scopes, ^check.state, ^check.context)
+            if sema_stmt_refuse_outliving_owner(root, check.scopes.bindings[root_index].symbol.id, stored_views, ast_over_expr_span(tables, check.tables_own, expr), check.scopes, check.state, ^check.diagnostics) {
                 return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 19")
             }
         }
@@ -1841,6 +1843,7 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if !sema_stmt_place_writes_through_raw_ptr(program.registration_graph.interner, type_delta, place) && !sema_ownership_check_lvalue_write_as(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, target, !sema_stmt_place_writes_through_view(program.registration_graph.interner, type_delta, place), check.scopes, ^check.diagnostics) {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 6")
     }
+    sema_stmt_keep_place_stored_views(tables, program, ^check, target, expr, ^^stored_views)
     if !sema_stmt_move_direct(^type_delta, tables, expr, program, environment, ^check, "the assignment") {
         return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 7")
     }
