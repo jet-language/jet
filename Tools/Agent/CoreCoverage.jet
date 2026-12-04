@@ -1,4 +1,3 @@
-#!/usr/bin/env jet
 // Core coverage census: source coverage, not execution coverage. A call site
 // is evidence of use, not proof that a test passed. Comments, expected output
 // and ordinary strings do not count; Jet interpolation expressions and
@@ -1724,6 +1723,26 @@ untested: fn(report: Report) -> [Untested] {
     rows
 }
 
+// Whether a fenced Jet block in the `///` docs of `row`'s own file calls it:
+// the runnable example on its doc page. A call from another file's doctest is
+// that file's example, not this function's.
+has_own_doc_example: fn(row: Function) -> Bool {
+    own: "{row.file}#doctest-"
+    loop evidence in row.doctests {
+        if evidence.starts_with(own) { return true }
+    }
+    false
+}
+
+// The id of each public function without a runnable example on its doc page.
+without_doc_example: fn(report: Report) -> [String] {
+    ^owed: [String]{}
+    loop row in report.functions {
+        if !has_own_doc_example(row) { owed.push(row.id.copy()) }
+    }
+    owed
+}
+
 field: fn(tree: Dyn, name: String) -> Dyn {
     if tree == .Object(entries) {
         loop entry in entries {
@@ -2094,6 +2113,16 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
         found.push(table.ids[call.index].copy())
     }
     assert_eq(found, [String]{"core.math.Signed.rounded"})
+}
+
+#Test("a doc example counts only for functions of its own file") {
+    ^rows: public_functions("Core/Text/Text.jet", "trim: fn(x: String) -> String {{ x }}\n    pad: fn(x: String) -> String {{ x }}\n    unused: fn() {{}}")
+    loop at in 0..<rows.len() {
+        if rows[at].name == "trim" { rows[at].doctests.push("Core/Text/Text.jet#doctest-1:3") }
+        if rows[at].name == "pad" { rows[at].doctests.push("Core/Data/Loader.jet#doctest-1:5") }
+    }
+    report: Report{modules: [ModuleRow]{}, total_public: rows.len(), total_uncovered: 0, functions: rows.copy(), excluded: [Function]{}}
+    assert_eq(without_doc_example(report), [String]{"core.text.pad", "core.text.unused"})
 }
 
 #Test("a doctest names its own module's copy of a family size") {
