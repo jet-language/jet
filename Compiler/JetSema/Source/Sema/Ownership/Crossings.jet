@@ -72,6 +72,9 @@ SemaSendabilityProblem: struct {
     root: String?,
     path: [String],
     kind: SemaSendProblemKind,
+    // The capture a function value holds that must stay on its thread
+    // (TCaptureFacts.confined): the value crosses only as far as it does.
+    captured: String{""},
 }
 
 sema_ownership_crossing_new_problem: fn(kind: SemaSendProblemKind) -> SemaSendabilityProblem {
@@ -340,6 +343,14 @@ sema_ownership_crossing_type_inner: fn(type_delta: [InternerDelta], ty: TypeID, 
             if ok_problem != None { return ok_problem }
             sema_ownership_crossing_type_inner(type_delta, err, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
         }
+        // A function type does not show its captures. Each lambda records
+        // the ones that must stay on its thread (TCaptureFacts.confined), and
+        // they cross with the value: a local bound to the lambda is refused
+        // here by its binding (sema_ownership_crossing_problem_for_name), and
+        // a lambda passed to a parameter a callee's tasks run is refused at
+        // the call (Effects/WriterTasks.jet). A taken function value of any
+        // other provenance (a parameter, a field, a call's result) crosses
+        // as its type says.
         .Fn(params, ret, _, _, _, _) -> if {
             cell_only -> {
                 problem: sema_ownership_crossing_stored_types(type_delta, params, crossing, strict_callable, cell_only, environment, program, context, ^walk)
@@ -503,6 +514,11 @@ sema_ownership_crossing_problem_for_name: fn(type_delta: [InternerDelta], tables
         if binding.string_view {
             return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
         }
+        // A local bound to a lambda that holds a capture its thread keeps
+        // takes that capture wherever it goes.
+        if binding.confined_capture == .Val(captured) {
+            return Val(SemaSendabilityProblem{root: None, path: [String]{}, kind: SemaSendProblemKind.ClosureCaptures, captured: captured.copy()})
+        }
         // copy: `name` is a read parameter the caller keeps; the query node owns this one
         expr: ast_add_expr_ident(^own, sema_intern_name(program, ^context, name), binding.symbol.span, AST_NODE_GENERATED)
         sema_sync_own_names_from_context(^own, context)
@@ -516,6 +532,21 @@ sema_ownership_crossing_problem_for_name: fn(type_delta: [InternerDelta], tables
         }
     }
     sema_ownership_crossing_problem(type_delta, ty, crossing, closure_taken, environment, program, scopes, context)
+}
+
+// Whether `binding`, of type `ty`, holds a value that must stay on the thread
+// that made it, so a lambda that captures it can't run anywhere else: a
+// `Cell`, a `#Local` value (a guard among them), a `#Local` reactive handle,
+// or a local bound to a lambda that captures one. A view is a borrow, not a
+// confinement: a task that borrows it is judged where it does.
+sema_ownership_crossing_confined: fn(type_delta: [InternerDelta], binding: SemaScopeBinding, ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext) -> Bool {
+    if binding.confined_capture != None { return true }
+    if sema_function_reactive_is_local(context, binding.symbol.id) && sema_function_reactive_handle_type(program.registration_graph.interner, type_delta, ty) { return true }
+    problem: sema_ownership_crossing_body_problem(type_delta, ty, SemaSendCrossing.TaskCapture, true, environment, program, ^context) ?? return false
+    if problem.kind == {
+        .ThreadConfined(_) | .DeclaredLocal(_) | .LocalReactive(_) -> true
+        .ClosureNeedsTake | .ClosureCaptures | .CallableValue | .TraitValue(_) | .ViewBorrow | .SharedMutation | .UnknownType(_) -> false
+    }
 }
 
 sema_ownership_crossing_problem_for_expr: fn(type_delta: [InternerDelta], tables: ASTTables, expr: ExprNode, ty: TypeID, crossing: SemaSendCrossing, closure_taken: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaSendabilityProblem? {
@@ -553,7 +584,7 @@ sema_ownership_crossing_describe: fn(problem: SemaSendabilityProblem) -> String 
             }
             "the closure holds state that cannot cross this boundary"
         }
-        .ClosureCaptures -> "the closure holds captures that are not sendable"
+        .ClosureCaptures -> if problem.captured != "" { "it captures `{problem.captured}`, which must stay on the thread that made it" } else { "the closure holds captures that are not sendable" }
         .CallableValue -> "a function value carries executable state, not a worker data value"
         .TraitValue(name) -> "`{name}` is a trait value, so the compiler cannot prove which concrete value crosses this boundary"
         .ThreadConfined(name) -> "`{name}` owns thread-local state and must stay on the thread that created it"

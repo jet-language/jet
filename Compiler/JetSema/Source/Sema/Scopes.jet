@@ -216,6 +216,11 @@ SemaScopeBinding: struct {
     // A `name: (…) -> …` local bound to a lambda keeps the lambda's
     // ClosureInfo record, which `name.reflect()` reads.
     closure: TComptimeValue?{None},
+    // A `:` name bound to a lambda that captures a value its thread keeps
+    // (TCaptureFacts.confined) names the first such capture: the local can't
+    // cross into a task, a channel or a worker either
+    // (sema_ownership_crossing_problem_for_name).
+    confined_capture: String?{None},
     // A `:` name bound to `^map[key]` is a write window over that one map
     // value: it reads and writes as the value, and where a `ViewMut` of the
     // value's type is expected it is a one-value window, used as `w[0]`
@@ -3943,7 +3948,9 @@ sema_scope_mark_own_cell: fn(table: ^SemaScopeTable, name: String) {
 }
 
 // Keeps the effect facts of the lambda that `statement`, the `:` binding
-// `name` just declared, binds (see SemaScopeBinding.lambda_effects).
+// `name` just declared, binds (see SemaScopeBinding.lambda_effects), and the
+// first capture it holds that must stay on its thread (see
+// SemaScopeBinding.confined_capture).
 sema_scope_mark_lambda_binding: fn(table: ^SemaScopeTable, name: String, statement: TStmt) {
     if statement == .Let(_, _, init, _) {
         if init.kind == .Lambda(lambda) {
@@ -3951,6 +3958,9 @@ sema_scope_mark_lambda_binding: fn(table: ^SemaScopeTable, name: String, stateme
             sema_scope_note_binding_edit(^table, index)
             // copy: the statement keeps its lambda; the binding keeps its own facts.
             table.bindings[index].lambda_effects = Val(lambda.effects.copy())
+            if lambda.capture_facts.confined.len() > 0 {
+                table.bindings[index].confined_capture = Val(lambda.capture_facts.confined[0].copy())
+            }
         }
     }
 }

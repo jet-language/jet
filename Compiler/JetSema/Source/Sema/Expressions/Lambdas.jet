@@ -1510,10 +1510,11 @@ sema_expression_lambda_bound_direct_callee: fn(ast_names: NameTable, tables: AST
     }
 }
 
-// A writer lambda (`forward`) handed by its bare name to a call is lent to
-// that call, which runs it before it returns: the call checks that its
-// callee keeps no copy of it (E0233) and that no other argument reaches
-// what it changes.
+// A writer lambda, or one that reads a guard (`forward`), handed by its bare
+// name to a call is lent to that call as one written there is, which runs it
+// before it returns: the call checks that its callee keeps no copy of it
+// (E0233, E0236), that no task the callee starts runs it (E0234, E1102), and
+// that no other argument reaches what it changes.
 sema_expression_lambda_bound_forwarded_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: CallArg, name: String, forward: Bool) -> Bool {
     forward && argument.mark == None && !argument.spread && sema_expression_lambda_bound_direct_callee(ast_names, tables, own, argument.expr, name)
 }
@@ -2039,8 +2040,9 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
     // each call is checked against the guard's own moves. Copying it in is
     // refused, and moving it in would take it from its owner, so a capture
     // that holds one keeps the lambda from escaping here. A lambda that may
-    // outlive the guard's scope escapes by its use (stored, returned,
-    // passed) and is refused where its captures are checked (E0236).
+    // outlive the guard's scope escapes by its use (stored, returned, taken)
+    // and is refused where its captures are checked (E0236); one lent to a
+    // call by its name is refused there if the callee keeps it.
     loop used_index in used_indexes {
         guard_row: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, used_index)
         guard_ty: guard_row.symbol.ty ?? skip
@@ -2085,10 +2087,14 @@ sema_expression_lambda_header_lists: fn(program: SemaProgramTables, context: Sem
 sema_expression_lambda_bound_escapes: fn(type_delta: ^[InternerDelta], tables: ASTTables, binding: Binding, statements: [StmtNode], start_index: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool? {
     is_lambda: if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda { true } else { false }
     if !is_lambda { return None }
-    // A lambda that changes a captured name may be lent by its name to a
-    // call (sema_expression_lambda_bound_forwarded_argument); one that only
-    // reads keeps copies, so a callee could keep it.
-    forward: ast_over_expr_lambda(tables, check.tables_own, binding.init).lambda.write_names.len() > 0
+    // A lambda that changes a captured name, or reads a guard it borrows in
+    // place, may be lent by its name to a call
+    // (sema_expression_lambda_bound_forwarded_argument), as the same lambda
+    // written at the call is; one that only reads copies keeps them, so a
+    // callee could keep it.
+    bound_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
+    bound_lambda: bound_view.lambda
+    forward: bound_lambda.write_names.len() > 0 || sema_expression_lambda_bound_holds_guard(^type_delta, tables, bound_lambda, program, environment, ^check)
     ^saw_use: false
     first_tail: sema_expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, statements, start_index, sema_name_text(program, check.context, binding.name), forward)
     if first_tail.saw_use { saw_use = true }
@@ -2123,6 +2129,36 @@ sema_expression_lambda_bound_escapes: fn(type_delta: ^[InternerDelta], tables: A
         return sema_expression_lambda_bound_capture_escapes(^type_delta, tables, lambda, [String]{}, program, environment, ^check)
     }
     None
+}
+
+// Whether the lambda `lambda`, about to be bound, reads an outer local that
+// holds a guard (`SharedGuard<T>`, a Shared or a local Cell one).
+sema_expression_lambda_bound_holds_guard: fn(type_delta: ^[InternerDelta], tables: ASTTables, lambda: Lambda, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    parameter_names: [loop parameter in lambda.params { sema_name_text(program, check.context, parameter.name) }]
+    ^index: 0
+    loop index < check.scopes.bindings.len() {
+        candidate: check.scopes.bindings[index]
+        index += 1
+        if candidate.symbol.kind == SymbolKind.Function || candidate.symbol.ty == None || parameter_names.contains(candidate.symbol.name) { skip }
+        active_index: sema_scope_resolve_index_at(check.scopes, candidate.symbol.name, lambda.span) ?? skip
+        if check.scopes.bindings[active_index].symbol.id != candidate.symbol.id { skip }
+        ^used: false
+        if lambda.body == .Expr(value) {
+            used = sema_expression_lambda_bound_expr_use(program.registration_graph.interner.names, tables, check.tables_own, value, candidate.symbol.name)
+        }
+        if lambda.body == .Block(body) {
+            used = sema_expression_lambda_bound_statements_use(program.registration_graph.interner.names, tables, check.tables_own, body, candidate.symbol.name)
+        }
+        if !used { skip }
+        row: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, index - 1)
+        guard_ty: row.symbol.ty ?? skip
+        guard_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, guard_ty)
+        ^seen: [String]{}
+        if sema_stmt_contains_shared_guard(^type_delta, guard_ty_id, program, environment, check, ^seen) {
+            return true
+        }
+    }
+    false
 }
 
 sema_expression_lambda_outer_binding: fn(name: String, use_span: Span, frame: Int, scopes: SemaScopeTable) -> Int? {
@@ -4002,6 +4038,8 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     }
     ^captures: [TCapture]{}
     ^escapes: false
+    ^confined_captures: [String]{}
+    ^guard_captures: [String]{}
     if {
         inline_loop -> {
             lambda_work.meta.cloned_captures = [String]{}
@@ -4135,6 +4173,20 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                     }
                     ^atomic_walk: [String]{}
                     ^guard_walk: [String]{}
+                    // What a task that runs this lambda would take off this
+                    // thread, and the guards a lambda lent to a call holds:
+                    // a callee whose tasks run it, or that keeps it past the
+                    // call, is refused where it is passed (E1102, E0236 in
+                    // Effects/WriterTasks.jet), and so is a task that takes
+                    // a local bound to it (E1102, Ownership/Crossings.jet).
+                    if !task_body {
+                        if sema_ownership_crossing_confined(type_delta, binding, capture_ty, environment, program, ^check.context) {
+                            sema_expression_lambda_append_name(^confined_captures, binding.symbol.name)
+                        }
+                        if !escapes && sema_stmt_contains_shared_guard(^type_delta, capture_ty, program, environment, check, ^guard_walk) {
+                            sema_expression_lambda_append_name(^guard_captures, binding.symbol.name)
+                        }
+                    }
                     if {
                         // Escaping captures: a task group may flow only through a
                         // direct `Group` parameter (E1110). A lambda's span ends
@@ -4421,7 +4473,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     param_types_id: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     fn_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: param_types_id, ret: ret_slot_id, effect_bound: effect_bound, param_contract: expected_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_return_provenance})
-    captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures, cloned: lambda_work.meta.cloned_captures, frozen: lambda_work.meta.frozen_captures, materialized: lambda_work.meta.materialized_captures, moved: lambda_work.meta.moved_captures, lent: left_captures, runs_once: takes_captures}
+    captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures, cloned: lambda_work.meta.cloned_captures, frozen: lambda_work.meta.frozen_captures, materialized: lambda_work.meta.materialized_captures, moved: lambda_work.meta.moved_captures, lent: left_captures, runs_once: takes_captures, confined: confined_captures, guards: guard_captures}
     sema_ownership_note_lambda_facts(^check.state, lambda.span, captures_facts)
     sema_ownership_keep_mutations(^check.state, lambda_state)
     // A deferred body's reads and writes of enclosing bindings count for
