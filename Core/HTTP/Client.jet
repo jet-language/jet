@@ -16,6 +16,7 @@ use {
     rt: jet.runtime.time
     net_rt: jet.runtime.net
     h2: __core_http_h2
+    head_syntax: __core_http_syntax_head
 }
 
 priv C_MAX_BODY_BYTES: 1048576
@@ -2555,35 +2556,25 @@ priv client_head: fn(wire: ^BuildWire) -[Net, Time.Wait, State.Replace]> [U8] HT
 }
 
 // The status line and header fields: names lowercased, values trimmed of
-// spaces and tabs, at most 100 fields.
+// spaces and tabs, at most 100 fields. The version is judged first, then the
+// rest of the status line (a reason may be empty, but its space is due),
+// then the fields.
 priv client_parse_head: fn(head: [U8]) -> ClientReply HTTPError! {
     text: String.from_bytes(head) !! return Err(.InvalidHeader)
-    lines: build_slice_text(text, 0, text.bytes().len() - 4).split("\r\n").to_list()
-    if lines.len() == 0 { return Err(.InvalidFraming) }
-    status_parts: lines[0].split(" ").to_list()
-    version: status_parts[0]
+    parsed: head_syntax.parse_response_head(build_slice_text(text, 0, text.bytes().len() - 4))
+    if parsed.words.len() == 0 { return Err(.InvalidFraming) }
+    version: parsed.words[0]
     if !version.starts_with("HTTP/") { return Err(.InvalidFraming) }
     if version != "HTTP/1.0" && version != "HTTP/1.1" {
         return Err(.Protocol{version: "unsupported"})
     }
-    if status_parts.len() < 3 { return Err(.InvalidFraming) }
-    status: client_status(status_parts[1]) ?? return Err(.InvalidFraming)
+    if !parsed.start_ok || !parsed.reason_space { return Err(.InvalidFraming) }
+    status: client_status(parsed.words[1]) ?? return Err(.InvalidFraming)
     if status < 100 || status > 599 { return Err(.InvalidFraming) }
+    if !parsed.fields_ok || parsed.headers.len() > 100 { return Err(.InvalidHeader) }
     ^fields: [http.Header]{}
-    loop index in 1..<lines.len() {
-        line: lines[index]
-        if fields.len() == 100 { return Err(.InvalidHeader) }
-        if line.starts_with(" ") || line.starts_with("\t") { return Err(.InvalidHeader) }
-        raw: line.bytes()
-        ^colon: 0
-        loop colon < raw.len() && raw[colon] != (U8{58}) { colon += 1 }
-        if colon == raw.len() { return Err(.InvalidHeader) }
-        name: String.from_bytes(build_slice(raw, 0, colon)) !! return Err(.InvalidHeader)
-        value: String.from_bytes(build_slice(raw, colon + 1, raw.len())) !! return Err(.InvalidHeader)
-        if !http.client_header_name(name) || !http.client_header_value(value) {
-            return Err(.InvalidHeader)
-        }
-        fields.push(http.Header{name: ascii_lower(name), value: client_trim_ows(value)})
+    loop field in parsed.headers {
+        fields.push(http.Header{name: ascii_lower(field.name), value: field.value})
     }
     Ok(ClientReply{status: status, headers: http.Headers{fields: fields}, body: [U8]{}, body_error: None, raw_encoding: None})
 }
@@ -2609,17 +2600,32 @@ priv client_status: fn(text: String) -> Int? {
     Val(if negative { 0 - value } else { value })
 }
 
-priv client_trim_ows: fn(text: String) -> String {
-    raw: text.bytes()
-    ^from: 0
-    ^to: raw.len()
-    loop from < to && (raw[from] == (U8{32}) || raw[from] == (U8{9})) { from += 1 }
-    loop to > from && (raw[to - 1] == (U8{32}) || raw[to - 1] == (U8{9})) { to -= 1 }
-    String.from_bytes(build_slice(raw, from, to)) !! panic("core.http.client.client_trim_ows: Core-built text is not UTF-8: {err:Debug}")
-}
-
 priv build_slice_text: fn(text: String, start: Int, end: Int) -> String {
     String.from_bytes(build_slice(text.bytes(), start, end)) !! panic("core.http.client.build_slice_text: Core-built text is not UTF-8: {err:Debug}")
+}
+
+#Test("A response head reads through the head grammar: version first, then the status line, then the fields") {
+    reply: client_parse_head("HTTP/1.1 200 OK\r\nContent-Type: text/plain \r\nX-Empty:\r\n\r\n".bytes()) !! panic("response head")
+    assert_eq(reply.status, 200)
+    assert_eq(reply.headers.fields.len(), 2)
+    assert_eq(reply.headers.fields[0].name, "content-type")
+    assert_eq(reply.headers.fields[0].value, "text/plain")
+    assert_eq(reply.headers.fields[1].value, "")
+    empty_reason: client_parse_head("HTTP/1.0 204 \r\n\r\n".bytes()) !! panic("an empty reason keeps its space")
+    assert_eq(empty_reason.status, 204)
+    assert(client_parse_head("HTTP/2 200 OK\r\n\r\n".bytes()) == .Err(.Protocol{version: "unsupported"}))
+    assert(client_parse_head("HTTP/2.0 200\r\n\r\n".bytes()) == .Err(.Protocol{version: "unsupported"}))
+    assert(client_parse_head("ICY 200 OK\r\n\r\n".bytes()) == .Err(.InvalidFraming))
+    assert(client_parse_head(" HTTP/1.1 200 OK\r\n\r\n".bytes()) == .Err(.InvalidFraming))
+    assert(client_parse_head("HTTP/1.1 200\r\n\r\n".bytes()) == .Err(.InvalidFraming))
+    assert(client_parse_head("HTTP/1.1 600 OK\r\n\r\n".bytes()) == .Err(.InvalidFraming))
+    assert(client_parse_head("HTTP/1.1 2x0 OK\r\n\r\n".bytes()) == .Err(.InvalidFraming))
+    assert(client_parse_head("HTTP/1.1 200 O\u{1}K\r\n\r\n".bytes()) == .Err(.InvalidFraming))
+    assert(client_parse_head("HTTP/1.1 200 OK\r\nBad Header\r\n\r\n".bytes()) == .Err(.InvalidHeader))
+    assert(client_parse_head("HTTP/1.1 200 OK\r\nX: a\nb\r\n\r\n".bytes()) == .Err(.InvalidHeader))
+    ^many: "HTTP/1.1 200 OK"
+    loop index in 0..<101 { many = "{many}\r\nX-{index}: v" }
+    assert(client_parse_head("{many}\r\n\r\n".bytes()) == .Err(.InvalidHeader))
 }
 
 #Test("A send's phase deadline counts from when the send reads the clock, not from a reading the build kept") {

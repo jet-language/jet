@@ -1571,14 +1571,8 @@ headers_parse: fn(lines: [String]) -> Headers {
     ^h: headers()
     if !headers_lines_bounded(lines) { return h }
     loop line in lines {
-        raw: line.bytes()
-        col: index_byte(raw, 58)
-        if col <= 0 { skip }
-        name_bytes: slice_b(raw, 0, col)
-        value: slice_b(raw, col + 1, raw.len())
-        name: String.from_bytes(name_bytes) !! panic("core.http.http.headers_parse: Core-built text is not UTF-8: {err:Debug}")
-        if valid_header_name(name) && !has_ctl(value) {
-            h = headers_append(h, name, String.from_bytes(value) !! panic("core.http.http.headers_parse: Core-built text is not UTF-8: {err:Debug}"))
+        if head_syntax.parse_field_line(line) == .Val(field) {
+            h.fields.push(Header{name: field.name, value: field.value})
         }
     }
     h
@@ -1837,38 +1831,29 @@ parse_response: fn(url: String, raw: [U8]) -> HTTPResponse HTTPError! {
     head: String.from_bytes(slice_b(raw, 0, head_end)) !! return Err(.Protocol{version: "HTTP"})
     if raw.len() - split > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
     body_raw: slice_b(raw, split, raw.len())
-    lines: split_lines(head)
-    if lines.len() == 0 || lines[0].bytes().len() > C_MAX_REQUEST_LINE_BYTES {
-        return Err(.InvalidStatus)
-    }
-    parsed: parse_status_line(lines[0]) ?? return Err(.InvalidStatus)
-    ^hdr_lines: [String]{}
-    loop i in 1..<lines.len() {
-        if lines[i].bytes().len() > 0 { hdr_lines.push(lines[i]) }
-    }
-    if !headers_lines_bounded(hdr_lines) || !headers_lines_valid(hdr_lines) {
+    parsed: head_syntax.parse_response_head(head)
+    if parsed.start_bytes > C_MAX_REQUEST_LINE_BYTES { return Err(.InvalidStatus) }
+    status: head_status(parsed) ?? return Err(.InvalidStatus)
+    if !parsed.fields_ok || !header_bytes_bounded(parsed.line_bytes) {
         return Err(.InvalidHeader)
     }
-    h: headers_parse(hdr_lines)
+    h: head_headers(parsed)
     if has_ambiguous_framing(h) { return Err(.InvalidFraming) }
     if has_unsupported_encoding(h) { return Err(.UnsupportedEncoding) }
-    if response_forbids_content_length(parsed.status.code) && has_header(h, "content-length") {
+    if response_forbids_content_length(status.code) && has_header(h, "content-length") {
         return Err(.InvalidFraming)
     }
     expected: content_length(h)
-    if parsed.status.code != 304 && (expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_raw.len())) {
+    if status.code != 304 && (expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_raw.len())) {
         return Err(.InvalidFraming)
     }
-    if response_forbids_body(parsed.status.code) && body_raw.len() > 0 {
+    if response_forbids_body(status.code) && body_raw.len() > 0 {
         return Err(.InvalidFraming)
     }
     body_text: String.from_bytes(body_raw) !! return Err(.UnsupportedEncoding)
-    ^parsed_response: text_response(parsed.status.code, body_text)
-    loop line in hdr_lines {
-        col: index_byte(line.bytes(), 58)
-        name: String.from_bytes(slice_b(line.bytes(), 0, col)) !! return Err(.InvalidHeader)
-        value: String.from_bytes(slice_b(line.bytes(), col + 1, line.bytes().len())) !! return Err(.InvalidHeader)
-        parsed_response = parsed_response.__with_header(name, trim(value))
+    ^parsed_response: text_response(status.code, body_text)
+    loop field in h.fields {
+        parsed_response = parsed_response.__with_header(field.name, field.value)
     }
     Ok(parsed_response)
 }
@@ -1882,30 +1867,26 @@ parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
     head: String.from_bytes(slice_b(raw, 0, head_end)) !! return Err(.Protocol{version: "HTTP"})
     if raw.len() - split > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
     body_len: raw.len() - split
-    lines: split_lines(head)
-    if lines.len() == 0 || lines[0].bytes().len() > C_MAX_REQUEST_LINE_BYTES {
+    parsed: head_syntax.parse_request_head(head)
+    if !parsed.start_ok || parsed.start_bytes > C_MAX_REQUEST_LINE_BYTES {
         return Err(.InvalidMethod)
     }
-    parts: split_space_line(lines[0])
-    if parts.len() != 3 { return Err(.InvalidMethod) }
-    if !valid_method(parts[0]) { return Err(.InvalidMethod) }
-    if parts[0] == "CONNECT" {
-        if !valid_connect_target(parts[1]) { return Err(.InvalidURL) }
+    method: parsed.words[0]
+    target: parsed.words[1]
+    version: parsed.words[2]
+    if method == "CONNECT" {
+        if !valid_connect_target(target) { return Err(.InvalidURL) }
     } else {
-        if !valid_target(parts[1]) { return Err(.InvalidURL) }
-        if parts[1] == "*" && parts[0] != "OPTIONS" { return Err(.InvalidURL) }
+        if !valid_target(target) { return Err(.InvalidURL) }
+        if target == "*" && method != "OPTIONS" { return Err(.InvalidURL) }
     }
-    parsed_version: version_parse(parts[2])
-    if version_text(parsed_version) != parts[2] { return Err(.Protocol{version: parts[2]}) }
+    parsed_version: version_parse(version)
+    if version_text(parsed_version) != version { return Err(.Protocol{version: version}) }
     if parsed_version == Version.HTTP2 || parsed_version == Version.HTTP3 {
-        return Err(.Protocol{version: parts[2]})
+        return Err(.Protocol{version: version})
     }
-    ^hlines: [String]{}
-    loop i in 1..<lines.len() {
-        if lines[i].bytes().len() > 0 { hlines.push(lines[i]) }
-    }
-    if !headers_lines_bounded(hlines) || !headers_lines_valid(hlines) { return Err(.InvalidHeader) }
-    h: headers_parse(hlines)
+    if !parsed.fields_ok || !header_bytes_bounded(parsed.line_bytes) { return Err(.InvalidHeader) }
+    h: head_headers(parsed)
     hosts: headers_all(h, "host")
     if parsed_version == Version.HTTP11 {
         if hosts.len() != 1 || !valid_host_value(hosts[0]) { return Err(.InvalidHeader) }
@@ -1920,67 +1901,41 @@ parse_request: fn(raw: [U8]) -> HTTPRequest HTTPError! {
     if expected > C_MAX_BODY_BYTES || (expected >= 0 && expected != body_len) || (expected < 0 && body_len > 0) {
         return Err(.InvalidFraming)
     }
-    ^fields: headers()
-    loop line in hlines {
-        col: index_byte(line.bytes(), 58)
-        name: String.from_bytes(slice_b(line.bytes(), 0, col)) !! return Err(.InvalidHeader)
-        value: String.from_bytes(slice_b(line.bytes(), col + 1, line.bytes().len())) !! return Err(.InvalidHeader)
-        fields.fields.push(Header{name: name, value: trim(value)})
-    }
     // The body stays the wire bytes, sliced once after every length check
     // (#4428, #4431). A read as text decodes it then, so a binary upload parses.
     body_raw: slice_b(raw, split, raw.len())
     body: body_bytes(body_raw)
     // The method stays as sent: methods are case-sensitive, so `get` is not
     // `GET` (the server reads it the same way).
-    Ok(server_request(parts[0], parts[1], body, fields))
+    Ok(server_request(method, target, body, h))
 }
 
-StatusLine: struct {
-    version: Version,
-    status: Status,
-}
-
-priv parse_status_line: fn(line: String) -> StatusLine? {
-    if has_line_ctl(line.bytes()) { return None }
-    parts: split_space_line(line)
-    if parts.len() < 2 { return None }
-    parsed_version: version_parse(parts[0])
-    if version_text(parsed_version) != parts[0] { return None }
+// The status of a response head's status line: an HTTP/1.0 or HTTP/1.1
+// version, a three-digit code from 100 to 599, and a reason of words joined
+// by single spaces, or the code's own phrase when the line has none.
+priv head_status: fn(head: head_syntax.ParsedHead) -> Status? {
+    if !head.start_ok { return None }
+    version: head.words[0]
+    parsed_version: version_parse(version)
+    if version_text(parsed_version) != version { return None }
     if parsed_version == Version.HTTP2 || parsed_version == Version.HTTP3 { return None }
-    if parts[1].bytes().len() != 3 { return None }
-    code: parse_decimal(parts[1]) ?? return None
+    if head.words[1].bytes().len() != 3 { return None }
+    code: parse_decimal(head.words[1]) ?? return None
     if code < 100 || code > 599 { return None }
-    ^reason: reason_phrase(code)
-    if parts.len() > 2 {
-        reason = parts[2]
-        ^i: 3
-        loop i < parts.len() {
-            reason = "{reason} {parts[i]}"
-            i += 1
-        }
-    }
-    Val(StatusLine{version: parsed_version, status: Status{code: code, reason: reason}})
+    if !head.reason_space { return Val(Status{code: code, reason: reason_phrase(code)}) }
+    reason: head.reason ?? return None
+    if !head_syntax.single_spaced(reason) { return None }
+    Val(Status{code: code, reason: reason})
 }
 
-split_space_line: fn(text: String) -> [String] {
-    raw: text.bytes()
-    ^out: [String]{}
-    if raw.len() == 0 { return out }
-    ^start: 0
-    ^i: 0
-    loop i < raw.len() {
-        n: Int{raw[i]}
-        if n == 32 {
-            if i == start { return [String]{} }
-            out.push(String.from_bytes(slice_b(raw, start, i)) !! panic("core.http.http.split_space_line: Core-built text is not UTF-8: {err:Debug}"))
-            start = i + 1
-        } else if n < 32 || n == 127 { return [String]{} }
-        i += 1
+// The field lines of a head as read, each value without its surrounding
+// spaces and tabs.
+priv head_headers: fn(head: head_syntax.ParsedHead) -> Headers {
+    ^h: headers()
+    loop field in head.headers {
+        h.fields.push(Header{name: field.name, value: field.value})
     }
-    if start == raw.len() { return [String]{} }
-    out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! panic("core.http.http.split_space_line: Core-built text is not UTF-8: {err:Debug}"))
-    out
+    h
 }
 
 find_double_crlf: fn(raw: [U8]) -> Int {
@@ -2011,24 +1966,6 @@ strict_crlf: fn(raw: [U8], end: Int) -> Bool {
         i += 1
     }
     true
-}
-
-split_lines: fn(text: String) -> [String] {
-    raw: text.bytes()
-    ^out: [String]{}
-    ^start: 0
-    ^i: 0
-    loop i < raw.len() {
-        if raw[i] == (U8{10}) {
-            ^end: i
-            if end > start && raw[end - 1] == (U8{13}) { end -= 1 }
-            out.push(String.from_bytes(slice_b(raw, start, end)) !! panic("core.http.http.split_lines: Core-built text is not UTF-8: {err:Debug}"))
-            start = i + 1
-        }
-        i += 1
-    }
-    if start < raw.len() { out.push(String.from_bytes(slice_b(raw, start, raw.len())) !! panic("core.http.http.split_lines: Core-built text is not UTF-8: {err:Debug}")) }
-    out
 }
 
 Cookie: struct {
@@ -2331,31 +2268,65 @@ form_decode_strict: fn(text: String) -> Query FormDecodeError! { query_decode_st
     assert_eq(body_as_bytes(response_ok(body_bytes([U8]{255, 0})).body), [U8]{255, 0})
 }
 
-priv check_http_head_syntax: fn(raw: String, is_request: Bool) -> Bool {
-    if is_request { head_syntax.parse_request_head(raw) != None } else { head_syntax.parse_response_head(raw) != None }
+#Test("HTTP heads read through their grammars into words and fields, and a malformed head fails on its start line or a field line") {
+    req_head: "GET /api/items?q=1 HTTP/1.1\r\nHost: example.com\r\nX-Empty:\r\nX-Trace:  abc 123\t"
+    req: head_syntax.parse_request_head(req_head)
+    assert(req.start_ok && req.fields_ok)
+    assert_eq(req.words, [String]{"GET", "/api/items?q=1", "HTTP/1.1"})
+    assert_eq(req.start_bytes, 27)
+    assert_eq(req.headers.len(), 3)
+    assert_eq(req.headers[0].name, "Host")
+    assert_eq(req.headers[1].value, "")
+    assert_eq(req.headers[2].value, "abc 123")
+    assert_eq(req.line_bytes, [Int]{17, 8, 18})
+    printed: head_syntax.print_request_head(req_head) ?? panic("request head print")
+    assert(head_syntax.parse_request_head(printed).fields_ok)
+    assert(head_syntax.parse_request_head("GET / HTTP/1.1\r\nX-Name: café €").fields_ok)
+    bad_line: head_syntax.parse_request_head("GET  / HTTP/1.1\r\nHost: a")
+    assert(!bad_line.start_ok && !bad_line.fields_ok)
+    assert(!head_syntax.parse_request_head("GET / HTTP/1.1 extra").start_ok)
+    assert(!head_syntax.parse_request_head("GE(T / HTTP/1.1").start_ok)
+    bad_field: head_syntax.parse_request_head("GET / HTTP/1.1\r\nHost a")
+    assert(bad_field.start_ok && !bad_field.fields_ok)
+    assert_eq(bad_field.words[2], "HTTP/1.1")
+    assert(!head_syntax.parse_request_head("GET / HTTP/1.1\r\nX: a\nb").fields_ok)
+    assert(!head_syntax.parse_request_head("GET / HTTP/1.1\r\n X: a").fields_ok)
+    resp: head_syntax.parse_response_head("HTTP/1.1 200 OK\r\nContent-Type: text/plain")
+    assert(resp.start_ok && resp.fields_ok && resp.reason_space)
+    assert_eq(resp.words, [String]{"HTTP/1.1", "200"})
+    assert_eq(resp.reason ?? "", "OK")
+    status: head_status(resp) ?? panic("response status line")
+    assert_eq(status.code, 200)
+    assert_eq(status.reason, "OK")
+    assert_eq(head_headers(resp).fields[0].value, "text/plain")
+    resp_printed: head_syntax.print_response_head("HTTP/1.1 404 Not Found\r\nX: y") ?? panic("response head print")
+    assert(head_syntax.parse_response_head(resp_printed).fields_ok)
+    bare: head_status(head_syntax.parse_response_head("HTTP/1.1 204")) ?? panic("a status line needs no reason")
+    assert_eq(bare.reason, reason_phrase(204))
+    assert(head_status(head_syntax.parse_response_head("HTTP/1.1 200 ")) == None)
+    assert(head_status(head_syntax.parse_response_head("HTTP/1.1 200  OK")) == None)
+    assert(head_status(head_syntax.parse_response_head("HTTP/1.1 200 O\tK")) == None)
+    assert(head_status(head_syntax.parse_response_head("HTTP/1.1 20 OK")) == None)
+    assert(head_status(head_syntax.parse_response_head("HTTP/1.1 600 OK")) == None)
+    assert(head_status(head_syntax.parse_response_head("HTTP/9.9 200 OK")) == None)
+    assert(head_syntax.single_spaced("Not Found") && !head_syntax.single_spaced("Not  Found"))
+    assert(parse_response("http://example/", "HTTP/1.1 20 OK\r\n\r\n".bytes()) == .Err(.InvalidStatus))
+    assert(parse_response("http://example/", "HTTP/1.1 200 OK\r\nBad Header\r\n\r\n".bytes()) == .Err(.InvalidHeader))
+    assert(parse_request("GET  / HTTP/1.1\r\nHost: a\r\n\r\n".bytes()) == .Err(.InvalidMethod))
+    assert(parse_request("GET / HTTP/1.1\r\nHost a\r\n\r\n".bytes()) == .Err(.InvalidHeader))
+    assert(parse_request("GET / HTTP/3.0\r\nHost a\r\n\r\n".bytes()) == .Err(.Protocol(_)))
 }
 
-#Test("HTTP head grammar parses request and response heads, prints back, and refuses malformed lines") {
-    req_head: "GET /api/items?q=1 HTTP/1.1\r\nHost: example.com\r\nX-Empty:\r\nX-Trace: abc 123"
-    assert(check_http_head_syntax(req_head, true))
-    parsed_req: head_syntax.parse_request_head(req_head) ?? panic("request head grammar")
-    assert_eq(parsed_req.method, "GET")
-    assert_eq(parsed_req.target, "/api/items?q=1")
-    assert_eq(parsed_req.version, "HTTP/1.1")
-    assert_eq(parsed_req.headers.len(), 3)
-    req_printed: head_syntax.print_request_head(req_head) ?? panic("request head print")
-    assert(check_http_head_syntax(req_printed, true))
-    resp_head: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4"
-    assert(check_http_head_syntax(resp_head, false))
-    parsed_resp: head_syntax.parse_response_head(resp_head) ?? panic("response head grammar")
-    assert_eq(parsed_resp.version, "HTTP/1.1")
-    assert_eq(parsed_resp.status, "200")
-    assert_eq(parsed_resp.reason, "OK")
-    assert_eq(parsed_resp.headers.len(), 2)
-    resp_printed: head_syntax.print_response_head(resp_head) ?? panic("response head print")
-    assert(check_http_head_syntax(resp_printed, false))
-    assert(head_syntax.parse_request_head("BAD LINE") == None)
-    assert(head_syntax.parse_response_head("HTTP/1.1 20 OK") == None)
+#Test("header field lines keep their limits and skip or refuse lines that are not name:value") {
+    assert(header_bytes_bounded([Int]{17, 8}))
+    assert(!header_bytes_bounded([Int]{C_MAX_HEADER_LINE_BYTES + 1}))
+    parsed: headers_parse([String]{"Host: a", "bad line", "X:  b ", ":empty"})
+    assert_eq(parsed.fields.len(), 2)
+    assert_eq(parsed.fields[1].name, "X")
+    assert_eq(parsed.fields[1].value, "b")
+    assert(headers_lines_bounded([String]{"Host: a"}))
+    assert(headers_lines_valid([String]{"Host: a", "X:"}))
+    assert(!headers_lines_valid([String]{"Host a"}))
 }
 
 cookie: fn(name: String, value: String) -> Cookie {
@@ -2526,14 +2497,6 @@ priv has_url_ctl: fn(bytes: [U8]) -> Bool {
     false
 }
 
-priv has_line_ctl: fn(bytes: [U8]) -> Bool {
-    loop b in bytes {
-        n: Int{b}
-        if n < 32 || n == 127 { return true }
-    }
-    false
-}
-
 priv response_forbids_body: fn(code: Int) -> Bool {
     (code >= 100 && code < 200) || code == 204 || code == 205 || code == 304
 }
@@ -2609,20 +2572,18 @@ priv has_unsupported_encoding: fn(h: Headers) -> Bool {
     false
 }
 
-priv valid_header_line: fn(line: String) -> Bool {
-    raw: line.bytes()
-    col: index_byte(raw, 58)
-    if col <= 0 { return false }
-    name: String.from_bytes(slice_b(raw, 0, col)) !! return false
-    value: slice_b(raw, col + 1, raw.len())
-    valid_header_name(name) && !has_ctl(value)
+priv headers_lines_bounded: fn(lines: [String]) -> Bool {
+    ^lengths: [Int]{}
+    loop line in lines { lengths.push(line.bytes().len()) }
+    header_bytes_bounded(lengths)
 }
 
-priv headers_lines_bounded: fn(lines: [String]) -> Bool {
-    if lines.len() > C_MAX_HEADER_COUNT { return false }
+// Whether field lines of these lengths in bytes, each without its CRLF, keep
+// the head's limits on their count, each line and the whole.
+priv header_bytes_bounded: fn(lengths: [Int]) -> Bool {
+    if lengths.len() > C_MAX_HEADER_COUNT { return false }
     ^total: 0
-    loop line in lines {
-        n: line.bytes().len()
+    loop n in lengths {
         if n + 2 > C_MAX_HEADER_BYTES || n > C_MAX_HEADER_LINE_BYTES { return false }
         total = total + n + 2
         if total > C_MAX_HEADER_BYTES { return false }
@@ -2633,7 +2594,7 @@ priv headers_lines_bounded: fn(lines: [String]) -> Bool {
 priv headers_lines_valid: fn(lines: [String]) -> Bool {
     if !headers_lines_bounded(lines) { return false }
     loop line in lines {
-        if !valid_header_line(line) { return false }
+        if head_syntax.parse_field_line(line) == None { return false }
     }
     true
 }

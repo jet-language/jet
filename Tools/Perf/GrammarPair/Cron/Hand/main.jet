@@ -1,0 +1,161 @@
+// The hand arm of the cron grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written 5-field cron reader `app` used before its lines read through
+// Core/App/Syntax/Cron.jet's Schedule grammar, run N times over the pair's
+// corpus, one cron line per corpus line. It splits a line on spaces and
+// each field on `,`, `/` and `-`. Grammar/main.jet reads the same lines
+// through the Schedule grammar into the same allowed values, and both print
+// the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// A cron line as read: the values each field allows, and whether the
+// day-of-month and day-of-week fields start with `*`.
+CronRead: struct {
+    minutes: [Bool],
+    hours: [Bool],
+    days: [Bool],
+    months: [Bool],
+    weekdays: [Bool],
+    any_day: Bool,
+    any_weekday: Bool,
+}
+
+// copy: `app` `cron_number` before the Schedule grammar.
+cron_number: fn(text: String) -> Int? {
+    if text.len() == 0 || text.len() > 2 { return None }
+    loop byte in text.bytes() {
+        n: Int{byte}
+        if n < 48 || n > 57 { return None }
+    }
+    Val(Int.parse(text) !! return None)
+}
+
+// copy: `app` `cron_field` before the Schedule grammar.
+cron_field: fn(text: String, low: Int, high: Int) -> [Bool]? {
+    ^allowed: [Bool]{}
+    loop _ in 0..<(high + 1) { allowed.push(false) }
+    loop item in text.split(",") {
+        stepped: item.split("/").to_list()
+        if stepped.len() > 2 { return None }
+        step: if {
+            stepped.len() == 2 -> cron_number(stepped[1]) ?? return None
+            else -> 1
+        }
+        if step < 1 { return None }
+        ^first: low
+        ^last: high
+        if stepped[0] != "*" {
+            bounds: stepped[0].split("-").to_list()
+            if bounds.len() > 2 { return None }
+            first = cron_number(bounds[0]) ?? return None
+            last = if {
+                bounds.len() == 2 -> cron_number(bounds[1]) ?? return None
+                stepped.len() == 2 -> high
+                else -> first
+            }
+        }
+        if first < low || last > high || first > last { return None }
+        ^at: first
+        loop {
+            if at > last { break }
+            allowed[at] = true
+            at += step
+        }
+    }
+    Val(allowed)
+}
+
+// copy: `app` `cron_parse` before the Schedule grammar.
+cron_parse: fn(text: String) -> CronRead? {
+    ^fields: [String]{}
+    loop part in text.split(" ") {
+        if part != "" { fields.push(part) }
+    }
+    if fields.len() != 5 { return None }
+    ^weekdays: cron_field(fields[4], 0, 7) ?? return None
+    if weekdays[7] { weekdays[0] = true }
+    _: weekdays.pop()
+    Val(CronRead{
+        minutes: cron_field(fields[0], 0, 59) ?? return None,
+        hours: cron_field(fields[1], 0, 23) ?? return None,
+        days: cron_field(fields[2], 1, 31) ?? return None,
+        months: cron_field(fields[3], 1, 12) ?? return None,
+        weekdays: weekdays,
+        any_day: fields[2].starts_with("*"),
+        any_weekday: fields[4].starts_with("*"),
+    })
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [CronRead?] {
+    ^out: [CronRead?]{}
+    loop line in lines { out.push(cron_parse(line)) }
+    out
+}
+
+// The values the lines read allow: each pass counts them, so none is dead
+// work.
+allowed_in: fn(rows: [CronRead?]) -> Int {
+    ^count: 0
+    loop row in rows {
+        if row == .Val(read) {
+            loop set in [[Bool]]{read.minutes, read.hours, read.days, read.months, read.weekdays} {
+                loop on in set {
+                    if on { count += 1 }
+                }
+            }
+        }
+    }
+    count
+}
+
+// A polynomial hash of each field's allowed values, by value.
+mix: fn(hash: Int, set: [Bool]) -> Int {
+    ^h: hash
+    loop on in set { h = (h * 31 + if on { 2 } else { 1 }) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [CronRead?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        read: row ?? {
+            refused += 1
+            hash = (hash * 31 + 3) %% 4294967296
+            skip
+        }
+        hash = mix(mix(mix(mix(mix(hash, read.minutes), read.hours), read.days), read.months), read.weekdays)
+        hash = (hash * 31 + if read.any_day { 5 } else { 4 }) %% 4294967296
+        hash = (hash * 31 + if read.any_weekday { 5 } else { 4 }) %% 4294967296
+    }
+    "lines {rows.len()} refused {refused} allowed {allowed_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: allowed_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += allowed_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

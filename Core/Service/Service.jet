@@ -4155,43 +4155,35 @@ priv authority_unhex: fn(text: String) -> [U8]? {
     Val(bytes)
 }
 
-priv authority_parse_record: fn(line: String) -> DeliveryRecord ServiceError! {
-    if record_syntax.parse_record(line) == .Val(rec) {
-        head: rec.op.bytes()
-        op: String.from_bytes(head.slice(0, 1)) !! "?"
-        ^fields: [String]{}
-        ^ok: true
-        loop f in rec.fields {
-            length: service_parse_count(f.length) ?? {
-                ok = false
-                break
-            }
-            bytes: authority_unhex(f.hex) ?? {
-                ok = false
-                break
-            }
-            if bytes.len() != length {
-                ok = false
-                break
-            }
-            value: String.from_bytes(bytes) !! {
-                ok = false
-                break
-            }
-            fields.push(value)
-        }
-        if ok { return Ok(DeliveryRecord{op: op, fields: fields}) }
+// What a record line the authority grammar refused gets wrong, judged by
+// `at`, the byte it stopped on: the operation before the first `|`, or the
+// field around `at`, which lacks its `:`, or has a bad length before it or
+// bad hex after it.
+priv authority_record_fault: fn(raw: [U8], at: Int) -> String {
+    ^start: at
+    loop start > 0 && raw[start - 1] != (U8{124}) { start -= 1 }
+    if start == 0 {
+        if raw.len() == 0 || raw[0] == (U8{124}) { return "service authority record has no operation" }
+        return "service authority record operation is malformed"
     }
-    parts: line.split("|").to_list()
-    head: parts[0].bytes()
-    if head.len() == 0 { return Err(authority_error("service authority record has no operation")) }
-    // A non-ASCII lead is never a known operation.
-    op: String.from_bytes(head.slice(0, 1)) !! "?"
+    ^end: at
+    loop end < raw.len() && raw[end] != (U8{124}) { end += 1 }
+    ^colon: start
+    loop colon < end && raw[colon] != (U8{58}) { colon += 1 }
+    if colon == end { return "service authority field is malformed" }
+    if at <= colon { return "service authority field length is malformed" }
+    "service authority field is not hex"
+}
+
+priv authority_parse_record: fn(line: String) -> DeliveryRecord ServiceError! {
+    rec: record_syntax.parse_record(line)
+    if rec.refused_at >= 0 { return Err(authority_error(authority_record_fault(line.bytes(), rec.refused_at))) }
+    // Every operation is one ASCII letter; the grammar keeps it ASCII.
+    op: String.from_bytes(rec.op.bytes().slice(0, 1)) !! "?"
     ^fields: [String]{}
-    loop index in 1..<parts.len() {
-        field: parts[index].split_once(":") ?? return Err(authority_error("service authority field is malformed"))
-        length: service_parse_count(field.before) ?? return Err(authority_error("service authority field length is malformed"))
-        bytes: authority_unhex(field.after) ?? return Err(authority_error("service authority field is not hex"))
+    loop f in rec.fields {
+        length: service_parse_count(f.length) ?? return Err(authority_error("service authority field length is malformed"))
+        bytes: authority_unhex(f.hex) ?? return Err(authority_error("service authority field is not hex"))
         if bytes.len() != length {
             return Err(authority_error("service authority field length does not match"))
         }
@@ -5061,7 +5053,46 @@ priv delivery_parse_state: fn(text: String) -> DeliveryState? {
     assert_eq(rec.op, "A")
     assert_eq(rec.fields, [String]{"test", ""})
     assert_eq(record_syntax.print_record(sample_rec), Val(sample_rec))
-    assert(record_syntax.parse_record("") == None)
+    assert_eq(record_syntax.parse_record("").refused_at, 0)
+    assert_eq(record_syntax.parse_record(sample_rec).refused_at, -1)
+}
+
+#Test("authority records read through their grammar, and a refused line names the part it got wrong") {
+    cases: [[String]]{
+        [String]{"", "service authority record has no operation"},
+        [String]{"|4:74657374", "service authority record has no operation"},
+        [String]{"A B|0:", "service authority record operation is malformed"},
+        [String]{"A|", "service authority field is malformed"},
+        [String]{"A||0:", "service authority field is malformed"},
+        [String]{"A|4", "service authority field is malformed"},
+        [String]{"A|4:74657374|", "service authority field is malformed"},
+        [String]{"A|x:74", "service authority field length is malformed"},
+        [String]{"A|:74", "service authority field length is malformed"},
+        [String]{"A|1:7x", "service authority field is not hex"},
+        [String]{"A|1:74:", "service authority field is not hex"},
+    }
+    loop pair in cases {
+        parsed: record_syntax.parse_record(pair[0])
+        assert(parsed.refused_at >= 0)
+        assert_eq(authority_record_fault(pair[0].bytes(), parsed.refused_at), pair[1])
+        failed: if authority_parse_record(pair[0]) == {
+            .Ok(_) -> false
+            .Err(_) -> true
+        }
+        assert(failed)
+    }
+    // Lines the grammar reads can still fail on what the fields hold.
+    loop line in [String]{"A|1:7", "A|2:74", "A|1:ff"} {
+        assert_eq(record_syntax.parse_record(line).refused_at, -1)
+        failed: if authority_parse_record(line) == {
+            .Ok(_) -> false
+            .Err(_) -> true
+        }
+        assert(failed)
+    }
+    rec: authority_parse_record("S|1:41") !! panic("one-field record")
+    assert_eq(rec.op, "S")
+    assert_eq(rec.fields, [String]{"A"})
 }
 
 // Independent node:crypto oracle: the generation key as captured in

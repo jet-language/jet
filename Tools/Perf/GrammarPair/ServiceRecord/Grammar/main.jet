@@ -1,0 +1,164 @@
+// The grammar arm of the service_record grammar pair
+// (Tools/Perf/GrammarPair.jet): the pair's corpus read N times, one record
+// per corpus line, through the AuthorityRecord `Grammar` literal of
+// Core/Service/Syntax/Record.jet, then judged as core.service's
+// `authority_parse_record` does: a refused record is named by the field its
+// grammar stopped in, and each field's hex must decode to its length of
+// UTF-8. Hand/main.jet runs the hand-written reader that grammar replaced,
+// and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+// copy: Core/Service/Syntax/Record.jet `AuthorityRecord`.
+AuthorityRecord: Grammar{
+        authority_record : op=OP fields+=field* ;
+        field            : '|' length=COUNT ':' hex=HEX? ;
+
+        OP               : [A-Za-z0-9_\-]+ ;
+        COUNT            : [0-9]+ ;
+        HEX              : [0-9A-Fa-f]+ ;
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Hand/main.jet `RecordRead`, `refused`, `hex_digit`, `unhex` and
+// `parse_count`.
+RecordRead: struct {
+    op: String,
+    fields: [String],
+    problem: String,
+}
+
+refused: fn(problem: String) -> RecordRead {
+    RecordRead{op: "", fields: [String]{}, problem: problem}
+}
+
+hex_digit: fn(value: Int) -> Int? {
+    if value >= 48 && value <= 57 { return Val(value - 48) }
+    if value >= 65 && value <= 70 { return Val(value - 65 + 10) }
+    if value >= 97 && value <= 102 { return Val(value - 97 + 10) }
+    None
+}
+
+unhex: fn(text: String) -> [U8]? {
+    raw: text.bytes()
+    count: raw.len() /% 2
+    if count * 2 != raw.len() { return None }
+    ^bytes: [U8]{}
+    loop index in 0..<count {
+        high: hex_digit(Int{raw[index * 2]}) ?? return None
+        low: hex_digit(Int{raw[index * 2 + 1]}) ?? return None
+        bytes.push(U8{high * 16 + low})
+    }
+    Val(bytes)
+}
+
+parse_count: fn(text: String) -> Int? {
+    if text.starts_with("-") { return None }
+    raw: text.bytes()
+    if raw.len() == 0 { return None }
+    start: if raw[0] == (U8{43}) { 1 } else { 0 }
+    if start == raw.len() { return None }
+    limit: 9223372036854775807
+    ^value: 0
+    loop i in start..<raw.len() {
+        digit: Int{raw[i]} - 48
+        if digit < 0 || digit > 9 || value > (limit - digit) /% 10 { return None }
+        value = value * 10 + digit
+    }
+    Val(value)
+}
+
+// copy: core.service `authority_record_fault`.
+record_fault: fn(raw: [U8], at: Int) -> String {
+    ^start: at
+    loop start > 0 && raw[start - 1] != (U8{124}) { start -= 1 }
+    if start == 0 {
+        if raw.len() == 0 || raw[0] == (U8{124}) { return "service authority record has no operation" }
+        return "service authority record operation is malformed"
+    }
+    ^end: at
+    loop end < raw.len() && raw[end] != (U8{124}) { end += 1 }
+    ^colon: start
+    loop colon < end && raw[colon] != (U8{58}) { colon += 1 }
+    if colon == end { return "service authority field is malformed" }
+    if at <= colon { return "service authority field length is malformed" }
+    "service authority field is not hex"
+}
+
+// Core/Service/Syntax/Record.jet `parse_record` and core.service
+// `authority_parse_record` together.
+parse_record: fn(line: String) -> RecordRead {
+    rec: if AuthorityRecord.parse(line) == {
+        .Ok(parsed) -> parsed
+        .Err(error) -> return refused(record_fault(line.bytes(), error.offset))
+    }
+    op: String.from_bytes(rec.op.bytes().slice(0, 1)) !! "?"
+    ^fields: [String]{}
+    loop f in rec.fields {
+        length: parse_count(f.length) ?? return refused("service authority field length is malformed")
+        bytes: unhex(f.hex ?? "") ?? return refused("service authority field is not hex")
+        if bytes.len() != length { return refused("service authority field length does not match") }
+        value: String.from_bytes(bytes) !! return refused("service authority field is not UTF-8")
+        fields.push(value)
+    }
+    RecordRead{op: op, fields: fields, problem: ""}
+}
+
+// copy: Hand/main.jet `corpus_lines`, `read_all`, `fields_in`, `mix`,
+// `digest` and `run`.
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [RecordRead] {
+    ^out: [RecordRead]{}
+    loop line in lines { out.push(parse_record(line)) }
+    out
+}
+
+fields_in: fn(rows: [RecordRead]) -> Int {
+    ^count: 0
+    loop row in rows { count += row.fields.len() }
+    count
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [RecordRead]) -> String {
+    ^problems: 0
+    ^hash: 7
+    loop row in rows {
+        if row.problem != "" { problems += 1 }
+        hash = mix(mix(hash, row.problem), row.op)
+        loop field in row.fields { hash = mix(hash, field) }
+    }
+    "records {rows.len()} refused {problems} fields {fields_in(rows)} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: fields_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += fields_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

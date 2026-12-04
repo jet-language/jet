@@ -1,0 +1,197 @@
+// The hand arm of the mime grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written media-type reader core.net.mime had before its MediaType
+// grammar, run N times over the pair's corpus, one media type per corpus
+// line. It trims the text, splits the essence at its one `/` and each
+// `;`-separated parameter at its first `=`, unquotes a quoted value and
+// folds type, subtype and names to lowercase. Grammar/main.jet reads the
+// same media types through the MediaType grammar of
+// Core/Net/Syntax/MIME.jet into the same rows, and both print the same
+// digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// A media type as read: its lowercase type and subtype and its
+// `[name, value]` parameter rows, or `refused`.
+MediaRead: struct {
+    top: String,
+    sub: String,
+    params: [[String]],
+    refused: Bool,
+}
+
+refused: fn() -> MediaRead {
+    MediaRead{top: "", sub: "", params: [[String]]{}, refused: true}
+}
+
+// copy: core.net.mime `parse` before its media-type grammar.
+parse: fn(text: String) -> MediaRead {
+    raw: trim_ascii(text)
+    bytes: raw.bytes()
+    ^semi: bytes.len()
+    ^i: 0
+    loop i < bytes.len() {
+        if bytes[i] == (U8{59}) {
+            semi = i
+            break
+        }
+        i += 1
+    }
+    essence: slice(bytes, 0, semi)
+    ^slash: -1
+    i = 0
+    loop i < essence.bytes().len() {
+        if essence.bytes()[i] == (U8{47}) {
+            if slash >= 0 { return refused() }
+            slash = i
+        }
+        i += 1
+    }
+    if slash <= 0 { return refused() }
+    top: ascii_lower(trim_ascii(slice(essence.bytes(), 0, slash)))
+    sub: ascii_lower(trim_ascii(slice(essence.bytes(), slash + 1, essence.bytes().len())))
+    if !mime_token(top) || !mime_token(sub) { return refused() }
+
+    ^parameters: [[String]]{}
+    ^start: semi + 1
+    i = start
+    loop i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == (U8{59}) {
+            parameter: trim_ascii(slice(bytes, start, i))
+            if parameter.bytes().len() > 0 {
+                eq: index_of(parameter.bytes(), 61)
+                if eq <= 0 { return refused() }
+                name: ascii_lower(trim_ascii(slice(parameter.bytes(), 0, eq)))
+                if !mime_token(name) { return refused() }
+                raw_value: trim_ascii(slice(parameter.bytes(), eq + 1, parameter.bytes().len()))
+                vb: raw_value.bytes()
+                quoted: vb.len() >= 2 && vb[0] == (U8{34}) && vb[vb.len() - 1] == (U8{34})
+                value: if quoted { slice(vb, 1, vb.len() - 1) } else { raw_value }
+                parameters.push([String]{name, value})
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    MediaRead{top: top, sub: sub, params: parameters, refused: false}
+}
+
+// copy: core.net.mime `trim_ascii`, `ascii_lower`, `mime_token`, `index_of`
+// and `slice`.
+trim_ascii: fn(text: String) -> String {
+    raw: text.bytes()
+    ^start: 0
+    ^end: raw.len()
+    loop {
+        if start >= end { return "" }
+        n: Int{raw[start]}
+        if n == 32 || n == 9 || n == 10 || n == 13 { start += 1 } else { break }
+    }
+    loop {
+        if end <= start { return "" }
+        n: Int{raw[end - 1]}
+        if n == 32 || n == 9 || n == 10 || n == 13 { end -= 1 } else { break }
+    }
+    slice(raw, start, end)
+}
+
+ascii_lower: fn(text: String) -> String {
+    ^out: [U8]{}
+    loop b in text.bytes() {
+        n: b
+        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
+    }
+    String.from_bytes(out) !! panic("ascii_lower: Core-built text is not UTF-8: {err:Debug}")
+}
+
+mime_token: fn(text: String) -> Bool {
+    raw: text.bytes()
+    if raw.len() == 0 { return false }
+    loop b in raw {
+        n: Int{b}
+        if (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) { skip }
+        if n == 33 || n == 35 || n == 36 || n == 38 || n == 45 || n == 94 || n == 95 || n == 46 || n == 43 {
+            skip
+        }
+        return false
+    }
+    true
+}
+
+index_of: fn(raw: [U8], needle: Int) -> Int {
+    loop i in 0..<raw.len() {
+        if (Int{raw[i]}) == needle { return i }
+    }
+    -1
+}
+
+slice: fn(raw: [U8], start: Int, end: Int) -> String {
+    ^out: [U8]{}
+    ^i: start
+    loop {
+        if i >= end { return String.from_bytes(out) !! panic("slice: Core-built text is not UTF-8: {err:Debug}") }
+        out.push(raw[i])
+        i += 1
+    }
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [MediaRead] {
+    ^out: [MediaRead]{}
+    loop line in lines { out.push(parse(line)) }
+    out
+}
+
+// The parameters of the media types read: each pass counts them, so none is
+// dead work.
+params_in: fn(rows: [MediaRead]) -> Int {
+    ^count: 0
+    loop row in rows { count += row.params.len() }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [MediaRead]) -> String {
+    ^problems: 0
+    ^hash: 7
+    loop row in rows {
+        if row.refused { problems += 1 }
+        hash = mix(mix(mix(hash, if row.refused { "refused" } else { "read" }), row.top), row.sub)
+        loop param in row.params { hash = mix(mix(hash, param[0]), param[1]) }
+    }
+    "types {rows.len()} refused {problems} params {params_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: params_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += params_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

@@ -1,35 +1,99 @@
-// Private SyncDocument grammar (`SyncText`, `SyncMap`, `SyncList`, `PNCounter`) for `app`.
+// Private SyncDocument body grammars for `app`: the text between a
+// document's `SyncMap(`, `SyncList(` or `PNCounter(` and its final `)`.
+//
+// A body is read without its document name and parentheses, so a key or a
+// value may hold `)`. Inside a text, `\` escapes a separator (`,` `=` `|`
+// `:` `/`) or itself; any other escape, a dangling `\` and an unescaped
+// separator are refused. The callers check what the texts mean: blank
+// names, sizes, duplicates and count ranges.
 use {
     core.grammar.[Grammar]
 }
 
-priv SyncDoc: Grammar{
-        sync_doc    : 'SyncText(' body=RAW_TEXT? ')'                                      # TextDoc
-                    | 'SyncMap(' (entries+=map_entry (',' entries+=map_entry)*)? ')'      # MapDoc
-                    | 'SyncList(' (items+=list_entry ('|' items+=list_entry)*)? ')'       # ListDoc
-                    | 'PNCounter(' (counts+=cnt_entry (',' counts+=cnt_entry)*)? ')'      # CounterDoc
-                    ;
-        map_entry   : key=ESC_TEXT '=' val=ESC_TEXT? ;
-        list_entry  : replica=ESC_TEXT ':' val=ESC_TEXT? ;
-        cnt_entry   : replica=ESC_TEXT '=+' pos=DIGITS '/-' neg=DIGITS ;
+priv MapBody: Grammar{
+        map_body  : (entries+=map_entry (',' entries+=map_entry)*)? EOF ;
+        map_entry : key=TEXT '=' item=TEXT? ;
 
-        RAW_TEXT    : [^)\u{0}-\u{1F}]+ ;
-        ESC_TEXT    : ([^\\,=|:\/)\u{0}-\u{1F}] | '\\' [\\,=|:\/])+ ;
-        DIGITS      : [0-9]+ ;
+        TEXT      : ([^\\,=|:\/] | '\\' [\\,=|:\/])+ ;
 }
 
-check_sync_document: fn(value: String) -> Bool {
-    SyncDoc.parse(value) == .Ok(_)
+priv ListBody: Grammar{
+        list_body  : (items+=list_entry ('|' items+=list_entry)*)? EOF ;
+        list_entry : replica=TEXT ':' item=TEXT? ;
+
+        TEXT       : ([^\\,=|:\/] | '\\' [\\,=|:\/])+ ;
 }
 
-print_sync_document: fn(value: String) -> String? {
-    if SyncDoc.parse(value) == {
-        .Ok(doc) -> {
-            if doc.print() == {
-                .Ok(printed) -> Val(printed)
-                .Err(_) -> None
-            }
-        }
-        .Err(_) -> None
+priv CounterBody: Grammar{
+        counter_body  : (counts+=counter_entry (',' counts+=counter_entry)*)? EOF ;
+        counter_entry : replica=TEXT '=' '+' positive=DIGITS '/' '-' negative=DIGITS ;
+
+        TEXT          : ([^\\,=|:\/] | '\\' [\\,=|:\/])+ ;
+        DIGITS        : [0-9]+ ;
+}
+
+/// One body entry as read, its escapes removed: a map's key and value, or a
+/// list's replica and item.
+SyncBodyPair: struct {
+    first: String,
+    second: String,
+}
+
+/// One counter entry as read: its replica, escapes removed, and the decimal
+/// digits of its positive and negative counts.
+SyncBodyCount: struct {
+    replica: String,
+    positive: String,
+    negative: String,
+}
+
+// `text` without the `\` of each escape. The grammar has checked that every
+// `\` escapes the scalar after it.
+priv unescape: fn(text: String) -> String {
+    if !text.contains("\\") { return text.copy() }
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^at: 0
+    loop at < raw.len() {
+        if raw[at] == (U8{92}) { at += 1 }
+        out.push(raw[at])
+        at += 1
     }
+    String.from_bytes(out) !! panic("core.app.syntax.sync.unescape: Core-built text is not UTF-8: {err:Debug}")
+}
+
+/// The entries of a `SyncMap(…)` body, or None when the body does not read.
+map_body: fn(body: String) -> [SyncBodyPair]? {
+    parsed: MapBody.parse(body) !! return None
+    ^out: [SyncBodyPair]{}
+    loop entry in parsed.entries {
+        out.push(SyncBodyPair{first: unescape(entry.key), second: unescape(entry.item ?? "")})
+    }
+    Val(out)
+}
+
+/// The items of a `SyncList(…)` body, or None when the body does not read.
+list_body: fn(body: String) -> [SyncBodyPair]? {
+    parsed: ListBody.parse(body) !! return None
+    ^out: [SyncBodyPair]{}
+    loop entry in parsed.items {
+        out.push(SyncBodyPair{first: unescape(entry.replica), second: unescape(entry.item ?? "")})
+    }
+    Val(out)
+}
+
+/// The counts of a `PNCounter(…)` body, or None when the body does not read.
+counter_body: fn(body: String) -> [SyncBodyCount]? {
+    parsed: CounterBody.parse(body) !! return None
+    ^out: [SyncBodyCount]{}
+    loop entry in parsed.counts {
+        out.push(SyncBodyCount{replica: unescape(entry.replica), positive: entry.positive, negative: entry.negative})
+    }
+    Val(out)
+}
+
+/// A map body read and printed back through its grammar's checked printer.
+print_map_body: fn(body: String) -> String? {
+    parsed: MapBody.parse(body) !! return None
+    parsed.print() !! return None
 }

@@ -1,0 +1,240 @@
+// The hand arm of the log_filter grammar pair
+// (Tools/Perf/GrammarPair.jet): the hand-written filter-entry reader
+// core.log had before its FilterSpec grammar, run N times over the pair's
+// corpus, one filter spec per corpus line. Each comma-separated entry is a
+// level name or a `module.path=level` split at its first `=`, with the path
+// checked by `module_path_valid`; an entry that does not read is skipped.
+// Grammar/main.jet reads each entry through the FilterSpec grammar of
+// Core/Log/Syntax/Filter.jet into the same pairs, and both print the same
+// digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: core.log `FilterPair`, `put_pair`, `name_rank`, `rank_name` and
+// `render_filter`.
+FilterPair: struct {
+    path: String,
+    rank: Int,
+}
+
+put_pair: fn(pairs: ^[FilterPair], path: String, rank: Int) {
+    loop i in 0..<pairs.len() {
+        if pairs[i].path == path {
+            pairs[i] = FilterPair{path: path, rank: rank}
+            return
+        }
+    }
+    pairs.push(FilterPair{path: path, rank: rank})
+}
+
+name_rank: fn(name: String) -> Int {
+    if name == {
+        "debug" -> 1
+        "info" -> 2
+        "warn" -> 3
+        "error" -> 4
+        "critical" -> 5
+        "fatal" -> 6
+        else -> 0
+    }
+}
+
+rank_name: fn(rank: Int) -> String {
+    if rank == {
+        1 -> "debug"
+        2 -> "info"
+        3 -> "warn"
+        4 -> "error"
+        5 -> "critical"
+        else -> "fatal"
+    }
+}
+
+render_filter: fn(pairs: [FilterPair]) -> String {
+    ^text: ""
+    loop pair in pairs {
+        item: if pair.path == "" { rank_name(pair.rank) } else { "{pair.path}={rank_name(pair.rank)}" }
+        text = if text == "" { item } else { "{text},{item}" }
+    }
+    text
+}
+
+// copy: core.log `trim`, `is_space` and `split_csv`.
+trim: fn(text: String) -> String {
+    raw: text.bytes()
+    ^a: 0
+    ^b: raw.len()
+    loop {
+        if a >= b { return "" }
+        if !is_space(raw[a]) { break }
+        a += 1
+    }
+    loop {
+        if b <= a { return "" }
+        if !is_space(raw[b - 1]) { break }
+        b -= 1
+    }
+    ^out: [U8]{}
+    ^i: a
+    loop {
+        if i >= b { return String.from_bytes(out) !! panic("trim: Core-built text is not UTF-8: {err:Debug}") }
+        out.push(raw[i])
+        i += 1
+    }
+}
+
+is_space: fn(b: U8) -> Bool {
+    n: b
+    n == 32 || n == 9 || n == 10 || n == 13
+}
+
+split_csv: fn(text: String) -> [String] {
+    ^out: [String]{}
+    ^cur: [U8]{}
+    loop b in text.bytes() {
+        if {
+            b == (U8{44}) -> {
+                out.push(String.from_bytes(cur) !! panic("split_csv: Core-built text is not UTF-8: {err:Debug}"))
+                cur = [U8]{}
+            }
+            else -> cur.push(b)
+        }
+    }
+    out.push(String.from_bytes(cur) !! panic("split_csv: Core-built text is not UTF-8: {err:Debug}"))
+    out
+}
+
+// copy: core.log `parse_filter` before its filter grammar.
+parse_filter: fn(text: String) -> [FilterPair] {
+    ^pairs: [FilterPair]{}
+    if text == "" { return pairs }
+    loop raw in split_csv(text) {
+        item: trim(raw)
+        if item.len() == 0 { skip }
+        pair: split_once(item, "=")
+        if trim(pair.right) == "" {
+            rank: name_rank(item)
+            if rank > 0 { put_pair(^pairs, "", rank) }
+        } else {
+            path: trim(pair.left)
+            rank: name_rank(trim(pair.right))
+            if rank > 0 && module_path_valid(path) { put_pair(^pairs, path, rank) }
+        }
+    }
+    pairs
+}
+
+// copy: core.log `module_path_valid`, `Pair`, `split_once`, `matches_at`
+// and `slice_ascii`.
+module_path_valid: fn(path: String) -> Bool {
+    if path.len() == 0 { return false }
+    ^start: true
+    loop b in path.bytes() {
+        n: Int{b}
+        if n == 46 {
+            if start { return false }
+            start = true
+            skip
+        }
+        letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
+        digit: n >= 48 && n <= 57
+        if !letter && !(digit && !start) { return false }
+        start = false
+    }
+    !start
+}
+
+Pair: struct {
+    left: String,
+    right: String,
+}
+
+split_once: fn(text: String, sep: String) -> Pair {
+    hay: text.bytes()
+    nd: sep.bytes()
+    if nd.len() == 0 || nd.len() > hay.len() { return {left: text, right: ""} }
+    loop i in 0..<(hay.len() - nd.len() + 1) {
+        if matches_at(hay, nd, i) {
+            return {left: slice_ascii(hay, 0, i), right: slice_ascii(hay, i + nd.len(), hay.len())}
+        }
+    }
+    {left: text, right: ""}
+}
+
+matches_at: fn(hay: [U8], needle: [U8], offset: Int) -> Bool {
+    loop j in 0..<needle.len() {
+        if hay[offset + j] != needle[j] { return false }
+    }
+    true
+}
+
+slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
+    ^out: [U8]{}
+    ^i: start
+    loop {
+        if i >= end { return String.from_bytes(out) !! panic("slice_ascii: Core-built text is not UTF-8: {err:Debug}") }
+        out.push(raw[i])
+        i += 1
+    }
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [[FilterPair]] {
+    ^out: [[FilterPair]]{}
+    loop line in lines { out.push(parse_filter(line)) }
+    out
+}
+
+// The pairs of the filters read: each pass counts them, so none is dead
+// work.
+pairs_in: fn(rows: [[FilterPair]]) -> Int {
+    ^count: 0
+    loop row in rows { count += row.len() }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [[FilterPair]]) -> String {
+    ^empty: 0
+    ^hash: 7
+    loop row in rows {
+        if row.len() == 0 { empty += 1 }
+        hash = mix(hash, render_filter(row))
+    }
+    "filters {rows.len()} empty {empty} pairs {pairs_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: pairs_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += pairs_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

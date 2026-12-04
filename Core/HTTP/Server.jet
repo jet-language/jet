@@ -14,6 +14,7 @@ use {
     realtime_rt: jet.runtime.rt
     sys_rt: jet.runtime.sys
     term_rt: jet.runtime.term
+    head_syntax: __core_http_syntax_head
     route_syntax: __core_http_syntax_route
 }
 
@@ -1503,87 +1504,78 @@ priv route_problem: fn(problem: String) -> HTTPParsedRoute {
     HTTPParsedRoute{segments: [HTTPSegment]{}, problem: problem}
 }
 
-priv route_name_ok: fn(name: [U8]) -> Bool {
-    if name.len() == 0 { return false }
-    loop i in 0..<name.len() {
-        n: Int{name[i]}
-        letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
-        digit: n >= 48 && n <= 57
-        if !letter && (i == 0 || !digit) { return false }
+// What a pattern the route grammar refused gets wrong.
+priv RouteFault: enum {
+    NoLeadingSlash,
+    EmptySegment,
+    Braces,
+    BareCatchAll,
+    CatchAllNotLast,
+    BadParamName,
+    BadCatchAllName,
+    // A static segment the grammar refused, carrying its bytes.
+    BadStatic([U8]),
+}
+
+// The fault of a pattern the route grammar refused, judged by the segment
+// that holds `at`, the byte the grammar stopped on. A catch-all whose name
+// read whole and was followed by `/` is not last; any other refused `:` or
+// `*` segment has a bad name.
+priv route_fault: fn(raw: [U8], at: Int) -> RouteFault {
+    if raw.len() == 0 || raw[0] != (U8{47}) { return .NoLeadingSlash }
+    ^start: at
+    loop start > 0 && raw[start - 1] != (U8{47}) { start -= 1 }
+    ^end: at
+    loop end < raw.len() && raw[end] != (U8{47}) { end += 1 }
+    piece: raw.slice(start, end)
+    if piece.len() == 0 { return .EmptySegment }
+    if http.index_byte(piece, 123) >= 0 || http.index_byte(piece, 125) >= 0 { return .Braces }
+    first: Int{piece[0]}
+    if first == 42 && piece.len() == 1 { return .BareCatchAll }
+    if first == 42 && at == end && end < raw.len() { return .CatchAllNotLast }
+    if first == 58 { return .BadParamName }
+    if first == 42 { return .BadCatchAllName }
+    .BadStatic(piece)
+}
+
+// The problem route_parse names for a refused pattern.
+priv route_fault_problem: fn(fault: RouteFault) -> String {
+    if fault == {
+        .NoLeadingSlash -> "a route starts with `/`"
+        .EmptySegment -> "empty path segment"
+        .Braces -> "braces are not route syntax; write `:name`"
+        .CatchAllNotLast -> "a catch-all must be the last segment"
+        .BareCatchAll | .BadParamName | .BadCatchAllName -> "a parameter needs a name of letters, digits and `_`"
+        .BadStatic(_) -> "invalid static segment"
     }
-    true
 }
 
 priv route_parse: fn(pattern: String) -> HTTPParsedRoute {
-    if route_syntax.parse_route_segments(pattern) == .Val(parsed_segs) {
-        ^segments: [HTTPSegment]{}
-        ^names: [String]{}
-        ^ok: true
-        loop seg in parsed_segs {
-            if seg.kind == {
-                .Param -> {
-                    if list_contains(names, seg.text) {
-                        return route_problem("parameter `{seg.text}` appears twice")
-                    }
-                    names.push(seg.text.copy())
-                    segments.push(HTTPSegment.Param(seg.text))
-                }
-                .CatchAll -> {
-                    if list_contains(names, seg.text) {
-                        return route_problem("parameter `{seg.text}` appears twice")
-                    }
-                    names.push(seg.text.copy())
-                    segments.push(HTTPSegment.CatchAll(seg.text))
-                }
-                .Static -> {
-                    text: segment_decode(seg.text.bytes()) ?? {
-                        ok = false
-                        break
-                    }
-                    segments.push(HTTPSegment.Static(text))
-                }
-            }
-        }
-        if ok { return HTTPParsedRoute{segments: segments, problem: ""} }
-    }
-    raw: pattern.bytes()
-    if raw.len() == 0 || raw[0] != (U8{47}) { return route_problem("a route starts with `/`") }
+    parsed: route_syntax.parse_route(pattern)
+    if parsed.refused_at >= 0 { return route_problem(route_fault_problem(route_fault(pattern.bytes(), parsed.refused_at))) }
     ^segments: [HTTPSegment]{}
-    if raw.len() == 1 { return HTTPParsedRoute{segments: segments, problem: ""} }
     ^names: [String]{}
-    ^closed: false
-    ^start: 1
-    ^i: 1
-    loop i <= raw.len() {
-        if i == raw.len() || raw[i] == (U8{47}) {
-            piece: raw.slice(start, i)
-            if piece.len() == 0 { return route_problem("empty path segment") }
-            if closed { return route_problem("a catch-all must be the last segment") }
-            if http.index_byte(piece, 123) >= 0 || http.index_byte(piece, 125) >= 0 {
-                return route_problem("braces are not route syntax; write `:name`")
+    loop seg in parsed.segments {
+        if seg.kind == {
+            .Param -> {
+                if list_contains(names, seg.text) {
+                    return route_problem("parameter `{seg.text}` appears twice")
+                }
+                names.push(seg.text.copy())
+                segments.push(HTTPSegment.Param(seg.text))
             }
-            first: Int{piece[0]}
-            if first == 58 || first == 42 {
-                name_bytes: piece.slice(1, piece.len())
-                if !route_name_ok(name_bytes) {
-                    return route_problem("a parameter needs a name of letters, digits and `_`")
+            .CatchAll -> {
+                if list_contains(names, seg.text) {
+                    return route_problem("parameter `{seg.text}` appears twice")
                 }
-                name: String.from_bytes(name_bytes) !! return route_problem("parameter name is not UTF-8")
-                if list_contains(names, name) {
-                    return route_problem("parameter `{name}` appears twice")
-                }
-                names.push(name.copy())
-                if first == 58 { segments.push(HTTPSegment.Param(name)) } else {
-                    segments.push(HTTPSegment.CatchAll(name))
-                    closed = true
-                }
-            } else {
-                text: segment_decode(piece) ?? return route_problem("invalid static segment")
+                names.push(seg.text.copy())
+                segments.push(HTTPSegment.CatchAll(seg.text))
+            }
+            .Static -> {
+                text: segment_decode(seg.text.bytes()) ?? return route_problem("invalid static segment")
                 segments.push(HTTPSegment.Static(text))
             }
-            start = i + 1
         }
-        i += 1
     }
     HTTPParsedRoute{segments: segments, problem: ""}
 }
@@ -1611,47 +1603,34 @@ priv __route_pattern_shape: fn(pattern: String) -> String? {
 }
 
 // The first defect of route `pattern` the build refuses (E2805), or None for
-// a route of the one canonical grammar: it starts with `/`, has no empty
-// segment, names each `:name` and final `*name` once, and each static
-// segment percent-decodes to one safe UTF-8 segment. The HTTP StaticRoutes
-// rule reports it at a registration whose path the build knows.
+// a route of the one canonical grammar: it reads through the route grammar,
+// names each `:name` and final `*name` once, and each static segment
+// percent-decodes to one safe UTF-8 segment. The HTTP StaticRoutes rule
+// reports it at a registration whose path the build knows.
 priv __route_pattern_error: fn(pattern: String) -> String? {
-    if !pattern.starts_with("/") { return Val("routes must start with `/`") }
-    segments: pattern.split("/").to_list()
-    loop index in 1..<segments.len() {
-        segment: segments[index]
-        if segment == "" {
-            if pattern == "/" && segments.len() == 2 { skip }
-            return Val("empty path segments are not allowed")
-        }
-        if segment.contains("{{") || segment.contains("}}") {
-            return Val("use `:name` or final `*name`; braces are not route markers")
-        }
-        if segment == "*" { return Val("write a named catch-all such as `*wildcard`") }
-        if !segment.starts_with(":") && !segment.starts_with("*") {
-            if route_segment_error(segment.bytes()) == .Val(reason) { return Val(reason) }
+    parsed: route_syntax.parse_route(pattern)
+    if parsed.refused_at >= 0 {
+        return Val(if route_fault(pattern.bytes(), parsed.refused_at) == {
+            .NoLeadingSlash -> "routes must start with `/`"
+            .EmptySegment -> "empty path segments are not allowed"
+            .Braces -> "use `:name` or final `*name`; braces are not route markers"
+            .BareCatchAll -> "write a named catch-all such as `*wildcard`"
+            .CatchAllNotLast -> "`*name` catch-all must be final"
+            .BadParamName -> "parameter names must match `[A-Za-z_][A-Za-z0-9_]*`"
+            .BadCatchAllName -> "catch-all names must match `[A-Za-z_][A-Za-z0-9_]*`"
+            .BadStatic(piece) -> route_segment_error(piece) ?? "route segments cannot hold line breaks"
+        })
+    }
+    ^names: [String]{}
+    loop seg in parsed.segments {
+        if seg.kind == .Static {
+            if route_segment_error(seg.text.bytes()) == .Val(reason) { return Val(reason) }
             skip
         }
-        catch_all: segment.starts_with("*")
-        if catch_all && index != segments.len() - 1 { return Val("`*name` catch-all must be final") }
-        name: route_segment_name(segment)
-        if !route_name_ok(name.bytes()) {
-            marker: if catch_all { "catch-all" } else { "parameter" }
-            return Val("{marker} names must match `[A-Za-z_][A-Za-z0-9_]*`")
-        }
-        loop prior in 1..<index {
-            earlier: segments[prior]
-            if (earlier.starts_with(":") || earlier.starts_with("*")) && route_segment_name(earlier) == name {
-                return Val("duplicate parameter `{name}`")
-            }
-        }
+        if list_contains(names, seg.text) { return Val("duplicate parameter `{seg.text}`") }
+        names.push(seg.text.copy())
     }
     None
-}
-
-// The name a `:name` or `*name` segment gives, without its marker.
-priv route_segment_name: fn(segment: String) -> String {
-    String.from_bytes(segment.bytes().slice(1, segment.bytes().len())) !! panic("core.http.server.route_segment_name: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // The first defect of one static route segment, or None when it
@@ -2361,17 +2340,9 @@ priv forbidden_trailer: fn(lower: String) -> Bool {
 
 // One `name: value` field line, or `None` when it is malformed.
 priv field_line: fn(raw: [U8]) -> Header? {
-    if raw.len() == 0 { return None }
-    first: Int{raw[0]}
-    if first == 32 || first == 9 { return None }
-    col: http.index_byte(raw, 58)
-    if col <= 0 { return None }
-    name: String.from_bytes(raw.slice(0, col)) !! return None
-    if !http.valid_header_name(name) { return None }
-    value_raw: raw.slice(col + 1, raw.len())
-    if http.has_ctl(value_raw) { return None }
-    value: String.from_bytes(value_raw) !! return None
-    Val(Header{name: name, value: http.trim(value)})
+    text: String.from_bytes(raw) !! return None
+    field: head_syntax.parse_field_line(text) ?? return None
+    Val(Header{name: field.name, value: field.value})
 }
 
 // One request off the wire. When a route of `mux` admits requests by their
@@ -2390,14 +2361,11 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     if split > C_MAX_HEAD_BYTES { return Err(.Reply(431)) }
     if !http.strict_crlf(wire.buffer, split) { return Err(.Reply(400)) }
     head: String.from_bytes(wire.buffer.slice(0, split - 4)) !! return Err(.Reply(400))
-    lines: http.split_lines(head)
-    if lines.len() == 0 || lines[0].bytes().len() > C_MAX_LINE_BYTES { return Err(.Reply(400)) }
-    parts: http.split_space_line(lines[0])
-    if parts.len() != 3 { return Err(.Reply(400)) }
-    method: parts[0]
-    target: parts[1]
-    version: parts[2]
-    if !http.valid_method(method) { return Err(.Reply(400)) }
+    parsed: head_syntax.parse_request_head(head)
+    if !parsed.start_ok || parsed.start_bytes > C_MAX_LINE_BYTES { return Err(.Reply(400)) }
+    method: parsed.words[0]
+    target: parsed.words[1]
+    version: parsed.words[2]
     if version != "HTTP/1.1" && version != "HTTP/1.0" {
         if version.starts_with("HTTP/") { return Err(.Reply(505)) }
         return Err(.Reply(400))
@@ -2405,11 +2373,17 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     http11: version == "HTTP/1.1"
     if !http.valid_target(target) { return Err(.Reply(400)) }
     if target == "*" && method != "OPTIONS" { return Err(.Reply(400)) }
-    if lines.len() - 1 > C_MAX_FIELDS { return Err(.Reply(431)) }
+    // The field count is judged before the fields are: every line after the
+    // request line is one, read or not.
+    ^field_count: 0
+    loop byte in head.bytes() {
+        if byte == (U8{10}) { field_count += 1 }
+    }
+    if field_count > C_MAX_FIELDS { return Err(.Reply(431)) }
+    if !parsed.fields_ok { return Err(.Reply(400)) }
     ^fields: http.headers()
-    loop index in 1..<lines.len() {
-        field: field_line(lines[index].bytes()) ?? return Err(.Reply(400))
-        fields.fields.push(field)
+    loop field in parsed.headers {
+        fields.fields.push(Header{name: field.name, value: field.value})
     }
     hosts: http.headers_all(fields, "host")
     if hosts.len() > 1 || (http11 && hosts.len() == 0) { return Err(.Reply(400)) }
@@ -3101,13 +3075,23 @@ priv imf_date: fn(seconds: Int) -> String {
     assert(routed.problem == "")
     assert(route_shape(routed.segments) == "/s3:api/p/w")
     assert_eq(route_syntax.print_route_pattern("/api/:name/*path"), Val("/api/:name/*path"))
-    assert(route_parse("api").problem != "")
-    assert(route_parse("/a//b").problem != "")
-    assert(route_parse("/a/{{id}}").problem != "")
-    assert(route_parse("/a/*").problem != "")
-    assert(route_parse("/a/*rest/b").problem != "")
-    assert(route_parse("/:id/:id").problem != "")
-    assert(route_parse("/a/..").problem != "")
+    assert_eq(route_parse("api").problem, "a route starts with `/`")
+    assert_eq(route_parse("").problem, "a route starts with `/`")
+    assert_eq(route_parse("/a//b").problem, "empty path segment")
+    assert_eq(route_parse("/a/").problem, "empty path segment")
+    assert_eq(route_parse("/a/{{id}}").problem, "braces are not route syntax; write `:name`")
+    assert_eq(route_parse("/a{{b}}").problem, "braces are not route syntax; write `:name`")
+    assert_eq(route_parse("/a/*").problem, "a parameter needs a name of letters, digits and `_`")
+    assert_eq(route_parse("/a/*/b").problem, "a parameter needs a name of letters, digits and `_`")
+    assert_eq(route_parse("/a/:1x").problem, "a parameter needs a name of letters, digits and `_`")
+    assert_eq(route_parse("/a/:x-y").problem, "a parameter needs a name of letters, digits and `_`")
+    assert_eq(route_parse("/a/*rest/b").problem, "a catch-all must be the last segment")
+    assert_eq(route_parse("/:id/:id").problem, "parameter `id` appears twice")
+    assert_eq(route_parse("/:id/*id").problem, "parameter `id` appears twice")
+    assert_eq(route_parse("/a/..").problem, "invalid static segment")
+    assert_eq(route_parse("/a/%zz").problem, "invalid static segment")
+    assert_eq(route_parse("/a\nb").problem, "invalid static segment")
+    assert(route_parse("/a:b/c*d").problem == "")
     path: path_segments("/api/ada/profile/x%20y") ?? panic("segments")
     assert(route_matches(routed.segments, path))
     params: route_params(routed.segments, path)
@@ -3118,6 +3102,25 @@ priv imf_date: fn(seconds: Int) -> String {
     assert(route_better(route_parse("/a/b").segments, route_parse("/a/:x").segments))
     assert(route_better(route_parse("/a/:x").segments, route_parse("/a/*rest").segments))
     assert(!route_better(route_parse("/a/*rest").segments, route_parse("/a/:x").segments))
+}
+
+#Test("a route the build refuses is named by the route grammar's fault, in the build's words") {
+    assert_eq(__route_pattern_error("/"), String?{None})
+    assert_eq(__route_pattern_error("/api/:name/*path"), String?{None})
+    assert_eq(__route_pattern_error("/a:b/c*d"), String?{None})
+    assert_eq(__route_pattern_error("api"), Val("routes must start with `/`"))
+    assert_eq(__route_pattern_error("/a//b"), Val("empty path segments are not allowed"))
+    assert_eq(__route_pattern_error("/teams/{{name}}"), Val("use `:name` or final `*name`; braces are not route markers"))
+    assert_eq(__route_pattern_error("/a/*/b"), Val("write a named catch-all such as `*wildcard`"))
+    assert_eq(__route_pattern_error("/assets/*"), Val("write a named catch-all such as `*wildcard`"))
+    assert_eq(__route_pattern_error("/a/*rest/b"), Val("`*name` catch-all must be final"))
+    assert_eq(__route_pattern_error("/a/:x-y"), Val("parameter names must match `[A-Za-z_][A-Za-z0-9_]*`"))
+    assert_eq(__route_pattern_error("/a/*1x"), Val("catch-all names must match `[A-Za-z_][A-Za-z0-9_]*`"))
+    assert_eq(__route_pattern_error("/a\nb"), Val("route segments cannot hold line breaks"))
+    assert_eq(__route_pattern_error("/a/%zz"), Val("invalid percent escape"))
+    assert_eq(__route_pattern_error("/a/%2F"), Val("encoded slash is ambiguous"))
+    assert_eq(__route_pattern_error("/a/.."), Val("dot traversal segment is not allowed"))
+    assert_eq(__route_pattern_error("/:id/*id"), Val("duplicate parameter `id`"))
 }
 
 #Test("byte ranges follow single-range request semantics") {

@@ -1,0 +1,197 @@
+// The hand arm of the route grammar pair (Tools/Perf/GrammarPair.jet): the
+// hand-written route-pattern reader core.http.server kept beside its route
+// grammar, run N times over the pair's corpus, one pattern per corpus line.
+// It splits a pattern on `/` and reads each segment as a static segment, a
+// `:name` parameter or a final `*name` catch-all, naming what a refused
+// pattern gets wrong. Grammar/main.jet reads the same patterns through the
+// RoutePattern grammar of Core/HTTP/Syntax/Route.jet into the same segments
+// and problems, and both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// A pattern as read: its segments, each a kind (`s` static, `p` parameter,
+// `w` catch-all) and its text, or the problem that refused it.
+RouteRead: struct {
+    kinds: [String],
+    texts: [String],
+    problem: String,
+}
+
+refused: fn(problem: String) -> RouteRead {
+    RouteRead{kinds: [String]{}, texts: [String]{}, problem: problem}
+}
+
+// copy: core.http `index_byte`.
+index_byte: fn(text: [U8], code: Int) -> Int {
+    loop i in 0..<text.len() {
+        if Int{text[i]} == code { return i }
+    }
+    -1
+}
+
+// copy: core.http `from_hex`.
+from_hex: fn(b: U8) -> Int {
+    n: Int{b}
+    if n >= 48 && n <= 57 { return n - 48 }
+    if n >= 65 && n <= 70 { return n - 55 }
+    if n >= 97 && n <= 102 { return n - 87 }
+    -1
+}
+
+// copy: core.http.server `list_contains`.
+list_contains: fn(values: [String], wanted: String) -> Bool {
+    loop value in values {
+        if value == wanted { return true }
+    }
+    false
+}
+
+// copy: core.http.server `segment_decode`.
+segment_decode: fn(raw: [U8]) -> String? {
+    ^out: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        if raw[i] == (U8{37}) {
+            if i + 2 >= raw.len() { return None }
+            hi: from_hex(raw[i + 1])
+            lo: from_hex(raw[i + 2])
+            if hi < 0 || lo < 0 { return None }
+            value: hi * 16 + lo
+            if value == 47 { return None }
+            out.push(U8{value})
+            i += 3
+        } else {
+            out.push(raw[i])
+            i += 1
+        }
+    }
+    text: String.from_bytes(out) !! return None
+    if text == "." || text == ".." { return None }
+    Val(text)
+}
+
+// copy: core.http.server `route_name_ok` before the route grammar.
+route_name_ok: fn(name: [U8]) -> Bool {
+    if name.len() == 0 { return false }
+    loop i in 0..<name.len() {
+        n: Int{name[i]}
+        letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
+        digit: n >= 48 && n <= 57
+        if !letter && (i == 0 || !digit) { return false }
+    }
+    true
+}
+
+// copy: core.http.server `route_parse`'s hand reader before the route
+// grammar.
+route_parse: fn(pattern: String) -> RouteRead {
+    raw: pattern.bytes()
+    if raw.len() == 0 || raw[0] != (U8{47}) { return refused("a route starts with `/`") }
+    ^kinds: [String]{}
+    ^texts: [String]{}
+    if raw.len() == 1 { return RouteRead{kinds: kinds, texts: texts, problem: ""} }
+    ^names: [String]{}
+    ^closed: false
+    ^start: 1
+    ^i: 1
+    loop i <= raw.len() {
+        if i == raw.len() || raw[i] == (U8{47}) {
+            piece: raw.slice(start, i)
+            if piece.len() == 0 { return refused("empty path segment") }
+            if closed { return refused("a catch-all must be the last segment") }
+            if index_byte(piece, 123) >= 0 || index_byte(piece, 125) >= 0 {
+                return refused("braces are not route syntax; write `:name`")
+            }
+            first: Int{piece[0]}
+            if first == 58 || first == 42 {
+                name_bytes: piece.slice(1, piece.len())
+                if !route_name_ok(name_bytes) {
+                    return refused("a parameter needs a name of letters, digits and `_`")
+                }
+                name: String.from_bytes(name_bytes) !! return refused("parameter name is not UTF-8")
+                if list_contains(names, name) {
+                    return refused("parameter `{name}` appears twice")
+                }
+                names.push(name.copy())
+                if first == 58 {
+                    kinds.push("p")
+                } else {
+                    kinds.push("w")
+                    closed = true
+                }
+                texts.push(name)
+            } else {
+                text: segment_decode(piece) ?? return refused("invalid static segment")
+                kinds.push("s")
+                texts.push(text)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    RouteRead{kinds: kinds, texts: texts, problem: ""}
+}
+
+corpus_lines: fn(text: String) -> [String] {
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { lines.push(line) }
+    }
+    lines
+}
+
+read_all: fn(lines: [String]) -> [RouteRead] {
+    ^out: [RouteRead]{}
+    loop line in lines { out.push(route_parse(line)) }
+    out
+}
+
+// The segments of the patterns read: each pass counts them, so none is
+// dead work.
+segments_in: fn(rows: [RouteRead]) -> Int {
+    ^count: 0
+    loop row in rows { count += row.kinds.len() }
+    count
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [RouteRead]) -> String {
+    ^problems: 0
+    ^hash: 7
+    loop row in rows {
+        if row.problem != "" { problems += 1 }
+        hash = mix(hash, row.problem)
+        loop i in 0..<row.kinds.len() {
+            hash = mix(mix(hash, row.kinds[i]), row.texts[i])
+        }
+    }
+    "patterns {rows.len()} refused {problems} segments {segments_in(rows)} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    lines: corpus_lines(text)
+    first: read_all(lines)
+    per_pass: segments_in(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += segments_in(read_all(lines))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}
