@@ -2831,6 +2831,24 @@ sema_expression_lambda_repeated_capture_move: fn(check: ^SemaBodyCheck, moved: S
     check.diagnostics.push(diagnostic_with_label(sema_error("E0121", span, "`{name}` moves out of a lambda that can run more than once", "the lambda is passed on or stored, so it may be called again, and that call would use `{name}` after the first call gave it away", "pass a copy (`{name}.copy()`), or move `{name}` in as a parameter of the lambda instead of capturing it"), lambda_span, "this lambda may run more than once"))
 }
 
+// A lambda bound to a local or called where it is written runs once, but it
+// keeps its captures until it ends and closes and drops them then: a move out
+// of one that holds a resource (a Close value, or a value holding one at any
+// depth) would leave that holder ending it after the move already did. One
+// report per move, though a nested lambda's move reaches each enclosing
+// lambda too.
+sema_expression_lambda_resource_capture_move: fn(check: ^SemaBodyCheck, moved: SemaOwnershipMovedPlace, lambda_span: Span) {
+    span: moved.origin.span
+    loop known in check.diagnostics {
+        if known.code == "E0121" && known.span == .Val(reported) && sema_ownership_span_same(reported, span) {
+            return
+        }
+    }
+    name: sema_ownership_place_name(moved.place)
+    root: moved.place.root
+    check.diagnostics.push(diagnostic_with_label(sema_error("E0121", span, "`{name}` holds a resource, so it can't move out of the lambda that captures it", "the lambda keeps its captured `{root}` until the lambda ends and closes it then, so it would close `{name}` again after this move gave it away", "pass `{root}` to the lambda as a `^^` parameter instead of capturing it, or move `{name}` outside the lambda"), lambda_span, "this lambda keeps `{root}` until it ends"))
+}
+
 sema_expression_lambda_view_diagnostic: fn(name: String, span: Span) -> Diagnostic {
     sema_error("E0631", span, "`{name}` cannot be shared — it does not live long enough to be captured by a stored lambda", "a view borrows storage owned by the surrounding scope; retaining the lambda could outlive that storage", "copy the view into an owned value before capturing it, or keep the lambda inside the view's scope")
 }
@@ -4049,8 +4067,21 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 if sema_name_text(program, check.context, capture.name) == moved.place.root { explicit_capture = true }
             }
             if explicit_capture { skip }
-            if !task_body && !expected_once && !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
-                sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
+            if !task_body && !expected_once {
+                if !sema_ownership_is_direct_call_lambda(check.state, lambda.span) {
+                    sema_expression_lambda_repeated_capture_move(^check, moved, lambda.span)
+                } else {
+                    // A lambda that runs once keeps each capture it does not
+                    // own as a body (a task's or `#Once` body's) until the
+                    // lambda ends, and ends what is left there then: a take
+                    // of one that holds a resource would leave it closed
+                    // twice.
+                    capture_ty: sema_scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, outer_row)
+                    held_facts: sema_copy_classify(^type_delta, capture_ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, outer_binding.string_view)
+                    if held_facts.holds_resource {
+                        sema_expression_lambda_resource_capture_move(^check, moved, lambda.span)
+                    }
+                }
             }
             if !outer_borrowed && (expected_once || task_body) && moved.place.projections.len() == 0 {
                 sema_expression_lambda_append_name(^body_moved_captures, moved.place.root)
