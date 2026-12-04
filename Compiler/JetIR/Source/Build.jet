@@ -1449,11 +1449,13 @@ ir_core_role_row: fn(p: IRProgram, role: String) -> Int? {
 // the runtime's fma, which x86-64 builds as one instruction behind an FMA3
 // probe. Their Jet bodies are only what a compiler without this table (the
 // seed) runs. The core.mem rows (Core/Mem/Mem.jet) are the raw
-// List layout and bulk List moves, volatile and streaming access, the raw
-// pointer steps, and the raw block copy and fill at the call's one type
-// argument, and the raw heap allocation and release, the memory sentry's
-// account of an OS mapping, a region's reserve and release of fresh pages,
-// and `context.allocator`'s take, give and room of a block, which take none.
+// List layout and bulk List moves, a type's alignment, volatile and
+// streaming access, the raw pointer steps, the moves into, out of and the
+// drop in place of a value at a raw pointer, and the raw block copy and fill
+// at the call's one type argument, and the raw heap allocation and release,
+// the memory sentry's account of an OS mapping, a region's reserve and
+// release of fresh pages, and `context.allocator`'s take, give and room of a
+// block, which take none.
 // The core.tasks rows (Core/Tasks/Tasks.jet) make a channel's endpoint pair,
 // unbounded or bounded, and a timer Receiver; the core.event rows
 // (Core/Event/Event.jet) make an Event under a policy, a Hook, a
@@ -1478,6 +1480,7 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
     IRCoreIntrinsicRow{role: "InlineF32Bits", intrinsic: IRRuntimeIntrinsicKind.F32Bits},
     IRCoreIntrinsicRow{role: "InlineF32FromBits", intrinsic: IRRuntimeIntrinsicKind.F32FromBits},
     IRCoreIntrinsicRow{role: "InlineTypeSize", intrinsic: IRRuntimeIntrinsicKind.TypeSize},
+    IRCoreIntrinsicRow{role: "InlineTypeAlign", intrinsic: IRRuntimeIntrinsicKind.TypeAlign},
     IRCoreIntrinsicRow{role: "InlineListCapacity", intrinsic: IRRuntimeIntrinsicKind.ListCapacity},
     IRCoreIntrinsicRow{role: "InlineListReserveExact", intrinsic: IRRuntimeIntrinsicKind.ListReserveExact},
     IRCoreIntrinsicRow{role: "InlineListAppend", intrinsic: IRRuntimeIntrinsicKind.ListAppend},
@@ -1487,6 +1490,9 @@ IR_CORE_INTRINSICS: [IRCoreIntrinsicRow]{
     IRCoreIntrinsicRow{role: "InlineStreamStore", intrinsic: IRRuntimeIntrinsicKind.StreamStore},
     IRCoreIntrinsicRow{role: "InlinePtrOffset", intrinsic: IRRuntimeIntrinsicKind.PtrOffset},
     IRCoreIntrinsicRow{role: "InlinePtrByteOffset", intrinsic: IRRuntimeIntrinsicKind.PtrByteOffset},
+    IRCoreIntrinsicRow{role: "InlinePtrWriteUninit", intrinsic: IRRuntimeIntrinsicKind.PtrWriteUninit},
+    IRCoreIntrinsicRow{role: "InlinePtrReadMove", intrinsic: IRRuntimeIntrinsicKind.PtrReadMove},
+    IRCoreIntrinsicRow{role: "InlinePtrDropInPlace", intrinsic: IRRuntimeIntrinsicKind.PtrDropInPlace},
     IRCoreIntrinsicRow{role: "InlineViewFromRaw", intrinsic: IRRuntimeIntrinsicKind.ViewFromRaw},
     IRCoreIntrinsicRow{role: "InlineMemCopy", intrinsic: IRRuntimeIntrinsicKind.MemCopy},
     IRCoreIntrinsicRow{role: "InlineMemFill", intrinsic: IRRuntimeIntrinsicKind.MemFill},
@@ -1550,7 +1556,7 @@ ir_core_intrinsic_shaped: fn(table: Interner, function: FnBody, intrinsic: IRRun
         .FloatFma -> ir_float_op_signature(table, function, 3)
         .F32Bits -> ir_f32_bits_signature(table, function, true)
         .F32FromBits -> ir_f32_bits_signature(table, function, false)
-        .TypeSize | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .MemCopy | .MemFill -> function.generic_params.len() == 1
+        .TypeSize | .TypeAlign | .ListCapacity | .ListReserveExact | .ListAppend | .ListCopy | .VolatileRead | .VolatileWrite | .StreamStore | .PtrOffset | .PtrByteOffset | .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace | .MemCopy | .MemFill -> function.generic_params.len() == 1
         .ViewFromRaw -> function.generic_params.len() == 2
         .AllocRaw | .FreeRaw -> function.generic_params.len() == 0
         .RegionReserve | .ContextRoom -> ir_intrinsic_signature(function, 1)
@@ -5298,7 +5304,7 @@ ir_cell_drop: fn(m: ^IRModule, name: String, ty: Int) -> Int {
     id
 }
 
-// The stack mark of a `#Context(allocator: a)` block (BuildTransact.jet
+// The stack mark of a `#Context(allocator: a)` block (BuildScopes.jet
 // ir_context_block): its caller's stack pointer, `lea rax, [rbp + 16]` in
 // the leaf's own frame. The frames of the functions the block's code calls
 // lie below it; the caller's frame and the older ones above. Its result

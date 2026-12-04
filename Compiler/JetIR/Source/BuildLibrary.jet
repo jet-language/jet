@@ -70,6 +70,7 @@ IRRuntimeIntrinsicKind: enum {
     StaticText,
     FaultReport,
     TypeSize,
+    TypeAlign,
     ListCapacity,
     ListReserveExact,
     ListAppend,
@@ -79,6 +80,9 @@ IRRuntimeIntrinsicKind: enum {
     StreamStore,
     PtrOffset,
     PtrByteOffset,
+    PtrWriteUninit,
+    PtrReadMove,
+    PtrDropInPlace,
     ViewFromRaw,
     MemCopy,
     MemFill,
@@ -120,10 +124,11 @@ IRRuntimeIntrinsic: struct {
 // The immortal String of a literal (the value a ConstText gives).
 // A call of the fault report the linker writes (ir_fault_report_call).
 // Core's core.mem operations at their instance's one type argument
-// (Build.jet IR_CORE_INTRINSICS): the List stride, a List's capacity,
-// an exact List reserve, a List's bulk append from and copy out to a raw
-// pointer, a volatile load or store, a streaming store,
-// a raw pointer's step by elements or by bytes, a raw block copy or fill;
+// (Build.jet IR_CORE_INTRINSICS): the List stride, the alignment, a List's
+// capacity, an exact List reserve, a List's bulk append from and copy out to
+// a raw pointer, a volatile load or store, a streaming store,
+// a raw pointer's step by elements or by bytes, a move into, a move out of
+// and a drop in place of the value at a raw pointer, a raw block copy or fill;
 // a View over raw elements, at its element and owner type arguments;
 // and, with no type argument, a raw heap allocation and its release, the
 // memory sentry's account of a fresh and of a going OS mapping, a
@@ -1267,8 +1272,9 @@ ir_f32_bits_signature: fn(table: Interner, function: FnBody, to_bits: Bool) -> B
 // FunctionAddress of its export; rt_fault_print is a call of the fault
 // report the linker writes; a core.mem operation is its inline lowering
 // (BuildRoutes.jet ir_core_list_leaf, ir_core_stream_store, ir_core_region,
-// BuildSentry.jet ir_core_volatile, ir_core_mem_block, ir_core_list_append,
-// ir_core_list_copy, ir_core_alloc_raw and ir_core_free_raw, BuildExpr.jet
+// BuildSentry.jet ir_core_volatile, ir_core_ptr_move, ir_core_mem_block,
+// ir_core_list_append, ir_core_list_copy, ir_core_alloc_raw and
+// ir_core_free_raw, BuildExpr.jet
 // ir_core_ptr_step and ir_core_view_from_raw); a core.tasks or core.event
 // constructor is its provider call at the call's result type
 // (ir_intrinsic_result): BuildChannels.jet ir_channel_new and
@@ -1293,7 +1299,7 @@ ir_intrinsic_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, intrinsic: IRRu
         .F32FromBits -> ir_f32_bitcast(^m, p, ^b, args, false, word_row, span)
         .FunctionAddress -> ir_address_call(^m, p, ^b, intrinsic.key, args, word_row, span)
         .FaultReport -> ir_fault_report_call(^m, p, ^b, args, word_row, span)
-        .TypeSize | .ListCapacity | .ListReserveExact -> ir_core_list_leaf(^m, p, ^b, intrinsic.kind, ir_intrinsic_nodes(args), type_args, span)
+        .TypeSize | .TypeAlign | .ListCapacity | .ListReserveExact -> ir_core_list_leaf(^m, p, ^b, intrinsic.kind, ir_intrinsic_nodes(args), type_args, span)
         .ListAppend -> ir_core_list_append(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
         .ListCopy -> ir_core_list_copy(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
         .VolatileRead -> ir_core_volatile(^m, p, ^b, "volatile_read", ir_intrinsic_nodes(args), type_args, span)
@@ -1301,6 +1307,7 @@ ir_intrinsic_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, intrinsic: IRRu
         .StreamStore -> ir_core_stream_store(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
         .PtrOffset -> ir_core_ptr_step(^m, p, ^b, false, ir_intrinsic_nodes(args), type_args, span)
         .PtrByteOffset -> ir_core_ptr_step(^m, p, ^b, true, ir_intrinsic_nodes(args), type_args, span)
+        .PtrWriteUninit | .PtrReadMove | .PtrDropInPlace -> ir_core_ptr_move(^m, p, ^b, intrinsic.kind, ir_intrinsic_nodes(args), type_args, span)
         .ViewFromRaw -> ir_core_view_from_raw(^m, p, ^b, ir_intrinsic_nodes(args), type_args, span)
         .MemCopy -> ir_core_mem_block(^m, p, ^b, "copy", ir_intrinsic_nodes(args), type_args, span)
         .MemFill -> ir_core_mem_block(^m, p, ^b, "fill", ir_intrinsic_nodes(args), type_args, span)

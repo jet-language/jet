@@ -7369,8 +7369,10 @@ ir_invocation_ambient_refusal: fn(symbol: String) -> String? {
     ir_comptime_ambient_refusal(symbol)
 }
 
-// The raw List layout intrinsics (Core/Mem/Mem.jet): `__type_size<T>()` is
-// T's List stride, `__list_capacity<T>(xs)` the header's capacity,
+// The raw layout intrinsics (Core/Mem/Mem.jet): `__type_size<T>()` is T's
+// List stride, `__type_align<T>()` the alignment a T's storage keeps (at
+// least a word for an aggregate, as a member's is; 1 for Unit),
+// `__list_capacity<T>(xs)` the header's capacity,
 // `__list_reserve_exact<T>(xs, n)` grows the written header to exactly len +
 // n elements (jet_rt_encoding_list_reserve_exact).
 ir_core_list_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsicKind, args: [Int], type_args: [TypeID], span: Span) -> Int {
@@ -7384,6 +7386,15 @@ ir_core_list_leaf: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRu
     result_row: ir_value_type(^m, p, result_ty) ?? return ir_type_fail(m, p, ^b, span, result_ty)
     stride: if m.types[element].kind == .Unit { 1 } else { ir_list_stride(m, element) }
     if operation == IRRuntimeIntrinsicKind.TypeSize { return ir_int_constant(p, ^m, ^b, result_row, stride) }
+    if operation == IRRuntimeIntrinsicKind.TypeAlign {
+        declared: m.types[element].align
+        align: if {
+            m.types[element].kind == .Unit || declared < 1 -> 1
+            m.types[element].kind == .Aggregate && declared < 8 -> 8
+            else -> declared
+        }
+        return ir_int_constant(p, ^m, ^b, result_row, align)
+    }
     if args.len() != (if reserves { 2 } else { 1 }) {
         return ir_fail_slot(^b, span, "raw List layout leaf has invalid checked arity")
     }

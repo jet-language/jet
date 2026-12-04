@@ -8,7 +8,7 @@
 // worker's pointer afterwards. #Context writes fields of the current record in
 // place and restores them from a caller save area on exit, so a swap never
 // allocates. Codegen may later pass the record pointer as a hidden argument
-// without changing meaning. `context.<field>` reads (IR BuildTransact.jet
+// without changing meaning. `context.<field>` reads (IR BuildScopes.jet
 // ir_context_read) call jet_ctx_deadline_present and jet_ctx_deadline_ms
 // (Deadline.jet), jet_ctx_thread (Thread.jet) and jet_ctx_scratch: the
 // thread index is the running thread's, kept in its TCB at
@@ -26,7 +26,7 @@
 // rows are blocked while its record names one (Alloc.jet alloc_cache_sync).
 //
 // values@32 is the head of the `#ContextKey` value chain, innermost first.
-// A node is the counted box IR BuildTransact.jet ir_context_push_value
+// A node is the counted box IR BuildScopes.jet ir_context_push_value
 // builds: owners@0, release helper@16 (drops the value, frees the node),
 // key word@24, next@32, value@40. The head slot owns one reference to its
 // node and each node one to its next, so a spawned task's record shares its
@@ -96,7 +96,7 @@ context_scratch_drop: fn(record: I64) {
     jet_rt_handle_drop_jet_arena(arena)
 }
 
-// `context.scratch` (IR BuildTransact.jet ir_context_read): the address of
+// `context.scratch` (IR BuildScopes.jet ir_context_read): the address of
 // the current record's scratch word, holding the task's scratch arena. The
 // read is a view of that arena, which the task owns.
 #Export(c) jet_ctx_scratch: fn() -> I64 {
@@ -220,7 +220,7 @@ context_release: fn(record: I64) {
     context_scratch_drop(record)
 }
 
-// Fixed context key words (IR BuildTransact.jet ir_context_key_word):
+// Fixed context key words (IR BuildScopes.jet ir_context_key_word):
 // 1 = on_stop, 2 = dir (resolved absolute String value at 40), 3 = env
 // (24-byte Map header at 40 whose entries are CONTEXT_ENV_ROW-byte
 // (key, value) String value pairs; a 1-byte "\0" value = unset tombstone).
@@ -1181,7 +1181,7 @@ context_pop_one_block: fn(head_slot: I64) {
 // the block moves to. The thread's cache rows are blocked from here
 // (alloc_cache_sync). Handler 0 keeps the current allocator: the block over
 // a `mem.Allocator` value that is `context.allocator` itself, or a builtin
-// allocator with no carrier (JetIR BuildTransact.jet ir_context_block), and
+// allocator with no carrier (JetIR BuildScopes.jet ir_context_block), and
 // word 8 is then 0.
 #Export(c) jet_ctx_push_allocator: fn(handler: I64, save: I64, mark: I64) {
     slot: wrapping(context_current() + CONTEXT_ALLOCATOR)
@@ -1238,14 +1238,14 @@ context_pop_one_block: fn(head_slot: I64) {
     alloc_cache_sync(thread_base())
 }
 
-// The stop handler's key word (IR BuildTransact.jet ir_context_key_word of
+// The stop handler's key word (IR BuildScopes.jet ir_context_key_word of
 // CONTEXT_ON_STOP_KEY): `#Context(on_stop: f)` pushes `f`, a function value,
 // under it.
 CONTEXT_ON_STOP_KEY: I64{1}
 
 // The stop rail's handler half (jet_rt_context_on_stop), installed by the
 // first `#Context(on_stop:)` push (jet_ctx_on_stop_arm, which IR
-// BuildTransact.jet ir_context_push_value calls before it pushes a stop
+// BuildScopes.jet ir_context_push_value calls before it pushes a stop
 // handler). The stop door (Trap.jet trap_stop) calls through it, so a
 // program that never sets a stop handler links none of the handler's run:
 // its stops build no `Stop` and drop no message.

@@ -235,14 +235,14 @@ file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1779,
+  "total": 1791,
   "counts": {
     "Compiler": 879,
-    "Core": 179,
+    "Core": 190,
     "Docs": 10,
     "Examples": 49,
     "Jetpack": 7,
-    "Tests": 627,
+    "Tests": 628,
     "Tools": 28
   },
   "regions": [
@@ -1964,14 +1964,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/Host.jet",
-      "line": 3010,
+      "line": 3011,
       "column": 9,
       "reason": "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program, so its ICE exit takes the unmapped process exit"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/Host.jet",
-      "line": 5321,
+      "line": 5365,
       "column": 5,
       "reason": "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process"
     },
@@ -6759,14 +6759,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 5951,
+      "line": 6022,
       "column": 5,
       "reason": "configure journal_mode pragma for crash-reopen test"
     },
     {
       "package": "Core",
       "file": "Core/DB/DB.jet",
-      "line": 5959,
+      "line": 6030,
       "column": 5,
       "reason": "configure synchronous pragma for crash-reopen test"
     },
@@ -7011,7 +7011,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/HTTP/Client.jet",
-      "line": 873,
+      "line": 881,
       "column": 5,
       "reason": "checked resolver octets and port transferred into the socket carrier"
     },
@@ -7130,91 +7130,168 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 231,
+      "line": 234,
       "column": 1,
       "reason": "`pointer` and the T `count` elements past it lie in one live allocation"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 234,
+      "line": 237,
       "column": 1,
       "reason": "`pointer` and the address `bytes` past it lie in one live allocation"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 244,
+      "line": 250,
+      "column": 1,
+      "reason": "`pointer` names live, aligned, writable storage for a `T` that holds no value to drop"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 253,
+      "column": 1,
+      "reason": "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 256,
+      "column": 1,
+      "reason": "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 264,
       "column": 1,
       "reason": "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 247,
+      "line": 267,
       "column": 1,
       "reason": "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 266,
+      "line": 286,
       "column": 9,
       "reason": "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 275,
+      "line": 295,
       "column": 5,
       "reason": "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 309,
+      "line": 329,
       "column": 13,
       "reason": "the region mapped these pages at reserve, and no block of it is used after close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 347,
+      "line": 367,
       "column": 9,
       "reason": "`next`'s bytes now belong to this block, so its release duty is this block's"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 374,
+      "line": 403,
+      "column": 9,
+      "reason": "the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 419,
+      "column": 5,
+      "reason": "the pointer is used only while the buffer lives, and a write through it ends the header's old value first"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 423,
+      "column": 5,
+      "reason": "the pointer is used only while the buffer lives, and is read only while the slot holds a value"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 432,
+      "column": 5,
+      "reason": "the pointer and the bytes past it are used only while the buffer lives, and only below `trailer_bytes`"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 436,
+      "column": 5,
+      "reason": "slot `index` holds no value"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 440,
+      "column": 5,
+      "reason": "slot `index` holds a value"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 444,
+      "column": 5,
+      "reason": "slot `index` holds a value"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 449,
+      "column": 13,
+      "reason": "the table ended every filled slot, the header holds its value until here, and the block came from `alloc_raw` and is released once"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Mem.jet",
+      "line": 479,
       "column": 5,
       "reason": "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 379,
+      "line": 484,
       "column": 9,
       "reason": "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 425,
+      "line": 530,
       "column": 13,
       "reason": "the block's bytes went back to the allocator that served them"
     },
     {
       "package": "Core",
       "file": "Core/Net/Net.jet",
-      "line": 416,
+      "line": 450,
       "column": 5,
       "reason": "checked IPv4/IPv6 octets transferred into the native address carrier"
     },
     {
       "package": "Core",
       "file": "Core/Net/Net.jet",
-      "line": 487,
+      "line": 521,
       "column": 5,
       "reason": "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier"
     },
@@ -7711,14 +7788,14 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
-      "line": 625,
+      "line": 630,
       "column": 1,
       "reason": "reads through a raw pointer; addr must be live and valid"
     },
     {
       "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
-      "line": 628,
+      "line": 633,
       "column": 5,
       "reason": "addr is the address of a live Int on this frame"
     },
@@ -8096,7 +8173,7 @@ file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Jetpack",
       "file": "Jetpack/Publication/Tests/Index.jet",
-      "line": 346,
+      "line": 363,
       "column": 5,
       "reason": "the test owns the planted lock file it ages"
     },
@@ -11861,6 +11938,13 @@ file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/UI/PolicyPackageWidening/run.jet",
+      "line": 5,
+      "column": 5,
+      "reason": "prints a constant"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/UI/SecretsExpiry/expiring_secret_loan_rejects_move_variadic_and_drop_paths_3.jet",
       "line": 13,
       "column": 9,
@@ -12708,13 +12792,13 @@ file in a `Tests/` tree. The ratchet refuses either.
 | crate/package | regions |
 | --- | ---: |
 | Compiler | 879 |
-| Core | 179 |
+| Core | 190 |
 | Docs | 10 |
 | Examples | 49 |
 | Jetpack | 7 |
-| Tests | 627 |
+| Tests | 628 |
 | Tools | 28 |
-| **total** | **1779** |
+| **total** | **1791** |
 
 ### Regions
 
@@ -12965,8 +13049,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2802:1 | "calls a checked System V void(void) process entry that remains executable for the entire call" |
 | Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2812:1 | "directory and path identify a source-approved statx object; output lends three writable words; the zeroed 256-byte statx stack buffer never escapes" |
 | Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2914:1 | "calls machine code; the caller vouches for its three-word System V signature" |
-| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 3010:9 | "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program, so its ICE exit takes the unmapped process exit" |
-| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 5321:5 | "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process" |
+| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 3011:9 | "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program, so its ICE exit takes the unmapped process exit" |
+| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 5365:5 | "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 128:1 | "caller provides a live mapped buffer with at least 4 writable bytes at addr" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 137:1 | "caller provides a live mapped buffer with at least 2 writable bytes at addr" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 144:1 | "caller provides a live mapped buffer with at least 4 readable bytes at addr" |
@@ -13650,8 +13734,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Crypto/Vault.jet | 440:5 | "vault typed revocation commit provider boundary" |
 | Core | Core/Crypto/Vault.jet | 446:5 | "vault passphrase export provider boundary" |
 | Core | Core/Crypto/Vault.jet | 455:5 | "vault recipient export provider boundary" |
-| Core | Core/DB/DB.jet | 5951:5 | "configure journal_mode pragma for crash-reopen test" |
-| Core | Core/DB/DB.jet | 5959:5 | "configure synchronous pragma for crash-reopen test" |
+| Core | Core/DB/DB.jet | 6022:5 | "configure journal_mode pragma for crash-reopen test" |
+| Core | Core/DB/DB.jet | 6030:5 | "configure synchronous pragma for crash-reopen test" |
 | Core | Core/DB/Query.jet | 292:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
 | Core | Core/DB/Query.jet | 308:5 | "dsl hook unit test" |
 | Core | Core/Data/Data.jet | 4934:5 | "inspect existing private Decode carriers only inside checked Core data source" |
@@ -13686,7 +13770,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Files/Files.jet | 1358:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
 | Core | Core/Files/Sealed.jet | 161:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
 | Core | Core/Files/Tests/PathGrammar.jet | 11:5 | "dsl hook unit test" |
-| Core | Core/HTTP/Client.jet | 873:5 | "checked resolver octets and port transferred into the socket carrier" |
+| Core | Core/HTTP/Client.jet | 881:5 | "checked resolver octets and port transferred into the socket carrier" |
 | Core | Core/Jobs/Jobs.jet | 385:13 | "match the queue's existing raw wall-clock wait without advancing controlled scheduler time" |
 | Core | Core/Jobs/Jobs.jet | 690:5 | "publish already committed queue observations through the existing validated Devtools event/sink boundary" |
 | Core | Core/Jobs/Jobs.jet | 708:5 | "publish source-projected queue status through the existing validated Devtools event/sink boundary" |
@@ -13703,19 +13787,30 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Core | Core/Mem/Mem.jet | 174:1 | "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after" |
 | Core | Core/Mem/Mem.jet | 184:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives" |
 | Core | Core/Mem/Mem.jet | 192:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative" |
-| Core | Core/Mem/Mem.jet | 231:1 | "`pointer` and the T `count` elements past it lie in one live allocation" |
-| Core | Core/Mem/Mem.jet | 234:1 | "`pointer` and the address `bytes` past it lie in one live allocation" |
-| Core | Core/Mem/Mem.jet | 244:1 | "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved" |
-| Core | Core/Mem/Mem.jet | 247:1 | "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again" |
-| Core | Core/Mem/Mem.jet | 266:9 | "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close" |
-| Core | Core/Mem/Mem.jet | 275:5 | "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live" |
-| Core | Core/Mem/Mem.jet | 309:13 | "the region mapped these pages at reserve, and no block of it is used after close" |
-| Core | Core/Mem/Mem.jet | 347:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
-| Core | Core/Mem/Mem.jet | 374:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
-| Core | Core/Mem/Mem.jet | 379:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
-| Core | Core/Mem/Mem.jet | 425:13 | "the block's bytes went back to the allocator that served them" |
-| Core | Core/Net/Net.jet | 416:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
-| Core | Core/Net/Net.jet | 487:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
+| Core | Core/Mem/Mem.jet | 234:1 | "`pointer` and the T `count` elements past it lie in one live allocation" |
+| Core | Core/Mem/Mem.jet | 237:1 | "`pointer` and the address `bytes` past it lie in one live allocation" |
+| Core | Core/Mem/Mem.jet | 250:1 | "`pointer` names live, aligned, writable storage for a `T` that holds no value to drop" |
+| Core | Core/Mem/Mem.jet | 253:1 | "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage" |
+| Core | Core/Mem/Mem.jet | 256:1 | "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage" |
+| Core | Core/Mem/Mem.jet | 264:1 | "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved" |
+| Core | Core/Mem/Mem.jet | 267:1 | "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again" |
+| Core | Core/Mem/Mem.jet | 286:9 | "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close" |
+| Core | Core/Mem/Mem.jet | 295:5 | "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live" |
+| Core | Core/Mem/Mem.jet | 329:13 | "the region mapped these pages at reserve, and no block of it is used after close" |
+| Core | Core/Mem/Mem.jet | 367:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
+| Core | Core/Mem/Mem.jet | 403:9 | "the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once" |
+| Core | Core/Mem/Mem.jet | 419:5 | "the pointer is used only while the buffer lives, and a write through it ends the header's old value first" |
+| Core | Core/Mem/Mem.jet | 423:5 | "the pointer is used only while the buffer lives, and is read only while the slot holds a value" |
+| Core | Core/Mem/Mem.jet | 432:5 | "the pointer and the bytes past it are used only while the buffer lives, and only below `trailer_bytes`" |
+| Core | Core/Mem/Mem.jet | 436:5 | "slot `index` holds no value" |
+| Core | Core/Mem/Mem.jet | 440:5 | "slot `index` holds a value" |
+| Core | Core/Mem/Mem.jet | 444:5 | "slot `index` holds a value" |
+| Core | Core/Mem/Mem.jet | 449:13 | "the table ended every filled slot, the header holds its value until here, and the block came from `alloc_raw` and is released once" |
+| Core | Core/Mem/Mem.jet | 479:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
+| Core | Core/Mem/Mem.jet | 484:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
+| Core | Core/Mem/Mem.jet | 530:13 | "the block's bytes went back to the allocator that served them" |
+| Core | Core/Net/Net.jet | 450:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
+| Core | Core/Net/Net.jet | 521:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
 | Core | Core/Net/SSL/TLS.jet | 3653:1 | "`key` and `iv` are a vector record's, used for that record only" |
 | Core | Core/Net/SSL/TLS.jet | 3656:5 | "a vector record's key and nonce, used for that record only" |
 | Core | Core/Net/SSL/TLS.jet | 3662:1 | "`key` and `iv` are a vector record's, used for that record only" |
@@ -13786,8 +13881,8 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/fx_line.jet | 13:5 | "probe: a raw write under the empty row" |
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/row_compose.jet | 21:9 | "probe: a raw write under the empty row" |
 | Docs | Docs/Proposals/DebugEvalNative20261118/Probes/unsafe_callee.jet | 7:5 | "probe: a raw write in a callee" |
-| Docs | Docs/Spec/Reference/syntax-surface.jet | 625:1 | "reads through a raw pointer; addr must be live and valid" |
-| Docs | Docs/Spec/Reference/syntax-surface.jet | 628:5 | "addr is the address of a live Int on this frame" |
+| Docs | Docs/Spec/Reference/syntax-surface.jet | 630:1 | "reads through a raw pointer; addr must be live and valid" |
+| Docs | Docs/Spec/Reference/syntax-surface.jet | 633:5 | "addr is the address of a live Int on this frame" |
 | Examples | Examples/Concurrency/GlobalStateSafety.jet | 47:5 | "single-threaded setup of a raw word" |
 | Examples | Examples/Crypto/CryptoMigration.jet | 35:5 | "AES-256-GCM protocol interoperability" |
 | Examples | Examples/Crypto/CryptoSuite.jet | 40:5 | "known-answer check reads the RFC 7748 shared secret" |
@@ -13841,7 +13936,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Jetpack | Jetpack/Publication/Source/Sign.jet | 76:5 | "export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner and temporary bytes are wiped on every outcome" |
 | Jetpack | Jetpack/Publication/Source/Sign.jet | 145:5 | "import the protected seed into Core signing; close the Core Secret and wipe temporary bytes on success and failure" |
 | Jetpack | Jetpack/Publication/Source/Sign.jet | 174:5 | "package author signatures require Core's strict Ed25519 verification; no raw verifier or helper process" |
-| Jetpack | Jetpack/Publication/Tests/Index.jet | 346:5 | "the test owns the planted lock file it ages" |
+| Jetpack | Jetpack/Publication/Tests/Index.jet | 363:5 | "the test owns the planted lock file it ages" |
 | Jetpack | Jetpack/Store/Tests/ClosureGraph.jet | 65:13 | "the test owns the journal file it just wrote" |
 | Jetpack | Jetpack/Store/Tests/Seal.jet | 32:5 | "the store test owns the fixture file whose mtime it pins" |
 | Tests | Tests/Cases/AllocatorFamilies/ContextAllocatorInAFieldOrElementRunsOnEveryTier.fixture/main.jet | 56:5 | "each counter's kept blocks were claimed from its region, which unmaps them all" |
@@ -14379,6 +14474,7 @@ file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/Ownership/linear_holder_dropped_owes_consume.jet | 33:5 | "the lease's job is done by hand here" |
 | Tests | Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet | 11:5 | "the cells hold no resource, so spending them frees nothing" |
 | Tests | Tests/UI/Ownership/raw_window_read_after_its_owner_is_released.jet | 16:5 | "the window covers exactly the two Int fields, which `cells` keeps" |
+| Tests | Tests/UI/PolicyPackageWidening/run.jet | 5:5 | "prints a constant" |
 | Tests | Tests/UI/SecretsExpiry/expiring_secret_loan_rejects_move_variadic_and_drop_paths_3.jet | 13:9 | "attempt to discard a loan" |
 | Tests | Tests/UI/Taint/external_boundaries_seed_origin_facts.jet | 5:5 | "audit" |
 | Tests | Tests/UI/Taint/external_boundaries_seed_origin_facts_2.jet | 5:5 | "audit" |
@@ -14612,7 +14708,9 @@ the function body; they do not exempt a wrapper from the proof requirement.
   {"file": "Core/Mem/Mem.jet", "function": "close", "proof": "Unmaps only a region that `reserve` mapped (`mapped` is false for `adopt`), at the address and length reserve recorded. `close` takes the Region (`^^self`), so the pages are unmapped once and no later call names them. A Block left over holds an address and a size, not a borrow; its bytes are reachable only through an #Unsafe pointer whose caller vouches that the region is still open."},
   {"file": "Core/Mem/Mem.jet", "function": "join", "proof": "The gate only consumes `next`, a #Linear Block, after the neighbor check (Mem.jet:177) has stopped with a panic unless `next` starts where this block ends. This block's size then grows over exactly `next`'s bytes, so those bytes keep one owner and one release. No memory is read or written."},
   {"file": "Core/Mem/Mem.jet", "function": "__allocator_handler", "proof": "A reserved `__` name: only the compiler's lowering of a `#Context(allocator: a)` block calls it, never user code. It takes the address of `allocator`, a place that block borrows for its whole extent. The closure follows that address only when the runtime calls it inside the block (JetRuntime Alloc.jet alloc_user_call), while the borrow keeps the allocator live, in place and borrowed by nothing else. Op 1 rebuilds exactly the Block that op 0 answered, at its address and size."},
-  {"file": "Core/Mem/Mem.jet", "function": "release", "proof": "The method of __ContextAllocator, the stateless allocator behind `context.allocator`. `block` moves in (`^^Block`), and __context_give hands its address and size back to the allocator that served it; a user allocator's block keeps the size its `allocate` was asked for, since `resize` never changes one (its room is 0). The gate then only consumes that #Linear Block, so the bytes are released once and no copy of the block lives on. No memory is read or written."}
+  {"file": "Core/Mem/Mem.jet", "function": "release", "proof": "The method of __ContextAllocator, the stateless allocator behind `context.allocator`. `block` moves in (`^^Block`), and __context_give hands its address and size back to the allocator that served it; a user allocator's block keeps the size its `allocate` was asked for, since `resize` never changes one (its room is 0). The gate then only consumes that #Linear Block, so the bytes are released once and no copy of the block lives on. No memory is read or written."},
+  {"file": "Core/Mem/Mem.jet", "function": "new", "proof": "RawTableBuf.new (Mem.jet:391) refuses a negative count and any size that would reach 2^62 before the gate (:392-398), so the offsets it computes cannot overflow. Inside the gate (:403-408) alloc_raw answers a fresh block of at least `size` bytes at the widest of H's and E's alignment (at least a word), or None, which returns None with `header` dropped normally. The header is written with __ptr_write_uninit into that fresh block's first bytes, which hold no value to drop and fit H, since the slots start at H's stride rounded up to E's alignment. The buffer alone holds the block (RawTableBuf is `priv` and `Close`, so it cannot be copied), and its close releases it once."},
+  {"file": "Core/Mem/Mem.jet", "function": "close", "proof": "RawTableBuf's close (Mem.jet:448-455) takes the buffer (`^^self`), so it runs once. The header holds a value from `new` until here (`header` hands out only an #Unsafe pointer whose writer ends the old value first), so __ptr_drop_in_place ends it exactly once; the block came unchanged from alloc_raw in `new`, and free_raw releases it once. The slots are not touched: RawTableBuf is `priv` to Core, and every slot `put` fills is emptied by `take` or `drop_at`, each an #Unsafe method whose Core caller vouches that the slot holds a value, before the buffer closes."}
 ]
 ```
 <!-- unsafe-abstractions:end -->

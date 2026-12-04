@@ -281,6 +281,63 @@ ir_core_volatile: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, member: String, 
     return -1
 }
 
+// The moves through a raw pointer (Core/Mem/Mem.jet), each checked under the
+// operation's own name: PtrWriteUninit stores the value into the pointee as
+// an initializing write (ir_assign_at), which reads, closes and drops
+// nothing there; PtrReadMove takes the pointee's value as a fresh one its
+// consumer owns, an aggregate's bytes copied to the frame first so a later
+// write of the storage cannot change it; PtrDropInPlace closes and drops the
+// pointee where it stands, as an overwriting write does before its store.
+ir_core_ptr_move: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, operation: IRRuntimeIntrinsicKind, args: [Int], type_args: [TypeID], span: Span) -> Int {
+    writes: operation == IRRuntimeIntrinsicKind.PtrWriteUninit
+    member: if {
+        writes -> "ptr_write_uninit"
+        operation == IRRuntimeIntrinsicKind.PtrReadMove -> "ptr_read_move"
+        else -> "ptr_drop_in_place"
+    }
+    if type_args.len() != 1 || args.len() != (if writes { 2 } else { 1 }) {
+        return ir_fail_slot(^b, span, "core.mem.{member} without its checked element type and arguments")
+    }
+    row: ir_value_type(^m, p, type_args[0]) ?? return ir_type_fail(m, p, ^b, span, type_args[0])
+    pointer: ir_expr(^m, p, ^b, args[0])
+    if ir_failed(b) || pointer < 0 { return -1 }
+    if writes {
+        ^value: ir_expr(^m, p, ^b, args[1])
+        if ir_failed(b) { return -1 }
+        address: ir_sentry_access(^m, p, ^b, pointer, row, member, span)
+        if value < 0 { return -1 }
+        if m.types[row].drop.id != U32{0} && !b.fresh[value] { value = ir_clone(p, ^m, ^b, value, row) }
+        ir_assign_at(^m, p, ^b, address, row, None, value, type_args[0], true, span)
+        return -1
+    }
+    address: ir_sentry_access(^m, p, ^b, pointer, row, member, span)
+    if operation == IRRuntimeIntrinsicKind.PtrReadMove {
+        kind: m.types[row].kind
+        if kind == .Unit { return -1 }
+        if kind != .Aggregate {
+            taken: ir_load_at(m, ^b, address, 0, row)
+            b.fresh[taken] = true
+            return taken
+        }
+        taken: ir_temp(m, ^b, row)
+        ir_emit(^b.f, IROp.StackAddress, taken, m.types[row].size, if m.types[row].align > 8 { m.types[row].align } else { 8 }, -1, b.line)
+        if m.types[row].size > 0 {
+            ir_emit(^b.f, IROp.CopyBytes, -1, taken, address, m.types[row].size, b.line)
+        }
+        b.fresh[taken] = true
+        return taken
+    }
+    glue: ir_close_glue(^m, p, ^b, row, false, span)
+    if ir_failed(b) { return -1 }
+    drops: m.types[row].drop.id != U32{0}
+    if m.types[row].kind != .Unit && (glue >= 0 || drops) {
+        old: ir_load_at(m, ^b, address, 0, row)
+        if glue >= 0 { ir_close_call(^b, glue, old) }
+        if drops { ir_emit(^b.f, IROp.Drop, -1, old, -1, -1, b.line) }
+    }
+    -1
+}
+
 // `core.mem.copy<T>(to, from, count)` / `core.mem.fill<T>(to, value,
 // count)`: the `count` Ts at `to` become the `count` at `from`, as one move
 // of their bytes, so the two ranges may overlap (jet_rt_mem_move), or copies

@@ -203,10 +203,11 @@ priv __view_from_raw: fn<T, O>(owner: O, pointer: *T, count: Int) -> View<T> fro
     core.mem.stream_store<T>(^dst, value)
 }
 
-// The raw List layout operations Core's encoding and crypto storage measure
-// and grow its Lists with: T's List stride in bytes, a List's capacity, and
-// growing a List to exactly `len + additional` elements (false when the
-// allocation fails). Reserved `__` names, never public.
+// The raw layout operations Core's encoding, crypto and table storage
+// measure and grow its storage with: T's List stride in bytes, T's
+// alignment in bytes, a List's capacity, and growing a List to exactly
+// `len + additional` elements (false when the allocation fails). Reserved
+// `__` names, never public.
 //
 // Each operation here, and `volatile_read`, `volatile_write`, `copy`, `fill`,
 // `list_append`, `list_copy`, `alloc_raw`, `free_raw`, `mapped`, `unmapping`
@@ -215,6 +216,8 @@ priv __view_from_raw: fn<T, O>(owner: O, pointer: *T, count: Int) -> View<T> fro
 // and never builds the body, so a body names only the declaration's own
 // operation.
 #Builtin.Role(.InlineTypeSize) priv __type_size: fn<T>() -> Int { __type_size<T>() }
+
+#Builtin.Role(.InlineTypeAlign) priv __type_align: fn<T>() -> Int { __type_align<T>() }
 
 #Builtin.Role(.InlineListCapacity) priv __list_capacity: fn<T>(values: [T]) -> Int {
     __list_capacity<T>(values)
@@ -235,6 +238,23 @@ priv __ptr_offset: fn<T>(pointer: *T, count: Int) -> *T { __ptr_offset<T>(pointe
 priv __ptr_byte_offset: fn<T>(pointer: *T, bytes: Int) -> *T {
     __ptr_byte_offset<T>(pointer, bytes)
 }
+
+// The moves a table makes through its raw storage, compiler intrinsics as
+// the pointer steps above are. `__ptr_write_uninit` moves `value` into the T
+// at `pointer` without reading, closing or dropping what its bytes held, so
+// it fills storage that holds no value (`pointer.* = value` ends the old T
+// first). `__ptr_read_move` moves the T at `pointer` out as an owned value
+// without a copy, and `__ptr_drop_in_place` closes and drops it where it
+// stands; after either the bytes hold no value until a write fills them.
+// Reserved `__` names, never public.
+#[Builtin.Role(.InlinePtrWriteUninit), Unsafe("`pointer` names live, aligned, writable storage for a `T` that holds no value to drop")]
+priv __ptr_write_uninit: fn<T>(pointer: *T, value: T) { __ptr_write_uninit<T>(pointer, value) }
+
+#[Builtin.Role(.InlinePtrReadMove), Unsafe("`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage")]
+priv __ptr_read_move: fn<T>(pointer: *T) -> T { __ptr_read_move<T>(pointer) }
+
+#[Builtin.Role(.InlinePtrDropInPlace), Unsafe("`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage")]
+priv __ptr_drop_in_place: fn<T>(pointer: *T) { __ptr_drop_in_place<T>(pointer) }
 
 // A region's fresh pages: `__region_reserve` maps `bytes` of private pages,
 // which the system commits on first touch, and answers their address, or 0
@@ -346,6 +366,91 @@ Region: struct {
         self.size += next.size
         #Unsafe("`next`'s bytes now belong to this block, so its release duty is this block's") {
             consume(next)
+        }
+    }
+}
+
+// The one heap block a Core table keeps its storage in: the table's header
+// `H` first, then `capacity` slots of `E` at E's List stride, then
+// `trailer_bytes` bytes (a hash index; zero for none), each part at its
+// alignment. A slot holds no value until `put` fills it: the table tracks
+// the slots it filled, moves each out with `take` or ends it with
+// `drop_at`, and ends every filled slot before the buffer closes. The
+// buffer alone owns the block, so it is `Close`: the close ends the header
+// and releases the block once. Internal to Core's tables, never public.
+priv RawTableBuf: struct<H, E> {
+    priv block: *U8,
+    priv capacity: Int,
+    priv slots: Int,
+    priv trailer: Int,
+    priv trailer_bytes: Int,
+
+    // A buffer holding `header`, with room for `capacity` Es and
+    // `trailer_bytes` bytes after them, or None when a count is negative,
+    // the size overflows, or the heap refuses.
+    new: fn(header: H, capacity: Int, trailer_bytes: Int) -> RawTableBuf<H, E>? {
+        if capacity < 0 || trailer_bytes < 0 { return None }
+        header_align: __type_align<H>()
+        slot_align: __type_align<E>()
+        stride: __type_size<E>()
+        // Each part's size, with room to round it up, stays under 2^62.
+        room: 4611686018427387904 - trailer_bytes - __type_size<H>() - slot_align - 8
+        if room < 0 || (stride > 0 && capacity > room /% stride) { return None }
+        slots: (__type_size<H>() + slot_align - 1) &~ (slot_align - 1)
+        trailer: (slots + capacity * stride + 7) &~ 7
+        size: trailer + trailer_bytes
+        widest: if header_align > slot_align { header_align } else { slot_align }
+        #Unsafe("the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once") {
+            if alloc_raw(if size > 0 { size } else { 1 }, if widest > 8 { widest } else { 8 }) == .Val(block) {
+                __ptr_write_uninit<H>(block.cast<H>(), header)
+                return Val(RawTableBuf<H, E>{block: block, capacity: capacity, slots: slots, trailer: trailer, trailer_bytes: trailer_bytes})
+            }
+        }
+        None
+    }
+
+    // The slots the buffer has room for.
+    capacity: fn(self) -> Int { self.capacity }
+
+    // The bytes after the slots.
+    trailer_bytes: fn(self) -> Int { self.trailer_bytes }
+
+    // The header, which holds a value while the buffer lives.
+    #Unsafe("the pointer is used only while the buffer lives, and a write through it ends the header's old value first")
+    header: fn(self) -> *H { self.block.cast<H>() }
+
+    // Slot `index`, which holds a value only once `put` filled it.
+    #Unsafe("the pointer is used only while the buffer lives, and is read only while the slot holds a value")
+    slot: fn(self, index: Int) -> *E {
+        if index < 0 || index >= self.capacity {
+            panic("mem.RawTableBuf.slot: slot {index} is outside a buffer of {self.capacity}")
+        }
+        __ptr_offset<E>(__ptr_byte_offset<U8>(self.block, self.slots).cast<E>(), index)
+    }
+
+    // The `trailer_bytes` bytes after the slots.
+    #Unsafe("the pointer and the bytes past it are used only while the buffer lives, and only below `trailer_bytes`")
+    trailer: fn(self) -> *U8 { __ptr_byte_offset<U8>(self.block, self.trailer) }
+
+    // Fills slot `index` with `value`.
+    #Unsafe("slot `index` holds no value")
+    put: fn(^self, index: Int, value: E) { __ptr_write_uninit<E>(self.slot(index), value) }
+
+    // Moves the value out of slot `index`, which then holds none.
+    #Unsafe("slot `index` holds a value")
+    take: fn(^self, index: Int) -> E { __ptr_read_move<E>(self.slot(index)) }
+
+    // Ends the value in slot `index`, which then holds none.
+    #Unsafe("slot `index` holds a value")
+    drop_at: fn(^self, index: Int) { __ptr_drop_in_place<E>(self.slot(index)) }
+
+    impl Close {
+        close: fn(^^self) {
+            #Unsafe("the table ended every filled slot, the header holds its value until here, and the block came from `alloc_raw` and is released once") {
+                __ptr_drop_in_place<H>(self.block.cast<H>())
+                block: self.block
+                free_raw(block)
+            }
         }
     }
 }
