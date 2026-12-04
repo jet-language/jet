@@ -4099,7 +4099,8 @@ is E0755 at the field, and each method that calls it is E0749. An
 a second `#FX` marker on it, above it or in its body, is E0999. A type without
 `#FX` keeps its inferred rows unchanged. A public type's, trait's or module's
 cap is part of its package's published API: widening or removing it under a
-non-major release is E1218, and narrowing or adding one is compatible.
+non-major release is E1218, and narrowing or adding one is a minor change,
+E2612 under a patch release.
 
 An entry of a cap or a block is spelled as a row entry: a dotted effect, one
 with a plain string scope (`FS.Read("data/")`, `Net("api.example.com")`), or

@@ -6,6 +6,7 @@ use {
         PublicationAdvisory,
         PublicationAdvisoryFeed,
         PublicationDiagnosticError,
+        PublicationExampleCoverage,
         PublicationGateState,
         PublicationIndexEntry,
         PublicationNamePolicyDecision,
@@ -35,6 +36,7 @@ use {
         publication_policy_receipt_summary,
         publication_sign_bytes,
         publication_validate_spdx_license,
+        publication_with_examples,
     ]
     files: core.files
     sys: core.sys
@@ -235,11 +237,13 @@ publication_policy_test_error: fn(result: PublicationPackagePolicyReceipt Public
     assert_eq(edge.what, "Source-owned package policy rejected dependency edge `consumer -> widget`: missing evidence")
     assert_eq(edge.why, "Package `consumer` requested source authority `private`; policy evidence is evaluated after registry identity and before Hangar ingest")
     assert_eq(edge.fix, "Repair the source")
-    status: publication_community_with_name(.Passed, .Passed, .Passed)
+    status: publication_with_examples(publication_community_with_name(.Passed, .Passed, .Passed), PublicationExampleCoverage{covered: 1, public: 1})
     refusal: publication_community_gate_error("widget", "1.0.0", status)
     assert_eq(refusal.code, "E2105")
     assert_eq(refusal.what, "Community-tier package `widget` 1.0.0 is refused: #1913 maintainer liveness gate(s) are closed")
-    assert(refusal.why.contains("#935 live signature chain, #431 advisory audit, #1912 name policy, #1913 maintainer liveness"))
+    assert(refusal.why.contains("#935 live signature chain, #431 advisory audit, #1912 name policy, #1913 maintainer liveness, doc examples"))
+    examples_closed: publication_community_gate_error("widget", "1.0.0", publication_community_with_name(.Passed, .Passed, .Passed))
+    assert_eq(examples_closed.what, "Community-tier package `widget` 1.0.0 is refused: #1913 maintainer liveness, doc examples gate(s) are closed")
 }
 
 #Test("publication policy community missing and malformed advisory evidence closes gates") {
@@ -298,7 +302,9 @@ publication_policy_test_resign: fn(feed: ^PublicationAdvisoryFeed, seed: [U8]) P
     assert_eq(status.name, PublicationGateState.Passed)
     assert_eq(status.liveness, PublicationGateState.Blocked)
     assert(!publication_community_open(status))
-    assert_eq(publication_blocked_reasons(status), [String]{"#1913 maintainer liveness"})
+    // Doc examples run in the publish command, so the policy status leaves
+    // that gate closed until the command records a passing run.
+    assert_eq(publication_blocked_reasons(status), [String]{"#1913 maintainer liveness", "doc examples"})
     records: publication_advisory_test_feed("release|widget#1.0.0|100|third-party\nadvisory|ADV|widget|^1.0|1.0.1|security fix|high\n")
     feed.releases = records.releases
     feed.advisories = records.advisories

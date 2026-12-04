@@ -34,7 +34,7 @@ reads and validates this file before the index can be changed.
 ## Community tier
 
 `JET_REGISTRY_TIER=community` selects the Community channel; an invalid or
-missing value defaults to Core. Community is open only when all four machine
+missing value defaults to Core. Community is open only when all five machine
 gates pass:
 
 - **#935 live signature chain** verifies the candidate and its index chain;
@@ -42,20 +42,83 @@ gates pass:
   policy, and no advisory or maturity matches;
 - **#1912 package-name policy** passes the confusable, suffix, and distance
   checks;
-- **#1913 maintainer liveness** passes the required liveness status.
+- **#1913 maintainer liveness** passes the required liveness status;
+- **doc examples** passes: every `///` example of the package runs and passes
+  (see below).
 
 The immutable index records `tier` and a semicolon-delimited `gate_status` for
-each version, with the fields `signature`, `audit`, `name`, `liveness`, and
-`review`. Community acceptance requires all four Community fields to be
-`passed`; `review` is `not-required` for Community. A blocked gate stops the
-publish before artifact or index mutation. The gate computation is in
-`Policy.jet::publication_community_gate_status`, and the publish ordering is
-in `Compiler/JetCLI/Source/CLI/Publish.jet`.
+each version, with the fields `signature`, `audit`, `name`, `liveness`,
+`review`, `examples`, and `example_coverage`. Community acceptance requires the
+five Community gate fields to be `passed`; `review` is `not-required` for
+Community. A blocked gate stops the publish before artifact or index mutation.
+The gate computation is in `Policy.jet::publication_community_gate_status`,
+and the publish ordering is in `Compiler/JetCLI/Source/CLI/Publish.jet`.
 
 D-REGCURATE1=C is the owner-ratified Community trust model. The gate is
 fail-closed: a missing required feed, key, name result, or liveness result is
 not a pass. The Core review receipt remains required for Core publications and
 for signing-key takeovers.
+
+## Doc examples and coverage
+
+Every tier runs the package's doc examples before publication: when the
+package has any `///` example, `jet registry publish` runs `jet test --docs`
+on the entry, and a failing example refuses the publish with `E2614` before
+the tests run and before any registry mutation; `--force` does not bypass it.
+No public function is exempt from this run. The publish log prints the
+example count and the coverage, the number of public functions (methods
+included, as `Owner.method`) that have at least one passing example out of all
+public functions, and the index records the coverage as
+`example_coverage=<covered>/<public>` beside `examples=passed`. `jet inspect
+info` shows it as `Example coverage: <covered> of <public> public functions`.
+
+## Version class
+
+`jet registry publish` holds each release to the public API snapshot of the
+highest published version below it and classifies the change from the API and
+effect rows: a removed or changed item, or a widened effect row or cap, is a
+major change; an added item, or a narrowed effect row or cap, is a minor
+change; no row change is a patch. A version below the smallest release of that
+class refuses: `E1218` for a major change and `E2612` for a minor change, each
+naming the smallest release that covers it (the next major release, or the
+next minor release below 1.0 for a breaking change; the next minor release for
+an added item). `--force` publishes anyway with a warning banner.
+
+## Trusted publishing
+
+A registry may bind a package to one CI workflow, so only that workflow can
+publish it and no stored publish token exists. The binding is the registry
+file `trusted-publishers/<package>`:
+
+```text
+jet-registry-trusted-publisher-v1
+issuer=https://token.actions.githubusercontent.com
+repository=<owner>/<repo>
+workflow=<workflow file name>
+```
+
+The issuer's Ed25519 keys are pinned as a JWKS at
+`oidc-issuers/<issuer host>.jwks` (`kty` `OKP`, `crv` `Ed25519`). The CI job
+passes its OIDC identity token in `JET_REGISTRY_ID_TOKEN`, with the audience
+`jet-registry:<registry name>`. Before any key, clone, or mutation, a token
+that is not a signed identity token (an opaque stored token), has no `exp` or
+`iat`, or lives longer than an hour is refused with `E2613`. After the registry
+checkout, a bound package needs a token whose EdDSA signature verifies with a
+pinned key and whose issuer, audience, validity window, repository and
+workflow match the binding; anything else, a missing token, or a token for an
+unbound package is `E2615`. GitHub tokens name the job with `repository`,
+`workflow_ref`, and `sha`; GitLab tokens with `project_path`,
+`ci_config_ref_uri`, and `sha`. The verified identity is recorded in the index
+entry as `publisher=issuer=..;repository=..;workflow=..;commit=..`, so the
+transparency-log record of the release names the repository, workflow, and
+commit that published it. The checks live in
+`Jetpack/Publication/Source/Registry/TrustedPublisher.jet`.
+
+Limits of this release: issuers that sign only with RS256 (GitHub and GitLab
+today) cannot be pinned until Core exposes RSA verification; issuer keys are
+pinned registry files, not fetched; a device login is not available; and in a
+serverless Git registry the check runs in the publishing client, so the
+registry's push policy must also enforce it.
 
 ## Package-name policy (#1912)
 
@@ -124,8 +187,9 @@ substitute for the review receipt.
 
 Registry resolution writes `tier` and `gate-status` into the lock. `jet fetch`
 and `jet update` print the tier and gate status for every Jet registry package,
-and `jet inspect info` prints the same fields from the package record. JSON
-discovery carries `tier` and `gate_status`; package hovers display the tier and
-the maintainer-liveness value from that local record. The lock projection is
-implemented in the package-resolution path, and the discovery projection is
-in `Jetpack/CLI/Source/Commands/DiscoveryCommands.jet`.
+and `jet inspect info` prints the same fields, the maintainer liveness, and the
+example coverage from the package record. JSON discovery carries `tier` and
+`gate_status`; package hovers display the tier and the maintainer-liveness
+value from that local record. The lock projection is implemented in the
+package-resolution path, and the discovery projection is in
+`Jetpack/CLI/Source/Commands/DiscoveryCommands.jet`.

@@ -1,0 +1,75 @@
+# `jet registry publish` runs every `///` example of the package before any
+# registry access: a failing example is E2614 even under `--force`, and the
+# registry stays empty. Once the example passes, the publish log and the index
+# gate status record how many public functions have a passing example.
+fixture: CLIPublishDocExamplesE2614.fixture
+requires: tool:git
+mkdir: store
+step: git init --bare {work}/registry.git
+exit: 0
+step: git init -b main
+cwd: {work}/proj
+exit: 0
+step: git config user.email test@jet.test
+cwd: {work}/proj
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/proj
+exit: 0
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m init
+cwd: {work}/proj
+exit: 0
+step: git --git-dir {work}/registry.git symbolic-ref HEAD refs/heads/main
+exit: 0
+# A stale `// =>` claim fails the example run; `--force` does not bypass it.
+step: jet registry publish --no-sign --force
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 1
+stdout: ~ "doctest 1 of greet in run.jet: FAIL" # the example run's own report names the failing example
+stdout: ~ "Examples: failed (`jet test --docs` exited with" # the gate's progress line
+stderr: = ../../Fixtures/JetpackDiagnostics/publish_doc_example_fails_e2614.stderr
+step: git --git-dir {work}/registry.git rev-parse --verify -q HEAD
+exit: nonzero
+# The registry is approved for the release, and the fixed example passes.
+step: git clone file://{work}/registry.git {work}/review
+exit: 0
+mkdir: review/reviews/dockit
+copy: reviews/dockit/1.0.0.review review/reviews/dockit/1.0.0.review
+step: git config user.email test@jet.test
+cwd: {work}/review
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/review
+exit: 0
+step: git add .
+cwd: {work}/review
+exit: 0
+step: git commit -m "approve core package"
+cwd: {work}/review
+exit: 0
+step: git push origin HEAD:main
+cwd: {work}/review
+exit: 0
+remove: review
+copy: run-fixed.jet proj/run.jet
+step: git commit -am "fix the greet example"
+cwd: {work}/proj
+exit: 0
+step: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 0
+stdout: ~ "Examples: OK — 1 passed; 1 of 3 public functions have a passing example" # greet has an example; run and shout have none
+step: git --git-dir {work}/registry.git show HEAD:index/dockit/dockit.jsonl
+exit: 0
+stdout: ~ ";examples=passed;example_coverage=1/3" # the index records the coverage beside the passing gate

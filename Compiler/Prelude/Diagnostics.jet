@@ -15745,7 +15745,7 @@ BreakingChangeNotMajor: struct {
     old: String,
     bump: String,
     item: String,
-    next_major: String,
+    required: String,
 
     impl Diagnostic {
         code: "E1218",
@@ -15755,7 +15755,7 @@ BreakingChangeNotMajor: struct {
         meaning: "A breaking public-API change is published under a non-major version bump",
         detail: true,
         no_fix: .Behavior,
-        fix_next: "Bump to the next major version, or restore the removed public item.",
+        fix_next: "Bump to the smallest breaking release, or restore the removed public item.",
 
         what: fn(self) -> String {
             "Publishing `{self.new}` after `{self.old}` is a {self.bump} bump but breaks the public API item `{self.item}`."
@@ -15766,7 +15766,7 @@ BreakingChangeNotMajor: struct {
         }
 
         fix: fn(self) -> String {
-            "Bump to `{self.next_major}.0.0` (a major release), or restore `{self.item}` (a deprecated shim counts). Use `--force` to publish anyway with an explicit warning banner."
+            "Bump to `{self.required}` (a major release, or the next breaking release below 1.0), or restore `{self.item}` (a deprecated shim counts). Use `--force` to publish anyway with an explicit warning banner."
         }
     }
 }
@@ -20203,6 +20203,112 @@ MissingAuditInput: struct {
 
         fix: fn(self) -> String {
             "Provide the lock file and advisory database required by `jet inspect audit`, then rerun `jet inspect audit`."
+        }
+    }
+}
+
+CompatibleChangeNotMinor: struct {
+    new: String,
+    old: String,
+    bump: String,
+    item: String,
+    required: String,
+
+    impl Diagnostic {
+        code: "E2612",
+        safety_class: .Opinion,
+        safety_reason: "The new version would run safely, and Jet refuses the version because it understates a public-API change to callers.",
+        stage: [.Jet],
+        meaning: "A public-API change is published under a version too small for it",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Bump to the smallest release that may change the public API, or drop the change.",
+
+        what: fn(self) -> String {
+            "Publishing `{self.new}` after `{self.old}` is a {self.bump} bump but changes the public API item `{self.item}`."
+        }
+
+        why: fn(self) -> String {
+            "A {self.bump} bump promises callers an unchanged public API, but `{self.item}` changed since `{self.old}` (an added item, or a narrowed effect row or cap), so a caller that relies on the change could resolve `{self.old}`."
+        }
+
+        fix: fn(self) -> String {
+            "Bump to `{self.required}` (the smallest release that may add API), or drop the change to `{self.item}`. Use `--force` to publish anyway with an explicit warning banner."
+        }
+    }
+}
+
+LongLivedPublishCredential: struct {
+    package: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2613",
+        safety_class: .Soundness,
+        safety_reason: "A stored or long-lived publish credential stays valid after it leaks, so anyone holding it could publish as the package's owner.",
+        expert_path: "none: a short-lived CI identity token",
+        stage: [.Jet],
+        meaning: "A publish credential that is not a short-lived identity token",
+        fix_next: "Publish from CI with the job's OIDC identity token, and delete the stored token.",
+
+        what: fn(self) -> String { "The publish credential for `{self.package}` is not short-lived: {self.reason}." }
+
+        why: fn(self) -> String {
+            "A stored or long-lived publish token stays valid after it leaks, so the registry accepts only the identity token a CI issuer mints for one job, valid for at most an hour."
+        }
+
+        fix: fn(self) -> String {
+            "Publish from CI with the job's OIDC identity token in `JET_REGISTRY_ID_TOKEN`, and delete the stored token."
+        }
+    }
+}
+
+FailingDocExample: struct {
+    package: String,
+    version: String,
+
+    impl Diagnostic {
+        code: "E2614",
+        safety_class: .Opinion,
+        safety_reason: "The package would run safely, and Jet refuses it because its documentation shows an example that does not work.",
+        stage: [.Jet],
+        meaning: "A package published with a failing doc example",
+        no_fix: .Behavior,
+        fix_next: "Run `jet test --docs`, fix or update each failing example, and publish again.",
+
+        what: fn(self) -> String { "A doc example of `{self.package}` v{self.version} fails." }
+
+        why: fn(self) -> String {
+            "Every `///` example of a published package runs and passes before publication, so its documentation never shows code that does not work."
+        }
+
+        fix: fn(self) -> String {
+            "Run `jet test --docs`, fix or update each failing example (`-u` rewrites a stale `// =>` value), commit, and publish again; `--force` does not bypass this gate."
+        }
+    }
+}
+
+RejectedPublisherIdentity: struct {
+    package: String,
+    reason: String,
+
+    impl Diagnostic {
+        code: "E2615",
+        safety_class: .Soundness,
+        safety_reason: "A release from an unverified or unbound publisher could come from anyone who reached the registry, not the package's trusted CI workflow.",
+        expert_path: "none: the trusted workflow's identity token",
+        stage: [.Jet],
+        meaning: "A publish whose publisher identity the registry does not accept",
+        fix_next: "Publish from the trusted workflow with its identity token, or update the registry's trusted publisher.",
+
+        what: fn(self) -> String { "The publisher identity for `{self.package}` was rejected: {self.reason}." }
+
+        why: fn(self) -> String {
+            "A registry that names a trusted publisher accepts a release only from that issuer, repository and workflow, proven by the issuer's signature."
+        }
+
+        fix: fn(self) -> String {
+            "Publish from the trusted workflow with its identity token in `JET_REGISTRY_ID_TOKEN`, or have the registry update `trusted-publishers/{self.package}` and the issuer's pinned keys."
         }
     }
 }

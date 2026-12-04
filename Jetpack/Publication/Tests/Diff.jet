@@ -12,14 +12,23 @@ use {
         PublicationPrePublishGate,
         PublicationSemVer,
         publication_api_baseline,
+        publication_api_changes,
         publication_api_snapshot_items,
+        publication_bump_label,
+        publication_classify_api_change,
         publication_classify_bump,
         publication_core_reviewed,
         publication_diff_public_api,
         publication_e1218,
         publication_e2601,
+        publication_e2612,
+        publication_e2614,
+        publication_example_coverage,
         publication_parse_semver,
+        publication_release_covers,
         publication_release_may_break,
+        publication_required_release,
+        publication_ver,
     ]
 }
 
@@ -202,7 +211,7 @@ publication_diff_test_entry: fn(version: String, yanked: Bool) -> PublicationInd
     assert(changes[0].description.contains("parameter:1"))
     bump: publication_classify_bump(publication_diff_test_semver("1.0.0"), publication_diff_test_semver("1.1.0"))
     assert_eq(bump, PublicationBumpKind.Minor)
-    assert_eq(publication_e1218("1.0.0", "1.1.0", bump, changes[0], 2).code, "E1218")
+    assert_eq(publication_e1218("1.0.0", "1.1.0", bump, changes[0], publication_ver(2, 0, 0)).code, "E1218")
     assert_eq(publication_e2601("1.1.0", bump, changes[0], 2).code, "E2601")
 }
 
@@ -211,7 +220,7 @@ publication_diff_test_entry: fn(version: String, yanked: Bool) -> PublicationInd
     assert_eq(changes.len(), 1)
     bump: publication_classify_bump(publication_diff_test_semver("1.0.0"), publication_diff_test_semver("1.1.0"))
     assert_eq(bump, PublicationBumpKind.Minor)
-    diagnostic: publication_e1218("1.0.0", "1.1.0", bump, changes[0], 2)
+    diagnostic: publication_e1218("1.0.0", "1.1.0", bump, changes[0], publication_ver(2, 0, 0))
     assert_eq(diagnostic.code, "E1218")
     assert(diagnostic.what.contains("1.1.0"))
     assert(diagnostic.fix.contains("2.0.0"))
@@ -223,7 +232,7 @@ publication_diff_test_entry: fn(version: String, yanked: Bool) -> PublicationInd
     assert_eq(registry.what, "This release is tagged 1.2.0 but removes public API")
     assert_eq(registry.why, "1.2.0 is a minor bump, which promises no breaking changes. Callers pinned to ^1.0 would stop compiling.\n  fn `parse` was removed\n   | fn parse()\n   | (removed)")
     assert_eq(registry.fix, "Bump to 2.0.0, or restore `parse` (a deprecated shim counts). Use `jet registry publish --force` to override with a warning banner.")
-    local: publication_e1218("1.0.0", "1.2.0", .Minor, change, 2)
+    local: publication_e1218("1.0.0", "1.2.0", .Minor, change, publication_ver(2, 0, 0))
     assert_eq(local.what, "Publishing 1.2.0 after 1.0.0 is a minor bump but breaks the public API item `parse`")
     assert_eq(local.why, "A minor bump promises callers no breaking changes, but the public API changed since 1.0.0")
     assert_eq(local.fix, "Bump to 2.0.0 (a major release), or restore `parse` (a deprecated shim counts); `--force` publishes anyway with a warning banner.")
@@ -244,7 +253,7 @@ publication_diff_test_entry: fn(version: String, yanked: Bool) -> PublicationInd
     labels: [String]{"major", "minor", "patch", "unchanged"}
     registry_labels: [String]{"non-breaking", "minor", "patch", "non-breaking"}
     loop index in 0..<bumps.len() {
-        local: publication_e1218("old", "new", bumps[index], change, 9)
+        local: publication_e1218("old", "new", bumps[index], change, publication_ver(9, 0, 0))
         assert_eq(local.what, "Publishing new after old is a {labels[index]} bump but breaks the public API item `f`")
         assert_eq(local.why, "A {labels[index]} bump promises callers no breaking changes, but the public API changed since old")
         assert_eq(local.detail, Val("  changed"))
@@ -406,4 +415,94 @@ publication_diff_test_may_break: fn(old: String, new: String) -> Bool {
     items: publication_api_snapshot_items(snapshot)
     assert_eq([loop item in items { "{item.kind}|{item.name}" }], ["field|Point.x", "fn|area", "require|Draw.paint", "struct|Point", "variant|Shape.Circle"])
     assert_eq(items[0].signature, "field Point.x: Int")
+}
+
+publication_diff_test_required: fn(baseline: String, change: PublicationBumpKind) -> String {
+    "{publication_required_release(publication_diff_test_semver(baseline), change)}"
+}
+
+#Test("Publish/version_too_small_classifies_changes_from_api_and_effect_rows") {
+    old: [PublicAPIItem]{
+        publication_diff_test_function("greet", "fn greet(name: String) -[IO]> String"),
+        publication_diff_test_function("shout", "fn shout(name: String) -[]> String"),
+    }
+    // An unchanged API is a patch.
+    same: publication_api_changes(old, old)
+    assert_eq(publication_classify_api_change(same), PublicationBumpKind.Patch)
+    // A new public fn is compatible: a minor change.
+    added: publication_api_changes(old, [PublicAPIItem]{old[0], old[1], publication_diff_test_function("wave", "fn wave(name: String) -[]> String")})
+    assert_eq(added.breaking.len(), 0)
+    assert_eq([loop change in added.compatible { change.item_name.copy() }], ["wave"])
+    assert_eq(added.compatible[0].description, "public fn `wave` was added\n   | (absent)\n   | fn wave(name: String) -[]> String")
+    assert_eq(publication_classify_api_change(added), PublicationBumpKind.Minor)
+    // An effect row that only narrows is compatible too: a minor change.
+    narrowed: publication_api_changes(old, [PublicAPIItem]{publication_diff_test_function("greet", "fn greet(name: String) -[]> String"), old[1]})
+    assert_eq(narrowed.breaking.len(), 0)
+    assert_eq(narrowed.compatible[0].description, "public fn `greet` narrowed\n   | was: fn greet(name: String) -[IO]> String\n   | now: fn greet(name: String) -[]> String")
+    assert_eq(publication_classify_api_change(narrowed), PublicationBumpKind.Minor)
+    // A widened effect row breaks callers: a major change.
+    widened: publication_api_changes(old, [PublicAPIItem]{old[0], publication_diff_test_function("shout", "fn shout(name: String) -[IO]> String")})
+    assert_eq([loop change in widened.breaking { change.item_name.copy() }], ["shout"])
+    assert_eq(publication_classify_api_change(widened), PublicationBumpKind.Major)
+    // A removal is major even beside a compatible addition.
+    mixed: publication_api_changes(old, [PublicAPIItem]{old[0], publication_diff_test_function("wave", "fn wave() -[]> String")})
+    assert_eq(publication_classify_api_change(mixed), PublicationBumpKind.Major)
+    assert_eq(publication_diff_public_api(old, [PublicAPIItem]{old[0]}).len(), 1)
+}
+
+#Test("Publish/version_too_small_names_the_smallest_release_of_the_change") {
+    assert_eq(publication_diff_test_required("1.4.2", .Major), "2.0.0")
+    assert_eq(publication_diff_test_required("1.4.2", .Minor), "1.5.0")
+    assert_eq(publication_diff_test_required("1.4.2", .Patch), "1.4.3")
+    // Below 1.0 the caret rule shifts each class one component right.
+    assert_eq(publication_diff_test_required("0.4.2", .Major), "0.5.0")
+    assert_eq(publication_diff_test_required("0.4.2", .Minor), "0.4.3")
+    assert_eq(publication_diff_test_required("0.4.2", .Patch), "0.4.3")
+    assert_eq(publication_diff_test_required("0.0.7", .Major), "0.0.8")
+    assert_eq(publication_diff_test_required("0.0.7", .Minor), "0.0.8")
+    // Every required major release is one the resolver lets break the baseline.
+    loop baseline in ["1.4.2", "0.4.2", "0.0.7"] {
+        assert(publication_release_may_break(publication_diff_test_semver(baseline), publication_required_release(publication_diff_test_semver(baseline), .Major)))
+    }
+    assert(publication_release_covers(publication_diff_test_semver("1.5.0"), publication_ver(1, 5, 0)))
+    assert(publication_release_covers(publication_diff_test_semver("2.0.0"), publication_ver(1, 5, 0)))
+    assert(publication_release_covers(publication_diff_test_semver("2.0.0-rc.1"), publication_ver(2, 0, 0)))
+    assert(!publication_release_covers(publication_diff_test_semver("1.4.3"), publication_ver(1, 5, 0)))
+    assert(!publication_release_covers(publication_diff_test_semver("1.9.9"), publication_ver(2, 0, 0)))
+    assert_eq([loop bump in [PublicationBumpKind.Major, PublicationBumpKind.Minor, PublicationBumpKind.Patch, PublicationBumpKind.Same] { publication_bump_label(bump) }], ["major", "minor", "patch", "unchanged"])
+}
+
+#Test("Publish/version_too_small_refuses_with_the_right_version") {
+    added: publication_api_changes([PublicAPIItem]{}, [PublicAPIItem]{publication_diff_test_function("wave", "fn wave() -[]> String")})
+    bump: publication_classify_bump(publication_diff_test_semver("1.0.0"), publication_diff_test_semver("1.0.1"))
+    required: publication_required_release(publication_diff_test_semver("1.0.0"), publication_classify_api_change(added))
+    minor: publication_e2612("1.0.0", "1.0.1", bump, added.compatible[0], required)
+    assert_eq(minor.code, "E2612")
+    assert_eq(minor.what, "Publishing 1.0.1 after 1.0.0 is a patch bump but changes the public API item `wave`")
+    assert_eq(minor.why, "A patch bump promises callers an unchanged public API, but `wave` changed since 1.0.0, so a caller that relies on the change could resolve 1.0.0")
+    assert_eq(minor.fix, "Bump to 1.1.0 (the smallest release that may add API), or drop the change to `wave`; `--force` publishes anyway with a warning banner.")
+    assert_eq(minor.detail, Val("  public fn `wave` was added\n   | (absent)\n   | fn wave() -[]> String"))
+    // Below 1.0 a break names the next breaking release, not 1.0.0.
+    change: PublicationBreakingChange{description: "changed", item_name: "f"}
+    pre: publication_e1218("0.4.2", "0.4.3", .Patch, change, publication_required_release(publication_diff_test_semver("0.4.2"), .Major))
+    assert_eq(pre.fix, "Bump to 0.5.0 (the next breaking release below 1.0), or restore `f` (a deprecated shim counts); `--force` publishes anyway with a warning banner.")
+}
+
+#Test("Publish/runs_doc_examples_shows_coverage_counts_public_functions") {
+    rows: [PublicAPIItem]{
+        publication_diff_test_function("greet", "fn greet() -[]> String"),
+        publication_diff_test_function("Shape.area", "fn Shape.area(self) -[]> Float"),
+        publication_diff_test_function("tools.trim", "fn tools.trim(text: String) -[]> String"),
+        publication_diff_test_item("struct", "Shape", "struct Shape {{ .. }}"),
+        publication_diff_test_item("const", "LIMIT", "const LIMIT: Int"),
+    }
+    // Only `fn` rows count; an example of a type or constant covers no function.
+    coverage: publication_example_coverage(rows, ["Shape.area", "Shape", "LIMIT", "tools.trim", "tools.trim"])
+    assert_eq(coverage.covered, 2)
+    assert_eq(coverage.public, 3)
+    assert_eq(publication_example_coverage(rows, [String]{}).covered, 0)
+    failed: publication_e2614("textkit", "1.2.0")
+    assert_eq(failed.code, "E2614")
+    assert_eq(failed.what, "A doc example of `textkit` v1.2.0 fails")
+    assert(failed.fix.contains("`--force` does not bypass this gate"))
 }

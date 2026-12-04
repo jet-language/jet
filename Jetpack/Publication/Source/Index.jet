@@ -30,9 +30,31 @@ PublicationIndexEntry: struct {
     gate_status: PublicationGateStatus,
     public_key: String,
     signature: String,
+    // The verified trusted publisher (publication_publisher_label); empty
+    // when the release was published without one, and then not written.
+    publisher: String{""},
 }
 
+// The fixed nine-field wire order, then `publisher` only for a release a
+// trusted publisher published.
 publication_index_to_jsonl: fn(entry: PublicationIndexEntry) -> String {
+    if entry.publisher == "" {
+        return pkg_json_render(
+            Dyn.Object(
+                [
+                    "name": Dyn.Text(entry.name.copy()),
+                    "version": Dyn.Text(entry.version.copy()),
+                    "content_hash": Dyn.Text(entry.content_hash.copy()),
+                    "fingerprint": Dyn.Text(entry.fingerprint.copy()),
+                    "yanked": Dyn.Bool(entry.yanked),
+                    "tier": Dyn.Text(publication_tier_label(entry.tier)),
+                    "gate_status": Dyn.Text(publication_gate_summary(entry.gate_status)),
+                    "public_key": Dyn.Text(entry.public_key.copy()),
+                    "signature": Dyn.Text(entry.signature.copy()),
+                ],
+            ),
+        )
+    }
     pkg_json_render(
         Dyn.Object(
             [
@@ -45,6 +67,7 @@ publication_index_to_jsonl: fn(entry: PublicationIndexEntry) -> String {
                 "gate_status": Dyn.Text(publication_gate_summary(entry.gate_status)),
                 "public_key": Dyn.Text(entry.public_key.copy()),
                 "signature": Dyn.Text(entry.signature.copy()),
+                "publisher": Dyn.Text(entry.publisher.copy()),
             ],
         ),
     )
@@ -54,7 +77,7 @@ publication_index_parse_line: fn(line: String) -> PublicationIndexEntry? {
     tree: foundation_parse_protocol_json(line) ?? return None
     fields: pkg_json_object(tree) ?? return None
     loop key in fields.keys() {
-        if key != "name" && key != "version" && key != "content_hash" && key != "fingerprint" && key != "yanked" && key != "tier" && key != "gate_status" && key != "public_key" && key != "signature" {
+        if key != "name" && key != "version" && key != "content_hash" && key != "fingerprint" && key != "yanked" && key != "tier" && key != "gate_status" && key != "public_key" && key != "signature" && key != "publisher" {
             return None
         }
     }
@@ -68,6 +91,7 @@ publication_index_parse_line: fn(line: String) -> PublicationIndexEntry? {
         gate_status: publication_parse_gate_status(publication_index_required_string(fields, "gate_status") ?? return None) ?? return None,
         public_key: publication_index_optional_string(fields, "public_key") ?? return None,
         signature: publication_index_optional_string(fields, "signature") ?? return None,
+        publisher: publication_index_optional_string(fields, "publisher") ?? return None,
     })
 }
 

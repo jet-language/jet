@@ -1,0 +1,74 @@
+# Trusted publishing: a stored, opaque publish token is E2613 before any key,
+# clone or registry mutation, and a registry that binds the package to a CI
+# workflow refuses a publish that presents no identity token with E2615,
+# leaving the registry head where it was.
+fixture: CLIPublishTrustedPublisher.fixture
+requires: tool:git
+mkdir: store
+step: git init --bare {work}/registry.git
+exit: 0
+step: git init -b main
+cwd: {work}/proj
+exit: 0
+step: git config user.email test@jet.test
+cwd: {work}/proj
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/proj
+exit: 0
+step: git add .
+cwd: {work}/proj
+exit: 0
+step: git commit -m init
+cwd: {work}/proj
+exit: 0
+step: git --git-dir {work}/registry.git symbolic-ref HEAD refs/heads/main
+exit: 0
+step: jet registry publish
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+env: JET_REGISTRY_ID_TOKEN=jetreg_0123456789abcdef0123456789abcdef
+exit: 1
+stderr: = ../../Fixtures/JetpackDiagnostics/publish_long_lived_token_e2613.stderr
+step: git --git-dir {work}/registry.git rev-parse --verify -q HEAD
+exit: nonzero
+file: keys absent
+step: git clone file://{work}/registry.git {work}/review
+exit: 0
+mkdir: review/reviews/tokenkit
+mkdir: review/trusted-publishers
+copy: registry/reviews/tokenkit/1.0.0.review review/reviews/tokenkit/1.0.0.review
+copy: registry/trusted-publishers/tokenkit review/trusted-publishers/tokenkit
+step: git config user.email test@jet.test
+cwd: {work}/review
+exit: 0
+step: git config user.name "Jet Test"
+cwd: {work}/review
+exit: 0
+step: git add .
+cwd: {work}/review
+exit: 0
+step: git commit -m "approve core package and bind its trusted publisher"
+cwd: {work}/review
+exit: 0
+step: git push origin HEAD:main
+cwd: {work}/review
+exit: 0
+remove: review
+step: git --git-dir {work}/registry.git rev-parse HEAD
+exit: 0
+capture: boundHead = text stdout
+step: jet registry publish --no-sign
+cwd: {work}/proj
+env: JET_REGISTRY_URL=file://{work}/registry.git
+env: JET_REGISTRY_CACHE_DIR={work}/cache
+env: JET_PACKAGE_STORE_DIR={work}/store
+env: JET_KEYS_DIR={work}/keys
+exit: 1
+stderr: = ../../Fixtures/JetpackDiagnostics/publish_untrusted_publisher_e2615.stderr
+step: git --git-dir {work}/registry.git rev-parse HEAD
+exit: 0
+stdout: = "{cap:boundHead}" # the refused publish leaves the registry head where it was

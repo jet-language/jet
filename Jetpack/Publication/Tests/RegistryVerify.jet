@@ -4,6 +4,7 @@ use {
     jet_foundation.[diagnostic_render]
     jet_pkg_model.[PublicationRegistryConfig]
     jetpack_publication.[
+        PublicationExampleCoverage,
         PublicationGateStatus,
         PublicationIndexEntry,
         publication_community_with_name,
@@ -21,6 +22,7 @@ use {
         publication_keygen,
         publication_read_entries,
         publication_sign,
+        publication_with_examples,
         publication_write_index_entry,
     ]
     files: core.files
@@ -113,7 +115,7 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     publication_verify_test_refusal([PublicationIndexEntry]{entry}, entry, false, "E1246")
 }
 
-#Test("publication registry core bypasses community gates but community requires all four") {
+#Test("publication registry core bypasses community gates but community requires all five") {
     ^entry: publication_verify_test_entry("communitykit", "1.0.0", "sha256-abc", "", "")
     publication_verify_entry_tier(entry) !! panic("core")
     entry.tier = .Community
@@ -121,20 +123,21 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     if publication_verify_entry_tier(entry) == {
         .Err(error) -> {
             assert_eq(error.diagnostic.code, "E2105")
-            loop gate in ([String]{"#935", "#431", "#1912", "#1913"}) {
+            loop gate in ([String]{"#935", "#431", "#1912", "#1913", "doc examples"}) {
                 assert(error.diagnostic.what.contains(gate))
             }
         }
         .Ok(_) -> panic("closed community accepted")
     }
-    entry.gate_status = PublicationGateStatus{signature: .Passed, audit: .Passed, name: .Passed, liveness: .Passed, review: .NotRequired}
+    entry.gate_status = publication_with_examples(PublicationGateStatus{signature: .Passed, audit: .Passed, name: .Passed, liveness: .Passed, review: .NotRequired, examples: .Blocked, example_coverage: PublicationExampleCoverage{covered: 0, public: 0}}, PublicationExampleCoverage{covered: 1, public: 2})
     publication_verify_entry_tier(entry) !! panic("open community")
-    loop gate in 0..<4 {
+    loop gate in 0..<5 {
         ^closed: entry.copy()
         if gate == 0 { closed.gate_status.signature = .NotRequired }
         if gate == 1 { closed.gate_status.audit = .Blocked }
         if gate == 2 { closed.gate_status.name = .NotRequired }
         if gate == 3 { closed.gate_status.liveness = .Blocked }
+        if gate == 4 { closed.gate_status.examples = .Blocked }
         if publication_verify_entry_tier(closed) == {
             .Err(error) -> { assert_eq(error.diagnostic.code, "E2105") }
             .Ok(_) -> panic("one closed gate accepted")

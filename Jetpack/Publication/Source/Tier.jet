@@ -12,12 +12,41 @@ PublicationGateState: enum {
     NotRequired,
 }
 
+// `examples` is the doc-example gate every tier passes: each `///` example of
+// the package ran and passed before publication. `example_coverage` records
+// how much of the public API those examples cover; it is shown, not gated.
 PublicationGateStatus: struct {
     signature: PublicationGateState,
     audit: PublicationGateState,
     name: PublicationGateState,
     liveness: PublicationGateState,
     review: PublicationGateState,
+    examples: PublicationGateState,
+    example_coverage: PublicationExampleCoverage,
+}
+
+// The public functions (`fn` API rows, methods included) with a passing doc
+// example, over all public functions.
+PublicationExampleCoverage: struct {
+    covered: Int,
+    public: Int,
+}
+
+publication_no_example_coverage: fn() -> PublicationExampleCoverage {
+    PublicationExampleCoverage{covered: 0, public: 0}
+}
+
+// `covered/public`, the form the gate summary and every projection show.
+publication_example_coverage_label: fn(coverage: PublicationExampleCoverage) -> String {
+    "{coverage.covered}/{coverage.public}"
+}
+
+publication_parse_example_coverage: fn(text: String) -> PublicationExampleCoverage? {
+    pair: text.split_once("/") ?? return None
+    covered: publication_parse_numeric_id(pair.before) ?? return None
+    public: publication_parse_numeric_id(pair.after) ?? return None
+    if covered > public { return None }
+    Val(PublicationExampleCoverage{covered: covered, public: public})
 }
 
 publication_gate_label: fn(state: PublicationGateState) -> String {
@@ -37,20 +66,30 @@ publication_parse_gate: fn(value: String) -> PublicationGateState? {
     }
 }
 
+// The doc-example gate stays blocked until publication_with_examples records
+// the run that passed.
 publication_core_reviewed: fn() -> PublicationGateStatus {
-    PublicationGateStatus{signature: .NotRequired, audit: .NotRequired, name: .NotRequired, liveness: .NotRequired, review: .Passed}
+    PublicationGateStatus{signature: .NotRequired, audit: .NotRequired, name: .NotRequired, liveness: .NotRequired, review: .Passed, examples: .Blocked, example_coverage: publication_no_example_coverage()}
 }
 
 publication_community_with_name: fn(signature: PublicationGateState, audit: PublicationGateState, name: PublicationGateState) -> PublicationGateStatus {
-    PublicationGateStatus{signature: signature, audit: audit, name: name, liveness: .Blocked, review: .NotRequired}
+    PublicationGateStatus{signature: signature, audit: audit, name: name, liveness: .Blocked, review: .NotRequired, examples: .Blocked, example_coverage: publication_no_example_coverage()}
+}
+
+// `status` once every doc example of the release passed, covering `coverage`.
+publication_with_examples: fn(status: PublicationGateStatus, coverage: PublicationExampleCoverage) -> PublicationGateStatus {
+    ^passed: status
+    passed.examples = .Passed
+    passed.example_coverage = coverage
+    passed
 }
 
 publication_community_open: fn(status: PublicationGateStatus) -> Bool {
-    status.signature == .Passed && status.audit == .Passed && status.name == .Passed && status.liveness == .Passed
+    status.signature == .Passed && status.audit == .Passed && status.name == .Passed && status.liveness == .Passed && status.examples == .Passed
 }
 
 publication_gate_summary: fn(status: PublicationGateStatus) -> String {
-    "signature={publication_gate_label(status.signature)};audit={publication_gate_label(status.audit)};name={publication_gate_label(status.name)};liveness={publication_gate_label(status.liveness)};review={publication_gate_label(status.review)}"
+    "signature={publication_gate_label(status.signature)};audit={publication_gate_label(status.audit)};name={publication_gate_label(status.name)};liveness={publication_gate_label(status.liveness)};review={publication_gate_label(status.review)};examples={publication_gate_label(status.examples)};example_coverage={publication_example_coverage_label(status.example_coverage)}"
 }
 
 publication_parse_gate_status: fn(summary: String) -> PublicationGateStatus? {
@@ -59,8 +98,15 @@ publication_parse_gate_status: fn(summary: String) -> PublicationGateStatus? {
     ^name: PublicationGateState?{None}
     ^liveness: PublicationGateState?{None}
     ^review: PublicationGateState?{None}
+    ^examples: PublicationGateState?{None}
+    ^coverage: PublicationExampleCoverage?{None}
     loop field in summary.split(";") {
         pair: field.split_once("=") ?? return None
+        if pair.before == "example_coverage" {
+            if coverage != None { return None }
+            coverage = Val(publication_parse_example_coverage(pair.after) ?? return None)
+            skip
+        }
         state: publication_parse_gate(pair.after) ?? return None
         if pair.before == {
             "signature" -> {
@@ -83,10 +129,14 @@ publication_parse_gate_status: fn(summary: String) -> PublicationGateStatus? {
                 if review != None { return None }
                 review = Val(state)
             }
+            "examples" -> {
+                if examples != None { return None }
+                examples = Val(state)
+            }
             else -> return None
         }
     }
-    Val(PublicationGateStatus{signature: signature ?? return None, audit: audit ?? return None, name: name ?? return None, liveness: liveness ?? return None, review: review ?? return None})
+    Val(PublicationGateStatus{signature: signature ?? return None, audit: audit ?? return None, name: name ?? return None, liveness: liveness ?? return None, review: review ?? return None, examples: examples ?? return None, example_coverage: coverage ?? return None})
 }
 
 publication_blocked_reasons: fn(status: PublicationGateStatus) -> [String] {
@@ -95,6 +145,7 @@ publication_blocked_reasons: fn(status: PublicationGateStatus) -> [String] {
     if status.audit != .Passed { reasons.push("#431 advisory audit") }
     if status.name != .Passed { reasons.push("#1912 name policy") }
     if status.liveness != .Passed { reasons.push("#1913 maintainer liveness") }
+    if status.examples != .Passed { reasons.push("doc examples") }
     reasons
 }
 

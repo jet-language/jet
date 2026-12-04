@@ -16,6 +16,7 @@ use {
     jetpack_foundation.[foundation_tree_hash]
     jetpack_publication.[
         PUBLICATION_RESERVED_SUFFIXES,
+        PublicationExampleCoverage,
         PublicationIndexEntry,
         PublicationNamePolicyDecision,
         PublicationNamePolicyFinding,
@@ -49,6 +50,7 @@ use {
         publication_validate_index_component,
         publication_validate_takeover,
         publication_verify_oci_referrers,
+        publication_with_examples,
         publication_write_index_entry,
     ]
     files: core.files
@@ -86,13 +88,22 @@ publication_index_test_root: fn(label: String) -[FS, Env]> String {
 #Test("publication index jsonl_roundtrips") {
     entry: publication_index_test_entry("textkit", "1.2.0", false)
     line: publication_index_to_jsonl(entry)
-    assert_eq(line, "{{\"name\":\"textkit\",\"version\":\"1.2.0\",\"content_hash\":\"sha256-tree\",\"fingerprint\":\"sha256-fp\",\"yanked\":false,\"tier\":\"core\",\"gate_status\":\"signature=not-required;audit=not-required;name=not-required;liveness=not-required;review=passed\",\"public_key\":\"\",\"signature\":\"\"}}")
+    assert_eq(line, "{{\"name\":\"textkit\",\"version\":\"1.2.0\",\"content_hash\":\"sha256-tree\",\"fingerprint\":\"sha256-fp\",\"yanked\":false,\"tier\":\"core\",\"gate_status\":\"signature=not-required;audit=not-required;name=not-required;liveness=not-required;review=passed;examples=blocked;example_coverage=0/0\",\"public_key\":\"\",\"signature\":\"\"}}")
     assert_eq(publication_index_parse_line(line), Val(entry))
 }
 
 #Test("publication index fixed nine field wire order") {
     entry: publication_index_test_entry("textkit", "1.2.0", false)
-    assert_eq(publication_index_to_jsonl(entry), "{{\"name\":\"textkit\",\"version\":\"1.2.0\",\"content_hash\":\"sha256-tree\",\"fingerprint\":\"sha256-fp\",\"yanked\":false,\"tier\":\"core\",\"gate_status\":\"signature=not-required;audit=not-required;name=not-required;liveness=not-required;review=passed\",\"public_key\":\"\",\"signature\":\"\"}}")
+    assert_eq(publication_index_to_jsonl(entry), "{{\"name\":\"textkit\",\"version\":\"1.2.0\",\"content_hash\":\"sha256-tree\",\"fingerprint\":\"sha256-fp\",\"yanked\":false,\"tier\":\"core\",\"gate_status\":\"signature=not-required;audit=not-required;name=not-required;liveness=not-required;review=passed;examples=blocked;example_coverage=0/0\",\"public_key\":\"\",\"signature\":\"\"}}")
+}
+
+#Test("publication index records a trusted publisher only when present") {
+    ^entry: publication_index_test_entry("textkit", "1.2.0", false)
+    assert(!publication_index_to_jsonl(entry).contains("publisher"))
+    entry.publisher = "issuer=https://token.actions.githubusercontent.com;repository=acme/textkit;workflow=release.yml;commit=0123abcd"
+    line: publication_index_to_jsonl(entry)
+    assert(line.ends_with(",\"publisher\":\"issuer=https://token.actions.githubusercontent.com;repository=acme/textkit;workflow=release.yml;commit=0123abcd\"}}"))
+    assert_eq(publication_index_parse_line(line), Val(entry))
 }
 
 #Test("publication index protocol quote is byte exact, not CanonicalJSON") {
@@ -111,7 +122,7 @@ publication_index_test_root: fn(label: String) -[FS, Env]> String {
 }
 
 #Test("publication index defaults only optional fields") {
-    line: "{{\"name\":\"x\",\"version\":\"1\",\"tier\":\" CORE \",\"gate_status\":\"review=passed;liveness=not-required;name=not-required;audit=not-required;signature=not-required\"}}"
+    line: "{{\"name\":\"x\",\"version\":\"1\",\"tier\":\" CORE \",\"gate_status\":\"example_coverage=2/3;examples=passed;review=passed;liveness=not-required;name=not-required;audit=not-required;signature=not-required\"}}"
     entry: publication_index_parse_line(line) ?? panic("optional omissions allowed")
     assert_eq(entry.content_hash, "")
     assert_eq(entry.fingerprint, "")
@@ -234,7 +245,7 @@ publication_index_test_root: fn(label: String) -[FS, Env]> String {
 #Test("publication tier gate_status_roundtrips_and_names_closed_gates") {
     status: publication_community_with_name(.Blocked, .Blocked, .Blocked)
     assert_eq(publication_parse_gate_status(publication_gate_summary(status)), Val(status))
-    assert_eq(publication_blocked_reasons(status), [String]{"#935 live signature chain", "#431 advisory audit", "#1912 name policy", "#1913 maintainer liveness"})
+    assert_eq(publication_blocked_reasons(status), [String]{"#935 live signature chain", "#431 advisory audit", "#1912 name policy", "#1913 maintainer liveness", "doc examples"})
     assert(!publication_community_open(status))
     assert_eq(publication_parse_gate_status("signature=passed;signature=passed"), None)
     assert_eq(publication_parse_gate_status(publication_gate_summary(status).replace("review=not-required", "review=unknown")), None)
@@ -243,6 +254,12 @@ publication_index_test_root: fn(label: String) -[FS, Env]> String {
     assert_eq(publication_parse_gate_status("{publication_gate_summary(status)};review=passed"), None)
     assert_eq(publication_parse_gate_status("{publication_gate_summary(status)};unknown=passed"), None)
     assert_eq(publication_parse_gate_status(publication_gate_summary(status).replace("review=not-required", "review")), None)
+    assert_eq(publication_parse_gate_status(publication_gate_summary(status).replace(";example_coverage=0/0", "")), None)
+    assert_eq(publication_parse_gate_status(publication_gate_summary(status).replace("example_coverage=0/0", "example_coverage=3/2")), None)
+    assert_eq(publication_parse_gate_status(publication_gate_summary(status).replace("example_coverage=0/0", "example_coverage=1")), None)
+    covered: publication_with_examples(status, PublicationExampleCoverage{covered: 2, public: 3})
+    assert(publication_gate_summary(covered).ends_with(";examples=passed;example_coverage=2/3"))
+    assert_eq(publication_parse_gate_status(publication_gate_summary(covered)), Val(covered))
 }
 
 #Test("publication index write_appends_one_line_per_version") {
