@@ -14,6 +14,7 @@ use jet_foundation.[
     ast_over_name_is,
     ast_over_name_text,
     ast_name_text,
+    METHOD_FREEZE,
     NAME_SELF,
     Name,
     effect_vocabulary_view_count,
@@ -4427,7 +4428,7 @@ sema_ownership_report_group_loan_change: fn(state: SemaOwnershipState, changed: 
     loop held in state.group_loans {
         if sema_ownership_places_overlap(held.place, changed) {
             changed_name: sema_ownership_place_name(changed)
-            diagnostics.push(sema_error("E1101", span, "`{changed_name}` cannot {action} while `{held.name}` is lent to a task in `{held.group}`", "a task.group joins its children at the end of the block, so `{held.name}` stays borrowed until `{held.group}` joins — changing `{changed_name}` now would race a running task or free memory it still reads", "do this after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `freeze`, or share it with `Shared{{…}}`"))
+            diagnostics.push(sema_error("E1101", span, "`{changed_name}` cannot {action} while `{held.name}` is lent to a task in `{held.group}`", "a task.group joins its children at the end of the block, so `{held.name}` stays borrowed until `{held.group}` joins — changing `{changed_name}` now would race a running task or free memory it still reads", "do this after the `{held.group}` block ends, give it away with `task ^^{held.name}`, freeze it with `.freeze()`, or share it with `Shared{{…}}`"))
             return true
         }
     }
@@ -9914,24 +9915,13 @@ sema_ownership_frozen_expr_site: fn(ast_names: NameTable, tables: ASTTables, own
             base: paren_view.value
             sema_ownership_frozen_expr_site(ast_names, tables, own, state, base, scopes)
         }
-        .Call -> {
-            call_view: ast_over_expr_call(tables, own, expr)
-            call: call_view.call
-            if !ast_over_name_is(ast_names, own, call.name, "freeze") || call.args.len() != 1 { return None }
-            loop site in state.freeze_sites {
-                if site.span.start == call.name_span.start && site.span.end == call.name_span.end {
-                    return Val(site)
-                }
-            }
-            None
-        }
         .MethodCall -> {
             method_call_view: ast_over_expr_method_call(tables, own, expr)
             method: method_call_view.method
             method_span: method_call_view.method_span
             type_args: method_call_view.type_args
             args: method_call_view.args
-            if ast_over_name_text(ast_names, own, method) != "freeze" || args.len() != 0 || type_args.len() != 0 { return None }
+            if ast_over_name_text(ast_names, own, method) != METHOD_FREEZE || args.len() != 0 || type_args.len() != 0 { return None }
             loop site in state.freeze_sites {
                 if site.span.start == method_span.start && site.span.end == method_span.end {
                     return Val(site)
@@ -9949,7 +9939,7 @@ sema_ownership_frozen_expr_site: fn(ast_names: NameTable, tables: ASTTables, own
             if sema_ownership_frozen_expr_site(ast_names, tables, own, state, else_value, scopes) == None { return None }
             Val(then_site)
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
@@ -9963,7 +9953,7 @@ sema_ownership_note_frozen_binding: fn(ast_names: NameTable, tables: ASTTables, 
 sema_ownership_reject_frozen_write: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, state: SemaOwnershipState, expr: ExprNode, action: String, span: Span, scopes: SemaScopeTable, diagnostics: ^[Diagnostic]) -> Bool {
     site: sema_ownership_frozen_expr_site(ast_names, tables, own, state, expr, scopes) ?? return false
     name: sema_receiver_mark_place_root(ast_names, tables, own, expr) ?? "the frozen value"
-    freeze_site: "`freeze(...)` at line {site.line}, column {site.column}"
+    freeze_site: "`.freeze()` at line {site.line}, column {site.column}"
     row: sema_diagnostic_row("E1113")
     what: row.what.replace("{{name}}", name).replace("{{action}}", action).replace("{{freeze_site}}", freeze_site)
     diagnostics.push(sema_error("E1113", span, what, row.why, row.fix))

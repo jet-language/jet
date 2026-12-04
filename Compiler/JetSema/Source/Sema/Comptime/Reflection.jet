@@ -603,16 +603,17 @@ sema_comptime_reflection_state_transitions: fn(ast_names: NameTable, owner: Stri
     values
 }
 
-// The states keep declaration order; the checked graph supplies only the
-// terminal and reachability facts it owns.
-sema_comptime_reflection_state_view: fn(ast_names: NameTable, definition: StructDef, graph: SemaStateGraphFact?) -> SemaComptimeReflectionStateView {
+// The states of a struct or enum owner keep declaration order; the checked
+// graph supplies only the terminal and reachability facts it owns.
+sema_comptime_reflection_state_view: fn(ast_names: NameTable, owner: Name, state: StateDecl?, methods: [Func], graph: SemaStateGraphFact?) -> SemaComptimeReflectionStateView {
+    owner_text: ast_name_text(ast_names, owner)
     ^states: [TComptimeValue]{}
-    if definition.state == .Val(declaration) {
-        loop state in declaration.states {
-            states.push(sema_comptime_reflection_state_info(ast_name_text(ast_names, definition.name), ast_name_text(ast_names, state.name), graph))
+    if state == .Val(declaration) {
+        loop member in declaration.states {
+            states.push(sema_comptime_reflection_state_info(owner_text, ast_name_text(ast_names, member.name), graph))
         }
     }
-    transitions: sema_comptime_reflection_state_transitions(ast_names, ast_name_text(ast_names, definition.name), definition.state, definition.methods)
+    transitions: sema_comptime_reflection_state_transitions(ast_names, owner_text, state, methods)
     SemaComptimeReflectionStateView{states: TComptimeValue.List{values: states}, transitions: TComptimeValue.List{values: transitions}}
 }
 
@@ -3335,14 +3336,8 @@ sema_comptime_reflection_struct_type_info: fn(
     }
     type_params: ([loop parameter in definition.type_params { sema_comptime_reflection_type_param_info(registration.interner.names, parameter) }])
     marker_views: sema_comptime_reflection_marker_views(tables, registration, ^types, caller, definition.type_markers, definition.serde_markers, definition.derives, registry)
-    state_view: sema_comptime_reflection_state_view(registration.interner.names, definition, graph)
-    ^states: [TComptimeValue]{}
-    if definition.state == .Val(state) {
-        loop entry in state.states {
-            states.push(sema_comptime_reflection_state_info(sema_graph_name_text(registration, definition.name), sema_graph_name_text(registration, entry.name), graph))
-            facts.push(sema_comptime_reflection_state_fact(registration.interner, ^types, sema_graph_name_text(registration, definition.name), sema_graph_name_text(registration, entry.name)))
-        }
-    }
+    state_view: sema_comptime_reflection_state_view(registration.interner.names, definition.name, definition.state, definition.methods, graph)
+    facts.extend(sema_comptime_reflection_state_facts(registration, ^types, definition.name, definition.state))
     loop field in definition.fields {
         if field.computed != None { skip }
         field_ty_id: types_intern_syntax(registration.interner, ^types, field.ty)
@@ -3363,7 +3358,7 @@ sema_comptime_reflection_struct_type_info: fn(
         method_values,
         type_params,
         marker_views,
-        TComptimeValue.List{values: states},
+        state_view.states,
         state_view.transitions,
         facts,
         dimensions,
@@ -3379,6 +3374,20 @@ sema_comptime_reflection_state_fact: fn(type_table: Interner, type_delta: ^[Inte
     sema_comptime_reflection_fact_info("State", name, path, value)
 }
 
+// The checked state graph of the struct or enum `owner` that `items` declare.
+sema_comptime_reflection_state_graph: fn(graph: SemaRegistrationGraph, items: [Item], owner: Name) -> SemaStateGraphFact? {
+    loop fact in sema_state_graph_facts(graph.interner.names, items) {
+        if fact.type_name == sema_graph_name_text(graph, owner) { return Val(fact) }
+    }
+    None
+}
+
+// One `State` fact per state of a struct or enum owner, in declaration order.
+sema_comptime_reflection_state_facts: fn(registration: SemaRegistrationGraph, types: ^[InternerDelta], owner: Name, state: StateDecl?) -> [TComptimeValue] {
+    declaration: state ?? return [TComptimeValue]{}
+    [loop entry in declaration.states { sema_comptime_reflection_state_fact(registration.interner, ^types, sema_graph_name_text(registration, owner), sema_graph_name_text(registration, entry.name)) }]
+}
+
 sema_comptime_reflection_enum_type_info: fn(
     registration: SemaRegistrationGraph,
     types: ^[InternerDelta],
@@ -3388,6 +3397,7 @@ sema_comptime_reflection_enum_type_info: fn(
     identity: String,
     engine: TargetLayoutEngine,
     registry: SemaScopeMembersMarkerRegistry,
+    graph: SemaStateGraphFact?,
     constants: [TComptimeValue],
     bindings: [SemaInferenceBinding],
 ) -> TComptimeValue {
@@ -3395,7 +3405,7 @@ sema_comptime_reflection_enum_type_info: fn(
     ^reflection_fields: [TComptimeValue]{}
     ^cases: [TComptimeValue]{}
     ^dimensions: [TComptimeValue]{}
-    ^facts: [TComptimeValue]{}
+    ^facts: sema_comptime_reflection_state_facts(registration, ^types, definition.name, definition.state)
     style: sema_checked_rename_case(registration.interner.names, tables, tables, definition.serde_markers)
     type_path: sema_name_type_path(registration.interner.names, registered_module.module_path, registered_module.program.items, sema_graph_name_text(registration, definition.name))
     loop field in definition.fields {
@@ -3437,7 +3447,7 @@ sema_comptime_reflection_enum_type_info: fn(
     type_params: ([loop parameter in definition.type_params { sema_comptime_reflection_type_param_info(registration.interner.names, parameter) }])
     marker_views: sema_comptime_reflection_marker_views(tables, registration, ^types, caller, definition.type_markers, definition.serde_markers, definition.derives, registry)
     traits: sema_comptime_reflection_trait_contracts(registration, ^types, caller, registered_module.program, sema_graph_name_text(registration, definition.name), definition.trait_impls, registered_module.module_path, identity, registry)
-    transitions: sema_comptime_reflection_state_transitions(registration.interner.names, sema_graph_name_text(registration, definition.name), definition.state, definition.methods)
+    state_view: sema_comptime_reflection_state_view(registration.interner.names, definition.name, definition.state, definition.methods, graph)
     type_id: sema_comptime_reflection_declared_type_id(registration, ^types, caller, sema_graph_name_text(registration, definition.name), bindings)
     layout: sema_comptime_reflection_enum_layout(registration, ^types, caller, definition, engine, module_text(registration.module_table, registered_module.module_identity))
     sema_comptime_reflection_type_info_fields(
@@ -3452,8 +3462,8 @@ sema_comptime_reflection_enum_type_info: fn(
         methods,
         type_params,
         marker_views,
-        TComptimeValue.List{values: [TComptimeValue]{}},
-        TComptimeValue.List{values: transitions},
+        state_view.states,
+        state_view.transitions,
         facts,
         dimensions,
         traits,
@@ -3575,19 +3585,16 @@ sema_comptime_reflection_type_info: fn(
     source: sema_comptime_reflection_doc_source(registered_module.source, registered_module.source_file)
     info: if declaration == {
         .Struct(definition) -> {
-            ^state_graph: SemaStateGraphFact?{None}
-            loop fact in sema_state_graph_facts(graph.interner.names, registered_module.program.items) {
-                if fact.type_name == sema_graph_name_text(graph, definition.name) {
-                    state_graph = Val(fact)
-                    break
-                }
-            }
+            state_graph: sema_comptime_reflection_state_graph(graph, registered_module.program.items, definition.name)
             specialize_struct: sema_comptime_reflection_specialize_struct(graph.interner, ^types, definition, bindings)
             if bindings.len() == 0 { sema_comptime_reflection_struct_type_info(graph, ^types, index, definition, registered_module, identity, engine, registry, state_graph, constants, bindings) } else { sema_comptime_reflection_struct_type_info(graph, ^types, index, specialize_struct, registered_module, identity, engine, registry, state_graph, constants, bindings) }
         }
-        .Enum(definition) -> if bindings.len() == 0 { sema_comptime_reflection_enum_type_info(graph, ^types, index, definition, registered_module, identity, engine, registry, constants, bindings) } else {
-            spec_enum: sema_comptime_reflection_specialize_enum(graph.interner, ^types, definition, bindings)
-            sema_comptime_reflection_enum_type_info(graph, ^types, index, spec_enum, registered_module, identity, engine, registry, constants, bindings)
+        .Enum(definition) -> {
+            state_graph: sema_comptime_reflection_state_graph(graph, registered_module.program.items, definition.name)
+            if bindings.len() == 0 { sema_comptime_reflection_enum_type_info(graph, ^types, index, definition, registered_module, identity, engine, registry, state_graph, constants, bindings) } else {
+                spec_enum: sema_comptime_reflection_specialize_enum(graph.interner, ^types, definition, bindings)
+                sema_comptime_reflection_enum_type_info(graph, ^types, index, spec_enum, registered_module, identity, engine, registry, state_graph, constants, bindings)
+            }
         }
         .Distinct(definition) -> sema_comptime_reflection_distinct_type_info(graph, ^types, index, definition, registered_module, identity, engine, registry, constants)
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {

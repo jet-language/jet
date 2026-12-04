@@ -9,7 +9,9 @@
 // names one in the list. A plain `Order` is any state. A method that takes one
 // state and returns another is a move, and the build checks the list has its
 // arrow (E0174). Passing a value in the wrong state is E0150. Struct states
-// are compile-time facts and erase in codegen.
+// are compile-time facts and erase in codegen. `T.reflect().states` reads
+// each state with its terminal and reachability facts, and
+// `T.reflect().transitions` reads the moves the methods make.
 Lamp: struct {
     States{
         Off -> On
@@ -65,6 +67,9 @@ Door: enum {
         Locked -> Shut
     }
 
+    // A result in one state with no state to start from is an entry.
+    install: fn() -> Door.Shut { .Shut }
+
     open: fn(self: Door.Shut) -> Door.Open { .Open }
 
     lock: fn(self: Door.Shut, code: Int) -> Door.Locked { .Locked(code: code) }
@@ -99,7 +104,32 @@ press: fn(door: Door, key: Int) -> Door {
     }
 }
 
+// Reachability is unknown (`?`) for a type with no entry.
+state_line: fn(owner: String, states: [StateInfo]) -> String {
+    rows: [loop state in states {
+        reachable: if state.reachable == .Val(known) { "{known}" } else { "?" }
+        "{state.name}(terminal {state.terminal}, reachable {reachable})"
+    }]
+    "{owner} states: {rows.join(", ")}"
+}
+
+move_line: fn(owner: String, moves: [TransitionInfo]) -> String {
+    "{owner} moves: {[loop move in moves { "{move.operation} {move.from.name}->{move.to.name}" }].join(", ")}"
+}
+
+ORDER_STATES: #run Order.reflect().states
+
+ORDER_MOVES: #run Order.reflect().transitions
+
+DOOR_STATES: #run Door.reflect().states
+
+DOOR_MOVES: #run Door.reflect().transitions
+
 run: fn() {
+    print(state_line("Order", ORDER_STATES))
+    print(move_line("Order", ORDER_MOVES))
+    print(state_line("Door", DOOR_STATES))
+    print(move_line("Door", DOOR_MOVES))
     lamp: Lamp.make(60).turn_on()
     print(lamp.watts)
     o: Order.start(1)
@@ -107,5 +137,5 @@ run: fn() {
     print(edit(o))
     shipped: o.confirm().ship()
     print(receipt(shipped))
-    print(press(Door.Shut.lock(7), 7).label())
+    print(press(Door.install().lock(7), 7).label())
 }

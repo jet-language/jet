@@ -20,7 +20,7 @@ const JET_HIGHLIGHT_KEYWORD_OWNERSHIP = ["uninit"];
 const JET_HIGHLIGHT_KEYWORD_OTHER = ["#build", "#caller", "#code", "#here", "#if", "#loop", "#package", "#phase", "#program", "#run", "@SOURCE", "@TYPES", "self"];
 const JET_HIGHLIGHT_LITERAL = ["Canceled", "DeadlineBlown", "None", "Panicked", "Val", "false", "true"];
 const JET_HIGHLIGHT_TYPE_BUILTIN = ["()", "BTreeMap", "Bits", "Bool", "Budget", "BudgetApplies", "Bytes", "Cache", "Char", "Complex", "Complex32", "Computed", "Condition", "DBValue", "Decimal", "Derived", "Duration", "Dyn", "Effect", "EncodingError", "Err", "Event", "EventPolicy", "EventScope", "EventTrace", "F32", "F64", "Float", "HashMap", "Hook", "I16", "I32", "I64", "I8", "IOError", "Instant", "Int", "Iter", "Key", "Measurement", "MemoStats", "PriorityQueue", "Ptr", "Queue", "Rank", "Receiver", "Sender", "Set", "Shared", "Shared.Weak", "SharedGuard", "SharedRevisionError", "SharedSnapshot", "Signal", "Stream", "String", "Subscription", "Task", "TaskFailure", "U16", "U32", "U64", "U8", "UTF8Error", "ViewIter", "WatchEvent", "WatchHandle", "WatchSet"];
-const JET_HIGHLIGHT_BUILTIN = ["assert", "assert_eq", "channel", "freeze", "input", "join", "print"];
+const JET_HIGHLIGHT_BUILTIN = ["assert", "assert_eq", "channel", "input", "join", "print"];
 const JET_HIGHLIGHT_MARKER_RULE = ["ABI", "Allow", "Arg", "As", "Bindgen", "CLI", "CatchAll", "Check", "Codable", "Commutative", "Comparable", "Context", "ContextKey", "Copy", "Credential", "Deadline", "Debug", "Defer", "Deprecated", "DevPanel", "Display", "Doc", "Effect", "Equatable", "Error", "EveryField", "FFI", "FX", "Frame", "HTML", "Impure", "Inline", "Input", "Interrupt", "Job", "Kernel", "Layout", "Linear", "Live", "Local", "MaxDepth", "Memo", "Meta", "MustUse", "NoPrelude", "Nondeterministic", "Numeric", "Off", "On", "Once", "Open", "PII", "Patchable", "Persist", "Policy", "Post", "Pre", "Reactive", "Receipt", "Recorded", "Redact", "Region", "Rename", "Repeatable", "Root", "Runtime", "SQL", "Scalar", "Scrub", "Secret", "Shared", "Shield", "Specified", "Static", "StepLimit", "Target", "Test", "Through", "Todo", "Track", "Transact", "Undo", "UnitFamily", "Unsafe", "Waive"];
 const JET_HIGHLIGHT_TAKE_MARK = ["^^"];
 const JET_HIGHLIGHT_SIGIL = ["#", "$", "...", ":", ":>", "<:", "^"];
@@ -120,6 +120,7 @@ module.exports = grammar({
         $.inbody_marker,
         $.label,
         $.call_expr,
+        $.states_member,
         $.constructor,
         $.member_expr,
         $.method_call_expr,
@@ -331,6 +332,16 @@ module.exports = grammar({
 
     record_body: ($) => seq(IMM("{"), repeat($._element), "}"),
 
+    // `States{ Draft -> Confirmed; Open: Draft | Confirmed }`: a state list
+    // (core.states). The head is one token with its touching `{`, so a
+    // spaced `States {` stays a type name followed by a block.
+    states_member: ($) =>
+      seq(
+        field("head", alias(token(prec(PREC.call, "States{")), $.states_head)),
+        repeat($._element),
+        "}",
+      ),
+
     member_expr: ($) =>
       prec(PREC.member, seq(".", field("field", $._member_name))),
 
@@ -390,15 +401,15 @@ module.exports = grammar({
     // ── Words ────────────────────────────────────────────────────────────────
     // Reserved and statement words outside the generated anonymous set.
     control_keyword: (_) =>
-      token(prec(1, choice("skip", "task", "yield", "after"))),
+      token(prec(1, choice("skip", "task", "after"))),
 
     keyword: (_) =>
       token(
         prec(
           1,
           choice(
-            "priv", "null", "const", "copy", "move", "mutate", "it",
-            "as", "distinct", "uninit", "freeze", "rust", "via",
+            "priv", "null", "const", "copy", "move", "mutate",
+            "as", "distinct", "uninit", "rust", "via",
           ),
         ),
       ),

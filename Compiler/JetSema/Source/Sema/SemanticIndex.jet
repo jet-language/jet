@@ -31,8 +31,8 @@ use jet_foundation.[
     ParamZone,
     ResolvedOutput,
     Span,
+    StateDecl,
     StmtNode,
-    StructDef,
     SwitchArm,
     Symbol,
     SymbolKind,
@@ -847,14 +847,13 @@ sema_compiler_index_output_value: fn(type_delta: ^[InternerDelta], output: Resol
     }
 }
 
-sema_compiler_index_state_graph_value: fn(ast_names: NameTable, fact: SemaStateGraphFact, definition: StructDef, module_name: String, file: String) -> TComptimeValue {
+// `state` is the struct or enum owner's `States{…}` member, for spans.
+sema_compiler_index_state_graph_value: fn(ast_names: NameTable, fact: SemaStateGraphFact, state: StateDecl, module_name: String, file: String) -> TComptimeValue {
     ^nodes: [TComptimeValue]{}
     loop node in fact.states {
         ^state_span: Span{start: 0, end: 0}
-        if definition.state == .Val(state) {
-            loop declaration in state.states {
-                if ast_name_text(ast_names, declaration.name) == node.name { state_span = declaration.span }
-            }
+        loop declaration in state.states {
+            if ast_name_text(ast_names, declaration.name) == node.name { state_span = declaration.span }
         }
         nodes.push(
             TComptimeValue.Struct{
@@ -2510,14 +2509,18 @@ sema_compiler_semantic_index_from_checked: fn(type_delta: ^[InternerDelta], regi
         }
         graph_facts: sema_state_graph_facts(registration.interner.names, registration.modules[registered_module_index].program.items)
         loop fact in graph_facts {
-            ^definition: StructDef?{None}
+            ^owner_state: StateDecl?{None}
             loop item_index in 0..<registration.modules[registered_module_index].program.items.len() {
                 if registration.modules[registered_module_index].program.items[item_index] == .Struct(value) && sema_graph_name_text(registration, value.name) == fact.type_name {
-                    definition = Val(value)
+                    owner_state = value.state
+                    break
+                }
+                if registration.modules[registered_module_index].program.items[item_index] == .Enum(value) && sema_graph_name_text(registration, value.name) == fact.type_name {
+                    owner_state = value.state
                     break
                 }
             }
-            if definition == .Val(value) {
+            if owner_state == .Val(value) {
                 state_graphs.push(sema_compiler_index_state_graph_value(registration.interner.names, fact, value, registration.modules[registered_module_index].module_name, registration.modules[registered_module_index].source_file))
             }
         }

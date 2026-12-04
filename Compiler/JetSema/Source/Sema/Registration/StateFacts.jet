@@ -7,6 +7,7 @@ use jet_foundation.[
     Diagnostic,
     EnumDef,
     Func,
+    Name,
     Span,
     StateArrow,
     StateDecl,
@@ -81,8 +82,11 @@ sema_state_graph_add_typed_transitions: fn(ast_names: NameTable, methods: [Func]
     }
 }
 
-sema_state_graph_for_struct: fn(ast_names: NameTable, definition: StructDef, items: [Item]) -> SemaStateGraphFact {
-    state: definition.state ?? StateDecl{type_name: definition.name, type_name_span: definition.name_span, head_span: definition.name_span, raw: "", raw_span: definition.name_span, span: definition.span}
+// The state graph of one `States{…}` owner, a struct or an enum named
+// `owner`: its states, its arrows, and the transitions its typed methods
+// (inline, in an `impl`, or free functions) write.
+sema_state_graph_for_owner: fn(ast_names: NameTable, owner: Name, state: StateDecl, items: [Item]) -> SemaStateGraphFact {
+    owner_text: ast_name_text(ast_names, owner)
     state_names: [loop member in state.states { member.name }]
     ^edges: [SemaStateGraphEdge]{}
     ^transitions: [SemaStateGraphTransition]{}
@@ -90,19 +94,24 @@ sema_state_graph_for_struct: fn(ast_names: NameTable, definition: StructDef, ite
     loop item in items {
         if item == {
             .Impl(implementation) -> {
-                if implementation.type_name == definition.name {
-                    sema_state_graph_add_typed_transitions(ast_names, implementation.methods, ast_name_text(ast_names, definition.name), [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                if implementation.type_name == owner {
+                    sema_state_graph_add_typed_transitions(ast_names, implementation.methods, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
                 }
             }
             .Struct(candidate) -> {
-                if candidate.name == definition.name {
-                    sema_state_graph_add_typed_transitions(ast_names, candidate.methods, ast_name_text(ast_names, definition.name), [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                if candidate.name == owner {
+                    sema_state_graph_add_typed_transitions(ast_names, candidate.methods, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                }
+            }
+            .Enum(candidate) -> {
+                if candidate.name == owner {
+                    sema_state_graph_add_typed_transitions(ast_names, candidate.methods, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
                 }
             }
             .Func(function) -> {
-                sema_state_graph_add_typed_method(ast_names, function, ast_name_text(ast_names, definition.name), [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
+                sema_state_graph_add_typed_method(ast_names, function, owner_text, [loop _n in state_names { ast_name_text(ast_names, _n) }], ^entries, ^transitions)
             }
-            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     ^outgoing: [String]{}
@@ -144,14 +153,26 @@ sema_state_graph_for_struct: fn(ast_names: NameTable, definition: StructDef, ite
             },
         )
     }
-    SemaStateGraphFact{type_name: ast_name_text(ast_names, definition.name), states: nodes, transitions: transitions}
+    SemaStateGraphFact{type_name: owner_text, states: nodes, transitions: transitions}
 }
 
+// The state graph of every struct and enum that declares `States{…}`, in
+// declaration order.
 sema_state_graph_facts: fn(ast_names: NameTable, items: [Item]) -> [SemaStateGraphFact] {
     ^graphs: [SemaStateGraphFact]{}
     loop item in items {
-        if item == .Struct(definition) && definition.state != None {
-            graphs.push(sema_state_graph_for_struct(ast_names, definition, items))
+        if item == {
+            .Struct(definition) -> {
+                if definition.state == .Val(state) {
+                    graphs.push(sema_state_graph_for_owner(ast_names, definition.name, state, items))
+                }
+            }
+            .Enum(definition) -> {
+                if definition.state == .Val(state) {
+                    graphs.push(sema_state_graph_for_owner(ast_names, definition.name, state, items))
+                }
+            }
+            .Func(_) | .Impl(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     graphs
@@ -295,7 +316,7 @@ sema_state_validate_owner: fn(ast_names: NameTable, definition: StructDef, state
             diagnostics.push(sema_error("E0167", member.span, "state `{ast_name_text(ast_names, member.name)}` collides with a member of `{ast_name_text(ast_names, type_name)}`", "state facts and ordinary members share the owning type's namespace", "rename the state or the member so `Type.State.{ast_name_text(ast_names, member.name)}` is unique"))
         }
     }
-    graph: sema_state_graph_for_struct(ast_names, definition, all_items)
+    graph: sema_state_graph_for_owner(ast_names, definition.name, state, all_items)
     loop node in graph.states {
         if node.reachable != Val(false) { skip }
         ^span: Span{start: 0, end: 0}

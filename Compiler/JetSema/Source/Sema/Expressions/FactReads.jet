@@ -9,6 +9,7 @@ use jet_foundation.[
     ast_over_name_is,
     ast_over_name_text,
     ast_name_text,
+    Name,
     NameTable,
     name_find,
     name_index,
@@ -31,7 +32,7 @@ use jet_foundation.[
     NodeKind,
     PatSlot,
     Span,
-    StructDef,
+    StateDecl,
     Symbol,
     SymbolID,
     SymbolKind,
@@ -1657,20 +1658,15 @@ sema_fact_answered_member: fn(type_name_value: String, field: String) -> Bool {
     type_name_value == "MarkerArgInfo" && field == "value"
 }
 
-sema_fact_state_infos: fn(definition: StructDef, symbol: Symbol, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TComptimeValue? {
-    if definition.state == None { return None }
+// `T.$states` of a struct or enum owner `owner` with its `States{…}` member.
+sema_fact_state_infos: fn(owner: Name, state: StateDecl?, methods: [Func], symbol: Symbol, program: SemaProgramTables) -> TComptimeValue? {
+    if state == None { return None }
     ^graph_fact: SemaStateGraphFact?{None}
     graph: program.registration_graph
-    module_index: sema_registration_module_index(graph, symbol.module_identity)
-    if module_index == .Val(index) {
-        loop fact in sema_state_graph_facts(program.registration_graph.interner.names, graph.modules[index].program.items) {
-            if fact.type_name == sema_name_text(program, check.context, definition.name) {
-                graph_fact = Val(fact)
-                break
-            }
-        }
+    if sema_registration_module_index(graph, symbol.module_identity) == .Val(index) {
+        graph_fact = sema_comptime_reflection_state_graph(graph, graph.modules[index].program.items, owner)
     }
-    Val(sema_comptime_reflection_state_view(program.registration_graph.interner.names, definition, graph_fact).states)
+    Val(sema_comptime_reflection_state_view(graph.interner.names, owner, state, methods, graph_fact).states)
 }
 
 sema_fact_unit: fn(type_delta: ^[InternerDelta], name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaRegistrationUnitFact? {
@@ -1797,12 +1793,16 @@ sema_fact_subject_value: fn(type_delta: ^[InternerDelta], read: FactRead, name: 
         return sema_fact_type_info_read(program.registration_graph.interner, ^type_delta, read, info)
     }
     if read == FactRead.States {
+        resolved: symbol ?? return None
+        ^infos: TComptimeValue?{None}
         if item == .Val(.Struct(definition)) {
-            resolved: symbol ?? return None
-            states: sema_fact_state_infos(definition, resolved, program, environment, check) ?? return None
-            return Val(SemaFactReadValue{ty: sema_fact_list_of(program.registration_graph.interner, ^type_delta, "StateInfo"), value: states})
+            infos = sema_fact_state_infos(definition.name, definition.state, definition.methods, resolved, program)
         }
-        return None
+        if item == .Val(.Enum(definition)) {
+            infos = sema_fact_state_infos(definition.name, definition.state, definition.methods, resolved, program)
+        }
+        states: infos ?? return None
+        return Val(SemaFactReadValue{ty: sema_fact_list_of(program.registration_graph.interner, ^type_delta, "StateInfo"), value: states})
     }
     if read == FactRead.Effects {
         if item == .Val(.Func(function)) {

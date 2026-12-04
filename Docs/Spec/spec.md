@@ -1867,6 +1867,111 @@ channels[channel] += U64{1}
 ```
 Finally, `[T#N]` widens to `[T]`; the length fact is erased at that coercion.
 
+### State lists (`States{…}`)
+
+A struct or enum lists its states, and the moves between them, once in a
+`States{…}` member of its body. `States` is Core's DSL type (`core.states`):
+its `parse` reads the body before the program runs, and sema lowers what it
+reads into the owner's state list, which the typestate checks read.
+
+```jet
+Order: struct {
+    States{
+        Draft -> Confirmed, Canceled
+        Confirmed -> Shipped, Canceled
+        Shipped
+        Canceled
+        Open: Draft | Confirmed
+    }
+
+    id: Int,
+
+    start: fn(id: Int) -> Order.Draft { Order{id: id} }
+
+    confirm: fn(self: ^^Order.Draft) -> Order.Confirmed { self }
+
+    cancel: fn(self: ^^Order.Open) -> Order.Canceled { self }
+}
+```
+
+**Site and head.** The member sits in the body of a named struct or enum, at
+most once (a second one is E0168), and an empty body is E0169. `States` opens
+the member only when it touches its `{`, as every DSL head does; `States {`
+with a space is E3631, whose edit deletes the space, and it is never read as
+an enum case, a case group or a field. `States` must resolve to Core's
+`States`: in a module that declares or imports another `States`, the member is
+E3633. A `States{…}` member in an impl, trait, module body or anonymous shape,
+or at file top level, is E0158. Anywhere a value goes, `States{…}` is an
+ordinary DSL literal: it builds a `States` value whose `shape` holds the
+states, arrows and groups the body lists, and it declares no states.
+
+**Body.** Each entry is a state (`Shipped`), a state with its moves
+(`Draft -> Confirmed, Canceled`; after `->`, commas join the targets until the
+line ends), or a named group (`Open: Draft | Confirmed`). Entries are separated
+by line ends, `,` or `;`, and `//` starts a comment. A body that does not
+follow this grammar is E3632 at the byte that broke it. A state declared twice,
+or a group named like a state, is E0166, and an arrow or group naming a state
+the list does not declare is E0151. In a struct, a state that shares a name with a field or method is
+E0167.
+
+**Partial results.** A body with syntax errors still declares every entry it
+read, so one typo reports once and `Order.Draft` still resolves. A body whose
+reading stopped without a state list is E3634; its owner then has no states,
+and its state types report nothing further.
+
+**State types.** `Order.Draft` is an `Order` known to be in `Draft`; a set is
+`Order.Draft | Order.Confirmed`, and a group (`Order.Open`) is the set it
+names. A plain `Order` is any state. A state type naming no state of its owner
+is E0151, and passing a value in a state the parameter does not accept is
+E0150. A function whose first parameter and result name states of one owner is
+a move, and each change of state it allows must be an arrow of the list
+(E0174); staying in one state is not a move. A function whose result names a
+state and whose first parameter does not is an entry. When a list has entries,
+a state no entry reaches is the warning L0153. Struct states are compile-time
+facts and erase in codegen.
+
+**Enum owners.** In an enum, the states are its cases, with their data, and
+the list names only cases (E0151 otherwise, with the nearest case as a
+suggestion):
+
+```jet
+Door: enum {
+    Shut,
+    Open,
+    Locked(code: Int),
+
+    States{
+        Shut -> Open, Locked
+        Open -> Shut
+        Locked -> Shut
+    }
+
+    lock: fn(self: Door.Shut, code: Int) -> Door.Locked { .Locked(code: code) }
+}
+```
+
+A match on a `Door` narrows it, so `door` is a `Door.Shut` inside the
+`.Shut` arm.
+
+**Generic owners.** A generic struct or enum (`Shelf: struct<T> { States{
+Empty -> Stocked } … }`) declares its list the same way, and
+`Shelf.reflect().states` and `Shelf<Int>.reflect().states` read it. Its
+state types have no spelling yet: `Shelf.Empty` in a type position is E0104,
+because `Shelf<T>` needs its type arguments, and `Shelf<Int>.Empty` does not
+parse.
+
+**Reflection.** `T.reflect().states` reads, at compile time, each state of a
+struct or enum owner in declaration order as a `StateInfo`: its `name`, its
+`path` (a `StateRef` whose own `path` is `Order.State.Draft`), whether it is
+`terminal` (no arrow leaves it)
+and whether it is `reachable` from an entry (`None` when the list has no
+entry). `T.reflect().transitions` reads the entries and moves the owner's
+methods make, each a `TransitionInfo` with its `operation`, `from` (`_` for an
+entry) and `to`. Groups are not part of either read. A fact read is
+compile-time only, so a program binds it with `#run`
+(`ORDER_STATES: #run Order.reflect().states`) and reads that constant at run
+time.
+
 ### Number parameters
 
 A type or function may take a compile-time `Int` as a generic parameter,
@@ -3341,7 +3446,7 @@ links and nested writes.
 row handle. `rows.add(v)` appends `v` and returns its `Row<T>`; `rows[row]`
 reads or writes that row (`rows[row].f = v` too); `rows.f` is a read-only
 `[F]` of field `f` of every row, in row order; `row.index()` is the row's
-position as an `Int`; `freeze(rows)` snapshots the table. There is no remove,
+position as an `Int`; `rows.freeze()` snapshots the table. There is no remove,
 insert, or sort, so a handle never goes stale and needs no generation. A handle
 indexes only a table of its own row type: `Row<Node>` indexing a `Rows<Ty>` is
 E0112 at compile time. `add` panics past 4,294,967,295 rows. Row fields are
@@ -5357,7 +5462,7 @@ captures without giving it away.
 
 ### Frozen snapshots and consuming captures
 
-`freeze(x)` creates one deeply immutable, owned snapshot. A task may read it
+`x.freeze()` creates one deeply immutable, owned snapshot. A task may read it
 after the lexical group ends because no task can write through it. Writing the
 root, a field, or an index is **E1113**. Freezing a frozen value is the
 identity; freezing a value containing a lock-backed `Shared`, a resource, or

@@ -34,12 +34,14 @@ use {
         LValue,
         DerivationMethod,
         Marker,
+        Name,
         NamedSpan,
         OutputKind,
         PatSlot,
         Param,
         ParamZone,
         Span,
+        StateDecl,
         StmtNode,
         SwitchArm,
         TraitImplBlock,
@@ -3580,26 +3582,36 @@ semindex_state_graphs: fn(modules: [JetDriverDocModule]) -> [SemStateGraph] {
     loop doc_module in modules {
         facts: sema_state_graph_facts(doc_module.ast_names, doc_module.items)
         loop item in doc_module.items {
+            // A struct or enum owner with a `States{…}` member.
+            ^owner: Name?{None}
+            ^owner_state: StateDecl?{None}
             if item == .Struct(definition) {
-                state: definition.state ?? skip
-                def_name: ast_name_text(doc_module.ast_names, definition.name)
-                loop fact in facts {
-                    if fact.type_name != def_name { skip }
-                    ^states: [SemStateNode]{}
-                    loop node in fact.states {
-                        ^span: Span{start: 0, end: 0}
-                        loop entry in state.states {
-                            if ast_name_text(doc_module.ast_names, entry.name) == node.name {
-                                span = entry.span
-                                break
-                            }
+                owner = Val(definition.name)
+                owner_state = definition.state
+            }
+            if item == .Enum(definition) {
+                owner = Val(definition.name)
+                owner_state = definition.state
+            }
+            owner_name: owner ?? skip
+            state: owner_state ?? skip
+            def_name: ast_name_text(doc_module.ast_names, owner_name)
+            loop fact in facts {
+                if fact.type_name != def_name { skip }
+                ^states: [SemStateNode]{}
+                loop node in fact.states {
+                    ^span: Span{start: 0, end: 0}
+                    loop entry in state.states {
+                        if ast_name_text(doc_module.ast_names, entry.name) == node.name {
+                            span = entry.span
+                            break
                         }
-                        states.push(SemStateNode{name: node.name, terminal: node.terminal, reachable: node.reachable, span: span})
                     }
-                    transitions: [loop transition in fact.transitions { SemStateTransition{operation: transition.operation, from: transition.from, to: transition.to} }]
-                    output.push(SemStateGraph{owner: ast_name_text(doc_module.ast_names, definition.name), module_path: doc_module.path, states: states, transitions: transitions})
-                    break
+                    states.push(SemStateNode{name: node.name, terminal: node.terminal, reachable: node.reachable, span: span})
                 }
+                transitions: [loop transition in fact.transitions { SemStateTransition{operation: transition.operation, from: transition.from, to: transition.to} }]
+                output.push(SemStateGraph{owner: def_name, module_path: doc_module.path, states: states, transitions: transitions})
+                break
             }
         }
     }

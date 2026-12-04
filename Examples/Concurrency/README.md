@@ -16,7 +16,7 @@ Run a lesson from the repository root, for example `jet run Examples/Concurrency
 - [DetachedTask](DetachedTask.jet) — Fire-and-forget task with `.detach()`.
 - [DeterministicWorld](DeterministicWorld.jet)
 - [EventLifecycle](EventLifecycle.jet) — Synchronous Event registration order, priority, once, unsubscribe, scope cancellation and scope teardown, on every tier.
-- [FreezeCapture](FreezeCapture.jet) — `freeze` makes one owned snapshot that any task may read.
+- [FreezeCapture](FreezeCapture.jet) — `x.freeze()` makes one owned snapshot that any task may read.
 - [NativeResourceStreams](NativeResourceStreams.jet) — Channel, timer and file-line streams stay native.
 - [Protocol](Protocol.jet) — Declare the exchange once; core.tasks.protocol's `Protocol` generates ordered Payment.Client / Payment.Server handles over #Linear + typestate (E0150 on out-of-order send/recv).
 - [RaceCancel](RaceCancel.jet) — Race returns first success; losers cancel at runtime, a busy loser at its next loop iteration.
