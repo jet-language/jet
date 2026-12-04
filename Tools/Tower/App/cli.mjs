@@ -25,12 +25,13 @@ import { readGauntletStandings } from './gauntlet-standings.mjs';
 import { gauntletStandingsText, projectGauntletStandings } from './UI/gauntlet.js';
 import { CARD_SORTS, closestCards, epochChain, epochLabel, parseSort, proofCommand, sortCards, sortEpochs, sortMilestones } from './UI/board-state.js';
 import { applyPlan } from './apply.mjs';
+import * as why from './why.mjs';
 
 // ---- arg parsing (zero-dep) ------------------------------------------------
 
 // A repeatable flag collects every value in order (`--exit-criteria a
 // --exit-criteria b`); any other flag keeps its last value.
-const REPEATABLE_FLAGS = new Set(['exitCriteria']);
+const REPEATABLE_FLAGS = new Set(['exitCriteria', 'rejected', 'source']);
 
 function parseArgs(argv) {
   const pos = []; const flags = {};
@@ -100,11 +101,11 @@ export const COMMAND_FLAGS = {
   decision: { verbs: {
     list: ['open', 'card', 'drafts'],
     show: [],
-    scaffold: ['id', 'out'],
+    scaffold: ['id', 'out', 'topic', 'supersedes'],
     add: payload('id', 'card', 'title', 'situation', 'gist', 'lesson', 'story', 'explainer', 'inWild', 'detail', 'rec',
-      'group', 'ballotMode', 'shortAuthorizedBy', 'draft', 'reviewedBy'),
+      'group', 'ballotMode', 'shortAuthorizedBy', 'draft', 'reviewedBy', 'topic', 'supersedes'),
     update: payload('title', 'situation', 'gist', 'lesson', 'story', 'explainer', 'inWild', 'detail', 'rec', 'group',
-      'ballotMode', 'shortAuthorizedBy'),
+      'ballotMode', 'shortAuthorizedBy', 'topic', 'supersedes'),
     review: by('reject', 'reason'),
     post: by(),
     report: by('path', 'url', 'title', 'note', 'remove'),
@@ -178,6 +179,13 @@ export const COMMAND_FLAGS = {
   apply: { flags: payload('dryRun', 'expectRev') },
   publish: { flags: by('title', 'file') },
   gauntlet: { verbs: { standings: ['table'] } },
+  why: { verbs: {
+    search: ['topic', 'status', 'limit'],
+    show: [],
+    topics: [],
+    record: payload('topic', 'status', 'title', 'ruling', 'why', 'rejected', 'supersedes', 'source', 'date'),
+    index: ['rebuild'],
+  }},
 };
 
 // What a command cannot run without: its positional argument (named as help
@@ -234,6 +242,9 @@ const REQUIRED = {
   'board commit': { flags: ['by'] },
   apply: { flags: ['file'], waivedBy: ['stdin'] },
   publish: { flags: ['title', 'file', 'by'] },
+  'why search': { arg: 'QUERY', waivedBy: ['topic', 'status'] },
+  'why show': { arg: 'ID' },
+  'why record': { flags: ['topic', 'title', 'ruling', 'why', 'by'], waivedBy: PAYLOAD_WAIVER },
 };
 
 const spellFlag = (key) => `--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
@@ -336,6 +347,8 @@ const FLAG_VALUE = {
   manifest: 'FILE', dryRun: null, apply: null, commit: 'OID', hardeningDedupKey: 'KEY', hardeningSeam: 'SEAM',
   hardeningRelation: 'RELATION', hardeningWrongTierMask: 'TIERS', hardeningInputPartition: 'PARTITION',
   hardeningFindingId: 'ID', hardeningFixture: 'PATH', out: 'FILE', results: 'PATH',
+  topic: 'T', supersedes: 'ID[,ID]', ruling: '"…"', why: '"…"', rejected: '"option :: why not"', source: '"…"',
+  date: 'YYYY-MM-DD', rebuild: null,
 };
 
 // A flag that is a value elsewhere but a switch on one command.
@@ -458,7 +471,7 @@ const clip = (text, width) => {
 
 // ---- commands ----------------------------------------------------------------
 
-const DATA_IGNORES = ['backups/', '*.lock/', 'files/', 'server.log', 'secrets.json', '.secrets.json.tmp-*'];
+const DATA_IGNORES = ['backups/', '*.lock/', 'files/', 'server.log', 'secrets.json', '.secrets.json.tmp-*', 'why.sqlite', 'why.sqlite.tmp-*'];
 function ensureDataIgnores(dir) {
   const file = join(dir, '.gitignore');
   const current = existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -826,6 +839,8 @@ function runCardProbe(card, root) {
 
 function scaffoldDecision(store, ref, flags) {
   const id = flags.id.trim();
+  const lineage = lineageInput(flags);
+  const supersedes = lineage ? why.checkLineage(store.dataDir, id, lineage) : [];
   const state = store.load();
   const card = db.findCard(state, ref);
   if (!card) throw new TowerError('E_NOT_FOUND', `no card ${ref}`);
@@ -850,6 +865,9 @@ function scaffoldDecision(store, ref, flags) {
       recommendation: emptyRecommendation(),
     },
   };
+  // Decision-history facts travel in the draft; `decision add --file` files them.
+  if (lineage?.topic) draft.topic = lineage.topic;
+  if (supersedes.length) draft.supersedes = supersedes;
   const safeId = id.replace(/[^\w.-]+/g, '-');
   const outputPath = typeof flags.out === 'string' && flags.out.trim()
     ? resolve(flags.out)
@@ -888,20 +906,42 @@ function cmdDecision(store, { pos, flags }) {
       return scaffoldDecision(store, id, flags);
     case 'add': {
       const p = readPayload(flags) || {};
+      const lineage = lineageInput(flags, p);
+      delete p.topic;
+      delete p.supersedes;
       const payload = { ...p, by };
       for (const f of ['id', 'cardId', 'title', 'situation', 'gist', 'lesson', 'story', 'explainer', 'inWild', 'detail', 'rec', 'group', 'ballotMode', 'shortAuthorizedBy'])
         if (flags[f] !== undefined) payload[f] = flags[f];
       if (flags.card !== undefined) payload.cardId = flags.card;
       if (flags.draft !== undefined) payload.draft = flags.draft === true || flags.draft === 'true';
       if (flags.reviewedBy !== undefined) payload.reviewedBy = flags.reviewedBy;
+      if (lineage) why.checkLineage(store.dataDir, payload.id, lineage);
       const { result } = store.mutate((s) => db.addDecision(s, payload));
+      if (lineage) why.updateLineage(store.dataDir, result.id, lineage, { validate: false });
+      whyAfterWrite(() => why.refreshIndexIfPresent(store.dataDir));
       return out(flags, `added decision ${result.id} on card #${result.cardNum} (${db.decisionStage(result)})`, result);
     }
     case 'update': {
       const p = readPayload(flags) || {};
+      const lineage = lineageInput(flags, p);
+      delete p.topic;
+      delete p.supersedes;
       for (const f of ['title', 'situation', 'gist', 'lesson', 'story', 'explainer', 'inWild', 'detail', 'rec', 'group', 'ballotMode', 'shortAuthorizedBy'])
         if (flags[f] !== undefined) p[f] = flags[f];
-      const { result } = store.mutate((s) => db.updateDecision(s, id, p, by));
+      if (lineage) why.checkLineage(store.dataDir, id, lineage);
+      let result;
+      if (Object.keys(p).length || !lineage) ({ result } = store.mutate((s) => db.updateDecision(s, id, p, by)));
+      else {
+        // Only decision-history facts change: the ballot itself is untouched.
+        if (!by) throw new TowerError('E_USAGE', 'decision update needs --by');
+        result = store.load().decisions.find(d => d.id === id) || store.loadHistory().decisions.find(d => d.id === id);
+        if (!result) throw new TowerError('E_NOT_FOUND', `no decision ${id}`);
+      }
+      if (lineage) {
+        why.updateLineage(store.dataDir, id, lineage, { validate: false });
+        if (result.status === 'ratified') whyAfterWrite(() => why.markRatified(store.dataDir, result));
+      }
+      whyAfterWrite(() => why.refreshIndexIfPresent(store.dataDir));
       return out(flags, `updated decision ${result.id} (${db.decisionStage(result)})`, result);
     }
     case 'review': {
@@ -949,6 +989,7 @@ function cmdDecision(store, { pos, flags }) {
         throw new TowerError('E_ACCEPTANCE_OWNER_UI', `${id} requires the dedicated owner verification UI; --by owner and --quote are not accepted`);
       }
       const { result } = store.mutate((s) => db.ratify(s, id, flags.outcome, flags.comment, by, flags.quote), { expectRev: flags.expectRev });
+      whyAfterWrite(() => why.markRatified(store.dataDir, result));
       return out(flags, `ratified ${result.id} → ${result.outcome}`, result);
     }
     case 'reopen': {
@@ -1508,7 +1549,62 @@ function renderBrief(p, t) {
 function cmdVerdict(store, { pos, flags }) {
   const [ref] = pos;
   const { result } = store.mutate((s) => db.mintVerdict(s, ref, flags.outcome, flags.title, flags.by, flags.supersedes));
+  whyAfterWrite(() => why.refreshIndexIfPresent(store.dataDir));
   return out(flags, `verdict ${result.id} recorded on card #${result.cardNum} → ${result.outcome}`, result);
+}
+
+// The decision write already committed; a failed history refresh only warns
+// (the next `tower why` rebuilds the index from the files anyway).
+function whyAfterWrite(fn) {
+  try { return fn(); }
+  catch (e) { console.error(`tower: decision history not refreshed: ${e.message}`); return null; }
+}
+
+// --topic/--supersedes on a decision write (flags win over payload fields).
+function lineageInput(flags, payload = {}) {
+  const topic = flags.topic ?? payload.topic;
+  const supersedes = flags.supersedes ?? payload.supersedes;
+  return topic == null && supersedes == null ? null : { topic, supersedes };
+}
+
+// tower why QUERY | search | show ID | topics | record | index — the decision
+// history: ballots, verdicts and recorded rulings with their supersession
+// chains (App/why.mjs).
+function cmdWhy(store, { pos, flags }) {
+  const [verb, ...args] = pos;
+  const dataDir = store.dataDir;
+  switch (verb) {
+    case 'search': {
+      const res = why.searchWhy(dataDir, args.join(' '), { topic: flags.topic, status: flags.status || 'all', limit: flags.limit || 10 });
+      return out(flags, why.formatSearch(res), res);
+    }
+    case 'show': {
+      const res = why.showWhy(dataDir, args[0]);
+      return out(flags, why.formatShow(res), res);
+    }
+    case 'topics': {
+      const res = why.topicsWhy(dataDir);
+      return out(flags, why.formatTopics(res), res);
+    }
+    case 'record': {
+      const payload = readPayload(flags);
+      if (payload !== null && Object.keys(flags).some(f => ['topic', 'status', 'title', 'ruling', 'why', 'rejected', 'supersedes', 'source', 'date'].includes(f)))
+        throw new TowerError('E_USAGE', 'why record takes either --file/--stdin or ruling flags, not both');
+      const inputs = payload === null ? [{ ...flags }]
+        : (Array.isArray(payload) ? payload : [payload]).map(r => ({ ...r, by: r.by ?? r.recordedBy ?? flags.by }));
+      const { results } = why.recordRulings(dataDir, inputs);
+      const added = results.filter(r => !r.duplicate).length;
+      const human = results.map(r => r.duplicate ? `duplicate of ${r.id} (not recorded again)` : `recorded ${r.id}`).join('\n')
+        + (results.length > 1 ? `\n${added} recorded, ${results.length - added} duplicate` : '');
+      return out(flags, human, results.length === 1 && payload === null ? results[0] : { results });
+    }
+    case 'index': {
+      const { file, built } = why.ensureIndex(dataDir, { rebuild: !!flags.rebuild });
+      const res = built ? { ...built, file, rebuilt: true } : { file, rebuilt: false };
+      return out(flags, built ? `indexed ${built.records} records and ${built.edges} supersession edges in ${built.ms} ms → ${file}` : `index is current → ${file}`, res);
+    }
+    default: throw new TowerError('E_USAGE', `unknown why verb "${verb}" — search|show|topics|record|index`);
+  }
 }
 
 // #461 — tower archive status|show|restore|shard. Cards/decisions retire to
@@ -1774,6 +1870,7 @@ ${HELP_SURFACE}
   Shared flags: --json, --help, --data DIR.
   Complex payloads: --file FILE or --stdin (writes only where shown above).
   Cards accept #num or id. Writers pass --by X; --expect-rev N is rev-guarded.
+  Decision history: \`tower why QUERY\` is short for \`tower why search QUERY\`; topics: ${why.WHY_TOPICS.join(' ')}.
   Phases: ${PHASE_IDS.map(id => id === 'verify' ? 'review (phase id verify)' : id).join(' ')}
 
   Guards (agent-hard, owner-soft — --by owner bypasses card closure; see plugin AGENTS.md):
@@ -1847,6 +1944,8 @@ const printHelp = (flags) => out(flags, HELP, helpJSON());
 export async function run(argv) {
   const { pos, flags } = parseArgs(argv);
   const [cmd, ...rest] = pos;
+  // `tower why QUERY` is short for `tower why search QUERY`.
+  if (cmd === 'why' && !Object.hasOwn(COMMAND_FLAGS.why.verbs, rest[0] ?? '')) rest.unshift('search');
   const sub = { pos: rest, flags };
   try {
     if (!cmd) return printHelp(flags);
@@ -1914,6 +2013,7 @@ export async function run(argv) {
       case 'apply':     return cmdApply(store, sub);
       case 'publish':   return cmdPublish(store, sub);
       case 'gauntlet':  return await cmdGauntlet(store, sub);
+      case 'why':       return cmdWhy(store, sub);
       case 'githook':
         if (sub.pos[0] === 'post-commit') return await githookPostCommit(store, flags);
         return cmdGithookInstall(store, flags);

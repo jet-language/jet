@@ -133,6 +133,11 @@ const ARGS = ({ root, ids }) => ({
   apply: ['--file', join(root, 'plan.json')],
   publish: ['--title', 'Day', '--file', join(root, 'brief.md')],
   'gauntlet standings': [],
+  'why search': ['which', 'way'],
+  'why show': ['D-T1'],
+  'why topics': [],
+  'why record': ['--topic', 'cli-tooling', '--title', 'One way', '--ruling', 'Go this way.', '--why', 'It is simpler.'],
+  'why index': ['--rebuild'],
 });
 
 const registered = () => Object.entries(COMMAND_FLAGS).flatMap(([cmd, spec]) => [
@@ -180,7 +185,7 @@ test('every registered verb answers --json with one JSON document, or one error 
   }
   // The table is meant to drive real work, not a wall of refusals.
   const ok = results.filter(r => r.code === 0).map(r => r.path);
-  for (const path of ['card add', 'card history', 'epoch current', 'apply', 'help', 'init', 'import', 'githook post-commit'])
+  for (const path of ['card add', 'card history', 'epoch current', 'apply', 'help', 'init', 'import', 'githook post-commit', 'why search', 'why show', 'why record', 'why index'])
     assert.ok(ok.includes(path), `${path} succeeds — ${JSON.stringify(results.find(r => r.path === path)?.stdout?.slice(0, 300))}`);
 });
 
