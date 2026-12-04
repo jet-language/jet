@@ -483,6 +483,23 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     line: if contract.row.op == CollectionOp.ListRemove || contract.row.op == CollectionOp.PriorityQueueRemove { sema_source_line_at(environment.source_segments, span) ?? 0 } else { 0 }
     operation: sema_collection_method_operation(program.registration_graph.interner, type_delta, contract, updated_args.len(), literal_remove_mode, line, callback_return, callback_mutable, comparator)
     result_type: type_or(sema_call_collections_fixed_join(program.registration_graph.interner, ^type_delta, operation, receiver_value.ty, typed), listed_type)
+    // A slot the row stores keeps its value in the receiver, so a view it
+    // receives must not outlive the receiver's root local, as for
+    // `receiver[i] = value` (sema_stmt_refuse_call_stored_views). The views
+    // are read before the ownership walk takes the stored values.
+    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, receiver_value.ty) {
+        ^stored_values: [ExprNode]{}
+        ^stored_types: [TypeID]{}
+        loop index in 0..<updated_args.len() {
+            if index < required_types.len() && collection_row_takes_argument(contract.row, index) && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, required_types[index]) {
+                stored_values.push(updated_args[index].expr)
+                stored_types.push(required_types[index])
+            }
+        }
+        if sema_stmt_refuse_call_stored_views(type_delta, tables, program, ^check, receiver, stored_values, stored_types) {
+            return SemaMethodSpecialCheck{handled: true, value: None}
+        }
+    }
     own_params_479: sema_call_collections_ownership_params(contract, required_types)
     ownership: if sema_call_collections_receiver_two_phase(program.registration_graph.interner, type_delta, receiver_value.ty, method) { sema_ownership_check_two_phase_method_call(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, false, own_params_479, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) } else { sema_ownership_check_method_call_as(^type_delta, tables, program, environment, ^check, "collection.{method}", "`.{method}()`", receiver, contract.receiver_access, true, false, true, own_params_479, ^updated_args, span, ast_over_expr_span(tables, check.tables_own, receiver)) }
     if !ownership.accepted || !ownership.complete {

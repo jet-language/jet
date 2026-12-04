@@ -6,7 +6,9 @@
 // read after a move, stored into an outer local that is read after a move, or
 // re-wrapped as `Err(e)` / `Err(Bad{v: e.v})`). A view stored from a nested
 // block, a loop body, a value-`if` arm or into an element of an outer local whose
-// owner ends with that block is refused too.
+// owner ends with that block is refused too, whether it is assigned, pushed
+// (into the local or a field of it), handed to a `^self` method or a `^`
+// parameter, or written inside a collection literal.
 use files: core.files
 
 escape_mapped: fn(path: String) -> View<U8> {
@@ -229,6 +231,122 @@ value_if_stored_in_block: fn(path: String, pick: Bool) -> Int {
         saved = if pick { Val(w) } else { None }
     }
     if saved == .Val(v) { Int{v[0]} } else { 0 }
+}
+
+pushed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        views.push(w)
+    }
+    Int{views[0][0]}
+}
+
+pushed_in_loop: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    loop i in 0..<3 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(i, 1) !! panic("window")
+        views.push(w)
+    }
+    Int{views[0][0]}
+}
+
+pushed_range_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        views.push(buf[0..<4])
+    }
+    Int{views[0][0]}
+}
+
+WindowBag: struct {
+    vs: [View<U8>],
+}
+
+pushed_into_field_in_block: fn(path: String) -> Int {
+    ^h: WindowBag{vs: [View<U8>]{}}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        h.vs.push(w)
+    }
+    Int{h.vs[0][0]}
+}
+
+listed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        views = [View<U8>]{w}
+    }
+    Int{views[0][0]}
+}
+
+add_window: fn(dst: ^[View<U8>], w: ^^View<U8>) {
+    dst.push(w)
+}
+
+WindowSink: struct {
+    vs: [View<U8>],
+
+    add: fn(^self, w: ^^View<U8>) {
+        self.vs.push(w)
+    }
+}
+
+handed_to_parameter_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        add_window(^views, buf[0..<2])
+    }
+    Int{views[0][0]}
+}
+
+handed_to_method_in_block: fn(path: String) -> Int {
+    ^bag: WindowSink{vs: [View<U8>]{}}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        bag.add(buf[0..<2])
+    }
+    Int{bag.vs[0][0]}
+}
+
+// The owner lives as long as the collection, or the collection ends with the
+// owner's block: nothing is refused.
+pushed_outlived: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        w: m.window_len(0, 4) !! panic("window")
+        views.push(w)
+    }
+    Int{views[0][0]}
+}
+
+listed_outlived: fn(path: String) -> Int {
+    m: files.map(path) !! panic("map")
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        w: m.window_len(0, 4) !! panic("window")
+        views = [View<U8>]{w}
+    }
+    ^total: 0
+    if path.len() > 1 {
+        n: files.map(path) !! panic("map")
+        ^inner: [View<U8>]{}
+        x: n.window_len(0, 4) !! panic("window")
+        inner.push(x)
+        total = Int{inner[0][0]}
+    }
+    Int{views[0][0]} + total
 }
 
 run: fn() {
