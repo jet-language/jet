@@ -1,4 +1,4 @@
-// Power asserts (#7013 n2) and structural `assert_eq` diffs (#7013 n3):
+// Power asserts and structural `assert_eq` diffs:
 // 1. Compound `assert(a + 1 < b && c > 0)` emits `jet_rt_assert_diagram_into` ONLY
 //    inside the `if !condition` failure branch (zero passing-path formatting)
 //    and passes IR lint and x86-64 codegen across O0, O1, and O2.
@@ -65,6 +65,7 @@ use {
         symbol_intern,
         symbol_table,
         type_intern_syntax,
+        type_none,
     ]
     jet_ir.[
         IRBacktrace,
@@ -91,7 +92,7 @@ priv pa_checks: fn() -> IRChecks {
     IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Brief, keep: false}
 }
 
-priv pa_local: fn(name: String, ty: Type, span: Span) -> TLocal {
+priv pa_local: fn(name: String, ty: TypeID, span: Span) -> TLocal {
     TLocal{
         name: name,
         symbol_id: None,
@@ -101,7 +102,7 @@ priv pa_local: fn(name: String, ty: Type, span: Span) -> TLocal {
         deref: false,
         address_lifetime: None,
         persist_key: None,
-        persist_ty: None,
+        persist_ty: type_none(),
         mutable: false,
         string_bytes_source: None,
         integer_bounds: None,
@@ -133,7 +134,7 @@ priv pa_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [I
         foreign: None,
         params: params,
         web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: None,
+        ret: type_none(),
         return_view_provenance: None,
         generic_params: [TGenericParam]{},
         is_main: true,
@@ -157,7 +158,7 @@ priv pa_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [I
     }
 }
 
-priv pa_field: fn(name: String, ty: Type) -> TField {
+priv pa_field: fn(name: String, ty: TypeID) -> TField {
     TField{
         name: name,
         shape_names: TShapeFieldNames{text: name, formats: [TShapeFormatName]{}, args: name, env: name, db: None, layout: None},
@@ -172,7 +173,7 @@ priv pa_field: fn(name: String, ty: Type) -> TField {
     }
 }
 
-priv pa_field_val: fn(name: String, ty: Type, value: Int) -> BodyStructFieldValue {
+priv pa_field_val: fn(name: String, ty: TypeID, value: Int) -> BodyStructFieldValue {
     BodyStructFieldValue{
         field: TFieldRef{owner: None, name: name, ty: ty, boxed: false},
         value: value,
@@ -239,9 +240,9 @@ priv pa_build_assert: fn(compound: Bool) -> IRBuildResult {
     ^stmts: [Int]{}
     if {
         compound -> {
-            la: pa_local("a", Type.Int, span)
-            lb: pa_local("b", Type.Int, span)
-            lc: pa_local("c", Type.Int, span)
+            la: pa_local("a", TYPE_ID_INT, span)
+            lb: pa_local("b", TYPE_ID_INT, span)
+            lc: pa_local("c", TYPE_ID_INT, span)
             n_5: pa_node(^tree, NodeKind.IntLit{value: 5, width: None}, TYPE_ID_INT, span)
             n_4: pa_node(^tree, NodeKind.IntLit{value: 4, width: None}, TYPE_ID_INT, span)
             n_2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, span)
@@ -281,9 +282,9 @@ priv pa_build_assert: fn(compound: Bool) -> IRBuildResult {
         }
     }
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, tree.move())
+    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
     sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program([FnBody]{entry_fn}, decls, symbols.move(), types.move(), [TTypeDef]{}, [TImplDef]{}, sources.move(), [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, [TTypeDef]{}, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
 }
 
 // Build `run: fn()` with `assert_eq` on either a composite `Order` struct
@@ -332,10 +333,10 @@ priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
             compiler_builtin: None,
             kind: TTypeDefKind.Struct{
                 fields: [TField]{
-                    pa_field("id", Type.Int),
-                    pa_field("note", Type.String),
-                    pa_field("items", int_list_ty),
-                    pa_field("tags", str_int_map_ty),
+                    pa_field("id", TYPE_ID_INT),
+                    pa_field("note", TYPE_ID_STRING),
+                    pa_field("items", int_list_tid),
+                    pa_field("tags", map_tid),
                 },
                 methods: [String]{},
             },
@@ -353,16 +354,16 @@ priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
             n_s2: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "alpha\ngamma"}}}, TYPE_ID_STRING, span)
             n_e1: pa_node(^tree, NodeKind.IntLit{value: 10, width: None}, TYPE_ID_INT, span)
             n_e2: pa_node(^tree, NodeKind.IntLit{value: 20, width: None}, TYPE_ID_INT, span)
-            n_list1: pa_node(^tree, NodeKind.List{values: [Int]{n_e1}, trait_coercion: None}, int_list_tid, span)
-            n_list2: pa_node(^tree, NodeKind.List{values: [Int]{n_e2}, trait_coercion: None}, int_list_tid, span)
+            n_list1: pa_node(^tree, NodeKind.List{values: [Int]{n_e1}, trait_coercion: type_none()}, int_list_tid, span)
+            n_list2: pa_node(^tree, NodeKind.List{values: [Int]{n_e2}, trait_coercion: type_none()}, int_list_tid, span)
             n_k1: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "k"}}}, TYPE_ID_STRING, span)
             n_v1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
             n_k2: pa_node(^tree, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "k"}}}, TYPE_ID_STRING, span)
             n_v2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, span)
             n_map1: pa_node(^tree, NodeKind.Map{entries: [BodyMapEntry]{BodyMapEntry{key: n_k1, value: n_v1}}}, map_tid, span)
             n_map2: pa_node(^tree, NodeKind.Map{entries: [BodyMapEntry]{BodyMapEntry{key: n_k2, value: n_v2}}}, map_tid, span)
-            n_left: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("id", Type.Int, n_id1), pa_field_val("note", Type.String, n_s1), pa_field_val("items", int_list_ty, n_list1), pa_field_val("tags", str_int_map_ty, n_map1)}}, order_tid, span)
-            n_right: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("id", Type.Int, n_id2), pa_field_val("note", Type.String, n_s2), pa_field_val("items", int_list_ty, n_list2), pa_field_val("tags", str_int_map_ty, n_map2)}}, order_tid, span)
+            n_left: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("id", TYPE_ID_INT, n_id1), pa_field_val("note", TYPE_ID_STRING, n_s1), pa_field_val("items", int_list_tid, n_list1), pa_field_val("tags", map_tid, n_map1)}}, order_tid, span)
+            n_right: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("id", TYPE_ID_INT, n_id2), pa_field_val("note", TYPE_ID_STRING, n_s2), pa_field_val("items", int_list_tid, n_list2), pa_field_val("tags", map_tid, n_map2)}}, order_tid, span)
             e_eq: pa_node(^tree, NodeKind.RequireStop{kind: BodyRequireKind.RequireEq{left: n_left, right: n_right, hook: None}, location: loc, always_stops: false}, TYPE_ID_UNIT, span)
             s_eq: tree.stmts.len()
             tree.stmts.push(StmtKind.ExprStmt{value: e_eq, span: span})
@@ -378,9 +379,9 @@ priv pa_build_assert_eq: fn(composite: Bool) -> IRBuildResult {
         }
     }
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, tree.move())
+    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
     sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: "run: fn() {{\n    assert_eq(left, right)\n}}\n"}])
-    ir_build_program([FnBody]{entry_fn}, decls, symbols.move(), types.move(), type_defs.move(), [TImplDef]{}, sources.move(), [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, ^^type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
 }
 
 priv pa_find_fn: fn(m: IRModule, key: String) -> Int? {
@@ -505,23 +506,23 @@ priv pa_build_deep_assert: fn() -> IRBuildResult {
     l1_tid: type_intern_syntax(^types, l1_ty)
 
     type_defs: [TTypeDef]{
-        pa_struct_def("L6", [TField]{pa_field("v", Type.Int)}, [String]{}, [String]{}),
-        pa_struct_def("L5", [TField]{pa_field("f", l6_ty)}, [String]{}, [String]{}),
-        pa_struct_def("L4", [TField]{pa_field("f", l5_ty)}, [String]{}, [String]{}),
-        pa_struct_def("L3", [TField]{pa_field("f", l4_ty)}, [String]{}, [String]{}),
-        pa_struct_def("L2", [TField]{pa_field("f", l3_ty)}, [String]{}, [String]{}),
-        pa_struct_def("L1", [TField]{pa_field("f", l2_ty)}, [String]{}, [String]{}),
+        pa_struct_def("L6", [TField]{pa_field("v", TYPE_ID_INT)}, [String]{}, [String]{}),
+        pa_struct_def("L5", [TField]{pa_field("f", l6_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L4", [TField]{pa_field("f", l5_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L3", [TField]{pa_field("f", l4_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L2", [TField]{pa_field("f", l3_tid)}, [String]{}, [String]{}),
+        pa_struct_def("L1", [TField]{pa_field("f", l2_tid)}, [String]{}, [String]{}),
     }
 
     ^tree: body_tree_new()
-    lx: pa_local("x", l1_ty, span)
+    lx: pa_local("x", l1_tid, span)
     n1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
-    s6: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("v", Type.Int, n1)}}, l6_tid, span)
-    s5: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l6_ty, s6)}}, l5_tid, span)
-    s4: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l5_ty, s5)}}, l4_tid, span)
-    s3: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l4_ty, s4)}}, l3_tid, span)
-    s2: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l3_ty, s3)}}, l2_tid, span)
-    s1: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l2_ty, s2)}}, l1_tid, span)
+    s6: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("v", TYPE_ID_INT, n1)}}, l6_tid, span)
+    s5: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l6_tid, s6)}}, l5_tid, span)
+    s4: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l5_tid, s5)}}, l4_tid, span)
+    s3: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l4_tid, s4)}}, l3_tid, span)
+    s2: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l3_tid, s3)}}, l2_tid, span)
+    s1: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("f", l2_tid, s2)}}, l1_tid, span)
     ^stmts: [Int]{}
     stmt_let: tree.stmts.len()
     tree.stmts.push(StmtKind.Let{local: lx, let_ty: TLetTy.Inferred, init: s1, span: span})
@@ -529,12 +530,12 @@ priv pa_build_deep_assert: fn() -> IRBuildResult {
 
     // Line 2 starts at byte 12: `    assert(x.f.f.f.f.f.v == 2)`
     ex: pa_node(^tree, NodeKind.Local{local: lx}, l1_tid, Span{start: 23, end: 24})
-    ef1: pa_node(^tree, NodeKind.Field{receiver: ex, field: TFieldRef{owner: None, name: "f", ty: l2_ty, boxed: false}}, l2_tid, Span{start: 23, end: 26})
-    ef2: pa_node(^tree, NodeKind.Field{receiver: ef1, field: TFieldRef{owner: None, name: "f", ty: l3_ty, boxed: false}}, l3_tid, Span{start: 23, end: 28})
-    ef3: pa_node(^tree, NodeKind.Field{receiver: ef2, field: TFieldRef{owner: None, name: "f", ty: l4_ty, boxed: false}}, l4_tid, Span{start: 23, end: 30})
-    ef4: pa_node(^tree, NodeKind.Field{receiver: ef3, field: TFieldRef{owner: None, name: "f", ty: l5_ty, boxed: false}}, l5_tid, Span{start: 23, end: 32})
-    ef5: pa_node(^tree, NodeKind.Field{receiver: ef4, field: TFieldRef{owner: None, name: "f", ty: l6_ty, boxed: false}}, l6_tid, Span{start: 23, end: 34})
-    ev: pa_node(^tree, NodeKind.Field{receiver: ef5, field: TFieldRef{owner: None, name: "v", ty: Type.Int, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 36})
+    ef1: pa_node(^tree, NodeKind.Field{receiver: ex, field: TFieldRef{owner: None, name: "f", ty: l2_tid, boxed: false}}, l2_tid, Span{start: 23, end: 26})
+    ef2: pa_node(^tree, NodeKind.Field{receiver: ef1, field: TFieldRef{owner: None, name: "f", ty: l3_tid, boxed: false}}, l3_tid, Span{start: 23, end: 28})
+    ef3: pa_node(^tree, NodeKind.Field{receiver: ef2, field: TFieldRef{owner: None, name: "f", ty: l4_tid, boxed: false}}, l4_tid, Span{start: 23, end: 30})
+    ef4: pa_node(^tree, NodeKind.Field{receiver: ef3, field: TFieldRef{owner: None, name: "f", ty: l5_tid, boxed: false}}, l5_tid, Span{start: 23, end: 32})
+    ef5: pa_node(^tree, NodeKind.Field{receiver: ef4, field: TFieldRef{owner: None, name: "f", ty: l6_tid, boxed: false}}, l6_tid, Span{start: 23, end: 34})
+    ev: pa_node(^tree, NodeKind.Field{receiver: ef5, field: TFieldRef{owner: None, name: "v", ty: TYPE_ID_INT, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 36})
     e2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, Span{start: 40, end: 41})
     eeq: pa_node(^tree, NodeKind.Binary{op: BinOp.Eq, overflow: false, line: 2, lhs: ev, rhs: e2}, TYPE_ID_BOOL, Span{start: 23, end: 41})
     loc: TPanicLoc{file: "demo.jet", source_line: "    assert(x.f.f.f.f.f.v == 2)", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
@@ -543,9 +544,9 @@ priv pa_build_deep_assert: fn() -> IRBuildResult {
     tree.stmts.push(StmtKind.ExprStmt{value: ereq, span: Span{start: 16, end: 42}})
     stmts.push(stmt_req)
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, tree.move())
+    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
     sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program([FnBody]{entry_fn}, decls, symbols.move(), types.move(), type_defs, [TImplDef]{}, sources.move(), [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
 }
 
 priv pa_build_recursive_assert: fn() -> IRBuildResult {
@@ -565,21 +566,21 @@ priv pa_build_recursive_assert: fn() -> IRBuildResult {
     opt_node_tid: type_intern_syntax(^types, opt_node_ty)
 
     type_defs: [TTypeDef]{
-        pa_struct_def("Node", [TField]{pa_field("val", Type.Int), pa_field("next", opt_node_ty)}, [String]{}, [String]{"next"}),
+        pa_struct_def("Node", [TField]{pa_field("val", TYPE_ID_INT), pa_field("next", opt_node_tid)}, [String]{}, [String]{"next"}),
     }
 
     ^tree: body_tree_new()
-    ln: pa_local("n", node_ty, span)
+    ln: pa_local("n", node_tid, span)
     n1: pa_node(^tree, NodeKind.IntLit{value: 1, width: None}, TYPE_ID_INT, span)
     n_none: pa_node(^tree, NodeKind.Absent, opt_node_tid, span)
-    sn: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("val", Type.Int, n1), BodyStructFieldValue{field: TFieldRef{owner: None, name: "next", ty: opt_node_ty, boxed: true}, value: n_none, boxed: true}}}, node_tid, span)
+    sn: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("val", TYPE_ID_INT, n1), BodyStructFieldValue{field: TFieldRef{owner: None, name: "next", ty: opt_node_tid, boxed: true}, value: n_none, boxed: true}}}, node_tid, span)
     ^stmts: [Int]{}
     stmt_let: tree.stmts.len()
     tree.stmts.push(StmtKind.Let{local: ln, let_ty: TLetTy.Inferred, init: sn, span: span})
     stmts.push(stmt_let)
 
     en: pa_node(^tree, NodeKind.Local{local: ln}, node_tid, Span{start: 23, end: 24})
-    ev: pa_node(^tree, NodeKind.Field{receiver: en, field: TFieldRef{owner: None, name: "val", ty: Type.Int, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 28})
+    ev: pa_node(^tree, NodeKind.Field{receiver: en, field: TFieldRef{owner: None, name: "val", ty: TYPE_ID_INT, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 28})
     e2: pa_node(^tree, NodeKind.IntLit{value: 2, width: None}, TYPE_ID_INT, Span{start: 32, end: 33})
     eeq: pa_node(^tree, NodeKind.Binary{op: BinOp.Eq, overflow: false, line: 2, lhs: ev, rhs: e2}, TYPE_ID_BOOL, Span{start: 23, end: 33})
     loc: TPanicLoc{file: "demo.jet", source_line: "    assert(n.val == 2)", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
@@ -588,9 +589,9 @@ priv pa_build_recursive_assert: fn() -> IRBuildResult {
     tree.stmts.push(StmtKind.ExprStmt{value: ereq, span: Span{start: 16, end: 34}})
     stmts.push(stmt_req)
 
-    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, tree.move())
+    entry_fn: pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree)
     sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program([FnBody]{entry_fn}, decls, symbols.move(), types.move(), type_defs, [TImplDef]{}, sources.move(), [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    ir_build_program([FnBody]{entry_fn}, decls, ^^symbols, ^^types, type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
 }
 
 priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
@@ -615,7 +616,7 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
     // Include bare "show" and "display" in TTypeDef.methods to verify both
     // custom `impl Debug` dispatch and structural Debug fallback without failing.
     type_defs: [TTypeDef]{
-        pa_struct_def("Badge", [TField]{pa_field("code", Type.Int)}, [String]{"show", "display"}, [String]{}),
+        pa_struct_def("Badge", [TField]{pa_field("code", TYPE_ID_INT)}, [String]{"show", "display"}, [String]{}),
     }
 
     ^fns: [FnBody]{}
@@ -624,24 +625,24 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
         ret_str: pa_node(^dt, NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "Badge#custom"}}}, TYPE_ID_STRING, span)
         s_ret: dt.stmts.len()
         dt.stmts.push(StmtKind.Return{value: Val(ret_str), span: span})
-        ^df: pa_fn_body("debug", debug_fn_key, [BodyParameter]{}, [Int]{s_ret}, dt.move())
+        ^df: pa_fn_body("debug", debug_fn_key, [BodyParameter]{}, [Int]{s_ret}, ^^dt)
         df.is_main = false
-        df.ret = Val(Type.String)
-        df.kind = TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(AccessConvention.Read), owner_type: badge_ty, trait_name: debug_trait_sym, serde_codec: None}
+        df.ret = TYPE_ID_STRING
+        df.kind = TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(AccessConvention.Read), owner_type: badge_tid, trait_name: debug_trait_sym, serde_codec: None}
         fns.push(df)
     }
 
     ^tree: body_tree_new()
-    lb: pa_local("b", badge_ty, span)
+    lb: pa_local("b", badge_tid, span)
     n7: pa_node(^tree, NodeKind.IntLit{value: 7, width: None}, TYPE_ID_INT, span)
-    sb: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("code", Type.Int, n7)}}, badge_tid, span)
+    sb: pa_node(^tree, NodeKind.StructLit{fields: [BodyStructFieldValue]{pa_field_val("code", TYPE_ID_INT, n7)}}, badge_tid, span)
     ^stmts: [Int]{}
     stmt_let: tree.stmts.len()
     tree.stmts.push(StmtKind.Let{local: lb, let_ty: TLetTy.Inferred, init: sb, span: span})
     stmts.push(stmt_let)
 
     eb: pa_node(^tree, NodeKind.Local{local: lb}, badge_tid, Span{start: 23, end: 24})
-    ec: pa_node(^tree, NodeKind.Field{receiver: eb, field: TFieldRef{owner: None, name: "code", ty: Type.Int, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 29})
+    ec: pa_node(^tree, NodeKind.Field{receiver: eb, field: TFieldRef{owner: None, name: "code", ty: TYPE_ID_INT, boxed: false}}, TYPE_ID_INT, Span{start: 23, end: 29})
     e9: pa_node(^tree, NodeKind.IntLit{value: 9, width: None}, TYPE_ID_INT, Span{start: 33, end: 34})
     eeq: pa_node(^tree, NodeKind.Binary{op: BinOp.Eq, overflow: false, line: 2, lhs: ec, rhs: e9}, TYPE_ID_BOOL, Span{start: 23, end: 34})
     loc: TPanicLoc{file: "demo.jet", source_line: "    assert(b.code == 9)", line: 2, column: 5, caret: 6, function: "run", locals: [TPanicLocal]{}}
@@ -650,9 +651,9 @@ priv pa_build_render_hook_assert: fn(with_debug_impl: Bool) -> IRBuildResult {
     tree.stmts.push(StmtKind.ExprStmt{value: ereq, span: Span{start: 16, end: 35}})
     stmts.push(stmt_req)
 
-    fns.push(pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, tree.move()))
+    fns.push(pa_fn_body("run", entry_key, [BodyParameter]{}, stmts, ^^tree))
     sources: ir_source_texts([SourceFile{id: SourceFileID{value: U64{0}}, path: "demo.jet", source: source}])
-    ir_build_program(fns, decls, symbols.move(), types.move(), type_defs, [TImplDef]{}, sources.move(), [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
+    ir_build_program(fns, decls, ^^symbols, ^^types, type_defs, [TImplDef]{}, ^^sources, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, pa_checks(), compiler_threads_single(), None)
 }
 
 #Test("power_assert_captures_deep_nested_and_recursive_structs") {

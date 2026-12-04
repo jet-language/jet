@@ -39,6 +39,7 @@ use {
         TYPE_ID_STRING,
         TYPE_ID_UNIT,
         Type,
+        TypeID,
         body_tree_new,
         compiler_threads_single,
         decl_table_add,
@@ -48,6 +49,7 @@ use {
         symbol_intern,
         symbol_table,
         type_intern_syntax,
+        type_none,
     ]
     jet_ir.[
         IRBacktrace,
@@ -73,8 +75,8 @@ priv tcb_checks: fn() -> IRChecks {
     IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Off, keep: false}
 }
 
-priv tcb_local: fn(name: String, ty: Type, span: Span) -> TLocal {
-    TLocal{name: name, symbol_id: None, span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+priv tcb_local: fn(name: String, ty: TypeID, span: Span) -> TLocal {
+    TLocal{name: name, symbol_id: None, span: span, ty: ty, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
 }
 
 priv tcb_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [Int], tree: ^^BodyTree) -> FnBody {
@@ -93,7 +95,7 @@ priv tcb_fn_body: fn(name: String, key: String, params: [BodyParameter], body: [
         foreign: None,
         params: params,
         web_param_reconstructions: [TWebParamReconstruction]{},
-        ret: None,
+        ret: type_none(),
         return_view_provenance: None,
         generic_params: [TGenericParam]{},
         is_main: false,
@@ -136,10 +138,10 @@ priv tcb_build: fn(lent_mode: Bool) -> IRBuildResult {
     tree.nodes.push(BodyNode{id: 1, kind: NodeKind.StrLit{parts: [BodyStrPart]{BodyStrPart.Literal{text: "hello"}}}, span: span})
     tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_STRING})
     // Stmt 0: s: "hello"
-    tree.stmts.push(StmtKind.Let{local: tcb_local("s", Type.String, span), let_ty: TLetTy.Inferred, init: 1, span: span})
+    tree.stmts.push(StmtKind.Let{local: tcb_local("s", TYPE_ID_STRING, span), let_ty: TLetTy.Inferred, init: 1, span: span})
 
     // Node 2: read `s` inside task body
-    tree.nodes.push(BodyNode{id: 2, kind: NodeKind.Local{local: tcb_local("s", Type.String, span)}, span: span})
+    tree.nodes.push(BodyNode{id: 2, kind: NodeKind.Local{local: tcb_local("s", TYPE_ID_STRING, span)}, span: span})
     tree.expr_types.push(TExprType{id: 2, ty: TYPE_ID_STRING})
     // Node 3: print(s)
     tree.nodes.push(BodyNode{id: 3, kind: NodeKind.Print{value: 2}, span: span})
@@ -168,12 +170,12 @@ priv tcb_build: fn(lent_mode: Bool) -> IRBuildResult {
         host_param_conventions: None,
         source_params: [String]{},
         source_param_symbols: [SymbolID]{},
-        param_types: [Type]{},
-        ret: None,
+        param_types: [TypeID]{},
+        ret: type_none(),
         is_move: !lent_mode,
         boxed: false,
         rc: false,
-        captures: [TCapture]{TCapture{source: "s", local: tcb_local("s", Type.String, span), ty: Type.String}},
+        captures: [TCapture]{TCapture{source: "s", local: tcb_local("s", TYPE_ID_STRING, span), ty: TYPE_ID_STRING}},
         materialized_captures: [String]{},
         frozen_captures: [String]{},
         uses_stack_sentry: false,
@@ -182,11 +184,11 @@ priv tcb_build: fn(lent_mode: Bool) -> IRBuildResult {
     tree.nodes.push(BodyNode{id: 4, kind: NodeKind.CoreClosureCall{kind: BodyCoreClosureKind.Spawn{group: None, site: 1, label: Val("worker"), executable: lambda}}, span: span})
     tree.expr_types.push(TExprType{id: 4, ty: task_unit_tid})
     // Stmt 2: t: task { print(s) }
-    tree.stmts.push(StmtKind.Let{local: tcb_local("t", task_unit_ty, span), let_ty: TLetTy.Inferred, init: 4, span: span})
+    tree.stmts.push(StmtKind.Let{local: tcb_local("t", task_unit_tid, span), let_ty: TLetTy.Inferred, init: 4, span: span})
 
-    entry_fn: tcb_fn_body("run", entry_key, [BodyParameter]{}, [Int]{0, 2}, tree.move())
+    entry_fn: tcb_fn_body("run", entry_key, [BodyParameter]{}, [Int]{0, 2}, ^^tree)
     functions: [FnBody]{entry_fn}
-    ir_build_program(functions.move(), decls, symbols.move(), types.move(), [TTypeDef]{}, [TImplDef]{}, IRSourceTexts{}, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, tcb_checks(), compiler_threads_single(), None)
+    ir_build_program(^^functions, decls, ^^symbols, ^^types, [TTypeDef]{}, [TImplDef]{}, IRSourceTexts{}, [TConstantDef]{}, [SemaCheckedForeignFunction]{}, entry_key, tcb_checks(), compiler_threads_single(), None)
 }
 
 priv tcb_count_runtime_call: fn(m: IRModule, fn_id: Int, target: String) -> Int {

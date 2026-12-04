@@ -54,8 +54,8 @@ comptime_bind_read: fn(path: String) -> [U8] {
 // A program object whose one function, `name`, returns.
 comptime_bind_object: fn(name: String) -> [U8] {
     ^s: link_synth()
-    link_synth_function(s, name)
-    link_synth_code(s, [Int]{0xc3})
+    link_synth_function(^s, name)
+    link_synth_code(^s, [Int]{0xc3})
     link_synth_object(s)
 }
 
@@ -76,7 +76,7 @@ comptime_bind_unchanged: fn(image: [U8], reference: LinkContext) -> Bool {
 #Test("a comptime batch binds to the runtime image itself and gives it back unchanged") {
     path: comptime_bind_image_path()
     ^reference: link_context([[U8]]{[U8]{}, comptime_bind_read(path)}, LINK_RUN_BASE)
-    view: link_image_view(reference, 1, 0, 0)
+    view: link_image_view(^reference, 1, 0, 0)
     assert(reference.errors.len() == 0, "the runtime image has a program base")
     base: view.program_base
     failed: x64_bind_runtime_image_at("no-main", comptime_bind_object("helper"), comptime_bind_read(path), base, 0, 0)
@@ -127,7 +127,7 @@ comptime_bind_unchanged: fn(image: [U8], reference: LinkContext) -> Bool {
     // A second read to compare the one the binds take with.
     again: x64_image_file_read(path)
     ^reference: link_context([[U8]]{[U8]{}, again.bytes.move()}, LINK_RUN_BASE)
-    view: link_image_view(reference, 1, read.gap_at, read.gap)
+    view: link_image_view(^reference, 1, read.gap_at, read.gap)
     assert(reference.errors.len() == 0, "the image read has a program base")
     batch: x64_bind_runtime_image_at("batch", comptime_bind_object("main"), read.bytes.move(), view.program_base, read.gap_at, read.gap)
     assert(batch.errors.len() == 0, "a batch binds to the image read: {batch.errors.join("; ")}")
@@ -139,7 +139,7 @@ comptime_bind_unchanged: fn(image: [U8], reference: LinkContext) -> Bool {
     assert(entry.errors.len() == 0, "the entry program binds to the image read: {entry.errors.join("; ")}")
     given: entry.executable.image.move()
     entry.executable.image = [U8]{}
-    x64_executable_image_head(entry.executable, given)
+    x64_executable_image_head(^entry.executable, given)
     assert(comptime_bind_unchanged(given, reference), "the entry program gives the image read back unchanged")
     assert(entry.executable.image.len() == 4096 && entry.executable.image_gap_at == 4096, "the entry program keeps the image's first page")
     assert(entry.executable.image.len() + entry.executable.image_gap == size, "the rest of the image file is the entry program's gap")
@@ -147,8 +147,8 @@ comptime_bind_unchanged: fn(image: [U8], reference: LinkContext) -> Bool {
     part: x64_comptime_symbols(x64_executable_header(entry.executable), entry.executable.tail, entry.executable.tail_at, "", true)
     // The whole file the entry program stands for.
     ^whole: entry.executable.move()
-    assert(x64_executable_complete(whole) == "", "the image file reads whole again")
-    file: x64_executable_bytes(whole.move())
+    assert(x64_executable_complete(^whole) == "", "the image file reads whole again")
+    file: x64_executable_bytes(^^whole)
     expected: x64_image_segments(file)
     assert(plan.failure == "" && expected.failure == "" && plan.segments.len() == expected.segments.len() && plan.high == expected.high && plan.entry == expected.entry, "the entry program's segments are the whole file's")
     all: x64_comptime_symbols(file, file, 0, "", true)
@@ -203,9 +203,9 @@ comptime_bind_unchanged: fn(image: [U8], reference: LinkContext) -> Bool {
     reference: link_context([[U8]]{[U8]{}, again.bytes.move()}, LINK_RUN_BASE)
     ^images: [[U8]]{read.bytes.move()}
     names: [String]{"jet_rt_alloc", "no_such_runtime_symbol"}
-    defined: x64_runtime_image_defines(images, read.gap_at, read.gap, names, [Int]{1, 0, 1})
+    defined: x64_runtime_image_defines(^images, read.gap_at, read.gap, names, [Int]{1, 0, 1})
     assert(defined.len() == 3 && !defined[0] && defined[1] && !defined[2], "the image defines its runtime's `jet_rt_alloc` and no unknown name")
     assert(images.len() == 1 && comptime_bind_unchanged(images[0], reference), "the image goes back unchanged")
     ^absent: [[U8]]{}
-    assert(x64_runtime_image_defines(absent, 0, 0, names, [Int]{0}).len() == 0, "an absent image defines nothing")
+    assert(x64_runtime_image_defines(^absent, 0, 0, names, [Int]{0}).len() == 0, "an absent image defines nothing")
 }

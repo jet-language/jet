@@ -1,4 +1,4 @@
-// Per-test world reset (#7032 n2): test builds emit `test.reset` to drop and
+// Per-test world reset: test builds emit `test.reset` to drop and
 // restore baked mutable globals, reset deferred-start globals, reset registered
 // World sites / module `Shared{X}` holders, and drain `#Memo` caches between
 // tests — while shipped builds (`ir_build_program`) emit zero reset data or
@@ -39,6 +39,7 @@ use {
         TYPE_ID_INT,
         TYPE_ID_UNIT,
         Type,
+        TypeID,
         body_tree_new,
         compiler_threads_single,
         decl_table_add,
@@ -48,6 +49,7 @@ use {
         symbol_intern,
         symbol_table,
         type_intern_syntax,
+        type_none,
     ]
     jet_ir.[
         IRBacktrace,
@@ -77,7 +79,7 @@ priv tgr_checks: fn() -> IRChecks {
     IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Off, keep: false}
 }
 
-priv tgr_fn_body: fn(name: String, key: String, params: [BodyParameter], ret: Type?, body: [Int], tree: ^^BodyTree, memo: Bool) -> FnBody {
+priv tgr_fn_body: fn(name: String, key: String, params: [BodyParameter], ret: TypeID, body: [Int], tree: ^^BodyTree, memo: Bool) -> FnBody {
     FnBody{
         name: name,
         module_name: "demo",
@@ -117,7 +119,7 @@ priv tgr_fn_body: fn(name: String, key: String, params: [BodyParameter], ret: Ty
     }
 }
 
-priv tgr_storage_def: fn(key: String, name: String, ty: Type, value: TComptimeValue, shared_holder: Bool) -> TConstantDef {
+priv tgr_storage_def: fn(key: String, name: String, ty: TypeID, value: TComptimeValue, shared_holder: Bool) -> TConstantDef {
     TConstantDef{
         module_identity: module_none(),
         key: key,
@@ -170,7 +172,7 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     decl_table_index(^decls)
 
     // #Memo(16) cost: fn(x: Int) -[]> Int { return x }
-    x_local: TLocal{name: "x", symbol_id: None, span: span, ty: Type.Int, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: None, mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    x_local: TLocal{name: "x", symbol_id: None, span: span, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: None, persist_ty: type_none(), mutable: false, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
     ^memo_tree: body_tree_new()
     memo_tree.nodes.push(BodyNode{id: 1, kind: NodeKind.Local{local: x_local}, span: span})
     memo_tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_INT})
@@ -178,10 +180,10 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     memo_fn: tgr_fn_body(
         "cost",
         memo_key,
-        [BodyParameter]{BodyParameter{local: x_local, name: "x", span: span, ty: Type.Int, convention: AccessConvention.Read, public_label: "x", zone: ParamZone.Either, default: None, variadic: false}},
-        Val(Type.Int),
+        [BodyParameter]{BodyParameter{local: x_local, name: "x", span: span, ty: TYPE_ID_INT, convention: AccessConvention.Read, public_label: "x", zone: ParamZone.Either, default: None, variadic: false}},
+        TYPE_ID_INT,
         [Int]{0},
-        memo_tree.move(),
+        ^^memo_tree,
         true,
     )
 
@@ -194,8 +196,8 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     //   _: cost(5)
     //   _: cost(5)
     loc: TPanicLoc{file: "demo.jet", source_line: "assert_eq(score, 0)", line: 1, column: 1, caret: 1, function: "test_one", locals: [TPanicLocal]{}}
-    score_local: TLocal{name: "score", symbol_id: Val(score_sym), span: span, ty: Type.Int, generated: false, deref: false, address_lifetime: None, persist_key: Val(score_key), persist_ty: Val(Type.Int), mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
-    items_local: TLocal{name: "items", symbol_id: Val(items_sym), span: span, ty: int_list_ty, generated: false, deref: false, address_lifetime: None, persist_key: Val(items_key), persist_ty: Val(int_list_ty), mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    score_local: TLocal{name: "score", symbol_id: Val(score_sym), span: span, ty: TYPE_ID_INT, generated: false, deref: false, address_lifetime: None, persist_key: Val(score_key), persist_ty: TYPE_ID_INT, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
+    items_local: TLocal{name: "items", symbol_id: Val(items_sym), span: span, ty: int_list_tid, generated: false, deref: false, address_lifetime: None, persist_key: Val(items_key), persist_ty: int_list_tid, mutable: true, string_bytes_source: None, integer_bounds: None, uninit_scalar: false, uninit_fixed: false}
     ^entry_tree: body_tree_new()
     entry_tree.nodes.push(BodyNode{id: 1, kind: NodeKind.ConstRef{symbol: score_sym}, span: span})
     entry_tree.expr_types.push(TExprType{id: 1, ty: TYPE_ID_INT})
@@ -207,7 +209,7 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     entry_tree.expr_types.push(TExprType{id: 4, ty: TYPE_ID_INT})
     entry_tree.nodes.push(BodyNode{id: 5, kind: NodeKind.IntLit{value: 99, width: None}, span: span})
     entry_tree.expr_types.push(TExprType{id: 5, ty: TYPE_ID_INT})
-    entry_tree.nodes.push(BodyNode{id: 6, kind: NodeKind.List{values: [Int]{5}, trait_coercion: None}, span: span})
+    entry_tree.nodes.push(BodyNode{id: 6, kind: NodeKind.List{values: [Int]{5}, trait_coercion: type_none()}, span: span})
     entry_tree.expr_types.push(TExprType{id: 6, ty: int_list_tid})
     entry_tree.nodes.push(BodyNode{id: 7, kind: NodeKind.ConstRef{symbol: cell_sym}, span: span})
     entry_tree.expr_types.push(TExprType{id: 7, ty: shared_int_tid})
@@ -220,8 +222,8 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
             id: 10,
             kind: NodeKind.Call{
                 callee: memo_decl,
-                type_args: [Type]{},
-                args: [BodyCallArg]{BodyCallArg{value: 9, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}},
+                type_args: [TypeID]{},
+                args: [BodyCallArg]{BodyCallArg{value: 9, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}},
             },
             span: span,
         },
@@ -234,8 +236,8 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
             id: 12,
             kind: NodeKind.Call{
                 callee: memo_decl,
-                type_args: [Type]{},
-                args: [BodyCallArg]{BodyCallArg{value: 11, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: None, box_as_trait: None, label: None, spread: false}},
+                type_args: [TypeID]{},
+                args: [BodyCallArg]{BodyCallArg{value: 11, template_items: [SymbolID]{}, borrow: true, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}},
             },
             span: span,
         },
@@ -252,13 +254,13 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
     entry_tree.stmts.push(StmtKind.ExprStmt{value: 8, span: span})
     entry_tree.stmts.push(StmtKind.ExprStmt{value: 10, span: span})
     entry_tree.stmts.push(StmtKind.ExprStmt{value: 12, span: span})
-    entry_fn: tgr_fn_body("test_one", entry_key, [BodyParameter]{}, None, [Int]{0, 1, 2, 3, 4, 5, 6}, entry_tree.move(), false)
+    entry_fn: tgr_fn_body("test_one", entry_key, [BodyParameter]{}, type_none(), [Int]{0, 1, 2, 3, 4, 5, 6}, ^^entry_tree, false)
 
     constants: [TConstantDef]{
-        tgr_storage_def(score_key, "score", Type.Int, TComptimeValue.Int{value: 0}, false),
-        tgr_storage_def(items_key, "items", int_list_ty, TComptimeValue.List{values: [TComptimeValue]{TComptimeValue.Int{value: 1}, TComptimeValue.Int{value: 2}}}, false),
-        tgr_storage_def(cell_key, "cell", shared_int_ty, TComptimeValue.Int{value: 10}, false),
-        tgr_storage_def(counter_key, "counter", shared_int_ty, TComptimeValue.Int{value: 0}, true),
+        tgr_storage_def(score_key, "score", TYPE_ID_INT, TComptimeValue.Int{value: 0}, false),
+        tgr_storage_def(items_key, "items", int_list_tid, TComptimeValue.List{values: [TComptimeValue]{TComptimeValue.Int{value: 1}, TComptimeValue.Int{value: 2}}}, false),
+        tgr_storage_def(cell_key, "cell", shared_int_tid, TComptimeValue.Int{value: 10}, false),
+        tgr_storage_def(counter_key, "counter", shared_int_tid, TComptimeValue.Int{value: 0}, true),
     }
     functions: [FnBody]{memo_fn, entry_fn}
     type_defs: [TTypeDef]{}
@@ -272,9 +274,9 @@ priv tgr_build: fn(as_tests: Bool) -> IRBuildResult {
             checks: [IROutputCheck]{},
             serial: true,
         }
-        return ir_build_tests(functions.move(), decls, symbols.move(), types.move(), type_defs.move(), impls.move(), sources.move(), constants.move(), foreign.move(), harness, tgr_checks())
+        return ir_build_tests(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, harness, tgr_checks())
     }
-    ir_build_program(functions.move(), decls, symbols.move(), types.move(), type_defs.move(), impls.move(), sources.move(), constants.move(), foreign.move(), entry_key, tgr_checks(), compiler_threads_single(), None)
+    ir_build_program(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, entry_key, tgr_checks(), compiler_threads_single(), None)
 }
 
 priv tgr_find_fn: fn(m: IRModule, key: String) -> Int? {
