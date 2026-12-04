@@ -6,7 +6,9 @@
 // notice and `--verbose` name them as granted by argument. A designation
 // grants reading only, of exactly the file it resolves to (or everything
 // beneath a directory) once `..` and symbolic links are followed; it never
-// grants writing, and a denial still wins (E1803 stops the run first). A
+// grants writing: a run whose writes are confined (an `FS.Write("<path>")`
+// row) still may not write a designated path outside them. A denial still
+// wins (E1803 stops the run first). A
 // value an environment variable or a default filled is not designated, and
 // neither is a `String` input that happens to hold a path.
 //
@@ -18,6 +20,7 @@ use {
         CLICommandSchema,
         CLIInputSchema,
         CLIValueKind,
+        EffectScopePaths,
         decode_record,
     ]
     designate_args: core.args
@@ -25,50 +28,58 @@ use {
     designate_sys: core.sys
 }
 
-// One path the command line names: the input's `--flag`, the path as typed,
-// and the file or directory it resolves to.
+// One path the command line names: the path as typed, and its `--verbose`
+// line (`jet run: reading /work/notes.txt is granted by argument (--input
+// notes.txt)`), naming the file or directory it resolves to and the input
+// that typed it.
 JetCLIDesignation: struct {
-    flag: String,
     typed: String,
-    path: String,
+    verbose: String,
 }
-
-// The `--verbose`, `--quiet` and `--color` inputs a `standard` `#CLI` entry
-// has before its own (core.cli).
-JET_CLI_DESIGNATE_STANDARD_TABLE: "i4f----7:verbose1:vi4f----5:quiet1:qi3-----5:color0:1:34:auto6:always5:never"
 
 // The designations of a run of the program whose command record is `record`
 // with `program_args` after its name. Empty when the program has no `#CLI`
 // entry, or when its parse would print help or a refusal instead of running;
-// a typed path that names nothing designates nothing.
-jet_cli_designations: fn(record: [U8], program_args: [String]) -> [JetCLIDesignation] {
+// a typed path that names nothing designates nothing. When `scope` confines
+// the run's reads, each designated path joins `scope.read`; an empty read
+// list stays empty, since a run whose reads are not confined already reads
+// them. `scope.write` is never touched: a designation grants no writing.
+jet_cli_designations: fn(record: [U8], program_args: [String], scope: ^EffectScopePaths) -> [JetCLIDesignation] {
     ^designations: [JetCLIDesignation]{}
     if record.len() == 0 { return designations }
     schema: decode_record(record[0..<record.len()]) !! return designations
     if !jet_cli_designate_has_path(schema) { return designations }
     ^argv: [String]{"program"}
-    loop arg in program_args { argv.push(arg.copy()) }
+    jet_cli_push_program_args(^argv, program_args)
     spec: designate_args.cli_spec(jet_cli_designate_table(schema), "", "", schema.standard, jet_cli_designate_envs(schema))
     parsed: if jet_cli_designate_has_float(schema) { designate_args.cli_parse_spec_float(spec, argv) } else { designate_args.cli_parse_spec(spec, argv) }
     if designate_args.cli_status(parsed) >= 0 { return designations }
     command: designate_args.cli_command_name(parsed)
-    ^inputs: schema.inputs.copy()
+    ^paths: [String]{}
+    loop input in schema.inputs { jet_cli_designate(^designations, ^paths, parsed, input) }
     loop sub in schema.commands {
         if sub.name == command {
-            loop input in sub.inputs { inputs.push(input.copy()) }
+            loop input in sub.inputs { jet_cli_designate(^designations, ^paths, parsed, input) }
         }
     }
-    loop input in inputs {
-        if input.value_kind() != CLIValueKind.Path || !designate_args.cli_typed(parsed, input.flag) { skip }
-        typed: designate_args.cli_value(parsed, input.flag) ?? skip
-        path: designate_files.canonicalize(typed) !! skip
-        ^seen: false
-        loop held in designations {
-            if held.path == path { seen = true }
+    if scope.read.len() > 0 {
+        loop path in paths.move() {
+            if !scope.read.contains(path) { scope.read.push(path) }
         }
-        if !seen { designations.push(JetCLIDesignation{flag: input.flag.copy(), typed: typed, path: path}) }
     }
     designations
+}
+
+// The designation of `input` when it is a `Path` the command line `parsed`
+// typed and that resolves to a path not designated yet (`paths`, in order).
+jet_cli_designate: fn(designations: ^[JetCLIDesignation], paths: ^[String], parsed: designate_args.CLIParsed, input: CLIInputSchema) {
+    if input.value_kind() != CLIValueKind.Path || !designate_args.cli_typed(parsed, input.flag) { return }
+    typed: designate_args.cli_value(parsed, input.flag) ?? return
+    path: designate_files.canonicalize(typed) !! return
+    if paths.contains(path) { return }
+    verbose: "jet run: reading {path} is granted by argument (--{input.flag} {typed})"
+    designations.push(JetCLIDesignation{typed: typed, verbose: verbose})
+    paths.push(path)
 }
 
 // Whether any input of the root or a command is a `Path`.
@@ -98,9 +109,11 @@ jet_cli_designate_has_float: fn(schema: CLICommandSchema) -> Bool {
 
 // The `core.args` cli_spec table of `schema`: the standard inputs, the
 // root's inputs, then each command and its inputs. A choice reads as text
-// and defaults are left out: neither changes which inputs argv typed.
+// and defaults are left out: neither changes which inputs argv typed. A
+// `standard` `#CLI` entry has the `--verbose`, `--quiet` and `--color`
+// inputs before its own (core.cli).
 jet_cli_designate_table: fn(schema: CLICommandSchema) -> String {
-    ^table: if schema.standard { JET_CLI_DESIGNATE_STANDARD_TABLE } else { "" }
+    ^table: if schema.standard { "i4f----7:verbose1:vi4f----5:quiet1:qi3-----5:color0:1:34:auto6:always5:never" } else { "" }
     loop input in schema.inputs { table = "{table}{jet_cli_designate_input(input)}" }
     loop sub in schema.commands {
         table = "{table}c{jet_cli_designate_field(sub.name)}0:"
@@ -144,30 +157,10 @@ jet_cli_designate_envs: fn(schema: CLICommandSchema) -> [String?] {
     envs
 }
 
-// The paths a confined run may read once the command line's designations
-// join `scope` (jet_cli_run_read_scope). An empty scope stays empty: a run
-// whose reads are not confined already reads them.
-jet_cli_designated_scope: fn(scope: [String], designations: [JetCLIDesignation]) -> [String] {
-    // copy: the launch owns its scope.
-    ^paths: scope.copy()
-    if paths.len() == 0 { return paths }
-    loop designation in designations {
-        if !paths.contains(designation.path) { paths.push(designation.path.copy()) }
-    }
-    paths
-}
-
 // `reading `notes.txt``, `reading `notes.txt` and `data/``: the typed
 // paths, for the notice's `is granted by argument` clause. Reading is all a
 // designation grants, so the clause says so.
 jet_cli_designated_words: fn(designations: [JetCLIDesignation]) -> String {
     typed: [loop designation in designations { "`{designation.typed}`" }]
     "reading {jet_cli_and_list(typed)}"
-}
-
-// `jet run: reading /work/notes.txt is granted by argument (--input
-// notes.txt)`: one `--verbose` line per designation, naming the path it
-// resolved to and the input that typed it.
-jet_cli_designated_verbose: fn(designations: [JetCLIDesignation]) -> [String] {
-    [loop designation in designations { "jet run: reading {designation.path} is granted by argument (--{designation.flag} {designation.typed})" }]
 }

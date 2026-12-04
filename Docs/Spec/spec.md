@@ -3900,7 +3900,12 @@ programs, which this list does not limit". The floor, `IO`, `Mem.Alloc` and
 `Mem`, `Time.Wait`, `Unsafe`). Reading the task context is no effect and
 needs no grant. The floor covers output, ordinary allocation and argument
 reads, and carries no power the shell has not already given the process. It
-never covers the `Exec` root, which also starts processes.
+never covers the `Exec` root, which also starts processes. Two more basics
+need no grant beyond the `FS` effect their call already names: reading a
+path the command line designates (below), even in a run whose reads are
+confined, and the run's own temporary folder (below). Neither is a floor
+right: the notice still names the `FS` effect, a designation never grants
+writing, and a `deny` refuses both.
 
 The notice repeats whenever the effect set changes, and only then. Jet
 records the last effect set it named for each entry under
@@ -3914,8 +3919,13 @@ on stderr whose `effects` field lists the noticed rights, beside
 `required_effects`, on every run with an effect to name.
 `-A` (`--allow-all`) acknowledges every effect and hides
 the notice. `--allow R` acknowledges `R`, leaving it out of the notice; a
-scoped right (`--allow 'FS.Read("data/")'`) still confines the run through the host sandbox,
-and so does the same right in the package's `authority.allow` row.
+scoped right still confines the run through the host sandbox, and so does
+the same right in the package's `authority.allow` row. `--allow
+'FS.Read("data/")'` confines the run's reads to `data/`, and `--allow
+'FS.Write("data/")'` its writes: a write anywhere else, a file the command
+line designates included, is refused. A run confined this way writes no
+other path, its own temporary folder included.
+An unscoped `FS`, `FS.Write` or `-A` leaves writes unconfined.
 `--deny R` wins over every grant: a run that reaches a denied effect stops
 with E1803 before host state changes. A host read that runs under another
 effect's row is denied only as [host-reads.md](Reference/host-reads.md)
@@ -3994,7 +4004,8 @@ resolves to, or everything beneath a directory. A run whose reads are
 confined (a scoped `FS.Read("<path>")` in `--allow` or in the package's
 `authority.allow` row) may also read each designated path and nothing else
 new; the host sandbox still refuses a sibling. A designation never grants
-writing, a value an environment variable or a default filled designates
+writing: a run whose writes are confined (`FS.Write("<path>")`) is refused
+a write of a designated path outside them. A value an environment variable or a default filled designates
 nothing, a `String` input that holds a path designates nothing, a typed path
 that names nothing designates nothing, and a `deny` still wins: `--deny
 FS.Read` stops the run with E1803. The notice names the designated paths as

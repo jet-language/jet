@@ -8,7 +8,9 @@ use {
         ByteSize,
         Span,
         diagnostic_with_source_path,
+        EffectScopePaths,
         effect_scope_read_paths,
+        effect_scope_write_paths,
     ]
     jet_lexer.[
         TOKEN_BLOCK_COMMENT,
@@ -497,19 +499,26 @@ jet_driver_parent_path: fn(path: String) -> String {
     if parent.len() == 0 { "/" } else { parent }
 }
 
-// The absolute paths a package's `FS.Read("<path>")` grants among `allow`
-// confine its runs' reads to (effect_scope_read_paths over the canonical
+// The absolute paths a package's `FS.Read("<path>")` and `FS.Write("<path>")`
+// grants among `allow` confine its runs' reads and writes to
+// (effect_scope_read_paths and effect_scope_write_paths over the canonical
 // rights), each resolved against `directory`, the directory holding its
 // manifest, so the grant names the same files wherever a run starts. An
 // absolute path is kept as written.
-jet_driver_package_read_scope: fn(allow: [String]?, directory: String) -> [String] {
+jet_driver_package_scope: fn(allow: [String]?, directory: String) -> EffectScopePaths {
     written: allow ?? [String]{}
     ^rights: [String]{}
     loop name in written {
         if authority_parse_right(name) == .Val(right) { rights.push(right) }
     }
+    EffectScopePaths{read: jet_driver_package_scope_paths(effect_scope_read_paths(rights), directory), write: jet_driver_package_scope_paths(effect_scope_write_paths(rights), directory)}
+}
+
+// `paths`, the written paths of one access's grants, each resolved against
+// `directory` (jet_driver_package_scope).
+jet_driver_package_scope_paths: fn(paths: ^^[String], directory: String) -> [String] {
     ^scope: [String]{}
-    loop path in effect_scope_read_paths(rights) {
+    loop path in paths.move() {
         resolved: jet_driver_dependency_path(directory, path)
         if {
             path.starts_with("/") -> scope.push(path)

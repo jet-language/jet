@@ -2,7 +2,7 @@
 // door, carry out its plan, and write the bytes. The process entry passes
 // argv without the program name and exits with the returned status.
 use {
-    jet_foundation.[interner, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE, TEST_SETTINGS_ENV]
+    jet_foundation.[interner, EffectScopePaths, EXIT_ICE, JET_BUILD_DEFAULT_PROFILE, TEST_SETTINGS_ENV]
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
@@ -3026,14 +3026,15 @@ jet_cli_finish: fn(output: JetDriverVerbOutput, trace_sink: JetCLITraceSink?{Non
 // Launching its own path again runs it the way it runs now: this jet, this
 // profile and build-option flags, this invocation's authority
 // (`jet run [--profile …] [-O0|-O1|-O2] [--log …] [--deep-checks-in …] [--gate …] [-A] [--allow …] [--deny …]`).
-// A run confined by `FS.Read("<path>")` grants, its package's or this
-// invocation's (jet_cli_merged_read_scope), reads only the paths of
-// `read_scope`, and JET_READ_SCOPE names them, so the runtime's refusal of
-// any other read names the grant.
-jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], vars: [JetCLIEnvVar]) -> X64Launch {
+// A run confined by `FS.Read("<path>")` or `FS.Write("<path>")` grants, its
+// package's or this invocation's (jet_cli_merged_scope), reads or writes
+// only the paths of `scope` (Loader.jet x64_confine), and JET_READ_SCOPE
+// names its read paths, so the runtime's refusal of any other read names
+// the grant.
+jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: [JetCLIEnvVar]) -> X64Launch {
     executable: cli_files.absolute(file) !! file
     ^argv: [String]{executable}
-    loop argument in program_args { argv.push(argument.copy()) }
+    jet_cli_push_program_args(^argv, program_args)
     ^relaunch: [String]{cli_sys.executable(), "run"}
     if options.profile != "" { relaunch.extend([String]{"--profile", options.profile.copy()}) }  // copy: the options keep their profile.
     loop choice in options.written {
@@ -3052,10 +3053,17 @@ jet_cli_launch_plan: fn(file: String, program_args: [String], options: BuildOpti
         if rows.deny.len() > 0 { relaunch.extend([String]{"--deny", rows.deny.join(",")}) }
     }
     ^env_vars: vars
-    if read_scope.len() > 0 {
-        env_vars.push(JetCLIEnvVar{name: ENV_JET_READ_SCOPE, value: read_scope.join(", ")})
+    if scope.read.len() > 0 {
+        env_vars.push(JetCLIEnvVar{name: ENV_JET_READ_SCOPE, value: scope.read.join(", ")})
     }
-    X64Launch{argv: argv, env: jet_cli_launch_env(env_vars), executable: executable, name: jet_cli_stem(file), relaunch: relaunch, parent_death: true, read_scope: read_scope}
+    X64Launch{argv: argv, env: jet_cli_launch_env(env_vars), executable: executable, name: jet_cli_stem(file), relaunch: relaunch, parent_death: true, scope: scope}
+}
+
+// `argv` with a copy of each of `program_args` after it: a launch's argv
+// after its program's path (jet_cli_launch_plan), and the command line
+// Designate.jet parses as the program's generated entry would.
+jet_cli_push_program_args: fn(argv: ^[String], program_args: [String]) {
+    loop argument in program_args { argv.push(argument.copy()) }
 }
 
 // The environment of an observed run (`jet run --observe`, `jet perf test`):
@@ -3120,7 +3128,7 @@ jet_cli_perf_samples_image: fn(executable: X64Executable) {
 // (jet_cli_launch). `json` is `jet run --json`'s.
 JetCLIRunStep: enum {
     Output(output: JetDriverVerbOutput),
-    Launch(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool, authorized_files: [String], dev_mode: Bool, dev_no_capture: Bool),
+    Launch(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, authorized_files: [String], dev_mode: Bool, dev_no_capture: Bool),
 }
 
 // Finish `step` on this thread: run its program (jet_cli_launch) with the
@@ -3135,7 +3143,7 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
     ^result: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if step.move() == {
         .Output(output) -> { result = output }
-        .Launch(executable, file, binary, program_args, options, invocation, read_scope, verbose, color, json, authorized_files, dev_mode, dev_no_capture) -> {
+        .Launch(executable, file, binary, program_args, options, invocation, scope, verbose, color, json, authorized_files, dev_mode, dev_no_capture) -> {
             ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
             jet_cli_discovery_counters(discovery)
             if json { vars.push(JetCLIEnvVar{name: ENV_JET_RUN_JSON, value: "1"}) }
@@ -3146,24 +3154,24 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
             ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
             if {
                 options.record != "" -> {
-                    output = jet_cli_run_recorded(executable, file, program_args, options, invocation, read_scope, ^^vars, color)
+                    output = jet_cli_run_recorded(executable, file, program_args, options, invocation, scope, ^^vars, color)
                 }
                 dev_mode -> {
                     dev_cap: jet_cli_dev_capture_begin(file, authorized_files, options, dev_no_capture)
                     if {
                         dev_cap.active -> {
                             vars.push(JetCLIEnvVar{name: JET_CLI_REPLAY_TIME_ENV, value: "{dev_cap.time_ms}"})
-                            output = jet_cli_launch_child_wait(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color)
+                            output = jet_cli_launch_child_wait(executable, file, binary, program_args, options, invocation, scope, vars, verbose, color)
                             jet_cli_dev_capture_finish(^^dev_cap, output.exit_code)
                         }
                         else -> {
                             jet_cli_dev_capture_record_skip(dev_cap)
-                            output = jet_cli_launch(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color)
+                            output = jet_cli_launch(executable, file, binary, program_args, options, invocation, scope, vars, verbose, color)
                         }
                     }
                 }
                 else -> {
-                    output = jet_cli_launch(executable, file, binary, program_args, options, invocation, read_scope, vars, verbose, color)
+                    output = jet_cli_launch(executable, file, binary, program_args, options, invocation, scope, vars, verbose, color)
                 }
             }
             if {
@@ -3177,8 +3185,8 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
 
 // Run a linked executable in a child process and wait for its exit so post-run
 // persistence (such as `jet dev --no-watch` safe capture) always executes.
-jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, read_scope, vars)
+jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
+    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, vars)
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
     ^reason: loaded.failure
@@ -3230,8 +3238,8 @@ jet_cli_discovery_counters: fn(discovery: WorkspaceDeclarationCache) {
 // memory refused, its address range taken) it is written to the file
 // `binary` and runs from there; `--verbose` says why. Returns only when jet
 // must report or exit itself.
-jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, read_scope, vars)
+jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
+    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, vars)
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
     ^reason: loaded.failure
@@ -3290,13 +3298,13 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
 // `.jet/replays/NAME.jetproof-replay` that `jet debug --replay NAME` re-runs.
 // The recording binds the entry before its run starts, so a bad or taken
 // NAME refuses with nothing run; jet then ends as the program ended.
-jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], vars: ^^[JetCLIEnvVar], color: Bool) -> JetDriverVerbOutput {
+jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: ^^[JetCLIEnvVar], color: Bool) -> JetDriverVerbOutput {
     recording: jet_cli_replay_record_begin(file, [String]{file}, options.record, options.profile, options.settings) !! return jet_cli_prove_refused(err, color, false)
     scratch: cli_files.temp_dir("jet-record") !! return jet_cli_launch_failed("couldn't create the recording's scratch directory: {err:Debug}", color)
     log: cli_files.join(scratch.path, "sync.log")
     ^recorded: vars.move()
     recorded.push(JetCLIEnvVar{name: ENV_JET_RECORD, value: cli_files.join(scratch.path, "sync.log")})
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, read_scope, recorded)
+    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, recorded)
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
     ^failure: loaded.failure
@@ -3361,7 +3369,7 @@ jet_cli_native_source: fn(file: String, level: Int, run: Bool, program_args: [St
     if !run { return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} }
     ^argv_run: [String]{binary}
     loop argument in program_args { argv_run.push(argument.copy()) }
-    launch: X64Launch{argv: argv_run, env: None, executable: binary, name: stem, relaunch: [String]{}, parent_death: false, read_scope: [String]{}}
+    launch: X64Launch{argv: argv_run, env: None, executable: binary, name: stem, relaunch: [String]{}, parent_death: false, scope: EffectScopePaths{}}
     jet_cli_launch_failed(x64_file_exec(binary, launch), color)
 }
 
@@ -3445,17 +3453,17 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
         used: jet_cli_sorted_set(result.entry_effects)
         listed: if used.len() == 0 { "none" } else { used.join(", ") }
         cli_term.eprint("jet run: effects used: {listed}")
-        loop line in jet_cli_designated_verbose(designations) { cli_term.eprint(line) }
+        loop designation in designations { cli_term.eprint(designation.verbose) }
     }
     jet_cli_build_binary(file, jet_cli_stem(file), "run", color, options, result, inputs, snapshot, invocation, [X64DebugSource]{})
 }
 
 // `jet run <file>`: build it (jet_cli_run_build), then hand its program to
-// the main thread (jet_cli_run_step). A confined run may also read the paths
-// its command line designates (jet_cli_run_launch_scope).
+// the main thread (jet_cli_run_step). A run whose reads are confined may
+// also read the paths its command line designates (jet_cli_designations).
 jet_cli_run_result: fn(file: String, source: String, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, program_args: [String], invocation: JetCLIInvocationAuthority?, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot, dev_mode: Bool{false}, dev_no_capture: Bool{false}) -> JetCLIRunStep {
-    designations: jet_cli_designations(result.command_record, program_args)
-    read_scope: jet_cli_run_launch_scope(result, invocation, designations)
+    ^scope: jet_cli_run_launch_scope(result, invocation)
+    designations: jet_cli_designations(result.command_record, program_args, ^scope)
     ^authorized_files: [String]{}
     if dev_mode {
         loop root in snapshot.roots {
@@ -3465,16 +3473,16 @@ jet_cli_run_result: fn(file: String, source: String, color: Bool, options: Build
     built: jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations)
     if built.move() == {
         .Failed(failure) -> JetCLIRunStep.Output{output: failure}
-        .Image(executable, path) -> JetCLIRunStep.Launch{executable: executable.move(), file: file, binary: path, program_args: program_args, options: options, invocation: invocation, read_scope: read_scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture}
+        .Image(executable, path) -> JetCLIRunStep.Launch{executable: executable.move(), file: file, binary: path, program_args: program_args, options: options, invocation: invocation, scope: scope, verbose: verbose, color: color, json: json, authorized_files: authorized_files, dev_mode: dev_mode, dev_no_capture: dev_no_capture}
     }
 }
 
-// The paths a run of the compiled `result` may read under `invocation`
-// (jet_cli_run_read_scope), with the paths its command line designates when
-// those reads are confined (jet_cli_designated_scope); empty when its reads
-// are not confined.
-jet_cli_run_launch_scope: fn(result: JetDriverCompileResult, invocation: JetCLIInvocationAuthority?, designations: [JetCLIDesignation]) -> [String] {
-    jet_cli_designated_scope(jet_cli_run_read_scope(jet_cli_policy_authority([String]{}, result.authority_policy), invocation), designations)
+// The paths a run of the compiled `result` may read and write under
+// `invocation` (jet_cli_run_scope), before its command line's designations
+// join its reads (jet_cli_designations); a list is empty when that access
+// is not confined.
+jet_cli_run_launch_scope: fn(result: JetDriverCompileResult, invocation: JetCLIInvocationAuthority?) -> EffectScopePaths {
+    jet_cli_run_scope(jet_cli_policy_authority([String]{}, result.authority_policy), invocation)
 }
 
 jet_cli_compile_run: fn(file: String, entry: String?, source: String, color: Bool, options: BuildOptions, verbose: Bool, json: Bool, threads: Int?, program_args: [String], invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?, finish: Bool{true}, dev_mode: Bool{false}, dev_no_capture: Bool{false}) -> JetCLIRunStep Err! {
@@ -5742,9 +5750,9 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                                 cli_term.eprint(refusal.stderr)
                             }
                             .Checked(result, inputs, snapshot) -> {
-                                designations: jet_cli_designations(result.command_record, program_args)
-                                read_scope: jet_cli_run_launch_scope(result, invocation, designations)
-                                child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations), file, program_args, None, options, invocation, read_scope, verbose, color, json)
+                                ^scope: jet_cli_run_launch_scope(result, invocation)
+                                designations: jet_cli_designations(result.command_record, program_args, ^scope)
+                                child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations), file, program_args, None, options, invocation, scope, verbose, color, json)
                             }
                         }
                     }
@@ -5823,10 +5831,10 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                         if configured { cli_term.eprint(refusal.stderr) }
                     }
                     .Checked(result, inputs, snapshot) -> {
-                        designations: jet_cli_designations(result.command_record, program_args)
-                        read_scope: jet_cli_run_launch_scope(result, invocation, designations)
+                        ^scope: jet_cli_run_launch_scope(result, invocation)
+                        designations: jet_cli_designations(result.command_record, program_args, ^scope)
                         if configured {
-                            child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations), file, program_args, config.port, options, invocation, read_scope, verbose, color, json)
+                            child = jet_cli_dev_start(jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations), file, program_args, config.port, options, invocation, scope, verbose, color, json)
                         }
                         read = result.comptime_inputs.move()
                     }
@@ -5915,8 +5923,8 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
             }
             .Checked(result, inputs, snapshot) -> {
                 read = result.comptime_inputs.copy()
-                designations: jet_cli_designations(result.command_record, program_args)
-                read_scope: jet_cli_run_launch_scope(result, invocation, designations)
+                ^scope: jet_cli_run_launch_scope(result, invocation)
+                designations: jet_cli_designations(result.command_record, program_args, ^scope)
                 if configured {
                     ^authorized_files: [String]{}
                     loop snap_root in snapshot.roots {
@@ -5925,7 +5933,7 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
                     dev_cap: jet_cli_dev_capture_begin(file, authorized_files, options, dev_no_capture)
                     replay_time_ms: if dev_cap.active { Int?{Val(dev_cap.time_ms)} } else { Int?{None} }
                     built: jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations)
-                    child = jet_cli_dev_start(built, file, program_args, config.port, options, invocation, read_scope, verbose, color, json, replay_time_ms: replay_time_ms)
+                    child = jet_cli_dev_start(built, file, program_args, config.port, options, invocation, scope, verbose, color, json, replay_time_ms: replay_time_ms)
                     if {
                         dev_cap.active -> { jet_cli_dev_capture_finish(^^dev_cap, 0) }
                         else -> { jet_cli_dev_capture_record_skip(dev_cap) }
@@ -5978,13 +5986,13 @@ JetCLIDevChild: enum {
 
 // Start `jet dev`'s program from its build `built` (a failed build prints
 // its report; jet_cli_dev_launch runs a built one).
-jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
+jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
     if built == {
         .Failed(output) -> {
             cli_term.eprint(output.stderr)
             JetCLIDevChild.Idle
         }
-        .Image(executable, binary) -> jet_cli_dev_launch(executable, binary, file, program_args, port, options, invocation, read_scope, verbose, color, json, replay_time_ms: replay_time_ms)
+        .Image(executable, binary) -> jet_cli_dev_launch(executable, binary, file, program_args, port, options, invocation, scope, verbose, color, json, replay_time_ms: replay_time_ms)
     }
 }
 
@@ -5994,7 +6002,7 @@ jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], 
 // JET_DEV=1 (a web app then picks a free port and reloads its pages,
 // Core/Web/Web.jet __app_listen), under `--json` JET_RUN_JSON, and `port`,
 // the dev server's (JET_DEV_PORT).
-jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, read_scope: [String], verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
+jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
     ^discovery: WorkspaceDeclarationCache.new()
     ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
     vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"})
@@ -6006,7 +6014,7 @@ jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, 
         vars.push(JetCLIEnvVar{name: ENV_JET_DEV_PORT, value: "{number}"})
         cli_term.eprint("jet dev: dev server port {number} ({ENV_JET_DEV_PORT})")
     }
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, read_scope, vars)
+    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, vars)
     loaded: x64_executable_load(executable)
     ^reason: loaded.failure
     if reason == "" {

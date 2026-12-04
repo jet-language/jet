@@ -3,10 +3,15 @@
 # beside the read the argument grants, and `--deny FS.Write` refuses the run
 # with E1803 before anything runs, leaving notes.txt unchanged, on the
 # default tier and on --release. Acknowledging only the read leaves the write
-# in the notice.
+# in the notice. A run whose writes `--allow 'FS.Write("./data")'` confines
+# writes only inside ./data: the host sandbox refuses the write of the
+# designated notes.txt beside it and leaves it unchanged, on the default tier
+# and on --release, while a file inside ./data is stamped.
 fixture: CLIPathDesignationExactWrite.fixture
+requires: os:unix
 env: NO_COLOR=1
 env: XDG_CACHE_HOME={work}/cache
+mkdir: data
 step notice: jet run stamp.jet notes.txt
 exit: 0
 stdout: = "stamped\n" # with no deny the write runs
@@ -30,3 +35,18 @@ exit: 1 # release: the denied write stops the run
 stdout: = "" # release: no user code ran
 stderr: ~ "`FS.Write`" # release: the refusal names the denied right
 file: notes.txt = "three apples\n" # release: the designated file is unchanged
+step write_confined: jet run --allow 'FS.Write("./data")' stamp.jet notes.txt
+exit: 0
+stdout: ~ "write: Permission denied." # the host sandbox refuses a write outside the write scope
+stdout: !~ "stamped" # the stamp never lands
+file: notes.txt = "three apples\n" # the designation grants no write: the file is unchanged
+step write_confined_release: jet run --release --allow 'FS.Write("./data")' stamp.jet notes.txt
+exit: 0
+stdout: ~ "write: Permission denied." # release: the write outside the write scope is refused
+stdout: !~ "stamped" # release: the stamp never lands
+file: notes.txt = "three apples\n" # release: the designated file is unchanged
+write: data/inside.txt = "one pear\n"
+step write_inside: jet run --allow 'FS.Write("./data")' stamp.jet data/inside.txt
+exit: 0
+stdout: = "stamped\n" # a write inside the write scope runs
+file: data/inside.txt = "one pear\nstamped\n" # the file inside ./data is stamped
