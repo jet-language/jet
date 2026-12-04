@@ -230,7 +230,7 @@ directory is test-only, and the inventory marks it so: its kernel may name
 only `*Tests.jet` test files, and a shipped package's kernel may not name a
 file in a `Tests/` tree. The ratchet refuses either.
 
-<!-- memory-kernel:outside 4 -->
+<!-- memory-kernel:outside 0 -->
 <!-- unsafe-ratchet:begin -->
 <!-- unsafe-ratchet:data
 {
