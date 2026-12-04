@@ -1,0 +1,71 @@
+Resource: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("close {self.name}") }
+    }
+}
+
+#Error
+Refused: struct<T> { value: T }
+
+Slot: struct { held: Resource? }
+
+// Keeps the first Resource; refuses every later one, handing it back inside
+// the failure.
+put: fn(slot: ^Slot, r: ^^Resource) -> Int Refused<Resource>! {
+    if slot.held == None {
+        slot.held = Val(r)
+        return 1
+    }
+    Err(Refused{value: r})
+}
+
+// `!` passes the failure on unchanged.
+forward: fn(slot: ^Slot, r: ^^Resource) -> Int Refused<Resource>! {
+    put(^slot, r)!
+}
+
+// `!` converts the failure to the default Err.
+converted: fn(slot: ^Slot, r: ^^Resource) -> Int Err! {
+    put(^slot, r)!
+}
+
+adopt: fn(r: ^^Resource) { print("adopted {r.name}") }
+
+// A fallback that reads the failure and leaves.
+leaving: fn(slot: ^Slot) {
+    n: put(^slot, Resource{name: "leaving"}) !! {
+        print("leave {err.value.name}")
+        return
+    }
+    print("unreached {n}")
+}
+
+run: fn() {
+    ^slot: Slot{held: None}
+    a: put(^slot, Resource{name: "first"}) !! 0
+    print("a {a}")
+    m: put(^slot, Resource{name: "second"}) !! 0
+    print("m {m}")
+    f: forward(^slot, Resource{name: "third"}) !! 0
+    print("f {f}")
+    c: converted(^slot, Resource{name: "fourth"}) !! 0
+    print("c {c}")
+    r: put(^slot, Resource{name: "read"}) !! {
+        print("read {err.value.name}")
+        0
+    }
+    print("r {r}")
+    t: put(^slot, Resource{name: "taken"}) !! {
+        adopt(err.value.move())
+        0
+    }
+    print("t {t}")
+    loop i in 0..<2 {
+        d: put(^slot, Resource{name: "loop {i}"}) !! skip
+        print("unreached {d}")
+    }
+    leaving(^slot)
+    print("end")
+}

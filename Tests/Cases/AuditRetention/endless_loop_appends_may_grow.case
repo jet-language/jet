@@ -1,0 +1,30 @@
+# A `loop` that no `break` leaves and no `return` inside ends, appending to
+# a collection that outlives one turn (here its caller's lists, reached
+# through its parameters), is one row per collection at the loop, marked
+# `may grow`: whether the loop runs forever is not decidable, so JSON reads
+# `exact: false`. A list declared inside the loop starts empty each turn,
+# and a loop a `break` leaves ends by itself, so neither is listed.
+fixture: LoopStores.fixture
+env: NO_COLOR=1
+step: jet run {work}/main.jet
+exit: 0
+stdout: line = "drained 4"
+
+step: jet audit retention {work}/main.jet
+exit: 0
+stdout: line = "unbounded stores: 2"
+stdout: count "kind=loop" = 2 # one row per outer list the endless loop appends to
+stdout: count "may grow" = 2 # a loop row is never exact
+stdout: line ^= "main.jet:5:5  kind=loop  name=events  type=" # the parameter's list, at the loop
+stdout: line ^= "main.jet:5:5  kind=loop  name=seen  type=" # the second parameter's list, at the same loop
+stdout: !~ "name=batch" # declared inside the loop, so it starts empty each turn
+stdout: !~ "name=queue" # the loop a `break` leaves ends by itself
+
+step: jet audit retention --json {work}/main.jet
+exit: 0
+stdout: machine-output = [status]
+json: stdout doc $.stores #= 2
+json: stdout doc $.stores[0].kind = "loop"
+json: stdout doc $.stores[0].exact = false
+json: stdout doc $.stores[1].kind = "loop"
+json: stdout doc $.stores[1].exact = false

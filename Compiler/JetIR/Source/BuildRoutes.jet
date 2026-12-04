@@ -1033,8 +1033,10 @@ ir_allocator_family: fn(m: IRModule, p: IRProgram, receiver: TypeID) -[]> String
 // value moves into the reservation and the checked AllocatorView reads it
 // there without owning it; a `try_alloc`'s Ok carries that view in a view
 // Result (ir_view_result), which owns it no more than the view does. A
-// refused try_alloc drops the payload and answers `Err(AllocError)` naming
-// the requested bytes and the allocator.
+// refused try_alloc ends the payload it was handed, as `consume(value)`
+// would: a value that closes closes once (ir_close_fresh), then drops, and
+// the call answers `Err(AllocError)` naming the requested bytes and the
+// allocator.
 ir_allocator_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, operation: BodyHandleOp, args: [Int], span: Span) -> Int {
     receiver_ty: ir_ty(^m, p, b, receiver)
     allocator: ir_allocator_family(m, p, receiver_ty) ?? return ir_fail_slot(^b, span, "allocator method on {ir_type_name(m, p, receiver_ty)}")
@@ -1092,8 +1094,9 @@ ir_allocator_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, r
     refused: ir_bool_op(p, ^m, ^b, IROp.Eq, reserved, nil)
     result: ir_fresh_temp(m, ^b, result_row)
     ir_open_if(^b.f, refused, b.line)
-    if owned >= 0 && b.fresh[owned] && ir_has_drop(m, b, owned) {
-        ir_emit(^b.f, IROp.Drop, -1, owned, -1, -1, b.line)
+    if owned >= 0 && b.fresh[owned] {
+        if !ir_close_fresh(^m, p, ^b, owned, span) { return -1 }
+        if ir_has_drop(m, b, owned) { ir_emit(^b.f, IROp.Drop, -1, owned, -1, -1, b.line) }
     }
     requested: ir_runtime(^m, ^b, "jet_int_owned_from_i64", [Int]{bytes}, int_row)
     string_row: ir_string_row(^m)

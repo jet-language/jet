@@ -1,0 +1,42 @@
+use core.mem
+
+Resource: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("close {self.name}") }
+    }
+}
+
+make: fn(name: String) -> Resource { Resource{name: name} }
+
+// A full Pool refuses each later value: the refusal closes the value it was
+// handed, once, before the Err reaches the caller.
+pooled: fn() {
+    pool: mem.Pool.new(slots: 1)
+    if pool.try_alloc(make("kept")) == .Ok(value) { print("got {value.name}") }
+    loop i in 0..<3 {
+        if pool.try_alloc(make("rejected {i}")) == {
+            .Ok(value) -> { print("got {value.name}") }
+            .Err(error) -> { print("refused {error.allocator}") }
+        }
+    }
+    named: make("named")
+    if pool.try_alloc(named) == .Err(error) { print("refused {error.allocator} again") }
+    close(pool)
+    print("pool done")
+}
+
+// A Fixed buffer too small for the value refuses it the same way.
+fixed_case: fn() {
+    fixed: mem.Fixed.new(size: 8)
+    if fixed.try_alloc(make("too big")) == .Err(error) { print("refused {error.allocator} {error.requested_bytes}") }
+    close(fixed)
+    print("fixed done")
+}
+
+run: fn() {
+    pooled()
+    fixed_case()
+    print("end")
+}

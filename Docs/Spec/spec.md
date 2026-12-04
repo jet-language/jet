@@ -1475,7 +1475,8 @@ callee), the key holds every field and every key the program reads; every
 current field (`deadline`, `thread`) has an equality. A function that can read
 a key whose type has no equality keeps no results: its body runs on every
 call.
-Its default bound is 128 entries; `#Memo(bound: none)` makes it unbounded.
+Its default bound is 128 entries; `#Memo(bound: none)` makes it unbounded,
+and `jet audit retention` lists each such cache.
 `name.cache()` reads hits, misses, size, and bound from that same result store,
 including before the first call. The shared Prelude owns eviction and counters;
 emitters only marshal the checked function identity, argument key, and bound.
@@ -4758,6 +4759,15 @@ unbuilt:
   back-edges, built and proven by
   [`Examples/Memory/Shared/SharedWeakCycle.jet`](../../Examples/Memory/Shared/SharedWeakCycle.jet).
 - **Memory ledger**: `jet audit memory` reads exercised unsafe-sentry ledgers.
+- **Unbounded stores**: `jet audit retention [--json] [<entry.jet>]` lists
+  every store of the checked program that can grow without a bound, as
+  `<path>:<line>:<col>  kind=<memo|global|loop>  name=<name>  type=<type>`
+  rows after an `unbounded stores: N` count: each `#Memo(bound: none)` cache,
+  each module `Shared{…}` holder or storage binding whose type holds a
+  String, list, map or unbounded Core collection at any depth, and each
+  `loop` that no `break` leaves and no `return` ends while it appends to a
+  collection declared outside it, marked `may grow` (`exact: false` in the
+  `audit.retention` JSON) because whether it runs forever is undecidable.
 
 ## Imports and visibility
 

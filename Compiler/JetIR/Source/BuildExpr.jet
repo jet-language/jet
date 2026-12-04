@@ -8065,9 +8065,23 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
     reads: ir_fallback_reads_error(p, b, fallback, ambient)
     // An absent inline Option holds no Int to drop.
     discards: owned_subject && !ir_option_inline(m, b.f.slot_type[subject])
-    if discards && fallback_leaves {
-        b.fresh[subject] = true
-        if reads { ir_hold(m, ^b, subject) } else { ir_release(m, ^b, subject) }
+    // A discarded failure whose error closes (`put(r) !! 0` over
+    // `Err(Refused{value: r})`) is a hidden closing variable of the
+    // fallback (ir_hold_closing), as a matched `.Err(e)` subject is: the
+    // error closes exactly once where the fallback ends or leaves, but for
+    // the parts the fallback moves out of `err` (ir_close_note), which
+    // their new owner closes.
+    closing: discards && is_result && ir_close_glue(^m, p, ^b, carrier_row, false, span) >= 0
+    if ir_failed(b) { return -1 }
+    if {
+        closing -> {
+            b.fresh[subject] = true
+            ir_hold_closing(^m, p, ^b, subject, span)
+        }
+        discards && fallback_leaves -> {
+            b.fresh[subject] = true
+            if reads { ir_hold(m, ^b, subject) } else { ir_release(m, ^b, subject) }
+        }
     }
     if ambient == .Val(local) {
         if !is_result { return ir_fail_slot(^b, span, "`??` ambient error binding on an Option") }
@@ -8078,6 +8092,8 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
             error: ir_load_at(m, ^b, subject, 8, error_row)
             if error >= 0 {
                 _: ir_binder_holds(^m, p, ^b, local, error, span)
+                // The error is the Err side (selector 0) of the closing carrier.
+                if closing { ir_close_note(^m, p, ^b, error, subject, IRPartStep{selector: 0, offset: 8}) }
                 b.bindings.push(IRBinding{name: local.name, slot: error})
             }
         }
@@ -8088,9 +8104,12 @@ ir_or_fallback: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, value:
         if ir_failed(b) { return -1 }
         ir_emit(^b.f, IROp.Move, result, address, -1, -1, b.line)
     } else { ir_fallback_route(^m, p, ^b, fallback, result, span) }
+    // A closing carrier the fallback stays past closes what is left of it
+    // and drops (ir_drop_bindings); one it leaves past ended on that exit.
+    if closing && !fallback_leaves { ir_drop_bindings(^m, ^b, mark) }
     ir_truncate_bindings(^b, mark)
     // A fallback that stays drops the carrier after it runs.
-    if discards && !fallback_leaves {
+    if discards && !closing && !fallback_leaves {
         b.fresh[subject] = true
         ir_release(m, ^b, subject)
     }
@@ -8139,23 +8158,33 @@ ir_or_split: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, carrier: 
     failure: ir_route_split_box(^m, p, ^b, split, carrier, [String]{}, false, span)
     if ir_failed(b) { return -1 }
     reads: ir_fallback_reads_error(p, b, fallback, ambient)
-    if !reads { ir_release(m, ^b, failure) }
     mark: b.bindings.len()
+    // A failure whose error closes is a hidden closing variable of the
+    // fallback, as ir_or_fallback's discarded carrier is: it closes once
+    // where the fallback ends or leaves, but for the parts moved out of `err`.
+    closing: failure >= 0 && b.fresh[failure] && ir_box_row(m, b.f.slot_type[failure]) && ir_close_glue(^m, p, ^b, b.f.slot_type[failure], false, span) >= 0
+    if ir_failed(b) { return -1 }
+    if {
+        closing -> ir_hold_closing(^m, p, ^b, failure, span)
+        !reads -> ir_release(m, ^b, failure)
+    }
     // A fallback that leaves and reads the error holds the failure as
     // ir_or_fallback holds its carrier: the exit's unwinding drops it.
     fallback_leaves: ir_fallback_leaves(^m, p, b, fallback)
-    if reads && fallback_leaves { ir_hold(m, ^b, failure) }
+    if !closing && reads && fallback_leaves { ir_hold(m, ^b, failure) }
     if reads && ambient == .Val(local) {
         error_row: ir_value_type(^m, p, error_ty) ?? return ir_type_fail(m, p, ^b, span, error_ty)
         error: ir_load_at(m, ^b, failure, 8, error_row)
         if error >= 0 {
             _: ir_binder_holds(^m, p, ^b, local, error, span)
+            if closing { ir_close_note(^m, p, ^b, error, failure, IRPartStep{selector: 0, offset: 8}) }
             b.bindings.push(IRBinding{name: local.name, slot: error})
         }
     }
     ir_fallback_route(^m, p, ^b, fallback, result, span)
+    if closing && !fallback_leaves { ir_drop_bindings(^m, ^b, mark) }
     ir_truncate_bindings(^b, mark)
-    if reads && !fallback_leaves { ir_release(m, ^b, failure) }
+    if !closing && reads && !fallback_leaves { ir_release(m, ^b, failure) }
     ir_end(^b.f, b.line)
     ir_meet_paths(p, ^m, ^b, test, then_states, false, fallback_leaves)
     if result >= 0 { b.fresh[result] = ir_has_drop(m, b, result) }
