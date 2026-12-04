@@ -189,6 +189,7 @@ use {
         ast_add_stmt_while,
         ast_add_stmt_yield,
         ast_comptime_generated_path,
+        ast_comptime_generated_path_source,
         ast_const,
         ast_expr_binary,
         ast_expr_bool,
@@ -556,52 +557,9 @@ sema_inline_is_alphanumeric: fn(code: Int) -> Bool {
     (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
-sema_inline_hex_value: fn(code: Int) -> Int {
-    if {
-        code >= 48 && code <= 57 -> code - 48
-        code >= 97 && code <= 102 -> code - 87
-        code >= 65 && code <= 70 -> code - 55
-        else -> -1
-    }
-}
-
-sema_inline_decode_generated_suffix: fn(suffix: String) -> String? {
-    bytes: suffix.bytes()
-    ^out: [U8]{}
-    ^index: 0
-    loop index < bytes.len() {
-        code: Int{bytes[index]}
-        if sema_inline_is_alphanumeric(code) {
-            out.push(bytes[index])
-            index += 1
-            skip
-        }
-        if code != 95 || index + 1 >= bytes.len() { return None }
-        escape: Int{bytes[index + 1]}
-        if {
-            escape == 117 -> out.push(U8{95})
-            escape == 100 -> out.push(U8{46})
-            escape == 99 -> out.push(U8{58})
-            escape == 115 -> out.push(U8{47})
-            escape == 98 -> out.push(U8{92})
-            escape == 104 -> out.push(U8{45})
-            escape == 120 && index + 3 < bytes.len() -> {
-                high: sema_inline_hex_value(Int{bytes[index + 2]})
-                low: sema_inline_hex_value(Int{bytes[index + 3]})
-                if high < 0 || low < 0 { return None }
-                out.push(U8{high * 16 + low})
-                index += 2
-            }
-            else -> return None
-        }
-        index += 2
-    }
-    Val(String.from_bytes(out) !! return None)
-}
-
 sema_inline_member_name: fn(module_path: String, name: String) -> String {
     stripped: if module_path.starts_with("__jet_") { String.from_bytes(module_path.bytes()[6..<module_path.bytes().len()]) !! module_path.copy() } else { module_path.copy() }
-    decoded: sema_inline_decode_generated_suffix(stripped) ?? stripped
+    decoded: ast_comptime_generated_path_source(stripped) ?? stripped
     ast_comptime_generated_path("{decoded}.{name}")
 }
 
@@ -611,7 +569,7 @@ sema_inline_member_name: fn(module_path: String, name: String) -> String {
 // member. Any other name is returned unchanged.
 sema_inline_member_source_name: fn(name: String) -> String {
     if !name.starts_with("__jet_") { return name.copy() }
-    decoded: sema_inline_decode_generated_suffix(String.from_bytes(name.bytes()[6..<name.bytes().len()]) !! panic("sema_inline_member_source_name: a cut after an ASCII prefix of UTF-8 text is UTF-8")) ?? return name.copy()
+    decoded: ast_comptime_generated_path_source(String.from_bytes(name.bytes()[6..<name.bytes().len()]) !! panic("sema_inline_member_source_name: a cut after an ASCII prefix of UTF-8 text is UTF-8")) ?? return name.copy()
     if !decoded.contains(".") || ast_comptime_generated_path(decoded) != name { return name.copy() }
     segments: decoded.split(".").to_list()
     member: segments[segments.len() - 1]
@@ -627,7 +585,7 @@ sema_inline_member_source_name: fn(name: String) -> String {
 // -> `db.inner`); "" for any other name.
 sema_inline_member_module: fn(name: String) -> String {
     if sema_inline_member_source_name(name) == name { return "" }
-    decoded: sema_inline_decode_generated_suffix(String.from_bytes(name.bytes()[6..<name.bytes().len()]) !! panic("sema_inline_member_module: a cut after an ASCII prefix of UTF-8 text is UTF-8")) ?? return ""
+    decoded: ast_comptime_generated_path_source(String.from_bytes(name.bytes()[6..<name.bytes().len()]) !! panic("sema_inline_member_module: a cut after an ASCII prefix of UTF-8 text is UTF-8")) ?? return ""
     ^segments: decoded.split(".").to_list()
     ^_: segments.pop()
     segments.join(".")

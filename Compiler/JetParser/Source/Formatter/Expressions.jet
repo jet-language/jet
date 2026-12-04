@@ -32,6 +32,7 @@ use {
         Type,
         TypedLitBody,
         LIST_TYPE_OWNER,
+        ast_comptime_debug_escape,
         ast_loop_destructures,
         dimension_display_name,
         expr_is_map_slot_or,
@@ -143,6 +144,7 @@ use {
         TOKEN_RPAREN,
         TOKEN_SEMI,
         TOKEN_SHR,
+        lex,
     ]
     unicode: core.text
 }
@@ -1229,12 +1231,19 @@ jfmt_shorthand_field: fn(tables: ASTTables, own: ASTTables, field: ExprField) ->
     false
 }
 
-// The source offset of a literal's `{`, after its head.
+// The source offset of a literal's `{`, after its head. A literal written in
+// an interpolation hole has no tokens of its own in the file's stream (its
+// string is one token), so its text is lexed alone.
 jfmt_literal_brace: fn(f: JetFmt, span: Span) -> Int {
     loop index in jfmt_first_token_at(f, span.start)..<f.source_toks.len() {
         token: f.source_toks[index]
         if token.span.start >= span.end { break }
         if token.kind == TOKEN_LBRACE { return token.span.start }
+    }
+    if span.start < span.end && span.end <= f.src_bytes.len() {
+        loop token in lex(f.src_bytes[span.start..<span.end]).tokens {
+            if token.kind == TOKEN_LBRACE { return span.start + token.span.start }
+        }
     }
     span.start
 }
@@ -3279,31 +3288,21 @@ jfmt_fmt_byte_text_parts: fn(f: ^JetFmt, parts: [ByteTextPart]) {
     jfmt_write(^f, "\"")
 }
 
+// Binary-pattern bytes as quoted text: braces doubled, printable ASCII and
+// tab, newline and carriage return in the text spelling, every other byte
+// `\xHH`.
 jfmt_escape_binary_lit: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     loop byte in bytes {
         if {
-            byte == 34 -> {
-                out.push(U8{92})
-                out.push(U8{34})
-            }
-            byte == 92 -> {
-                out.push(U8{92})
-                out.push(U8{92})
-            }
-            byte == 10 -> {
-                out.push(U8{92})
-                out.push(U8{110})
-            }
-            byte == 9 -> {
-                out.push(U8{92})
-                out.push(U8{116})
-            }
             byte == 123 || byte == 125 -> {
                 out.push(byte)
                 out.push(byte)
             }
-            byte >= 32 && byte <= 126 -> out.push(byte)
+            (byte >= 32 && byte <= 126) || byte == 9 || byte == 10 || byte == 13 -> {
+                single: String.from_bytes([U8]{byte}) !! panic("jfmt_escape_binary_lit: an ASCII byte is UTF-8")
+                loop escaped in ast_comptime_debug_escape(single, false).bytes() { out.push(escaped) }
+            }
             else -> {
                 loop escaped in "\\x{jfmt_hex2(Int{byte})}".bytes() { out.push(escaped) }
             }
