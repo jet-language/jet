@@ -148,8 +148,8 @@ function maybeReload() {
   location.reload();
 }
 
-// Board-driven views redraw on every change; Docs, AGENTS.md, and Gauntlet
-// hold their own drafts and data, so only the chrome updates under them.
+// Board-driven views redraw on every change; Docs, AGENTS.md, Gauntlet and
+// Why / History hold their own drafts and data, so only the chrome updates under them.
 const LIVE_VIEWS = new Set(['now', 'board']);
 function liveRender({ own = false } = {}) {
   renderBeacon();
@@ -450,6 +450,7 @@ const VIEWS = [
   { id: 'docs', name: 'Docs', count: () => docsFileCount() },
   { id: 'guidance', name: 'AGENTS.md' },
   { id: 'gauntlet', name: 'Gauntlet' },
+  { id: 'why', name: 'Why / History' },
 ];
 function docsFileCount() {
   if (!docsCache) return 0;
@@ -2798,7 +2799,131 @@ async function viewGauntlet() {
   }, 20_000);
 }
 
-const RENDER = { now: viewNow, board: viewBoard, closest: viewClosest, guidance: viewGuidance, gauntlet: viewGauntlet, docs: viewDocs };
+// ---- why / history -------------------------------------------------------------
+// The decision history (App/why.mjs over /api/why/*): search every ballot,
+// verdict and recorded ruling; each hit shows the ruling in force first, and
+// opens into its timeline (Original → Revisions → Current) with the options
+// that were turned down and why.
+const WHY_STATUS_LABEL = { current: 'Current', superseded: 'Superseded', rejected: 'Rejected', open: 'Open' };
+const whyState = { q: '', topic: '', status: 'all', topics: null, result: null, error: null, items: {} };
+const WHY_ACRONYMS = new Set(['ffi', 'ir', 'cli', 'db']);
+const whyTitle = (topic) => String(topic || '').split('-').filter(Boolean)
+  .map(w => WHY_ACRONYMS.has(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)).join(' / ');
+const whyPill = (status) => `<span class="why-pill why-pill--${esc(status)}">${esc(WHY_STATUS_LABEL[status] || status)}</span>`;
+
+async function whyFetch(path) {
+  const r = await fetch(path);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.message || `${path} failed`);
+  return j;
+}
+
+function whyRejected(list) {
+  if (!list?.length) return '';
+  return `<div class="why-rejected"><div class="why-label">Discarded Alternatives</div><ul>${list.map(r =>
+    `<li><b>${esc(r.option)}</b>${r.why_not ? ` — ${esc(r.why_not)}` : ''}</li>`).join('')}</ul></div>`;
+}
+
+function whyStep(rec, label) {
+  const sources = (rec.sources || []).slice(0, 12);
+  return `<li class="why-step why-step--${esc(rec.status)}">
+    <div class="why-step__head"><span class="why-label">${esc(label)}</span>
+      <span class="num">${esc(rec.id)}</span>${whyPill(rec.status)}<span class="num">${esc(rec.date || '')}</span></div>
+    <div class="why-step__title">${esc(rec.title)}</div>
+    ${rec.ruling ? `<p class="why-ruling">${esc(rec.ruling)}</p>` : ''}
+    ${rec.why ? `<p class="why-why"><span class="why-label">Why</span> ${esc(rec.why)}</p>` : ''}
+    ${whyRejected(rec.rejected)}
+    ${sources.length ? `<div class="why-sources"><span class="why-label">Sources</span> ${sources.map(s => `<code>${esc(s)}</code>`).join(' ')}</div>` : ''}
+  </li>`;
+}
+
+// Oldest first: the original ruling, each revision, then the one in force.
+function whyTimeline(item) {
+  const steps = [...item.history].reverse();
+  const rows = steps.map((rec, i) => whyStep(rec, i === 0 ? 'Original' : 'Revision'));
+  rows.push(whyStep(item.current, steps.length ? 'Current' : 'Ruling'));
+  return `<ol class="why-timeline">${rows.join('')}</ol>`;
+}
+
+function whyItem(rec) {
+  const replaced = rec.replaced ? `<span class="why-meta">Replaced ${rec.replaced} Earlier Ruling${rec.replaced === 1 ? '' : 's'}</span>` : '';
+  const matched = rec.matched?.length
+    ? `<div class="why-meta">Matched: ${rec.matched.map(m => `${esc(m.id)} (${esc(WHY_STATUS_LABEL[m.status] || m.status)})`).join(', ')}</div>` : '';
+  return `<article class="why-item why-item--${esc(rec.status)}">
+    <header class="why-item__head"><span class="num">${esc(rec.id)}</span>${whyPill(rec.status)}
+      <span class="why-topic">${esc(whyTitle(rec.topic))}</span><span class="num">${esc(rec.date || '')}</span>${replaced}</header>
+    <h2 class="why-item__title">${esc(rec.title)}</h2>
+    ${rec.ruling ? `<div class="why-current"><div class="why-label">${rec.status === 'current' ? 'Current Ruling' : 'Ruling'}</div><p>${esc(rec.ruling)}</p></div>` : ''}
+    ${rec.why ? `<p class="why-why"><span class="why-label">Why</span> ${esc(rec.why)}</p>` : ''}
+    ${matched}
+    <details class="why-more" data-why-id="${esc(rec.id)}"><summary>Timeline${rec.rejectedCount ? ` &amp; ${rec.rejectedCount} Discarded Alternative${rec.rejectedCount === 1 ? '' : 's'}` : ''}</summary>
+      <div class="why-more__body">${whyState.items[rec.id] ? whyTimeline(whyState.items[rec.id]) : '<span class="viewhead__sub">Loading…</span>'}</div></details>
+  </article>`;
+}
+
+function whyBody() {
+  if (whyState.error) return `<div class="empty"><div>Why / History Unavailable: ${esc(whyState.error)}</div></div>`;
+  const res = whyState.result;
+  if (!res) return `<div class="empty"><div class="empty__glyph">?</div><div>Search Every Ballot, Verdict &amp; Recorded Ruling — or Pick a Topic</div></div>`;
+  if (!res.results.length) return `<div class="empty"><div>No Rulings Match</div></div>`;
+  return `<div class="viewhead__sub why-count">${res.total} Ruling Chain${res.total === 1 ? '' : 's'} · Showing ${res.results.length} · Rulings in Force First</div>
+    <div class="why-list">${res.results.map(whyItem).join('')}</div>`;
+}
+
+async function whySearch() {
+  const { q, topic, status } = whyState;
+  if (!q.trim() && !topic && status === 'all') { whyState.result = null; return; }
+  const params = new URLSearchParams({ q, status, limit: '25' });
+  whyState.items = {};
+  if (topic) params.set('topic', topic);
+  try { whyState.result = await whyFetch(`/api/why/search?${params}`); whyState.error = null; }
+  catch (e) { whyState.error = e.message; }
+}
+
+async function viewWhy() {
+  const v = $('#view');
+  if (!whyState.topics) {
+    try { whyState.topics = (await whyFetch('/api/why/topics')).topics; }
+    catch (e) { whyState.error = e.message; whyState.topics = []; }
+  }
+  const topicOptions = whyState.topics.map(t =>
+    `<option value="${esc(t.topic)}"${t.topic === whyState.topic ? ' selected' : ''}>${esc(whyTitle(t.topic))} (${t.total})</option>`).join('');
+  const statusOptions = ['all', 'current', 'superseded', 'rejected', 'open'].map(s =>
+    `<option value="${s}"${s === whyState.status ? ' selected' : ''}>${s === 'all' ? 'All Statuses' : WHY_STATUS_LABEL[s]}</option>`).join('');
+  v.innerHTML = `<div class="viewhead viewhead--why"><h1 class="h1">Why / History</h1>
+      <span class="viewhead__sub">What Was Decided, Why &amp; What It Replaced</span></div>
+    <form class="why-bar" data-why-form>
+      <input type="search" name="q" class="why-bar__q" placeholder="Search Decisions — e.g. String Builder, #Defer" value="${esc(whyState.q)}" autocomplete="off">
+      <select name="topic" aria-label="Topic"><option value="">All Topics</option>${topicOptions}</select>
+      <select name="status" aria-label="Status">${statusOptions}</select>
+      <button class="btn" type="submit">Search</button>
+    </form>
+    <div data-why-body>${whyBody()}</div>`;
+  const form = v.querySelector('[data-why-form]');
+  const redraw = () => { v.querySelector('[data-why-body]').innerHTML = whyBody(); };
+  const submit = async (event) => {
+    event?.preventDefault();
+    whyState.q = form.q.value;
+    whyState.topic = form.topic.value;
+    whyState.status = form.status.value;
+    await whySearch();
+    if (VIEW === 'why') redraw();
+  };
+  form.addEventListener('submit', submit);
+  form.topic.addEventListener('change', submit);
+  form.status.addEventListener('change', submit);
+  v.querySelector('[data-why-body]').addEventListener('toggle', async (event) => {
+    const details = event.target.closest?.('[data-why-id]');
+    if (!details?.open) return;
+    const id = details.dataset.whyId;
+    const body = details.querySelector('.why-more__body');
+    try { whyState.items[id] ||= await whyFetch(`/api/why/item/${encodeURIComponent(id)}`); body.innerHTML = whyTimeline(whyState.items[id]); }
+    catch (e) { body.innerHTML = `<span class="viewhead__sub">Timeline Load Failed: ${esc(e.message)}</span>`; }
+  }, true);
+  if (!whyState.result && !whyState.error && (whyState.q || whyState.topic || whyState.status !== 'all')) await submit();
+}
+
+const RENDER = { now: viewNow, board: viewBoard, closest: viewClosest, guidance: viewGuidance, gauntlet: viewGauntlet, docs: viewDocs, why: viewWhy };
 function renderView() {
   try { (RENDER[VIEW] || viewNow)(); }
   catch (err) {

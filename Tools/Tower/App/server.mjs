@@ -25,6 +25,7 @@ import { lint } from './lint.mjs';
 import { computeVersion } from './version.mjs';
 import * as docs from './docs.mjs';
 import { FAST_GZIP, createLiveBoard } from './live.mjs';
+import * as why from './why.mjs';
 
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const MEDIA_MIME = {
@@ -413,6 +414,17 @@ export function serve(store, port = 7878, open = false, { json = false } = {}) {
       if (req.method === 'GET' && url.pathname === '/api/gauntlet/standings') {
         return send(res, 200, await readGauntletStandings(projectRoot(store.dataDir)));
       }
+      // Decision history (App/why.mjs): search, topics, one record's timeline.
+      // The index rebuilds lazily here when the board or history files moved.
+      if (req.method === 'GET' && url.pathname === '/api/why/search') {
+        const q = url.searchParams;
+        return send(res, 200, why.searchWhy(store.dataDir, q.get('q') || '', {
+          topic: q.get('topic') || undefined, status: q.get('status') || 'all', limit: q.get('limit') || 25 }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/why/topics') return send(res, 200, why.topicsWhy(store.dataDir));
+      if (req.method === 'GET' && url.pathname.startsWith('/api/why/item/')) {
+        return send(res, 200, why.showWhy(store.dataDir, decodeURIComponent(url.pathname.slice('/api/why/item/'.length))));
+      }
       if (req.method === 'GET' && url.pathname === '/api/card') {
         const ref = url.searchParams.get('id') || url.searchParams.get('card');
         // ?live=1 (the browser modal): answer from memory now; the UI
@@ -635,6 +647,15 @@ export function serve(store, port = 7878, open = false, { json = false } = {}) {
           if (session) ownerUi = { kind: 'owner-ui', session: session.auditId };
         }
         const { result, state } = await store.mutateAsync((s, cfg, history) => fn(s, p, cfg, history, ownerUi), { expectRev: p.expectRev });
+        // A ratified ballot marks the decisions it supersedes; the next
+        // `why` query rebuilds the index. The ballot already committed, so a
+        // lineage failure only logs.
+        if (name === 'clearance' || name === 'clearance/batch') {
+          for (const d of [result].flat()) {
+            try { why.markRatified(store.dataDir, d, { refresh: false }); }
+            catch (e) { console.error(`tower: decision history not marked for ${d?.id}: ${e.message}`); }
+          }
+        }
         return sendCommitted(res, result, state);
       }
       if (req.method === 'GET') return serveStatic(req, res);

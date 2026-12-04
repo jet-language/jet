@@ -16,6 +16,7 @@
 // Everything else is an agent's, inert, or done. #516: there is no
 // greenlight/activate gate — a fresh card lands straight in an agent lane;
 // the owner's only confirmation mechanism is ratifying a decision ballot.
+import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
   backupBytesAt, backupRequiredAt, dataFile, historyFile, projectRoot,
@@ -393,8 +394,10 @@ export function openStore(dataDir) {
   };
   // #6563 c4 (board-git.mjs): every boardBatch-th write commits the board pair
   // while the lock still holds it. A failed commit never fails the write; the
-  // next batch retries and `tower board check` reports the lag.
-  const boardFiles = () => [file, historyFile(dataDir), ...historyShardPaths(dataDir)];
+  // next batch retries and `tower board check` reports the lag. The decision
+  // history files (why.mjs) ride along once they exist.
+  const boardFiles = () => [file, historyFile(dataDir), ...historyShardPaths(dataDir),
+    ...['rulings.jsonl', 'lineage.json'].map(name => join(dataDir, name)).filter(existsSync)];
   const commitBoardLocked = (by) => commitBoard(dataDir, boardFiles(), config, { rev: readConsistentLive().meta.rev, by });
   const afterWrite = (out) => {
     const rev = out?.state?.meta?.rev;
