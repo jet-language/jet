@@ -49,6 +49,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [FilesStatLinks](Files/FilesStatLinks.jet)
 - [FilesStorePrimitives](Files/FilesStorePrimitives.jet)
 - [Path](Files/Path.jet) — Typed Path API — construction, decomposition, and directory listing.
+- [PathComponents](Files/PathComponents.jet) — `path.parts` splits a path into its anchor and named parts, and `root`, `anchor`, `drive` and `from_parts` read and rebuild it.
 - [PathWithin](Files/PathWithin.jet) — Lexical containment compares normalized components.
 - [ReadBytesPaths](Files/ReadBytesPaths.jet)
 - [RunTempFolder](Files/RunTempFolder.jet) — `files.temp_dir` and `files.temp_file` live in the run's own temp folder: `jet-run-<pid>-<nanos>` in the host's temp directory, open only to its owner, made by the first call and removed with everything in it when the run exits, also after a panic or `process.exit`.
