@@ -4558,6 +4558,28 @@ is the discovery gate for pointer types and operations; `#Unsafe("reason")`
 is the audit gate. A low-level operation outside the corresponding gate is a
 compile error, not an implicit capability escalation.
 
+**S58 tier rule.** The two gates are S58, and one rule gives every `core.mem`
+item its gate. An item is audit-gated exactly when using it makes a raw
+pointer (from an address, from fresh storage, or as another type or position:
+`from_addr`, `Ptr.from_addr`, `alloc_raw`, `Ptr.cast`, `Ptr.add`,
+`Ptr.offset`, `Ptr.byte_offset`), makes a View over one (`window`), reads or
+writes through one (`volatile_read`, `volatile_write`, `copy`, `fill`,
+`list_append`, `list_copy`), or releases, hands over or re-accounts raw
+storage (`free_raw`, `Region.adopt`, `mapped`, `unmapping`). Each of these
+rests on a liveness, alignment, extent or ownership promise only its caller
+can make. The operators `*x` and `p.*` fall under the same rule. Every other
+item is import-gated: it owns its storage (`Arena`, `Bump`, `Pool`, `Fixed`,
+`Region`, `Block`, `Atomic`), works only through checked places (`Pin`,
+`pin`, `swap`, `replace`, `stream_store`), or is an inert name or value
+(`Ptr`, `address_of`, `AllocError`, `Allocator`). The rule moves no item. It
+has one named exception: `Atomic<T>` is also the prelude's lock-free state
+holder, so it is reachable without the import. `CORE_MEM_GATE_TIERS` in
+`Compiler/JetFoundation/Data/Syntax/CoreSurface.jet` is the one table. It tiers
+every export, and every member whose tier differs from its type's. The
+compiler build refuses an export with no tier, and
+`Tests/Guards/CoreMemTiers/core_mem_tiers.jet` fails when the table and the
+checker disagree.
+
 ### Pointer operations and lifetime sentries
 
 `*x` takes a raw pointer to `x`, and `p.*` dereferences it. These operations

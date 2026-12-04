@@ -21,9 +21,6 @@ use {
         core_declarations_read,
         core_declarations_source_problems,
         core_decl_lang_type_problem,
-        core_decl_mem_problem,
-        core_decl_mem_tier_problem,
-        core_decl_syntax_constants,
         core_enum_payload_variants,
         core_enum_variant_payload,
     ]
@@ -62,9 +59,6 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
     assert(!core_guard_files.exists("Compiler/JetFoundation/Source/Registry/CoreCallRows.jet"), "CoreCallRows.jet must stay deleted")
     sources: core_guard_sources(declared)
     assert_eq(core_declarations_source_problems(declared, sources).join("\n"), "")
-    constants: core_decl_syntax_constants(CORE_DECLARATIONS_SYNTAX_FILES) !! panic("the Syntax constants did not read: {err.message}")
-    assert_eq(core_decl_mem_problem(CORE_DECLARATIONS, CORE_DECLARATIONS_SYNTAX_FILES, constants) !! panic("the core.mem tiers did not read: {err.message}"), "")
-    assert_eq(core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, sources) !! panic("the core.mem tiers did not read: {err.message}"), "")
     assert_eq(core_decl_lang_type_problem(CORE_DECLARATIONS, "Effect", EFFECT_VOCABULARY_ROOTS, "the effect vocabulary's roots"), "")
     assert(core_decl_lang_type_problem(CORE_DECLARATIONS, "Effect", [String]{"Net", "Rand"}, "the effect vocabulary's roots").ends_with("; write `Effect:plain(Net|Rand)`"))
     assert(core_decl_lang_type_problem(CORE_DECLARATIONS, "SideEffect", [String]{"C"}, "the cases").contains("has no `SideEffect:plain(…)` type"))
@@ -132,23 +126,6 @@ core_guard_sources: fn(declared: CoreDeclarations) -[FS]> [CoreDeclarationFile] 
             assert(error.message.contains("invalid payload of Core enum case `F(term.Int)`"))
         }
     }
-}
-
-#Test("a core.mem item whose declaration disagrees with its gate tier is named") {
-    guards_enter_root()
-    declared: core_guard_declared() !! panic("Core.rows was refused: {err.message}")
-    // `from_addr` is tiered Audit but declared plain; `stream_store` is
-    // tiered Import but declared `#Unsafe`.
-    drifted: [CoreDeclarationFile]{
-        CoreDeclarationFile{
-            path: "Core/Mem/Mem.jet",
-            text: "from_addr: fn<T>(addr: Int) -> *T\n#Unsafe(\"a reason\") stream_store: fn<T>(dst: ^T, value: T)\n",
-        },
-    }
-    problem: core_decl_mem_tier_problem(declared, CORE_DECLARATIONS_SYNTAX_FILES, drifted) !! panic("the core.mem tiers did not read: {err.message}")
-    assert(problem.contains("not tiered Audit=stream_store"))
-    assert(problem.contains(",from_addr,"))
-    assert(!problem.contains("address_of"))
 }
 
 #Test("every Compiler/JetBackend/Source/*ABI.jet is generated from the Core declarations") {

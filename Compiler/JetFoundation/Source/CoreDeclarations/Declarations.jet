@@ -781,27 +781,58 @@ core_decl_mem_tiers_body: fn(syntax: [CoreDeclarationFile]) -> String CoreDeclar
     Ok(core_decl_list_body(surface, "CORE_MEM_GATE_TIERS: ", CORE_DECLARATIONS_SURFACE_PATH) !! return Err(err))
 }
 
+// Whether a gate-tier row names a member of one of `items`: `Type.member`.
+core_decl_mem_member_of: fn(row: String, items: [String]) -> Bool {
+    loop name in items {
+        if row.starts_with("{name}.") { return true }
+    }
+    false
+}
+
 // What is wrong with core.mem's exports, or "": they are exactly the named
-// items of the syntax registry's core.mem gate-tier map.
+// items of the syntax registry's core.mem gate-tier map, and each of its
+// `Type.member` rows names a member of an export.
 core_decl_mem_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarationFile], constants: CoreDeclTexts) -> String CoreDeclarationError! {
-    tiers: core_decl_resolve_items(core_decl_mem_tiers_body(syntax) !! return Err(err), constants)
+    rows: core_decl_resolve_items(core_decl_mem_tiers_body(syntax) !! return Err(err), constants)
     owner: core_declarations_module(declared.modules, "core.mem") ?? return Ok("{CORE_DECLARATIONS_CORE_PATH} declares no core.mem module")
     ^members: owner.members.copy()
     members.sort()
-    if members.join("\n") == tiers.join("\n") { return Ok("") }
+    tiers: [loop name in rows if !name.contains(".") { name }]
+    strays: [loop name in rows if name.contains(".") && !core_decl_mem_member_of(name, members) { name }]
+    if members.join("\n") == tiers.join("\n") && strays.is_empty() { return Ok("") }
     missing: [loop name in tiers if !members.contains(name) { name }]
     extra: [loop name in members if !tiers.contains(name) { name }]
-    Ok("{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: core.mem exports drift from CORE_MEM_GATE_TIERS: missing={missing.join(",")} extra={extra.join(",")}")
+    Ok("{CORE_DECLARATIONS_CORE_PATH}:{owner.line}: core.mem exports drift from CORE_MEM_GATE_TIERS: missing={missing.join(",")} extra={extra.join(",")} members of no export={strays.join(",")}")
+}
+
+// Whether a declaration's attributes, as written, carry `#Unsafe("…")`,
+// alone or inside an attribute list `#[ … ]`.
+core_decl_mem_unsafe_written: fn(written: String) -> Bool {
+    written.contains("#Unsafe(\"") || (written.contains("#[") && written.contains("Unsafe(\""))
+}
+
+// The type a column-0 line of a core.mem source opens: a `Name: struct`,
+// `trait` or `enum` after any attributes, not `priv`; else "".
+core_decl_mem_type_opened: fn(line: String) -> String {
+    at: core_decl_attributes_end(line)
+    if at < 0 || core_decl_word_then_space(line, at, "priv") { return "" }
+    name: core_decl_type_name(line)
+    if name == "" { return "" }
+    if line.contains("{name}: struct") || line.contains("{name}: trait") || line.contains("{name}: enum") { name } else { "" }
 }
 
 // What is wrong with the core.mem gate tiers against the checker, or "". The
 // checker asks for an enclosing `#Unsafe("reason")` at a call exactly when
-// the called declaration carries `#Unsafe("…")`, so the items the map tiers
-// Audit are exactly core.mem's `#Unsafe` functions but its reserved `__` ones.
+// the called declaration carries `#Unsafe("…")`, so of the rows naming
+// items core.mem's source declares (its functions, its types and their
+// members), the ones tiered Audit are exactly its `#Unsafe` functions and
+// members but its reserved `__` ones. Rows the compiler declares (`Ptr`
+// and its operations) have no source here; the core_mem_tiers guard checks
+// those against the checker itself.
 core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarationFile], sources: [CoreDeclarationFile]) -> String CoreDeclarationError! {
     body: core_decl_mem_tiers_body(syntax) !! return Err(err)
     audit_entries: [loop entry in body.split("{{field_0:") if entry.contains("CoreMemGate.Audit") { entry }]
-    tiered: core_decl_resolve_items(audit_entries.join("\n"), core_decl_syntax_constants(syntax) !! return Err(err))
+    audit: core_decl_resolve_items(audit_entries.join("\n"), core_decl_syntax_constants(syntax) !! return Err(err))
     ^text: ""
     loop row in declared.source_rows {
         if row.module_name == "core.mem" { text = core_decl_source_text(sources, row.path) ?? "" }
@@ -810,11 +841,36 @@ core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarat
         return Ok("{CORE_DECLARATIONS_CORE_PATH}: core.mem has no source module among the Core sources")
     }
     ^marked: [String]{}
+    ^items: [String]{}
     // Attributes may stand on their own lines above the declaration, and an
     // attribute list spells the marker `Unsafe("…")` inside `#[ … ]`.
     ^attributes: ""
+    ^member_attributes: ""
+    // The public type whose body the scan is in, or "": its members sit at
+    // one indent.
+    ^owner: ""
     loop line in text.split("\n") {
+        if line.starts_with("    ") && !line.starts_with("     ") {
+            if owner == "" { skip }
+            member: core_decl_member_fn_name(line)
+            trimmed: line.trim()
+            if member == "" {
+                member_attributes = if trimmed.starts_with("#") { "{member_attributes}{trimmed}" } else { "" }
+                skip
+            }
+            written: "{member_attributes}{foundation_byte_text(trimmed.bytes(), 0, core_decl_attributes_end(trimmed))}"
+            member_attributes = ""
+            if !member.starts_with("__") && core_decl_mem_unsafe_written(written) {
+                marked.push("{owner}.{member}")
+            }
+            skip
+        }
         if line.starts_with(" ") || line.starts_with("\t") { skip }
+        if line != "" && !line.starts_with("//") {
+            owner = core_decl_mem_type_opened(line)
+            member_attributes = ""
+            if owner != "" { items.push("{owner}") }
+        }
         name: core_decl_member_fn_name(line)
         if name == "" {
             attributes = if line.starts_with("#") { "{attributes}{line}" } else { "" }
@@ -825,11 +881,11 @@ core_decl_mem_tier_problem: fn(declared: CoreDeclarations, syntax: [CoreDeclarat
         // A reserved `__` function is Core's own, never a core.mem item, so
         // it takes no tier; the checker still asks for `#Unsafe` at its calls.
         if name.starts_with("__") { skip }
-        if written.contains("#Unsafe(\"") || (written.contains("#[") && written.contains("Unsafe(\"")) {
-            marked.push(name)
-        }
+        if core_decl_mem_unsafe_written(written) { marked.push("{name}") }
+        items.push(name)
     }
     marked.sort()
+    tiered: [loop name in audit if items.contains(name) || core_decl_mem_member_of(name, items) { name }]
     if tiered.join("\n") == marked.join("\n") { return Ok("") }
     unmarked: [loop name in tiered if !marked.contains(name) { name }]
     untiered: [loop name in marked if !tiered.contains(name) { name }]

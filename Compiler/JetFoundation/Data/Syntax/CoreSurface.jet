@@ -639,8 +639,8 @@ FOREIGN_UNSAFE: "unsafe"
 
 /// S58 (ratified 2026-06-12): discovery gate — naming any low-level item
 /// requires `use core.mem`. The complete named-item tier map lives in
-/// `CORE_MEM_GATE_TIERS`; the rule and reasons live beside S58 in
-/// `Docs/Spec/syntax-decisions.md`.
+/// `CORE_MEM_GATE_TIERS`; the rule that decides each tier lives beside S58 in
+/// `Docs/Spec/spec.md` (Expert memory tier).
 /// The import gate (`use core.mem`) unlocks every name; the audit gate (`#Unsafe("reason")`) is required only for items marked `Audit`.
 CORE_MEM_MODULE: "core.mem"
 
@@ -805,18 +805,35 @@ MEM_ALLOC_RESET: "reset"
 /// rule accepts `free`.
 MEM_ALLOC_FREE: "free"
 
-/// Whether a `core.mem` item needs only its import, or an audited boundary too.
+/// Which gate a `core.mem` item sits behind, by the S58 tier rule.
 CoreMemGate: enum {
+    /// `use core.mem` alone: the item owns its storage, works only through
+    /// checked places, or yields an inert value.
     Import,
+    /// `use core.mem` and an enclosing `#Unsafe("reason")`: the item forms,
+    /// steps, retypes or dereferences a raw pointer, or releases or
+    /// re-accounts raw storage, so it rests on a promise only its caller makes.
     Audit,
+    /// A named exception: an Import item that is also a prelude name, so it
+    /// is reachable without the import. `Atomic` is the one: `Atomic<T>` is
+    /// also the prelude's lock-free state holder.
+    Ambient,
 }
 
-/// S58: one tier for every current `core.mem` module item. The compiler build
-/// refuses an export missing here, and the core-declarations guard requires
-/// the Audit items to be exactly core.mem's `#Unsafe("…")` functions but its
-/// reserved `__` ones, which are Core's own and no module item.
+/// S58: one tier for every current `core.mem` module item, and for each
+/// member (`Type.member`) whose tier differs from its type's; any other
+/// member takes its type's tier. The compiler build refuses an export
+/// missing here, and Tests/Guards/CoreMemTiers/core_mem_tiers.jet requires
+/// the Audit items core.mem's source declares to be exactly its
+/// `#Unsafe("…")` functions and members but its reserved `__` ones, and
+/// checks every row against what the checker asks for.
 CORE_MEM_GATE_TIERS: [{field_0: String, field_1: CoreMemGate}]{
     {field_0: TYPE_PTR, field_1: CoreMemGate.Import},
+    {field_0: "Ptr.from_addr", field_1: CoreMemGate.Audit},
+    {field_0: "Ptr.cast", field_1: CoreMemGate.Audit},
+    {field_0: "Ptr.add", field_1: CoreMemGate.Audit},
+    {field_0: "Ptr.offset", field_1: CoreMemGate.Audit},
+    {field_0: "Ptr.byte_offset", field_1: CoreMemGate.Audit},
     {field_0: MEM_FROM_ADDR, field_1: CoreMemGate.Audit},
     {field_0: MEM_VOLATILE_READ, field_1: CoreMemGate.Audit},
     {field_0: MEM_VOLATILE_WRITE, field_1: CoreMemGate.Audit},
@@ -838,8 +855,9 @@ CORE_MEM_GATE_TIERS: [{field_0: String, field_1: CoreMemGate}]{
     {field_0: MEM_POOL, field_1: CoreMemGate.Import},
     {field_0: MEM_FIXED, field_1: CoreMemGate.Import},
     {field_0: TYPE_ALLOC_ERROR, field_1: CoreMemGate.Import},
-    {field_0: "Atomic", field_1: CoreMemGate.Import},
+    {field_0: "Atomic", field_1: CoreMemGate.Ambient},
     {field_0: "Region", field_1: CoreMemGate.Import},
+    {field_0: "Region.adopt", field_1: CoreMemGate.Audit},
     {field_0: "Block", field_1: CoreMemGate.Import},
     {field_0: "Allocator", field_1: CoreMemGate.Import},
     {field_0: "swap", field_1: CoreMemGate.Import},
