@@ -1,0 +1,39 @@
+# A stop-path refill of a write receiver's resource field never closes the
+# resource twice. `self.r = next(self.r)` with a taking `next` that can stop
+# is refused (E0211) on every tier, and so is moving the field out first and
+# handing the held value on (E0201): either would close the value inside
+# `next` and again with the receiver's owner. `mem.replace` keeps the place
+# filled while `next` runs, so on O0, O1 and O2 every resource closes once,
+# also when `next` stops.
+fixture: StopRefillClosesOnce.fixture
+env: NO_COLOR=1
+step unmarked: jet check unmarked.jet
+exit: 1
+stderr: ~ "Error: Jet.CopyNotSupported" # the field is handed over without leaving the place (E0211)
+stderr: ~ "unmarked.jet:20:42" # at `self.r`
+step unmarked_o0: jet run -O0 unmarked.jet
+exit: == unmarked
+stdout: = ""
+stderr: ~ "unmarked.jet:20:42" # the run stops at the same check
+step unmarked_o1: jet run -O1 unmarked.jet
+exit: == unmarked
+stdout: = ""
+step unmarked_o2: jet run -O2 unmarked.jet
+exit: == unmarked
+stdout: = ""
+step held: jet check held.jet
+exit: 1
+stderr: ~ "Error: Jet.MissingMoveMarker" # `self.r` is empty while `next` can stop (E0201)
+stderr: ~ "held.jet:21:18" # at the call
+step replaced: jet check replaced.jet
+exit: 0
+step o0: jet run -O0 replaced.jet
+exit: 70
+stdout: = "close c\nclose x\nrefilled b\nclose a\nclose x\nclose b\n"
+stderr: ~ "panic: stop" # the callee's stop; the stderr also carries its location
+step o1: jet run -O1 replaced.jet
+exit: 70
+stdout: = "close c\nclose x\nrefilled b\nclose a\nclose x\nclose b\n"
+step o2: jet run -O2 replaced.jet
+exit: 70
+stdout: = "close c\nclose x\nrefilled b\nclose a\nclose x\nclose b\n"
