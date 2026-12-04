@@ -1,8 +1,9 @@
 // Compiler-private part of core.encoding.json: RFC 8259 JSON grammar and
 // streaming GrammarSink lowering directly to Dyn (with depth, duplicate-key,
-// and UTF-16 surrogate validation inside the sink).
+// and UTF-16 surrogate validation inside the sink), and the whole-text
+// admission core.encoding.json and core.encoding.jsonc share.
 use {
-    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat]
+    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits]
     core.grammar.[Grammar]
     core.grammar.error.[GrammarError]
     core.grammar.sink.[GrammarSink]
@@ -483,6 +484,11 @@ priv diagnose_value_error: fn(bytes: [U8], offset: Int, path: [String], typed_ra
 
 priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSink, typed_rail: Bool) -> EncodingError {
     offset: gerr.offset
+    // Outside a string `//` and `/*` only ever open a comment, which strict
+    // JSON has no place for.
+    if offset + 1 < bytes.len() && bytes[offset] == (U8{47}) && (bytes[offset + 1] == (U8{47}) || bytes[offset + 1] == (U8{42})) {
+        return syntax_at(bytes, offset, sink.path, "comments are not allowed in JSON; core.encoding.jsonc admits them")
+    }
     if sink.last_num_end == offset && offset < bytes.len() {
         nb: Int{bytes[offset]}
         if sink.last_num_is_zero && nb >= 48 && nb <= 57 {
@@ -583,4 +589,139 @@ json_parse_dyn: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_ite
         .Ok(value) -> Val(value)
         .Err(_) -> None
     }
+}
+
+/// Whole-text JSON admission: the caller's `limits` are checked first. With
+/// `max_total_bytes` set it bounds the whole input; without it the input is
+/// one item. Each decoded string or key is an item either way. `comments`
+/// admits JSONC: each `//` line comment and `/* */` block comment outside a
+/// string reads as whitespace, so every other byte keeps its offset, line,
+/// column and path and the strict grammar decides the rest. The bounds count
+/// the comments.
+json_parse_text: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits, comments: Bool) -> Dyn EncodingError! {
+    validate_parse_limits(limits)!
+    if limits.max_total_bytes == .Val(total) {
+        if text.count_bytes() > total {
+            return Err(input_limit("input exceeds max_total_bytes {total}"))
+        }
+    } else if text.count_bytes() > limits.max_item_bytes {
+        return Err(input_limit("JSON input exceeds max_item_bytes ({limits.max_item_bytes})"))
+    }
+    if comments && text.contains("/") {
+        blanked: blank_comments(text)!
+        value: json_parse_into(blanked, allow_duplicates, limits.max_depth, limits.max_item_bytes, false)!
+        return Ok(value)
+    }
+    json_parse_into(text, allow_duplicates, limits.max_depth, limits.max_item_bytes, false)!
+}
+
+// A bound the whole input or the caller's limits break, before any byte is
+// read: it has no position or path.
+priv input_limit: fn(reason: String) -> EncodingError {
+    format: EncodingFormat.JSON,
+    kind: EncodingErrorKind.Limit,
+    byte_offset: 0,
+    line: None,
+    column: None,
+    path: "",
+    reason: reason,
+    cause: None,
+}
+
+priv validate_parse_limits: fn(limits: EncodingLimits) EncodingError! {
+    if limits.buffer_bytes < 4096 || limits.buffer_bytes > 16777216 {
+        return Err(input_limit("buffer_bytes {limits.buffer_bytes} is outside 4096..16777216"))
+    }
+    if limits.max_depth < 1 || limits.max_depth > 4096 {
+        return Err(input_limit("max_depth {limits.max_depth} is outside 1..4096"))
+    }
+    if limits.max_item_bytes < 1 || limits.max_item_bytes > 1073741824 {
+        return Err(input_limit("max_item_bytes {limits.max_item_bytes} is outside 1..1073741824"))
+    }
+    if limits.max_total_bytes == .Val(total) && total < 0 {
+        return Err(input_limit("max_total_bytes {total} is outside 0..Int.max"))
+    }
+    if limits.max_expansion_depth < 0 || limits.max_expansion_depth > 256 {
+        return Err(input_limit("max_expansion_depth {limits.max_expansion_depth} is outside 0..256"))
+    }
+    if limits.max_expansion_bytes < 0 || limits.max_expansion_bytes > 1073741824 {
+        return Err(input_limit("max_expansion_bytes {limits.max_expansion_bytes} is outside 0..1073741824"))
+    }
+}
+
+// `text` with each comment byte outside a string made a space, except that a
+// line break inside a block comment stays, so the strict grammar sees each
+// comment as whitespace at the comment's own offsets. A `/` that opens no
+// comment stays for the grammar to reject. Block comments do not nest; one
+// that never closes is Truncated at its `/*`.
+priv blank_comments: fn(text: String) -> String EncodingError! {
+    ^bytes: text.bytes()
+    ^in_string: false
+    ^i: 0
+    loop i < bytes.len() {
+        b: bytes[i]
+        if in_string {
+            if b == (U8{92}) {
+                i += 2
+                skip
+            }
+            if b == (U8{34}) { in_string = false }
+            i += 1
+            skip
+        }
+        if b == (U8{34}) {
+            in_string = true
+            i += 1
+            skip
+        }
+        if b != (U8{47}) || i + 1 >= bytes.len() {
+            i += 1
+            skip
+        }
+        next: bytes[i + 1]
+        if next == (U8{47}) {
+            loop i < bytes.len() && bytes[i] != (U8{10}) && bytes[i] != (U8{13}) {
+                bytes[i] = U8{32}
+                i += 1
+            }
+            skip
+        }
+        if next != (U8{42}) {
+            i += 1
+            skip
+        }
+        start: i
+        bytes[i] = U8{32}
+        bytes[i + 1] = U8{32}
+        i += 2
+        ^closed: false
+        loop i < bytes.len() {
+            if bytes[i] == (U8{42}) && i + 1 < bytes.len() && bytes[i + 1] == (U8{47}) {
+                bytes[i] = U8{32}
+                bytes[i + 1] = U8{32}
+                i += 2
+                closed = true
+                break
+            }
+            if bytes[i] != (U8{10}) && bytes[i] != (U8{13}) { bytes[i] = U8{32} }
+            i += 1
+        }
+        if !closed {
+            place: byte_place(bytes, start)
+            return Err(
+                EncodingError{
+                    format: EncodingFormat.JSON,
+                    kind: EncodingErrorKind.Truncated,
+                    byte_offset: start,
+                    line: Val(place.line),
+                    column: Val(place.column),
+                    path: "/",
+                    reason: "block comment is never closed",
+                    cause: None,
+                },
+            )
+        }
+    }
+    blanked: stream.text_from_bytes(bytes) !! panic("core.encoding.syntax.json.blank_comments: blanking whole comments keeps UTF-8: {err:Debug}")
+    Ok(blanked)
 }

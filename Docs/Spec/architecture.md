@@ -78,6 +78,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.encoding.hex` | Kernel | `Core/Encoding/Hex.jet` owns encode/decode; comptime marshals values. |
 | `core.encoding.json` | Kernel | Typed JSON uses the shared Dyn/codec kernel. |
 | `core.encoding.jsonl` | Kernel | JSONL uses the shared typed JSON kernel. |
+| `core.encoding.jsonc` | Kernel | JSONC admits comments into the shared JSON parser. |
 | `core.encoding.toml` | Kernel | Typed TOML uses the shared codec kernel. |
 | `core.encoding.xml` | Kernel | `Core/Encoding/XMLKernel.jet`; comptime marshals `Dyn` values. |
 | `core.encoding.yaml` | Kernel | Typed YAML uses the shared codec kernel. |
@@ -152,7 +153,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.devtools` | Host | `Core/Devtools/Devtools.jet` owns the inspector identity and field envelope; the raw leaf publishes through the global sink. |
 | `core.encoding.binary` | Jet | `Core/Encoding/Binary.jet` owns integer packing and the named float packers. |
 | `core.encoding.eetf` | Jet | `Core/Encoding/Eetf.jet` owns the Erlang external term format codec. |
-| `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the INI codec. |
+| `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the strict INI profile (parse to `Dyn`, typed decode, explicit interpolation, the writer); its line grammar is the private `Syntax/Ini.jet` part. |
 | `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the `Validate` trait, the `FieldChecks` builder and `ValidationError`. |
 | `core.files.data` | Host | `Core/Files/Data.jet` reads a file loader's payload and the CSV and JSON record cursors. |
 | `core.files.path` | Mixed | `Core/Files/Path.jet` owns path construction and string math; existence queries are file-bound. |

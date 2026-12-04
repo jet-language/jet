@@ -904,6 +904,101 @@ run: fn() {
 // JSON Unsupported at byte 0, path $: JCS requires Int exactly representable as IEEE 754 binary64; encode this integer as Text
 ```
 
+## JSON with comments
+
+`core.encoding.jsonc` is the one commented JSON dialect. It reads `//` line
+comments and `/* */` block comments outside strings as whitespace and is
+otherwise strict JSON: a trailing comma, a repeated object key, a `NaN` or
+`Infinity` spelling, invalid UTF-8 and every `EncodingLimits` bound stay
+errors, numbers keep their exact token, and `max_total_bytes` counts comment
+bytes. It shares the JSON parser: each comment byte becomes a space and a line
+break inside a block comment stays, so an error's byte offset, line, column
+and path are those of the text as written. A block comment that never closes
+is `Truncated` at its `/*`. Errors carry format JSON.
+
+Strict `core.encoding.json` still rejects a comment, at the comment's first
+byte, with a reason naming `core.encoding.jsonc`. The dialect exports `parse`,
+`parse_allow_duplicates`, `decode<T>` (a parse failure is one root
+`FieldError` naming its line and column) and `to_string`, which writes ordinary
+JSON; comments are not preserved. (D-CORE-JSONC1=A)
+
+```jet
+use jsonc: core.encoding.jsonc
+
+#Codable
+CountRecord: struct {
+    count: Int,
+}
+
+run: fn() {
+    record: jsonc.decode<CountRecord>("{{\n// count setting\n\"count\":2\n}}") !! panic("decode")
+    print(record.count)
+}
+
+// 2
+// jsonc.parse("[1, // last\n]") is Err: trailing commas are not allowed in JSON (line 2, column 1)
+```
+
+## INI configuration
+
+`core.encoding.ini` is the one INI dialect. `parse` reads a document into a
+`Dyn` Object of section Objects whose values are Text, in source order and
+spelled as written; it never interpolates or guesses a type. Every option sits
+in a named `[section]`, and `key = value` and `key: value` both delimit. `#`
+and `;` start a comment only as a line's first non-blank character, so a value
+keeps any later `#` or `;`. An indented line continues the option above it,
+joined with a line feed; a blank line ends the value, a comment line does not,
+and an indented line with no option above it is an error. Names are
+case-sensitive. A repeated section or a repeated option in one section is a
+Syntax error at the repeat that names the line of the first; an option before
+the first header, an option without a delimiter and a malformed header are
+Syntax errors at their line and column, with path `/section/key` where one
+applies. `max_total_bytes` bounds the text and `max_item_bytes` each joined
+value. Errors carry format INI.
+
+`decode<T>` reads the same text into a `Codable` type. `DEFAULT` stays an
+ordinary section of the `parse` tree; a typed decode gives every other section
+the `DEFAULT` options it does not set itself and does not read `DEFAULT` as a
+section of its own. A value converts by its field's declared type: an Int is
+an exact signed decimal, a Float a finite decimal, a Bool one of `1`, `yes`,
+`true`, `on`, `0`, `no`, `false` or `off` in any case, and a String stays
+text; each refusal is its own `FieldError` at `section.key`, and a parse
+failure is one root `FieldError` naming its line and column. Interpolation is
+opt-in: `decode_interpolated` expands `%(key)s` and `%%`, and
+`decode_interpolated_extended` expands `${key}`, `${section:key}` and `$$`.
+Both expand every option eagerly and fail at `section.key` on a missing
+reference, a cycle, malformed syntax, a reference nested deeper than
+`IniLimits.max_interpolation_depth` (32) or output beyond
+`max_interpolated_bytes` (8 MiB). `to_string` writes an Object of section
+Objects with Text, Bool or number values deterministically, one `key = value`
+line per option, continuation lines indented by four spaces and a blank line
+between sections; any value, name or shape `parse` would not read back the
+same is `Unsupported` at its path, and comments are not preserved. Nothing
+reads the environment or discovers files. (D-CORE-INI1=A)
+
+```jet
+use ini: core.encoding.ini
+
+#Codable
+Server: struct {
+    port: U16,
+    debug: Bool,
+}
+
+#Codable
+Config: struct {
+    server: Server,
+}
+
+run: fn() {
+    config: ini.decode<Config>("[DEFAULT]\ndebug = no\n[server]\nport = 8080\n") !! panic("decode")
+    print("{config.server.port} {config.server.debug}")
+}
+
+// 8080 false
+// ini.parse("[a]\nx = 1\nx = 2\n") is Err: duplicate option `x` in section `a` (first at line 2) (line 3, column 1)
+```
+
 ## CBOR binary interchange
 
 Use CBOR (RFC 8949) as the canonical binary interchange format. An IETF

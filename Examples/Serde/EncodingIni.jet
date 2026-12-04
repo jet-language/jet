@@ -1,0 +1,78 @@
+// INI over the data tree: `parse` is raw text with DEFAULT as an ordinary
+// section, a typed decode gives every section the DEFAULT options it does not
+// set, Basic and Extended interpolation are separate opt-ins with bounded
+// cycles and depth, names are case-sensitive and a repeat is an error, and
+// writing keeps the order but not the comments.
+use {
+    ini: core.encoding.ini
+    json: core.encoding.json
+}
+
+#Codable
+Worker: struct {
+    retries: Int,
+    verbose: Bool,
+}
+
+#Codable
+Pool: struct {
+    worker: Worker,
+}
+
+format_fields: fn(errs: [FieldError]) -> String {
+    ^parts: [String]{}
+    loop e in errs { parts.push("{e.path}:{e.reason}") }
+    parts.join("; ")
+}
+
+tree_text: fn(tree: Dyn) -> String { json.to_string(tree) !! panic("render") }
+
+run: fn() {
+    text: "# deployment\n[DEFAULT]\nhome = /srv\n[app]\nlogs = %(home)s/logs\n[App]\nlogs = ${{home}}/other\n"
+
+    // 1. Raw parsing: DEFAULT is a section, no reference is expanded, and
+    //    `app` and `App` are two sections.
+    raw: ini.parse(text) !! panic("parse")
+    print("raw={tree_text(raw)}")
+
+    // 2. A typed decode inherits DEFAULT but still expands nothing.
+    plain: ini.decode<Dyn>(text) !! panic("decode: {format_fields(err)}")
+    print("decode={tree_text(plain)}")
+
+    // 3. Basic interpolation expands `%(key)s` only; Extended expands `${key}` only.
+    basic: ini.decode_interpolated<Dyn>(text) !! panic("basic: {format_fields(err)}")
+    print("basic={tree_text(basic)}")
+    extended: ini.decode_interpolated_extended<Dyn>(text) !! panic("extended: {format_fields(err)}")
+    print("extended={tree_text(extended)}")
+
+    // 4. Typed values convert by their declared type; DEFAULT fills the gaps.
+    pool: ini.decode<Pool>("[DEFAULT]\nretries = 3\nverbose = off\n[worker]\nverbose = Yes\n") !! panic("typed: {format_fields(err)}")
+    print("typed=retries {pool.worker.retries} verbose {pool.worker.verbose}")
+
+    // 5. Names are case-sensitive; a repeated option is an error at the repeat.
+    cased: ini.parse("[a]\nX = 1\nx = 2\n") !! panic("cased")
+    print("cased={tree_text(cased)}")
+    if ini.parse("[a]\nx = 1\nx = 2\n") == {
+        .Ok(_) -> panic("duplicate accepted")
+        .Err(err) -> {
+            line: err.line ?? 0
+            print("duplicate=line {line}: {err.reason}")
+        }
+    }
+
+    // 6. Cycles and deep nesting are refused at the option being expanded.
+    if ini.decode_interpolated<Dyn>("[a]\nx = %(y)s\ny = %(x)s\n") == {
+        .Ok(_) -> panic("cycle accepted")
+        .Err(errs) -> print("cycle={format_fields(errs)}")
+    }
+    ^shallow: ini.IniLimits.safe()
+    shallow.max_interpolation_depth = 1
+    if ini.decode_interpolated_extended<Dyn>("[a]\nx = ${{y}}\ny = ${{z}}\nz = 1\n", shallow) == {
+        .Ok(_) -> panic("deep nesting accepted")
+        .Err(errs) -> print("depth={format_fields(errs)}")
+    }
+
+    // 7. Writing keeps section and option order; comments are not kept.
+    written: ini.to_string(raw) !! panic("to_string")
+    print(written.trim_end())
+}

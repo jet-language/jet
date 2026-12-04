@@ -463,6 +463,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Clock`, `FileSystem`, `Random`, `Environment`, `Console`, `Logger`, `Network`, `Database`, and `ProcessRunner`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
+- `core.encoding.jsonc`
 - `core.encoding.toml`
 - `core.encoding.xml`
 - `core.event`

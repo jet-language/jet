@@ -2,9 +2,10 @@
 //
 // `parse` is the strict codec: objects keep insertion order, every number
 // stays its exact validated lexeme as `Dyn.Number` until a typed read
-// range-checks it (#4602), and `NaN` / `Infinity` are syntax errors. Untyped
-// `decode` is `parse`: a scalar keeps the JSON type it was written as, so a
-// string stays `Dyn.Text`. Typed `decode<T>` runs `__decode_typed`.
+// range-checks it, and `NaN` / `Infinity` are syntax errors, as are
+// `//` and `/* */` comments (`core.encoding.jsonc` is the commented dialect).
+// Untyped `decode` is `parse`: a scalar keeps the JSON type it was written
+// as, so a string stays `Dyn.Text`. Typed `decode<T>` runs `__decode_typed`.
 //
 // `to_string` is compact. `to_string_pretty` uses two-space indent. Neither
 // emits a trailing newline, sorts keys, or is a hashing contract: insertion
@@ -40,17 +41,6 @@ use {
     json_syntax: __core_encoding_syntax_json
 }
 
-priv limit_error: fn(format: EncodingFormat, offset: Int, reason: String) -> EncodingError {
-    format: format,
-    kind: EncodingErrorKind.Limit,
-    byte_offset: offset,
-    line: None,
-    column: None,
-    path: "",
-    reason: reason,
-    cause: None,
-}
-
 priv safe_limits: fn() -> EncodingLimits {
     buffer_bytes: 65536,
     max_depth: 256,
@@ -64,7 +54,7 @@ priv safe_limits: fn() -> EncodingLimits {
 /// until a typed read range-checks it (#4602). Caller `limits` default to
 /// `EncodingLimits.safe()`.
 parse: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
-    parse_json(text, false, limits)!
+    json_syntax.json_parse_text(text, false, limits, false)!
 }
 
 /// Strict JSON → `Dyn`, except that a repeated object name keeps the later
@@ -77,7 +67,7 @@ parse: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn 
 /// parse("{{\"a\":1,\"a\":2}}") == .Err(_) // => true
 /// ```
 parse_allow_duplicates: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
-    parse_json(text, true, limits)!
+    json_syntax.json_parse_text(text, true, limits, false)!
 }
 
 /// Strict JSON → `Dyn`, as `parse`: a string stays `Dyn.Text` even when its
@@ -91,7 +81,7 @@ parse_allow_duplicates: fn(text: String, limits: EncodingLimits{EncodingLimits.s
 /// decode("[1,]") == .Err(_) // => true
 /// ```
 decode: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn EncodingError! {
-    parse_json(text, false, limits)!
+    json_syntax.json_parse_text(text, false, limits, false)!
 }
 
 #Test("untyped decode keeps every scalar as it was written") {
@@ -142,6 +132,72 @@ decode: fn(text: String, limits: EncodingLimits{EncodingLimits.safe()}) -[]> Dyn
             assert_eq(error.reason, "max_depth 0 is outside 1..4096")
         }
     }
+}
+
+#Test("strict JSON rejects comments that the JSONC admission reads as whitespace") {
+    commented: "{{ // note \"x\n  \"a\": \"//kept\", /* é\n */ \"b\": \"q\\\"/*\" // end\r\n}}"
+    if parse(commented) == {
+        .Ok(_) -> { panic("strict JSON accepted a comment") }
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Syntax)
+            assert_eq(error.byte_offset, 2)
+            assert(error.reason.contains("comments are not allowed in JSON"))
+        }
+    }
+    tree: jsonc_parse(commented, false) !! panic("JSONC admits line and block comments")
+    assert_eq(to_string(tree) !! panic("render"), "{{\"a\":\"//kept\",\"b\":\"q\\\"/*\"}}")
+    // An error after a comment keeps the offset, line and column it has in
+    // the text as written.
+    spaced: "{{\n  \"a\": 1,\n            \"a\": 2}}"
+    noted: "{{\n  \"a\": 1,\n  /* why */ \"a\": 2}}"
+    plain_error: if parse(spaced) == {
+        .Ok(_) -> panic("duplicate accepted")
+        .Err(error) -> error
+    }
+    noted_error: if jsonc_parse(noted, false) == {
+        .Ok(_) -> panic("JSONC duplicate accepted")
+        .Err(error) -> error
+    }
+    assert_eq(noted_error.byte_offset, plain_error.byte_offset)
+    assert(noted_error.line == plain_error.line)
+    assert(noted_error.column == plain_error.column)
+    assert_eq(noted_error.path, "/a")
+    assert(noted_error.reason.contains("duplicate object key"))
+    kept: jsonc_parse(noted, true) !! panic("JSONC allow-duplicates keeps the later value")
+    assert_eq(to_string(kept) !! panic("render"), "{{\"a\":2}}")
+    if jsonc_parse("[1, 2, // two\n]", false) == {
+        .Ok(_) -> { panic("JSONC accepted a trailing comma") }
+        .Err(error) -> {
+            assert(error.line == Val(2))
+            assert(error.reason.contains("trailing commas are not allowed"))
+        }
+    }
+    if jsonc_parse("[1, /* open\n 2]", false) == {
+        .Ok(_) -> { panic("JSONC accepted an unclosed block comment") }
+        .Err(error) -> {
+            assert_eq(error.kind, EncodingErrorKind.Truncated)
+            assert_eq(error.byte_offset, 4)
+            assert(error.reason.contains("never closed"))
+        }
+    }
+    if jsonc_parse("[1 / 2]", false) == {
+        .Ok(_) -> { panic("JSONC accepted a lone slash") }
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Syntax)
+    }
+    if jsonc_parse("/* a */ /* b */ 1 /* c */", false) == {
+        .Ok(value) -> assert_eq(to_string(value) !! panic("render"), "1")
+        .Err(_) -> panic("JSONC rejected comments around a scalar root")
+    }
+    ^tight: EncodingLimits.safe()
+    tight.max_total_bytes = Val(8)
+    if json_syntax.json_parse_text("1 // long", false, tight, true) == {
+        .Ok(_) -> { panic("comments escaped max_total_bytes") }
+        .Err(error) -> assert_eq(error.kind, EncodingErrorKind.Limit)
+    }
+}
+
+priv jsonc_parse: fn(text: String, allow_duplicates: Bool) -> Dyn EncodingError! {
+    json_syntax.json_parse_text(text, allow_duplicates, EncodingLimits.safe(), true)!
 }
 
 /// Python-compatible spelling for JSON parsing.
@@ -551,42 +607,6 @@ patch_with_limits: fn(doc: Dyn, ops: Dyn, limits: EncodingLimits) -> Dyn Encodin
 /// list[0] == .ArrayStart && list[2] == .Bool(true) && list[3] == .ArrayEnd // => true
 /// ```
 events: fn(value: Dyn) -> [DataEvent] { append_events(value) }
-
-// The caller's limits are checked first. With `max_total_bytes` set it bounds
-// the whole input; without it the input is one item. Each decoded string or
-// key is an item either way.
-priv parse_json: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
-    validate_parse_limits(limits)!
-    if limits.max_total_bytes == .Val(total) {
-        if text.bytes().len() > total {
-            return Err(limit_error(EncodingFormat.JSON, 0, "input exceeds max_total_bytes {total}"))
-        }
-    } else if text.bytes().len() > limits.max_item_bytes {
-        return Err(limit_error(EncodingFormat.JSON, 0, "JSON input exceeds max_item_bytes ({limits.max_item_bytes})"))
-    }
-    json_syntax.json_parse_into(text, allow_duplicates, limits.max_depth, limits.max_item_bytes, false)!
-}
-
-priv validate_parse_limits: fn(limits: EncodingLimits) EncodingError! {
-    if limits.buffer_bytes < 4096 || limits.buffer_bytes > 16777216 {
-        return Err(limit_error(EncodingFormat.JSON, 0, "buffer_bytes {limits.buffer_bytes} is outside 4096..16777216"))
-    }
-    if limits.max_depth < 1 || limits.max_depth > 4096 {
-        return Err(limit_error(EncodingFormat.JSON, 0, "max_depth {limits.max_depth} is outside 1..4096"))
-    }
-    if limits.max_item_bytes < 1 || limits.max_item_bytes > 1073741824 {
-        return Err(limit_error(EncodingFormat.JSON, 0, "max_item_bytes {limits.max_item_bytes} is outside 1..1073741824"))
-    }
-    if limits.max_total_bytes == .Val(total) && total < 0 {
-        return Err(limit_error(EncodingFormat.JSON, 0, "max_total_bytes {total} is outside 0..Int.max"))
-    }
-    if limits.max_expansion_depth < 0 || limits.max_expansion_depth > 256 {
-        return Err(limit_error(EncodingFormat.JSON, 0, "max_expansion_depth {limits.max_expansion_depth} is outside 0..256"))
-    }
-    if limits.max_expansion_bytes < 0 || limits.max_expansion_bytes > 1073741824 {
-        return Err(limit_error(EncodingFormat.JSON, 0, "max_expansion_bytes {limits.max_expansion_bytes} is outside 0..1073741824"))
-    }
-}
 
 // Typed `json.decode<T>(text)`: the checker forwards the typed call here
 // (JetSema Calls/Core.jet). Parses through the RFC 8259 JSON grammar sink

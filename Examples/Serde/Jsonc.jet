@@ -1,0 +1,83 @@
+// JSONC profile: `//` and `/* */` comments read as whitespace, everything
+// else is strict JSON (a trailing comma and a repeated key are still errors),
+// an error keeps the line, column and path of the text as written, strict
+// JSON still rejects comments, and output is ordinary JSON.
+use {
+    core.encoding.[EncodingError]
+    json: core.encoding.json
+    jsonc: core.encoding.jsonc
+}
+
+#Codable
+CountRecord: struct {
+    count: Int,
+}
+
+#Codable
+ServerConfig: struct {
+    host: String,
+    port: U16,
+}
+
+format_loc: fn(failure: EncodingError) -> String {
+    line: failure.line ?? -1
+    col: failure.column ?? -1
+    "line={line} col={col} path={failure.path} kind={failure.kind} reason={failure.reason}"
+}
+
+format_fields: fn(errs: [FieldError]) -> String {
+    ^parts: [String]{}
+    loop e in errs { parts.push("{e.path}:{e.reason}") }
+    parts.join("; ")
+}
+
+run: fn() {
+    // 1. Comments are whitespace; `//` inside a string is text.
+    commented: "{{\n  // count setting\n  \"count\": 2 /* the default */\n}}"
+    record: jsonc.decode<CountRecord>(commented) !! panic("commented JSONC decode failed")
+    print("jsonc.count={record.count}")
+    server: jsonc.decode<ServerConfig>("{{ // where to listen\n  \"host\": \"a//b\", \"port\": 8080\n}}") !! panic("server decode failed")
+    print("jsonc.server={server.host}:{server.port}")
+
+    // 2. Strict JSON still rejects the same text.
+    if json.parse(commented) == {
+        .Ok(_) -> panic("strict JSON accepted a comment")
+        .Err(err) -> print("json.comment={format_loc(err)}")
+    }
+
+    // 3. A trailing comma stays an error, even with a comment after it.
+    if jsonc.parse("[\n  1,\n  2, // last\n]") == {
+        .Ok(_) -> panic("trailing comma accepted")
+        .Err(err) -> print("jsonc.trailing_comma={format_loc(err)}")
+    }
+
+    // 4. Positions after a comment are those of the text as written.
+    if jsonc.parse("{{\n  \"port\": 80,\n  /* override */ \"port\": 81\n}}") == {
+        .Ok(_) -> panic("duplicate key accepted")
+        .Err(err) -> print("jsonc.duplicate={format_loc(err)}")
+    }
+    kept: jsonc.parse_allow_duplicates("{{\"port\": 80, /* override */ \"port\": 81}}") !! panic("allow duplicates failed")
+    kept_text: json.to_string(kept) !! panic("render")
+    print("jsonc.allow_duplicates={kept_text}")
+
+    // 5. A block comment that never closes is Truncated at its `/*`.
+    if jsonc.parse("{{\"a\": 1}} /* note") == {
+        .Ok(_) -> panic("unclosed block comment accepted")
+        .Err(err) -> print("jsonc.unclosed={format_loc(err)}")
+    }
+
+    // 6. Typed decode reports a parse failure with its line and column, and a
+    //    field out of range at its path.
+    if jsonc.decode<CountRecord>("{{\"count\": 1,}}") == {
+        .Ok(_) -> panic("typed trailing comma accepted")
+        .Err(errs) -> print("jsonc.typed_syntax={format_fields(errs)}")
+    }
+    if jsonc.decode<ServerConfig>("{{\"host\": \"h\", /* too big */ \"port\": 70000}}") == {
+        .Ok(_) -> panic("typed overflow accepted")
+        .Err(errs) -> print("jsonc.typed_range={format_fields(errs)}")
+    }
+
+    // 7. Output is ordinary JSON; no comment survives.
+    written: jsonc.to_string(record) !! panic("render")
+    print("jsonc.to_string={written}")
+}
