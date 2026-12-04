@@ -1,0 +1,72 @@
+// Each loop writes a fresh owned heap value over the one a variable, an
+// element or a struct holds, 1000 times: the write frees the old value, so
+// only the last one each function returns is live after it.
+use core.perf
+
+Holder: struct {
+    items: [Int],
+    name: String,
+}
+
+// A whole-root write of a list literal.
+rebind_list: fn(rounds: Int) -> [Int] {
+    ^current: [Int]{0}
+    loop round in 0..<rounds {
+        current = [Int]{round, round + 1, round + 2}
+    }
+    current
+}
+
+// A loop-local list moved into the outer variable.
+rebind_moved: fn(rounds: Int) -> [Int] {
+    ^current: [Int]{}
+    loop round in 0..<rounds {
+        ^rest: [Int]{round}
+        rest.push(round * 2)
+        current = rest.move()
+    }
+    current
+}
+
+// A String too long to sit inline.
+rebind_text: fn(rounds: Int) -> String {
+    ^text: "start".copy()
+    loop round in 0..<rounds {
+        text = "round {round} writes a text too long to sit inline"
+    }
+    text
+}
+
+// An element overwrite of a list of lists.
+rebind_element: fn(rounds: Int) -> [[Int]] {
+    ^rows: [[Int]]{[Int]{0}, [Int]{1}}
+    loop round in 0..<rounds {
+        rows[round % 2] = [Int]{round, round}
+    }
+    rows
+}
+
+// A whole struct whose fields own a list and a String.
+rebind_struct: fn(rounds: Int) -> Holder {
+    ^holder: Holder{items: [Int]{}, name: "none".copy()}
+    loop round in 0..<rounds {
+        holder = Holder{items: [Int]{round}, name: "holder {round} with a name too long to sit inline"}
+    }
+    holder
+}
+
+run: fn() {
+    ^lists: [[Int]]{}
+    lists.push(rebind_list(1000))
+    lists.push(rebind_moved(1000))
+    ^texts: [String]{}
+    texts.push(rebind_text(1000))
+    ^grids: [[[Int]]]{}
+    grids.push(rebind_element(1000))
+    ^holders: [Holder]{}
+    holders.push(rebind_struct(1000))
+    perf.heap_mark("done")
+    print("{lists[0][2]} {lists[1][1]} {grids[0][0][0]} {grids[0][1][0]} {holders[0].items[0]}")
+    print(texts[0])
+    print(holders[0].name)
+}
