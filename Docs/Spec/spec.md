@@ -2909,8 +2909,9 @@ access paths are E2305. Function types carry the same hidden relation;
 a generic callback without a narrower declaration conservatively keeps every
 compatible non-scalar argument live.
 
-Public API snapshots publish each relation canonically. One source is
-`source;access:...;path:...`; a union is
+Public API snapshots publish each relation canonically, as a
+`; views = slot=relation|…` suffix of the function's row (`$` is the whole
+result). One source is `source;access:...;path:...`; a union is
 `one_of(source;path:...,source;path:...);access:...`, sorted by stable source
 identity. Adding, removing, or changing a possible source changes the API digest
 and is a breaking provenance change. The IR builder receives only sema-approved provenance

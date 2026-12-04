@@ -1,0 +1,81 @@
+#Policy(copies: .Explicit)
+
+// A zero-copy parser and a borrowing deserializer over byte buffers the caller
+// owns. Every token and field is a `View<U8>` into the caller's buffer: no
+// copy (the `copies: .Explicit` policy refuses an unwritten one and none is
+// written), no raw pointer and no lifetime syntax. Sema infers which input
+// each returned view borrows, so the caller keeps that buffer unchanged while
+// a token is live. A parser over a buffer it owns itself is refused; see
+// Tests/UI/zero_copy_parser_rejects_locally_owned_source.jet.
+Pair: struct {
+    key: View<U8>,
+    value: View<U8>,
+}
+
+Record: struct {
+    kind: View<U8>,
+    body: View<U8>,
+}
+
+EQUALS: U8{61}
+
+SPACE: U8{32}
+
+position: fn(bytes: View<U8>, wanted: U8) -> Int {
+    loop (index, byte) in bytes {
+        if byte == wanted { return index }
+    }
+    bytes.len()
+}
+
+// `key=value`: both halves are views into `source`.
+parse_pair: fn(source: [U8]) -> Pair {
+    split: position(source[0..<source.len()], EQUALS)
+    key: source[0..<split]
+    value: source[split + 1..<source.len()]
+    Pair{key: key, value: value}
+}
+
+// Space-separated tokens, each a view into `source`.
+tokenize: fn(source: [U8]) -> [View<U8>] {
+    ^tokens: [View<U8>]{}
+    ^start: 0
+    loop (index, byte) in source {
+        if byte == SPACE {
+            tokens.push(source[start..<index])
+            start = index + 1
+        }
+    }
+    tokens.push(source[start..<source.len()])
+    tokens
+}
+
+// A record whose fields borrow two different buffers: a four-byte kind from
+// the header and the payload after its one-byte length prefix.
+deserialize: fn(header: [U8], payload: [U8]) -> Record {
+    kind: header[0..<4]
+    body: payload[1..<payload.len()]
+    Record{kind: kind, body: body}
+}
+
+show: fn(label: String, bytes: View<U8>) {
+    print("{label}: {bytes.len()} bytes {bytes}")
+}
+
+run: fn() {
+    line: "name=jet".bytes()
+    pair: parse_pair(line)
+    show("key", pair.key)
+    show("value", pair.value)
+
+    sentence: "zero copy views".bytes()
+    loop (index, token) in tokenize(sentence) {
+        show("token {index}", token)
+    }
+
+    header: "PING-v1".bytes()
+    payload: [U8]{3, 1, 2, 3}
+    record: deserialize(header, payload)
+    show("kind", record.kind)
+    show("body", record.body)
+}

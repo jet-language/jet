@@ -426,13 +426,9 @@ sema_stmt_local_view_facts_for_expr: fn(type_delta: [InternerDelta], type_table:
     sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, false, true, false)
 }
 
-sema_stmt_local_view_facts_for_expr_typed: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, allow_aggregate: Bool) -> [SemaCallReturnViewFact] {
-    sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, false, allow_aggregate, false)
-}
-
 // The views a value keeps once it is stored in a local, a place or a
-// collection: those of `sema_stmt_local_view_facts_for_expr_typed`, plus the
-// views each element of a list, map or tuple literal keeps.
+// collection, or handed back by a return: the views the value itself holds,
+// plus the views each element of a list, map or tuple literal keeps.
 sema_stmt_local_view_facts_for_store: fn(type_delta: [InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, allow_aggregate: Bool) -> [SemaCallReturnViewFact] {
     sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, false, allow_aggregate, true)
 }
@@ -995,7 +991,7 @@ sema_stmt_copy_operand: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) ->
 sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Interner, ast_names: NameTable, tables: ASTTables, own: ^ASTTables, expr: ExprNode, ty: TypeID, may_hold_view: Bool, scopes: SemaScopeTable, state: ^SemaOwnershipState, context: ^SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
     ^call_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, own, expr, scopes, context)
     if may_hold_view && sema_stmt_has_struct_view_source(ast_names, tables, own, expr, scopes, context) {
-        loop fact in sema_stmt_local_view_facts_for_expr_typed(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, may_hold_view) {
+        loop fact in sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, may_hold_view) {
             call_facts.push(fact)
         }
     }
@@ -1027,7 +1023,7 @@ sema_stmt_record_return_views: fn(type_delta: ^[InternerDelta], type_table: Inte
         }
         return valid
     }
-    local_facts: sema_stmt_local_view_facts_for_expr_typed(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, may_hold_view)
+    local_facts: sema_stmt_local_view_facts_for_store(type_delta, type_table, ast_names, tables, ^own, expr, scopes, ^state, ^context, may_hold_view)
     if local_facts.len() > 0 {
         ^valid: true
         direct_view: sema_stmt_view_access(type_table, type_delta, ty) != None

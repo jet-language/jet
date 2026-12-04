@@ -1,0 +1,40 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    // w07: 100 short children, each launched directly with no shell.
+    ^ok: 0
+    loop _ in 0..<100 {
+        receipt: process.cmd(["true"]).run() !! panic("spawn failed")
+        if receipt.success { ok += 1 }
+    }
+    print("children ok={ok}")
+
+    // A repository with three commits, two of them fixes.
+    Sh{git init -q repo}.run() !! panic("git init")
+    loop message in ["fix: first", "feat: second", "fix: third"] {
+        commit: Sh{git -C repo -c user.name=jet -c user.email=jet@example.invalid commit -q --allow-empty -m {message}}
+        if !(commit.ok()) { panic("git commit") }
+    }
+
+    // `git log --oneline | grep fix | wc -l` as a native pipeline: each stage
+    // is its own argv, launched with no `sh -c`.
+    stages: [Sh{git -C repo log --oneline}, Sh{grep fix}, Sh{wc -l}]
+    loop stage in stages { print("stage: {stage.args()}") }
+    counted: process.pipeline([loop stage in stages { stage.spec() }]) !! panic("pipeline")
+    print("fix commits: {counted.output.trim()}")
+
+    // A hostile file name stays one argv item, and its `;` runs nothing.
+    files.create_dir_all("x") !! panic("sentinel")
+    name: "a b; rm -rf x"
+    print(Sh{printf "<%s>" {name}}.text() !! panic("printf"))
+    Sh{touch {name}}.run() !! panic("touch")
+    print("one file named {name}: {files.exists(name)}")
+    print("sentinel kept: {files.exists("x")}")
+
+    // The shell with an unquoted `$f` splits the same name into five words.
+    split: process.cmd(["sh", "-c", "printf '<%s>' $f"]).env("f", name).run() !! panic("sh")
+    print(split.output)
+}

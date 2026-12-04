@@ -1,0 +1,31 @@
+# A list returned from a function carries proven read views into two owners
+# and proven write views into a third, with the same output on every tier.
+# The caller keeps each owner borrowed with the access its views need: a read
+# view's owner cannot change, a write view's owner cannot even be read, both
+# with a `from` clause and with views inferred from the body. A list of views
+# into a buffer the function owns is refused.
+fixture: AggregatesCarryViewsLists.fixture
+env: NO_COLOR=1
+step: jet check run.jet
+exit: 0
+step: jet run -O0 run.jet
+exit: 0
+stdout: = aggregates_carry_views_lists.out
+step: jet run -O1 run.jet
+exit: 0
+stdout: = aggregates_carry_views_lists.out
+step: jet run -O2 run.jet
+exit: 0
+stdout: = aggregates_carry_views_lists.out
+step: jet check read_conflict.jet
+exit: nonzero # right is changed while the list still reads it
+stderr: ~ "Jet.OwnerMovedWhileViewed" # right.push while views[1] looks into right
+step: jet check write_conflict.jet
+exit: nonzero # values is read beside the list's write window
+stderr: ~ "Jet.ReadDuringWriteWindow" # values[0] while windows[0] writes into values
+step: jet check inferred_write_conflict.jet
+exit: nonzero # the inferred write window keeps values exclusively borrowed
+stderr: ~ "Jet.ReadDuringWriteWindow" # values[0] while the inferred windows[0] writes into values
+step: jet check local_owner.jet
+exit: nonzero # the returned views would outlive the function's own buffer
+stderr: ~ "Jet.ViewOutlivesOwner" # [first] looks into local, freed at return

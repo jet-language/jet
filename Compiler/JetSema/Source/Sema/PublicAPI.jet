@@ -561,9 +561,28 @@ sema_public_api_method_footprint: fn(ast_names: NameTable, function: Func, funct
     ""
 }
 
+// The owners a public function's result borrows, in the canonical relation
+// text the semantic index publishes (`; views = $=parameter:0;access:read;path:range`,
+// a union as `one_of(…);access:…`): a caller keeps each owner borrowed while
+// the result is live, so adding, removing or changing a source changes the
+// row. Uses the published provenance on its checked FnBody, falling back to a
+// written `from` clause when no body is attached.
+sema_public_api_view_provenance: fn(function: Func, functions: [FnBody]) -> String {
+    ^provenance: function.declared_return_view_provenance
+    loop body in functions {
+        if body.source_span == function.span {
+            provenance = body.return_view_provenance
+            break
+        }
+    }
+    relations: sema_compiler_index_view_map(provenance)
+    if relations == "" { return "" }
+    "; views = {relations}"
+}
+
 priv sema_public_api_fn_signature: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, name: String, function: Func, functions: [FnBody], units: SemaPublicAPISpellings) -> String {
     ret: if function.return_type == .Val(ty) { " {sema_public_api_type(type_table, type_delta, types_intern_syntax(type_table, ^type_delta, ty), units)}" } else { "" }
-    "fn {name}{sema_public_api_type_params(ast_names, function.type_params, units)}({sema_public_api_params(type_table, ^type_delta, ast_names, function.params, units)}){sema_public_api_solved_effects(function, functions)}{ret}"
+    "fn {name}{sema_public_api_type_params(ast_names, function.type_params, units)}({sema_public_api_params(type_table, ^type_delta, ast_names, function.params, units)}){sema_public_api_solved_effects(function, functions)}{ret}{sema_public_api_view_provenance(function, functions)}"
 }
 
 sema_public_api_fn: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, name: ^^String, function: Func, functions: [FnBody], units: SemaPublicAPISpellings) -> PublicAPIItem {

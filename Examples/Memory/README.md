@@ -34,6 +34,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
 - [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a shared buffer that slices share and appends and prepends grow into.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
+- [ZeroCopyParser](ZeroCopyParser.jet) — A zero-copy parser and a borrowing deserializer hand back `View<U8>` tokens and fields into the caller's buffers, with no copy, raw pointer or lifetime syntax.
 
 ## Relationship Capability Matrix
 

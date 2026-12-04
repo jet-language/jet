@@ -368,8 +368,10 @@ check: fn(receipt: ProcessReceipt) IOError! {
     signal: receipt.signal.copy()
     if signal == {
         .None -> { ^_: 0 }
-        .Val(number) -> cause = "{cause}; signal={number}"
+        .Val(number) -> cause = "{cause}, signal={number}"
     }
+    tail: stderr_tail(receipt.errors)
+    if tail != "" { cause = "{cause}, stderr={tail}" }
     return Err(
         IOError.Other(
             IOContext{
@@ -382,17 +384,27 @@ check: fn(receipt: ProcessReceipt) IOError! {
     )
 }
 
+priv STDERR_TAIL_LINES: 20
+
+// The last lines of a failed child's stderr that its error carries: at most
+// STDERR_TAIL_LINES lines, joined without the final line break.
+priv stderr_tail: fn(errors: String) -> String {
+    lines: split_lines(errors)
+    ^i: if lines.len() > STDERR_TAIL_LINES { lines.len() - STDERR_TAIL_LINES } else { 0 }
+    ^kept: [String]{}
+    loop i < lines.len() {
+        kept.push(lines[i].copy())
+        i += 1
+    }
+    kept.join("\n")
+}
+
 stdin_text: fn(spec: ProcessSpec, text: String) -[Exec, Time.Wait]> IOError! {
     child: spec.copy().stdin(.Stream).spawn()!
     child.stdin.write_bytes(text.bytes())!
     child.stdin.close()
     receipt: child.wait()!
     check(receipt)!
-}
-
-getoutput: fn(spec: ProcessSpec) -[Exec, Time.Wait]> String IOError! {
-    receipt: spec.run()!
-    receipt.output
 }
 
 getstatusoutput: fn(spec: ProcessSpec) -[Exec, Time.Wait]> {status: Int, output: String} IOError! {

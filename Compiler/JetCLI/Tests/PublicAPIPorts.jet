@@ -149,6 +149,28 @@ pap_changes: fn(old: [PublicAPIItem], new: [PublicAPIItem]) -> [PublicationBreak
     assert_eq(pap_changes(pure_api, io_api).len(), 1)
 }
 
+// A returned view's owners are part of a public function's contract: the
+// row records the relation its callers keep borrowed, the frozen snapshot
+// reads it back unchanged, and adding a possible source is breaking even
+// when the written types stay the same.
+#Test("api_snapshot_view_provenance_change_is_breaking") {
+    root: pap_root("view-provenance")
+    owner: PapFixtureRoot{path: root}
+    #Defer { close(owner) }
+    one_api: pap_api(root, "one", "views", "head: fn(left: [Int], right: [Int]) -> View<Int> from left {{\n    if right.len() > 0 {{ return left[0..<1] }}\n    left[1..<2]\n}}\n")!
+    both_api: pap_api(root, "both", "views", "head: fn(left: [Int], right: [Int]) -> View<Int> from left | right {{\n    if right.len() > 0 {{ return left[0..<1] }}\n    right[1..<2]\n}}\n")!
+    one: pap_find(one_api, "head").signature
+    both: pap_find(both_api, "head").signature
+    assert(one.contains("; views = $=parameter:0;"), one)
+    assert(both.contains("; views = $=one_of(parameter:0;"), both)
+    assert(both.contains("parameter:1;"), both)
+    assert_eq(pap_changes(pap_frozen("views", one_api), one_api).len(), 0)
+    assert_eq([loop change in pap_changes(one_api, both_api) { change.item_name.copy() }], [String]{"head"})
+    inferred_api: pap_api(root, "inferred", "views", "head: fn(values: [Int]) -> View<Int> {{ values[0..<1] }}\n")!
+    inferred: pap_find(inferred_api, "head").signature
+    assert(inferred.contains("; views = $=parameter:0;access:read;"), inferred)
+}
+
 // A package whose `Receipt` is capped `#FX(receipt)`, beside a capped enum,
 // trait and inline module under an `#FX(!Exec)` file head.
 pap_cap_source: fn(receipt: String) -> String {
