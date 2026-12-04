@@ -36,6 +36,7 @@ Run a lesson from the repository root, for example `jet run Examples/Basics/<Les
 - [Onboarding](Onboarding/) — First-hour lesson 3: the `run.jet` that `jet new` creates, edited to read a typed `#CLI` argument.
 - [PatternMatching](PatternMatching.jet)
 - [Pipes](Pipes.jet) — A pipe runs one step per line; inside a `|>` step, `<>` is the value of the line above.
+- [PreludeFiles](PreludeFiles.jet) — `read_file`, `write_file` and `file_exists` need no `use` line, and their file effects are part of their signatures; a random draw lives in `core.math.random`.
 - [PrintLines](PrintLines.jet) — Builtin `print` is variadic; each argument writes its own line.
 - [RecordBodies](RecordBodies.jet) — A body written as fields builds the record: a function's, a lambda's, a `#run` block's and an arm's.
 - [ScriptRun](ScriptRun.jet) — A file with `run: fn` runs that body; its module declarations are available to every function in the file.
