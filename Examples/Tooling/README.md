@@ -11,6 +11,7 @@ Run a lesson from the repository root, for example `jet run Examples/Tooling/<Le
 - [Fidelity](Fidelity.jet) — Perf fidelity signal — explicit app-read quality/perf knob.
 - [InternalProjectParts](InternalProjectParts.jet) — This declaration is omitted from automatic project discovery until another source writes `use project._bench`.
 - [LadderLaw](LadderLaw.jet) — Config precedence ladder: Policy Tighten, BuildOptions pins, and FactLaw share one rung order from outer defaults to inner overrides.
+- [LicenseExpressions](LicenseExpressions.jet) — A package's `license:` is an SPDX license expression.
 - [OutputCallable](OutputCallable.jet) — A Package executable can name ordinary checked code.
 - [Primer](Primer/Primer.jet) — `jet primer` single-source syntax, semantics, and Core index budget model.
 - [SolvePuzzle](SolvePuzzle.jet)

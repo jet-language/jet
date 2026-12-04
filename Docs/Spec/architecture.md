@@ -177,6 +177,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.net.dtls` | Mixed | `Core/Net/DTLS.jet` owns DTLS 1.2 framing, handshakes, cookies and replay protection over `core.net` UDP and `core.net.tls` crypto. |
 | `core.net.ip` | Jet | `Core/Net/IP.jet` owns IPv4 and IPv6 addresses and CIDR networks. |
 | `core.net.ws` | Host | `Core/Net/Ws.jet` validates the URL and handshake; the provider owns socket I/O and the frame codec. |
+| `core.package` | Jet | `Core/Package/Package.jet` owns SPDX license expressions: the one parser, checker and writer, over the SPDX License List rows in `Core/Package/SpdxCatalog.jet`. |
 | `core.plugin` | Intrinsic | `Core/Plugin/Plugin.jet` is the WASM Component boundary; the compiler attaches the component interface and `load` is the native route. |
 | `core.prelude` | Intrinsic | `Core/Prelude/Prelude.jet`: `keep` is the compiler's use-site barrier; the other helpers are plain Jet. |
 | `core.reactive` | Mixed | `Core/Reactive/Reactive.jet` owns the value transitions; the runtime provider retains the `computed`, `derived` and `effect` closures. |

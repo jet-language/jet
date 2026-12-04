@@ -497,6 +497,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.net.dtls`
 - `core.net.ws`
 - `core.net.ip`
+- `core.package` — the checked values a package's metadata states: `LicenseExpr` SPDX license expressions over the bundled SPDX License List, with `LicenseRef-` custom licenses
 - `core.perf` — patched-site `perf.zone` intervals, causal progress points, and heap marks unified with `#Frame(text) { … }` on the task's shared frame stack for `jet perf run` / `jet perf view`
 - `core.plugin`
 - `core.prelude`
