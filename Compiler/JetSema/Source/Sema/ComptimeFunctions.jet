@@ -253,7 +253,8 @@ SemaComptimeFunctionResult: struct {
     type_delta: [InternerDelta]{[InternerDelta]{}},
 }
 
-// `rows` is sema_comptime_checked_function_rows(functions).
+// `rows` is sema_comptime_checked_function_rows(functions) or
+// sema_comptime_landed_function_rows(functions, values).
 sema_comptime_find_checked_function: fn(functions: [SemaComptimeFunctionResult], rows: SemaComptimeFunctionRows, module_identity: ModuleID, function_key: String) -> SemaComptimeFunctionResult? {
     row: sema_comptime_function_row(rows, module_identity, function_key) ?? return None
     Val(functions[row])
@@ -280,9 +281,64 @@ SemaComptimeFunctionRows: struct {
 }
 
 sema_comptime_checked_function_rows: fn(functions: [SemaComptimeFunctionResult]) -> SemaComptimeFunctionRows {
+    sema_comptime_function_rows_but(functions, [Bool]{})
+}
+
+// The rows (sema_comptime_checked_function_rows) of the checked functions a
+// body pass may take as bodies once `values` have landed. A check that
+// captured a body site with no value holds that site's stand-in, which
+// nothing lowers (sema_call_run_default_finish): a run lands a `#run`
+// default it shares between modules under the declaring module and gives
+// each call site its value only after the run (sema_run_default_aliases_land),
+// so a closure in that run checks the caller with the site still open. Once
+// `values` holds the site's value, that check is left out and the body pass
+// checks the function again, reading the value. A local value's site is
+// never one: its stand-in is the run-time initializer.
+sema_comptime_landed_function_rows: fn(functions: [SemaComptimeFunctionResult], values: [SemaComptimeItemValue]) -> SemaComptimeFunctionRows {
+    ^open: false
+    loop checked in functions {
+        if sema_comptime_function_holds_open_site(checked) {
+            open = true
+            break
+        }
+    }
+    if !open { return sema_comptime_function_rows_but(functions, [Bool]{}) }
+    ^landed: SemaComptimeKeySet{}
+    loop value in values {
+        if value.kind == SemaComptimeItemKind.BodyExpression {
+            ^_: sema_comptime_key_set_add(^landed, value.module_identity, value.key)
+        }
+    }
+    stale: [loop checked in functions { sema_comptime_function_site_landed(checked, landed) }]
+    sema_comptime_function_rows_but(functions, stale)
+}
+
+// Whether `checked` captured a body site other than a local value's.
+priv sema_comptime_function_holds_open_site: fn(checked: SemaComptimeFunctionResult) -> Bool {
+    loop captured in checked.comptime_body_sources {
+        if !captured.local_value { return true }
+    }
+    false
+}
+
+// Whether a body site `checked` captured, other than a local value's, has
+// its value in `landed`.
+priv sema_comptime_function_site_landed: fn(checked: SemaComptimeFunctionResult, landed: SemaComptimeKeySet) -> Bool {
+    loop captured in checked.comptime_body_sources {
+        if !captured.local_value && sema_comptime_key_set_has(landed, captured.module_identity, captured.key) { return true }
+    }
+    false
+}
+
+// The rows of `functions` but those `left_out` marks; a row past its end is
+// kept.
+priv sema_comptime_function_rows_but: fn(functions: [SemaComptimeFunctionResult], left_out: [Bool]) -> SemaComptimeFunctionRows {
     ^rows: SemaComptimeFunctionRows{keys: name_table_sized(functions.len() * 2 + 2), first: [Int]{-1}, next: [Int]{}, modules: [U32]{}}
     ^last: [Int]{-1}
     loop (row, checked) in functions {
+        rows.next.push(-1)
+        rows.modules.push(checked.module_identity.id)
+        if row < left_out.len() && left_out[row] { skip }
         id: name_index(name_intern(^rows.keys, checked.function_key))
         if id == rows.first.len() {
             rows.first.push(-1)
@@ -290,8 +346,6 @@ sema_comptime_checked_function_rows: fn(functions: [SemaComptimeFunctionResult])
         }
         if rows.first[id] < 0 { rows.first[id] = row } else { rows.next[last[id]] = row }
         last[id] = row
-        rows.next.push(-1)
-        rows.modules.push(checked.module_identity.id)
     }
     rows
 }

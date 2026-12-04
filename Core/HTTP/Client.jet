@@ -15,6 +15,7 @@ use {
     client_gzip: core.compress.gzip
     rt: jet.runtime.time
     net_rt: jet.runtime.net
+    sys_rt: jet.runtime.sys
     h2: __core_http_h2
     head_syntax: __core_http_syntax_head
 }
@@ -45,9 +46,9 @@ priv C_CLIENT_STAGE_EXCHANGE: 3
 /// A configured HTTP client: its request headers, redirect limit and proxy,
 /// and the policies `Client.new()` starts from and its methods set. An unset
 /// policy keeps its safe default: no cookie jar, at most C_MAX_REDIRECTS
-/// redirects with credentials stripped on every hop, the environment's
-/// proxy, HTTP/2 and HTTP/1.1, the default timeouts and TLS trust, no
-/// HTTPS-to-HTTP downgrade, and one retry for safe methods only.
+/// redirects with credentials kept only on a same-origin hop, the
+/// environment's proxy, HTTP/2 and HTTP/1.1, the default timeouts and TLS
+/// trust, no HTTPS-to-HTTP downgrade, and one retry for safe methods only.
 Client: struct {
     method: String,
     url: String,
@@ -65,6 +66,9 @@ Client: struct {
     tls_config: build_tls.ClientConfig?,
     downgrade: Bool,
     retry: RetryPolicy?,
+    // The cookie store `cookies` made, which every clone made after it
+    // shares.
+    __jar: Shared<ClientCookies>?{None},
 
     /// The client with every policy at its safe default.
     new: fn() -> Client {
@@ -74,7 +78,7 @@ Client: struct {
             headers: [String]{},
             redirects: C_MAX_REDIRECTS,
             proxy: "",
-            same_origin_credentials: false,
+            same_origin_credentials: true,
             proxy_from_environment: true,
             cookie_jar: None,
             http2: true,
@@ -92,19 +96,17 @@ Client: struct {
     cookies: fn(self, jar: CookieJar) -> Client {
         ^out: self.copy()
         out.cookie_jar = Val(jar)
+        out.__jar = Val(Shared{ClientCookies{cookies: [ClientCookie]{}, sequence: 0}})
         out
     }
 
-    /// Follow at most `redirect_limit(policy, C_MAX_REDIRECTS)` redirects,
-    /// keeping credentials on a same-origin hop only when a `.Follow` policy
-    /// asks.
+    /// Follow at most `redirect_limit(policy, C_MAX_REDIRECTS)` redirects; a
+    /// `.Follow` policy also says whether credentials survive a same-origin
+    /// hop, which the other policies leave as they were.
     redirects: fn(self, policy: RedirectPolicy) -> Client {
         ^out: self.copy()
         out.redirects = redirect_limit(policy, C_MAX_REDIRECTS)
-        out.same_origin_credentials = if policy == {
-            .Follow(_, keep) -> keep
-            .Disabled | .Limited | .All -> false
-        }
+        if policy == .Follow(_, keep) { out.same_origin_credentials = keep }
         out
     }
 
@@ -175,12 +177,12 @@ Client: struct {
         out
     }
 
-    /// Send `req` under the client's policies. The configured client's
-    /// transport is not built yet (card #3665): CORE_UNBUILT_ROWS names
-    /// `Client.send`, so a compile that lowers a call of it refuses the call
-    /// with E2104 and this body never runs.
-    send: fn(self, _req: HTTPRequest) -[Net, Time.Wait]> HTTPResponse HTTPError! {
-        panic("core.http.client: Client.send is not built yet (card #3665)")
+    /// Send `req` under the client's policies: its headers (a request
+    /// header of the same name wins), redirect and credential policy,
+    /// downgrade and retry policy, proxy, protocols, timeouts (a request's
+    /// own timeouts win), body decoding, TLS policy and cookie jar.
+    send: fn(self, req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+        client_send(req, client_policy(self))!
     }
 }
 
@@ -787,6 +789,10 @@ priv BuildWire: struct {
     ending: String,
     stage: Int,
     addresses: [[U8]],
+    // How long the hop's phases took, in milliseconds (client_mark), and
+    // the address of the peer it connected to; neither is journaled.
+    marks: [Int]{[]},
+    remote: String{""},
 }
 
 priv BuildSpan: struct {
@@ -1335,12 +1341,85 @@ priv ClientReply: struct {
     live: LiveBody?{None},
     keep_alive: Bool{false},
     reused: Bool{false},
+    // The hop's phase timings (client_mark), status-line version and peer.
+    timings: [Int]{[]},
+    protocol: String{"HTTP/1.1"},
+    remote: String{""},
 }
 
 priv __send: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+    client_send(req, client_default_policy())!
+}
+
+// What one send follows: the header lines a client adds, its redirect
+// limit, whether a same-origin hop keeps credentials and whether an
+// HTTPS-to-HTTP hop is allowed, which stale pooled sends retry, the proxy
+// ("" for none; `environment` takes each hop's from the environment
+// instead), the protocols, whether bodies are decoded, the TLS policy, the
+// client's phase budgets (Client.timeouts order; empty for none) and the
+// cookie jar.
+priv ClientPolicy: struct {
+    headers: [String],
+    redirects: Int,
+    keep_credentials: Bool,
+    downgrade: Bool,
+    retry: RetryPolicy?,
+    proxy: String,
+    environment: Bool,
+    http1: Bool,
+    http2: Bool,
+    decode: Bool,
+    tls: build_tls.ClientConfig,
+    budgets: [Int],
+    jar: Shared<ClientCookies>?,
+}
+
+// The one-shot send's policy (`HTTPRequest.send`, `get`, `post`): HTTP/1.1,
+// same-origin credentials kept, no downgrade, safe retries, only the
+// request's own proxy, gzip decoded, default TLS, no jar.
+priv client_default_policy: fn() -> ClientPolicy {
+    ClientPolicy{
+        headers: [String]{},
+        redirects: C_CLIENT_REDIRECTS,
+        keep_credentials: true,
+        downgrade: false,
+        retry: Val(.Safe),
+        proxy: "",
+        environment: false,
+        http1: true,
+        http2: false,
+        decode: true,
+        tls: build_tls.ClientConfig.default(),
+        budgets: [Int]{},
+        jar: None,
+    }
+}
+
+priv client_policy: fn(client: Client) -> ClientPolicy {
+    tls: if client.tls_config == .Val(config) { config.copy() } else { build_tls.ClientConfig.default() }
+    ClientPolicy{
+        headers: client.headers.copy(),
+        redirects: client.redirects,
+        keep_credentials: client.same_origin_credentials,
+        downgrade: client.downgrade,
+        retry: client.retry,
+        proxy: client.proxy.copy(),
+        environment: client.proxy == "" && client.proxy_from_environment,
+        http1: client.http1,
+        http2: client.http2,
+        decode: !client.keep_encoding,
+        tls: tls,
+        budgets: client.timeouts.copy(),
+        jar: client.__jar,
+    }
+}
+
+priv client_send: fn(req: HTTPRequest, policy: ClientPolicy) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if req.__header_error == .Val(error) { return Err(error) }
-    phases: client_phases(req) !! return Err(err)
-    limit: req.__redirects ?? C_CLIENT_REDIRECTS
+    // HTTP/3 has no transport here; a client that allows only it cannot send.
+    if !policy.http1 && !policy.http2 { return Err(.Protocol{version: "HTTP/3"}) }
+    phases: client_phases(req, policy.budgets) !! return Err(err)
+    limit: req.__redirects ?? policy.redirects
     if limit < 0 || limit > 4294967295 { return Err(.Redirect{reason: "limit"}) }
     explicit_limit: req.__redirects != None
     ^body: [U8]?{None}
@@ -1351,7 +1430,8 @@ priv __send: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> 
         }
         body = Val(raw)
     }
-    ^fields: client_request_headers(req.headers.fields) !! return Err(err)
+    defaults: client_default_fields(policy.headers, req.headers.fields) !! return Err(err)
+    ^fields: client_request_headers(defaults) !! return Err(err)
     if req.__cookies.len() > 0 {
         ^parts: [String]{}
         loop pair in req.__cookies { parts.push("{pair.name}={pair.value}") }
@@ -1368,32 +1448,66 @@ priv __send: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> 
         }
     }
     loop field in fields { _: client_check_header(field.name, field.value) !! return Err(err) }
-    client_follow(req.method, req.__url, fields, body, phases, limit, explicit_limit, req.__proxy)!
+    // A request's own proxy wins over the client's.
+    ^hop_policy: policy
+    if req.__proxy == .Val(text) {
+        hop_policy.proxy = text.copy()
+        hop_policy.environment = false
+    }
+    client_follow(req.method, req.__url, fields, body, phases, limit, explicit_limit, hop_policy)!
 }
 
-// The phase timeouts of a one-shot send: each phase takes its own timeout,
-// else the blanket one (30 s by default); only an explicit total timeout
-// bounds the whole send.
-priv client_phases: fn(req: HTTPRequest) -[Time.Wait]> ClientPhases HTTPError! {
-    blanket: req.__timeout_ms ?? C_CLIENT_TIMEOUT_MS
-    if blanket < 0 { return Err(.Timeout{phase: "transport"}) }
+// The client's header lines, each one the request does not name itself,
+// then the request's fields.
+priv client_default_fields: fn(lines: [String], fields: [http.Header]) -> [http.Header] HTTPError! {
+    ^out: [http.Header]{}
+    loop line in lines {
+        name: header_name(line) ?? return Err(.InvalidHeader)
+        value: header_value(line) ?? return Err(.InvalidHeader)
+        want: ascii_lower(name)
+        ^named: false
+        loop field in fields {
+            if ascii_lower(field.name) == want { named = true }
+        }
+        if !named { out.push(http.Header{name: name, value: value}) }
+    }
+    loop field in fields { out.push(http.Header{name: field.name, value: field.value}) }
+    Ok(out)
+}
+
+// The phase timeouts of a send: each phase takes the request's own timeout,
+// else the request's blanket one, else the client's budget for it, else
+// 30 s. The request's total timeout, else the client's, bounds the whole
+// send; with neither there is no overall bound.
+priv client_phases: fn(req: HTTPRequest, budgets: [Int]) -[Time.Wait]> ClientPhases HTTPError! {
+    if (req.__timeout_ms ?? 0) < 0 { return Err(.Timeout{phase: "transport"}) }
     now: rt.clock_mono_ns()
     ^end_ns: C_BUILD_INT_MAX
-    if req.__total_timeout_ms == .Val(total) {
-        if total < 0 { return Err(.Timeout{phase: "transport"}) }
-        end_ns = client_deadline(now, total)
+    ^total: req.__total_timeout_ms
+    if total == None && budgets.len() == 7 { total = Val(budgets[2]) }
+    if total == .Val(ms) {
+        if ms < 0 { return Err(.Timeout{phase: "transport"}) }
+        end_ns = client_deadline(now, ms)
     }
-    connect: client_phase(req.__connect_timeout_ms, blanket) !! return Err(err)
-    _: client_phase(req.__dns_timeout_ms, blanket) !! return Err(err)
-    tls: client_phase(req.__tls_timeout_ms, blanket) !! return Err(err)
-    write: client_phase(req.__write_timeout_ms, blanket) !! return Err(err)
-    first_byte: client_phase(req.__first_byte_timeout_ms, blanket) !! return Err(err)
-    read: client_phase(req.__read_timeout_ms, blanket) !! return Err(err)
+    connect: client_phase(client_phase_ms(req.__connect_timeout_ms, req.__timeout_ms, budgets, 0)) !! return Err(err)
+    _: client_phase(client_phase_ms(req.__dns_timeout_ms, req.__timeout_ms, budgets, 3)) !! return Err(err)
+    tls: client_phase(client_phase_ms(req.__tls_timeout_ms, req.__timeout_ms, budgets, 4)) !! return Err(err)
+    write: client_phase(client_phase_ms(req.__write_timeout_ms, req.__timeout_ms, budgets, 5)) !! return Err(err)
+    first_byte: client_phase(client_phase_ms(req.__first_byte_timeout_ms, req.__timeout_ms, budgets, 6)) !! return Err(err)
+    read: client_phase(client_phase_ms(req.__read_timeout_ms, req.__timeout_ms, budgets, 1)) !! return Err(err)
     Ok(ClientPhases{connect_ns: connect, tls_ns: tls, write_ns: write, first_byte_ns: first_byte, read_ns: read, end_ns: end_ns})
 }
 
-priv client_phase: fn(explicit: Int?, blanket: Int) -> Int HTTPError! {
-    ms: explicit ?? blanket
+// One phase's timeout in milliseconds: the request's own, its blanket one,
+// the client's budget at `index`, or 30 s.
+priv client_phase_ms: fn(explicit: Int?, blanket: Int?, budgets: [Int], index: Int) -> Int {
+    if explicit == .Val(ms) { return ms }
+    if blanket == .Val(ms) { return ms }
+    if budgets.len() == 7 { return budgets[index] }
+    C_CLIENT_TIMEOUT_MS
+}
+
+priv client_phase: fn(ms: Int) -> Int HTTPError! {
     if ms < 0 { return Err(.Timeout{phase: "transport"}) }
     Ok(if ms > C_BUILD_INT_MAX /% 1000000 { C_BUILD_INT_MAX } else { ms * 1000000 })
 }
@@ -1659,20 +1773,28 @@ priv client_safe_method: fn(method: String) -> Bool {
     method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "TRACE"
 }
 
-// Redirects: same-origin credentials kept, no https to http downgrade,
+// Redirects: credentials (authorization, proxy-authorization, cookie) are
+// stripped on a cross-origin hop and, unless the policy keeps them, on a
+// same-origin one; no https to http downgrade unless the policy allows it;
 // 301/302/303 turn a POST into a bodyless GET, and a 307/308 replays the
-// body.
-priv client_follow: fn(original_method: String, original_url: String, original_fields: [http.Header], original_body: [U8]?, phases: ClientPhases, limit: Int, explicit_limit: Bool, proxy_text: String?) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+// body. With a cookie jar, each hop that names no cookie of its own gets
+// the jar's cookies (after the first hop only when credentials are kept
+// and the hop is on the original URL's site), and each hop's Set-Cookie
+// fields go into the jar before the next hop.
+priv client_follow: fn(original_method: String, original_url: String, original_fields: [http.Header], original_body: [U8]?, phases: ClientPhases, limit: Int, explicit_limit: Bool, policy: ClientPolicy) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+    started: rt.clock_mono_ns()
     ^method: original_method.copy()
     ^url: original_url.copy()
     ^fields: original_fields
     ^body: original_body
     ^visited: [String]{}
     ^history: [String]{}
-    ^proxy: ClientURL?{None}
-    if proxy_text == .Val(text) {
-        if text != "" { proxy = Val(client_url(text) !! return Err(.Proxy{stage: "transport"})) }
+    ^fixed_proxy: ClientURL?{None}
+    if !policy.environment && policy.proxy != "" {
+        fixed_proxy = Val(client_url(policy.proxy) !! return Err(.Proxy{stage: "transport"}))
     }
+    origin: client_url(original_url) !! return Err(err)
+    cookie_site: client_schemeful_site(origin)
     ^followed: 0
     loop followed <= limit {
         loop seen in visited {
@@ -1680,22 +1802,40 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
         }
         visited.push(url.copy())
         parsed: client_url(url) !! return Err(err)
-        reply: __client_once(method, parsed, fields, body, phases, proxy, followed) !! return Err(err)
+        proxy: if policy.environment { client_environment_proxy(parsed) !! return Err(err) } else { fixed_proxy.copy() }
+        ^hop_fields: fields.copy()
+        if policy.jar == .Val(jar) {
+            if !client_names_field(fields, "cookie") {
+                same_site: client_schemeful_site(parsed) == cookie_site
+                if followed == 0 || (policy.keep_credentials && same_site) {
+                    if client_jar_header(jar, parsed, same_site, client_safe_method(method)) == .Val(line) {
+                        hop_fields.push(http.Header{name: "cookie", value: line})
+                    }
+                }
+            }
+        }
+        reply: __client_once(method, parsed, hop_fields, body, phases, proxy, followed, policy) !! return Err(err)
+        if policy.jar == .Val(jar) {
+            loop field in reply.headers.fields {
+                if field.name == "set-cookie" { client_jar_store(jar, parsed, field.value) }
+            }
+        }
         status: reply.status
         if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
-            return Ok(client_finish(reply, history))
+            return Ok(client_finish(reply, history, started))
         }
-        location: http.headers_get(reply.headers, "location") ?? return Ok(client_finish(reply, history))
+        location: http.headers_get(reply.headers, "location") ?? return Ok(client_finish(reply, history, started))
         if followed == limit || (explicit_limit && limit != 0 && followed + 1 == limit) {
-            if limit == 0 { return Ok(client_finish(reply, history)) }
+            if limit == 0 { return Ok(client_finish(reply, history, started)) }
             return Err(.Redirect{reason: "limit"})
         }
         next_url: client_redirect_url(parsed, location) !! return Err(err)
         next: client_url(next_url) !! return Err(err)
-        if parsed.scheme == "https" && next.scheme == "http" {
+        if parsed.scheme == "https" && next.scheme == "http" && !policy.downgrade {
             return Err(.Redirect{reason: "limit"})
         }
-        if parsed.host != next.host || parsed.port != next.port || parsed.scheme != next.scheme {
+        cross_origin: parsed.host != next.host || parsed.port != next.port || parsed.scheme != next.scheme
+        if cross_origin || !policy.keep_credentials {
             ^kept: [http.Header]{}
             loop field in fields {
                 lower: ascii_lower(field.name)
@@ -1717,6 +1857,7 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
         } else if (status == 307 || status == 308) && body == None && !client_safe_method(method) {
             return Err(.Redirect{reason: "limit"})
         }
+        client_drain(reply)
         history.push(url.copy())
         url = next_url
         followed += 1
@@ -1724,13 +1865,66 @@ priv client_follow: fn(original_method: String, original_url: String, original_f
     Err(.Redirect{reason: "limit"})
 }
 
-priv client_finish: fn(reply: ^^ClientReply, history: [String]) -> HTTPResponse {
+priv client_names_field: fn(fields: [http.Header], lower: String) -> Bool {
+    loop field in fields {
+        if ascii_lower(field.name) == lower { return true }
+    }
+    false
+}
+
+// A redirect's body still on its connection, read to its end (at most
+// 1 MiB) so the connection can go back to the pool, else closed.
+priv client_drain: fn(reply: ^^ClientReply) -[Net, State]> {
     out: reply
+    ^live: out.live.move() ?? return
+    ^total: 0
+    loop {
+        ^piece: [U8]{}
+        if live_take(^live, 65536, ^piece) == {
+            .Ok(count) -> {
+                if count == 0 { return }
+                total += count
+                if total > 1048576 {
+                    live_release(^live, false)
+                    return
+                }
+            }
+            .Err(_) -> return
+        }
+    }
+}
+
+// The response, with its timings: the hop's dns, connect, tls, write, first
+// byte and read phases, then the whole send's, in milliseconds.
+priv client_finish: fn(reply: ^^ClientReply, history: [String], started: Int) -[Time.Wait]> HTTPResponse {
+    out: reply
+    ^timings: out.timings.copy()
+    loop timings.len() < 6 { timings.push(0) }
+    timings.push((rt.clock_mono_ns() - started) /% 1000000)
     body: if out.live.move() == {
         .Val(live) -> http.body_live(live)
         .None -> http.body_bytes(out.body)
     }
-    http.client_response(out.status, body, out.headers, history, [Int]{}, out.reused, out.raw_encoding, out.body_error)
+    http.client_response(out.status, body, out.headers, history, timings, out.reused, out.raw_encoding, out.body_error, out.protocol, out.remote)
+}
+
+// Adds the milliseconds since `since_ns` to the hop's timing `index` (0 dns,
+// 1 connect, 2 tls, 3 write, 4 first byte, 5 read).
+priv client_mark: fn(wire: ^BuildWire, index: Int, since_ns: Int) -[Time.Wait]> {
+    loop wire.marks.len() < 6 { wire.marks.push(0) }
+    spent: (rt.clock_mono_ns() - since_ns) /% 1000000
+    wire.marks[index] = wire.marks[index] + spent
+}
+
+// The wire's timings and peer onto the reply it answered.
+priv client_facts: fn(reply: ^ClientReply, wire: BuildWire) {
+    reply.timings = wire.marks.copy()
+    reply.remote = wire.remote.copy()
+}
+
+priv client_retries: fn(policy: RetryPolicy?, method: String) -> Bool {
+    if policy == .Val(kind) { return retryable_method(method, kind) }
+    false
 }
 
 priv PoolEntry: struct {
@@ -1794,6 +1988,513 @@ priv client_pool_put: fn(key: String, tcp: ^^TCPStream) -[Net, State]> {
         if guard.value.idle.pop() == .Val(evicted) { client_close_tcp(evicted.tcp.move()) }
     }
     guard.value.idle.push(PoolEntry{key: key, tcp: tcp})
+}
+
+// The proxy the environment names for `url`: none when `no_proxy` (else
+// `NO_PROXY`) matches its host, else the first set of `https_proxy`,
+// `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY` for https (`http_proxy`,
+// `HTTP_PROXY`, `all_proxy`, `ALL_PROXY` for http). A value that is not an
+// http proxy URL is Proxy.
+priv client_environment_proxy: fn(url: ClientURL) -> ClientURL? HTTPError! {
+    ^bypass: client_env("no_proxy")
+    if bypass == None { bypass = client_env("NO_PROXY") }
+    if bypass == .Val(list) {
+        if client_bypasses(list, url.host, url.port) { return Ok(None) }
+    }
+    names: if url.scheme == "https" { [String]{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} } else { [String]{"http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"} }
+    loop name in names {
+        value: client_env(name) ?? skip
+        if value == "" { skip }
+        return Ok(Val(client_url(value) !! return Err(.Proxy{stage: "transport"})))
+    }
+    Ok(None)
+}
+
+// The environment variable's value (`Env.Read`); None when it is unset or
+// not UTF-8.
+priv client_env: fn(name: String) -> String? {
+    bytes: sys_rt.env_value(name) ?? return None
+    Val(String.from_bytes(bytes) !! return None)
+}
+
+// Whether a `no_proxy` list covers the host: `*`, or an entry (`:port`
+// limits it to that port; leading dots are dropped) naming the host or a
+// domain it is under.
+priv client_bypasses: fn(list: String, host: String, port: Int) -> Bool {
+    lower_host: ascii_lower(host)
+    loop raw_entry in list.split(",") {
+        entry: trim(raw_entry)
+        if entry == "*" { return true }
+        raw: entry.bytes()
+        ^name: entry.copy()
+        ^colon: raw.len() - 1
+        loop colon >= 0 && raw[colon] != (U8{58}) { colon -= 1 }
+        if colon >= 0 {
+            if client_length(build_slice_text(entry, colon + 1, raw.len())) == .Val(wanted) {
+                if wanted <= 65535 {
+                    if wanted != port { skip }
+                    name = build_slice_text(entry, 0, colon)
+                }
+            }
+        }
+        loop name.starts_with(".") { name = build_slice_text(name, 1, name.bytes().len()) }
+        domain: ascii_lower(name)
+        if lower_host == domain || lower_host.ends_with(".{domain}") { return true }
+    }
+    false
+}
+
+priv C_COOKIE_LINE_BYTES: 4096
+
+priv C_COOKIES_PER_SITE: 180
+
+priv C_COOKIES_TOTAL: 4096
+
+// A session cookie's `expires`.
+priv C_COOKIE_SESSION: -1
+
+// One stored cookie. `site` is its domain's registrable domain, `expires`
+// Unix seconds (C_COOKIE_SESSION for none), `created` the order it was
+// first stored in, `same_site` 0 Strict, 1 Lax, 2 None.
+priv ClientCookie: struct {
+    name: String,
+    value: String,
+    domain: String,
+    site: String,
+    path: String,
+    host_only: Bool,
+    secure: Bool,
+    expires: Int,
+    created: Int,
+    same_site: Int,
+}
+
+// A client's cookie jar: at most C_COOKIES_PER_SITE cookies per site and
+// C_COOKIES_TOTAL in all, the oldest evicted first.
+priv ClientCookies: struct {
+    cookies: [ClientCookie],
+    sequence: Int,
+}
+
+// The Unix second it is now: the ordinary wall clock (`Time`).
+priv client_now_seconds: fn() -> Int {
+    sample: rt.wall_sample()
+    if sample.pre_epoch { 0 } else { sample.epoch_seconds }
+}
+
+priv client_jar_expire: fn(jar: ^ClientCookies, now: Int) {
+    ^kept: [ClientCookie]{}
+    loop cookie in jar.cookies {
+        if cookie.expires == C_COOKIE_SESSION || cookie.expires > now { kept.push(cookie.copy()) }
+    }
+    jar.cookies = kept
+}
+
+// The Cookie field the jar has for `url` (RFC 6265bis 5.8.3): unexpired,
+// Secure ones only over https, SameSite=Strict ones only on a same-site
+// request and Lax ones also on a safe-method one, host-only ones on their
+// host alone, each on its path; longest path first, then oldest.
+priv client_jar_header: fn(jar: Shared<ClientCookies>, url: ClientURL, same_site: Bool, safe_method: Bool) -> String? {
+    now: client_now_seconds()
+    ^guard: jar.guard_edit()
+    client_jar_expire(^guard.value, now)
+    ^matching: [ClientCookie]{}
+    loop cookie in guard.value.cookies {
+        if cookie.secure && url.scheme != "https" { skip }
+        if cookie.same_site == 0 && !same_site { skip }
+        if cookie.same_site == 1 && !same_site && !safe_method { skip }
+        if cookie.host_only {
+            if url.host != cookie.domain { skip }
+        } else if !client_domain_matches(url.host, cookie.domain) { skip }
+        if !client_path_matches(url.target, cookie.path) { skip }
+        ^at: matching.len()
+        loop at > 0 && client_cookie_before(cookie, matching[at - 1]) { at -= 1 }
+        matching.insert(at, cookie.copy())
+    }
+    if matching.len() == 0 { return None }
+    Val([loop cookie in matching { "{cookie.name}={cookie.value}" }].join("; "))
+}
+
+priv client_cookie_before: fn(a: ClientCookie, b: ClientCookie) -> Bool {
+    a_path: a.path.bytes().len()
+    b_path: b.path.bytes().len()
+    a_path > b_path || (a_path == b_path && a.created < b.created)
+}
+
+// Stores one Set-Cookie field from `url` (RFC 6265bis 5.7), or drops it: a
+// field over 4 KiB, a name that is not a token, a value with a space,
+// control, `;`, `,` or DEL, a Domain on an IP host, a Domain the host is not
+// under or that is a public suffix other than the host itself, Secure from
+// http, a `__Secure-` cookie without Secure, a `__Host-` cookie without
+// Secure, host-only and path `/`, SameSite=None without Secure, and an http
+// cookie that would shadow a Secure one. An expired cookie deletes the one
+// it replaces; a replacement keeps the original's age.
+priv client_jar_store: fn(jar: Shared<ClientCookies>, url: ClientURL, line: String) {
+    if line.bytes().len() > C_COOKIE_LINE_BYTES { return }
+    parts: line.split(";").to_list()
+    if parts.len() == 0 { return }
+    pair: trim(parts[0])
+    pair_raw: pair.bytes()
+    ^eq: 0
+    loop eq < pair_raw.len() && pair_raw[eq] != (U8{61}) { eq += 1 }
+    if eq == pair_raw.len() { return }
+    name: build_slice_text(pair, 0, eq)
+    value: build_slice_text(pair, eq + 1, pair_raw.len())
+    if name == "" || !http.client_header_name(name) { return }
+    loop byte in value.bytes() {
+        n: Int{byte}
+        if n < 33 || n == 59 || n == 44 || n == 127 { return }
+    }
+    now: client_now_seconds()
+    ^domain: url.host.copy()
+    ^host_only: true
+    ^secure: false
+    ^path: client_default_cookie_path(url.target)
+    ^expires: C_COOKIE_SESSION
+    ^max_age: Int?{None}
+    ^same_site: 1
+    loop index in 1..<parts.len() {
+        attribute: trim(parts[index])
+        raw: attribute.bytes()
+        ^at: 0
+        loop at < raw.len() && raw[at] != (U8{61}) { at += 1 }
+        key: ascii_lower(build_slice_text(attribute, 0, at))
+        attribute_value: if at < raw.len() { build_slice_text(attribute, at + 1, raw.len()) } else { "" }
+        if key == "domain" {
+            if client_is_ip(url.host) { return }
+            ^candidate: attribute_value
+            loop candidate.starts_with(".") { candidate = build_slice_text(candidate, 1, candidate.bytes().len()) }
+            candidate = ascii_lower(candidate)
+            if !client_cookie_domain(candidate) || !client_domain_matches(url.host, candidate) { return }
+            if client_public_suffix(candidate) || client_is_ip(candidate) {
+                if candidate != url.host { return }
+                domain = url.host.copy()
+                host_only = true
+            } else {
+                domain = candidate
+                host_only = false
+            }
+        } else if key == "path" {
+            if attribute_value.starts_with("/") && !has_url_ctl(attribute_value.bytes()) { path = attribute_value }
+        } else if key == "secure" {
+            secure = true
+        } else if key == "max-age" {
+            if client_cookie_int(attribute_value) == .Val(seconds) { max_age = Val(seconds) }
+        } else if key == "expires" {
+            expires = client_cookie_date(attribute_value)
+        } else if key == "samesite" {
+            mode: ascii_lower(attribute_value)
+            if mode == "strict" { same_site = 0 } else if mode == "lax" { same_site = 1 } else if mode == "none" { same_site = 2 }
+        }
+    }
+    if max_age == .Val(seconds) {
+        expires = if seconds <= 0 { 0 } else if seconds > C_BUILD_INT_MAX - now { C_COOKIE_SESSION } else { now + seconds }
+    }
+    if secure && url.scheme != "https" { return }
+    if name.starts_with("__Secure-") && !secure { return }
+    if name.starts_with("__Host-") && (!secure || !host_only || path != "/") { return }
+    if same_site == 2 && !secure { return }
+    ^guard: jar.guard_edit()
+    client_jar_expire(^guard.value, now)
+    if url.scheme != "https" {
+        loop cookie in guard.value.cookies {
+            if !cookie.secure || cookie.name != name { skip }
+            if !client_domain_matches(domain, cookie.domain) && !client_domain_matches(cookie.domain, domain) { skip }
+            if client_path_matches(path, cookie.path) { return }
+        }
+    }
+    ^created: C_COOKIE_SESSION
+    ^kept: [ClientCookie]{}
+    loop cookie in guard.value.cookies {
+        if cookie.name == name && cookie.domain == domain && cookie.path == path {
+            if created == C_COOKIE_SESSION { created = cookie.created }
+        } else { kept.push(cookie.copy()) }
+    }
+    guard.value.cookies = kept
+    if expires != C_COOKIE_SESSION && expires <= now { return }
+    if created == C_COOKIE_SESSION {
+        guard.value.sequence += 1
+        created = guard.value.sequence
+    }
+    site: client_cookie_site(domain)
+    guard.value.cookies.push(ClientCookie{name: name, value: value, domain: domain, site: site.copy(), path: path, host_only: host_only, secure: secure, expires: expires, created: created, same_site: same_site})
+    ^in_site: 0
+    loop cookie in guard.value.cookies {
+        if cookie.site == site { in_site += 1 }
+    }
+    if in_site > C_COOKIES_PER_SITE { client_jar_evict(^guard.value, site) }
+    if guard.value.cookies.len() > C_COOKIES_TOTAL { client_jar_evict(^guard.value, "") }
+}
+
+// Drops the oldest cookie of `site` ("" for any site).
+priv client_jar_evict: fn(jar: ^ClientCookies, site: String) {
+    ^oldest: -1
+    loop (index, cookie) in jar.cookies {
+        if site != "" && cookie.site != site { skip }
+        if oldest < 0 || cookie.created < jar.cookies[oldest].created { oldest = index }
+    }
+    if oldest < 0 { return }
+    ^kept: [ClientCookie]{}
+    loop (index, cookie) in jar.cookies {
+        if index != oldest { kept.push(cookie.copy()) }
+    }
+    jar.cookies = kept
+}
+
+// `str::parse::<i64>` for Max-Age: an optional sign and decimal digits.
+priv client_cookie_int: fn(text: String) -> Int? {
+    raw: text.bytes()
+    ^at: 0
+    ^negative: false
+    if raw.len() > 0 && (raw[0] == (U8{43}) || raw[0] == (U8{45})) {
+        negative = raw[0] == (U8{45})
+        at = 1
+    }
+    if at == raw.len() { return None }
+    ^value: 0
+    loop at < raw.len() {
+        n: Int{raw[at]}
+        if n < 48 || n > 57 { return None }
+        if value > (C_BUILD_INT_MAX - (n - 48)) /% 10 { return None }
+        value = value * 10 + (n - 48)
+        at += 1
+    }
+    Val(if negative { 0 - value } else { value })
+}
+
+// A cookie-date (RFC 6265bis 5.1.1) in Unix seconds, C_COOKIE_SESSION when
+// it does not parse; a date before 1970 is 0 (already expired).
+priv client_cookie_date: fn(text: String) -> Int {
+    ^tokens: [String]{}
+    raw: text.bytes()
+    ^start: 0
+    loop at in 0..<(raw.len() + 1) {
+        if at < raw.len() {
+            n: Int{raw[at]}
+            if (n >= 48 && n <= 58) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) { skip }
+        }
+        if at > start { tokens.push(build_slice_text(text, start, at)) }
+        start = at + 1
+    }
+    months: [String]{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
+    ^hour: -1
+    ^minute: 0
+    ^second: 0
+    ^day: -1
+    ^month: -1
+    ^year: -1
+    loop token in tokens {
+        if hour < 0 {
+            clock: token.split(":").to_list()
+            if clock.len() == 3 {
+                h: client_cookie_u32(clock[0]) ?? -1
+                m: client_cookie_u32(clock[1]) ?? -1
+                s: client_cookie_u32(clock[2]) ?? -1
+                if h >= 0 && h < 24 && m >= 0 && m < 60 && s >= 0 && s < 60 {
+                    hour = h
+                    minute = m
+                    second = s
+                    skip
+                }
+            }
+        }
+        if month < 0 && token.bytes().len() >= 3 {
+            prefix: ascii_lower(build_slice_text(token, 0, 3))
+            loop (index, name) in months {
+                if name == prefix { month = index + 1 }
+            }
+            if month > 0 { skip }
+        }
+        digits: token.bytes().len()
+        if digits > 0 && client_length(token) != None {
+            if day < 0 && digits <= 2 {
+                value: client_length(token) ?? 0
+                if value >= 1 && value <= 31 {
+                    day = value
+                    skip
+                }
+            }
+            if year < 0 && digits >= 2 && digits <= 4 { year = client_length(token) ?? -1 }
+        }
+    }
+    if hour < 0 || day < 0 || month < 0 || year < 0 { return C_COOKIE_SESSION }
+    if year <= 69 { year += 2000 } else if year <= 99 { year += 1900 }
+    if year < 1601 || day > client_days_in_month(year, month) { return C_COOKIE_SESSION }
+    days: client_days_from_civil(year, month, day)
+    if days < 0 { return 0 }
+    days * 86400 + hour * 3600 + minute * 60 + second
+}
+
+// `str::parse::<u32>`: an optional `+` and decimal digits.
+priv client_cookie_u32: fn(text: String) -> Int? {
+    digits: if text.starts_with("+") { build_slice_text(text, 1, text.bytes().len()) } else { text.copy() }
+    value: client_length(digits) ?? return None
+    if value > 4294967295 { return None }
+    Val(value)
+}
+
+priv client_days_in_month: fn(year: Int, month: Int) -> Int {
+    if month == 2 {
+        leap: (year %% 4 == 0 && year %% 100 != 0) || year %% 400 == 0
+        return if leap { 29 } else { 28 }
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+// Days since 1970-01-01 of a proleptic Gregorian date (year >= 1601).
+priv client_days_from_civil: fn(year: Int, month: Int, day: Int) -> Int {
+    y: if month <= 2 { year - 1 } else { year }
+    era: y /% 400
+    yoe: y - era * 400
+    mp: if month > 2 { month - 3 } else { month + 9 }
+    doy: (153 * mp + 2) /% 5 + day - 1
+    doe: yoe * 365 + yoe /% 4 - yoe /% 100 + doy
+    era * 146097 + doe - 719468
+}
+
+// A cookie Domain: 1 to 253 bytes of dot-separated labels, each 1 to 63
+// ASCII letters, digits and inner hyphens.
+priv client_cookie_domain: fn(domain: String) -> Bool {
+    raw: domain.bytes()
+    if raw.len() == 0 || raw.len() > 253 { return false }
+    loop label in domain.split(".") {
+        bytes: label.bytes()
+        if bytes.len() == 0 || bytes.len() > 63 { return false }
+        if bytes[0] == (U8{45}) || bytes[bytes.len() - 1] == (U8{45}) { return false }
+        loop byte in bytes {
+            n: Int{byte}
+            if !((n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45) { return false }
+        }
+    }
+    true
+}
+
+// An IP literal host: dotted-quad IPv4, or IPv6 (the only hosts with `:`).
+priv client_is_ip: fn(host: String) -> Bool {
+    if host.contains(":") { return true }
+    parts: host.split(".").to_list()
+    if parts.len() != 4 { return false }
+    loop part in parts {
+        if part.bytes().len() > 3 { return false }
+        value: client_length(part) ?? return false
+        if value > 255 { return false }
+    }
+    true
+}
+
+priv client_domain_matches: fn(host: String, domain: String) -> Bool {
+    host == domain || (host.bytes().len() > domain.bytes().len() && host.ends_with(".{domain}"))
+}
+
+// RFC 6265bis 5.1.4 path-match of the request target's path.
+priv client_path_matches: fn(target: String, cookie_path: String) -> Bool {
+    request_path: client_target_path(target)
+    if request_path == cookie_path { return true }
+    if !request_path.starts_with(cookie_path) { return false }
+    if cookie_path.ends_with("/") { return true }
+    raw: request_path.bytes()
+    at: cookie_path.bytes().len()
+    at < raw.len() && raw[at] == (U8{47})
+}
+
+priv client_target_path: fn(target: String) -> String {
+    raw: target.bytes()
+    ^end: 0
+    loop end < raw.len() && raw[end] != (U8{63}) { end += 1 }
+    build_slice_text(target, 0, end)
+}
+
+// RFC 6265bis 5.1.4 default-path: the request path up to its last `/`.
+priv client_default_cookie_path: fn(target: String) -> String {
+    path: client_target_path(target)
+    if !path.starts_with("/") || path == "/" { return "/" }
+    raw: path.bytes()
+    ^last: raw.len() - 1
+    loop last > 0 && raw[last] != (U8{47}) { last -= 1 }
+    if last == 0 { return "/" }
+    build_slice_text(path, 0, last)
+}
+
+// The scheme with the host's registrable domain, as cookies compare sites.
+priv client_schemeful_site: fn(url: ClientURL) -> String {
+    "{url.scheme}://{client_cookie_site(url.host)}"
+}
+
+priv client_cookie_site: fn(domain: String) -> String {
+    client_registrable(domain) ?? domain.copy()
+}
+
+priv client_public_suffix: fn(domain: String) -> Bool {
+    client_cookie_domain(domain) && !client_is_ip(domain) && client_registrable(domain) == None
+}
+
+// The domain's public suffix and one more label; None for an IP, a name
+// that is not a domain, or a public suffix itself.
+priv client_registrable: fn(domain: String) -> String? {
+    if client_is_ip(domain) || !client_cookie_domain(domain) { return None }
+    labels: domain.split(".").to_list()
+    suffix: client_suffix_labels(labels)
+    if labels.len() <= suffix { return None }
+    ^parts: [String]{}
+    loop index in (labels.len() - suffix - 1)..<labels.len() { parts.push(labels[index].copy()) }
+    Val(parts.join("."))
+}
+
+// How many trailing labels form the public suffix (the Public Suffix List
+// algorithm): the longest matching rule, a wildcard rule covering one more
+// label, an exception one less, and `*` when nothing matches.
+priv client_suffix_labels: fn(labels: [String]) -> Int {
+    ^matched: 1
+    loop index in 0..<labels.len() {
+        ^parts: [String]{}
+        loop at in index..<labels.len() { parts.push(labels[at].copy()) }
+        kind: client_suffix_rule(parts.join("."))
+        size: labels.len() - index
+        if (kind & 4) != 0 { return if size > 1 { size - 1 } else { 0 } }
+        if (kind & 1) != 0 && size > matched { matched = size }
+        if index > 0 && (kind & 2) != 0 && size + 1 > matched { matched = size + 1 }
+    }
+    matched
+}
+
+// The vendored Public Suffix List (PublicSuffix/README.md), one rule per
+// whitespace-separated word.
+priv C_PUBLIC_SUFFIX_LIST: #run { embed_file("PublicSuffix/public_suffix_list.dat") }
+
+// The list's rules by name, loaded on first use: 1 a suffix, 2 a wildcard
+// (`*.name`), 4 an exception (`!name`).
+priv PublicSuffixRules: struct {
+    loaded: Bool,
+    rules: [String:Int],
+}
+
+priv PUBLIC_SUFFIX_RULES: Shared{PublicSuffixRules{loaded: false, rules: [String:Int]{}}}
+
+priv client_suffix_rule: fn(name: String) -> Int {
+    ^guard: PUBLIC_SUFFIX_RULES.guard_edit()
+    if !guard.value.loaded {
+        raw: C_PUBLIC_SUFFIX_LIST.bytes()
+        ^start: 0
+        loop at in 0..<(raw.len() + 1) {
+            if at < raw.len() && (Int{raw[at]}) > 32 { skip }
+            if at > start {
+                ^from: start
+                ^kind: 1
+                if raw[from] == (U8{33}) {
+                    kind = 4
+                    from += 1
+                } else if at - from > 2 && raw[from] == (U8{42}) && raw[from + 1] == (U8{46}) {
+                    kind = 2
+                    from += 2
+                }
+                rule: String.from_bytes(build_slice(raw, from, at)) !! ""
+                guard.value.rules[rule] = (guard.value.rules.get(rule) ?? 0) | kind
+            }
+            start = at + 1
+        }
+        guard.value.loaded = true
+    }
+    guard.value.rules.get(name) ?? 0
 }
 
 priv client_header_has_token: fn(fields: [http.Header], header_name: String, token: String) -> Bool {
@@ -2028,22 +2729,45 @@ priv live_tls_error: fn(error: IOError) -> HTTPError {
 // One request on a fresh connection: dial (through the proxy when one is
 // set), write the head and body, read the final head and the body. The
 // connection is closed before returning, unless the reply's body stays on
-// it (`live`). Under `jet prove` a capture
+// it (`live`). A stale pooled connection is retried on a fresh one when the
+// policy's retry covers the method. Under `jet prove` a capture
 // journals the hop (`hop` redirects in) and a replay answers it from the
 // journal instead of the network.
-priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, hop: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> ClientReply HTTPError! {
+priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, hop: Int, policy: ClientPolicy) -[Net, Time, Rand, Env.Read, FS.Read, State]> ClientReply HTTPError! {
     if method == "" || !valid_method(method) { return Err(.InvalidHeader) }
     prove: build_tls.prove_net_mode()
     if prove == C_CLIENT_PROVE_REPLAY {
-        return client_replayed(method, url, fields, body, phases, proxy, hop)!
+        return client_replayed(method, url, fields, body, phases, proxy, hop, policy.decode)!
+    }
+    if !policy.http1 {
+        // HTTP/2 alone: one request on a connection of its own, h2c with
+        // prior knowledge or TLS that negotiated `h2`; a proxy cannot carry
+        // it.
+        if proxy != None { return Err(.Protocol{version: "HTTP/2"}) }
+        payload: if body == .Val(bytes) { bytes.copy() } else { [U8]{} }
+        ^h2_wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: 0, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_RESOLVE, addresses: [[U8]]{}}
+        if client_h2_exchange(^h2_wire, method, url, fields, payload, phases, policy.tls) == {
+            .Ok(got) -> {
+                ^answered: got
+                client_facts(^answered, h2_wire)
+                client_close(h2_wire)
+                return Ok(answered)
+            }
+            .Err(error) -> {
+                client_close(h2_wire)
+                return Err(error)
+            }
+        }
     }
     pool_key: client_pool_key(url, proxy, prove)
     if client_pool_take(pool_key) == .Val(tcp) {
-        ^reused_wire: BuildWire{tcp: Val(tcp), tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}}
-        if client_exchange(^reused_wire, method, url, fields, body, phases, proxy != None, pool_key) == {
+        remote: tcp.peer_addr() !! ""
+        ^reused_wire: BuildWire{tcp: Val(tcp), tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_EXCHANGE, addresses: [[U8]]{}, remote: remote}
+        if client_exchange(^reused_wire, method, url, fields, body, phases, proxy != None, pool_key, policy.decode) == {
             .Ok(got) -> {
                 ^answered: got
                 answered.reused = true
+                client_facts(^answered, reused_wire)
                 if answered.live != None {
                     answered.live = live_attach(answered.live.move(), reused_wire.tcp.move(), reused_wire.tls.move())
                 } else if answered.keep_alive && answered.body_error == None && pool_key != "" && reused_wire.at == reused_wire.buffer.len() {
@@ -2056,14 +2780,14 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
             .Err(error) -> {
                 received: reused_wire.buffer.len()
                 client_close(reused_wire)
-                if received > 0 || !retryable_method(method, .Safe) { return Err(error) }
+                if received > 0 || !client_retries(policy.retry, method) { return Err(error) }
             }
         }
     }
     ^wire: BuildWire{tcp: None, tls: None, buffer: [U8]{}, at: 0, end_ns: phases.end_ns, idle_ns: 0, prove: prove, taped: [U8]{}, sends: 0, ending: "", stage: C_CLIENT_STAGE_RESOLVE, addresses: [[U8]]{}}
     ^reply: ClientReply?{None}
     ^failure: HTTPError?{None}
-    if client_dial_exchange(^wire, method, url, fields, body, phases, proxy, pool_key) == {
+    if client_dial_exchange(^wire, method, url, fields, body, phases, proxy, pool_key, policy) == {
         .Ok(got) -> { reply = Val(got) }
         .Err(error) -> failure = Val(error)
     }
@@ -2078,6 +2802,7 @@ priv __client_once: fn(method: String, url: ClientURL, fields: [http.Header], bo
         client_close(wire)
         return Err(.IO{operation: "transport"})
     }
+    client_facts(^answered, wire)
     if answered.live != None {
         answered.live = live_attach(answered.live.move(), wire.tcp.move(), wire.tls.move())
     } else if answered.keep_alive && answered.body_error == None && pool_key != "" && wire.at == wire.buffer.len() {
@@ -2095,9 +2820,9 @@ priv live_attach: fn(pending: ^^LiveBody?, tcp: ^^TCPStream?, tls: ^^build_tls.T
 }
 
 // The live hop.
-priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, pool_key: String) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> ClientReply HTTPError! {
-    _: client_dial(^wire, url, phases, proxy, build_tls.ClientConfig.default()) !! return Err(err)
-    client_exchange(^wire, method, url, fields, body, phases, proxy != None, pool_key)!
+priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, pool_key: String, policy: ClientPolicy) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> ClientReply HTTPError! {
+    _: client_dial(^wire, url, phases, proxy, policy.tls) !! return Err(err)
+    client_exchange(^wire, method, url, fields, body, phases, proxy != None, pool_key, policy.decode)!
 }
 
 // Connects the wire to `url`, through `proxy` when there is one, with TLS
@@ -2105,6 +2830,7 @@ priv client_dial_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, 
 // and portable name on the wire for a capture to record.
 priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, proxy: ClientURL?, tls: build_tls.ClientConfig) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> HTTPError! {
     destination: proxy ?? url
+    dial_at: rt.clock_mono_ns()
     connect_end: client_until(phases.connect_ns, phases.end_ns)
     if connect_end <= rt.clock_mono_ns() {
         wire.ending = "timed_out"
@@ -2120,9 +2846,11 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
         wire.ending = client_resolve_portable(err.message)
         return Err(.Resolve{host: "<redacted>"})
     }
+    client_mark(^wire, 0, dial_at)
     wire.addresses = addresses.copy()
     wire.stage = C_CLIENT_STAGE_CONNECT
     ^portable: "unmapped"
+    connect_at: rt.clock_mono_ns()
     ^tcp: build_connect(addresses, destination.port, connect_end, ^portable) !! {
         if rt.clock_mono_ns() >= connect_end {
             wire.ending = "timed_out"
@@ -2131,8 +2859,11 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
         wire.ending = portable
         return Err(.Connect{address: "<redacted>"})
     }
+    client_mark(^wire, 1, connect_at)
+    wire.remote = tcp.peer_addr() !! ""
     wire.stage = C_CLIENT_STAGE_HANDSHAKE
     if url.scheme == "https" {
+        tls_at: rt.clock_mono_ns()
         tls_end: client_until(phases.tls_ns, phases.end_ns)
         if proxy != None {
             // The tunnel runs on its own wire so the socket can move back
@@ -2161,6 +2892,7 @@ priv client_dial: fn(wire: ^BuildWire, url: ClientURL, phases: ClientPhases, pro
             return Err(.TLS{stage: "handshake"})
         }
         wire.tls = Val(stream)
+        client_mark(^wire, 2, tls_at)
     } else { wire.tcp = Val(tcp) }
     wire.stage = C_CLIENT_STAGE_EXCHANGE
     Ok()
@@ -2187,14 +2919,23 @@ priv __h2_request: fn(method: String, url: String, fields: [http.Header], body: 
 }
 
 // Dials `url` and moves the exchange's frames over the wire until the
-// response has ended. The server's SETTINGS and PINGs are acked, and the
-// rest of the body goes out as its windows open, before each read.
+// response has ended.
 priv client_h2_send: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8], phases: ClientPhases) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> HTTPResponse HTTPError! {
-    _: client_dial(^wire, url, phases, None, build_tls.with_alpn(build_tls.config(url.host), "h2")) !! return Err(err)
+    reply: client_h2_exchange(^wire, method, url, fields, body, phases, build_tls.config(url.host))!
+    Ok(http.client_response(reply.status, http.body_bytes(reply.body.move()), http.Headers{fields: reply.headers.fields.copy()}, [String]{}, [Int]{}, false, None, None, "HTTP/2", wire.remote.copy()))
+}
+
+// One HTTP/2 exchange on a fresh connection, TLS offering `h2` for an https
+// URL: the server's SETTINGS and PINGs are acked, and the rest of the body
+// goes out as its windows open, before each read. The body is not decoded;
+// its content coding stays in its headers.
+priv client_h2_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8], phases: ClientPhases, tls: build_tls.ClientConfig) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> ClientReply HTTPError! {
+    _: client_dial(^wire, url, phases, None, build_tls.with_alpn(tls, "h2")) !! return Err(err)
     ^headers: [h2.H2Header]{}
     loop field in fields {
         headers.push(h2.H2Header{name: field.name.copy(), value: field.value.copy()})
     }
+    write_at: rt.clock_mono_ns()
     ^exchange: h2.h2_start(method, url.scheme, url.authority, url.target, headers, body)
     loop !exchange.done {
         if exchange.out.len() > 0 {
@@ -2206,11 +2947,14 @@ priv client_h2_send: fn(wire: ^BuildWire, method: String, url: ClientURL, fields
         if read == 0 { return Err(.IO{operation: "transport"}) }
         _: h2.h2_feed(^exchange, wire.buffer) !! return Err(.Protocol{version: "HTTP/2"})
     }
+    client_mark(^wire, 5, write_at)
     ^response: [http.Header]{}
     loop field in exchange.headers {
         response.push(http.Header{name: field.name.copy(), value: field.value.copy()})
     }
-    Ok(http.client_response(exchange.status, http.body_bytes(exchange.body.move()), http.Headers{fields: response}, [String]{}, [Int]{}, false, None, None))
+    reply_fields: http.Headers{fields: response}
+    raw_encoding: http.headers_get(reply_fields, "content-encoding")
+    Ok(ClientReply{status: exchange.status, headers: reply_fields, body: exchange.body.move(), body_error: None, raw_encoding: raw_encoding, protocol: "HTTP/2"})
 }
 
 // Moves a proxy tunnel's progress onto the hop's wire: the unread bytes and
@@ -2237,7 +2981,7 @@ priv client_resolve_portable: fn(message: String) -> String {
 // of the network. The wire starts as the recorded stream, so the exchange
 // parses exactly the bytes the capture read. A record the run does not hold
 // next ends the hop as IO; the parent reports the divergence (E3623).
-priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, hop: Int) -[Net, Time.Wait, State.Replace]> ClientReply HTTPError! {
+priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxy: ClientURL?, hop: Int, decode: Bool) -[Net, Time.Wait, State.Replace]> ClientReply HTTPError! {
     record: build_tls.prove_net_take(__client_net_request(hop, method, url, fields, body))
     stage: client_take_u64(record, 0)
     sends: client_take_u64(record, 8)
@@ -2263,7 +3007,7 @@ priv client_replayed: fn(method: String, url: ClientURL, fields: [http.Header], 
             return Err(.TLS{stage: "handshake"})
         }
     }
-    client_exchange(^wire, method, url, fields, body, phases, proxy != None, "")!
+    client_exchange(^wire, method, url, fields, body, phases, proxy != None, "", decode)!
 }
 
 // The request a hop makes, as the `jet prove` journal carries it (u64 LE
@@ -2362,7 +3106,9 @@ priv client_tunnel: fn(wire: ^BuildWire, url: ClientURL) -[Net, Time.Wait, State
     Ok()
 }
 
-priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxied: Bool, pool_key: String) -[Net, Time.Wait, State.Replace]> ClientReply HTTPError! {
+// One HTTP/1.1 exchange on the wire. With `decode` it asks for gzip and
+// decodes a gzip body; without, the body and its headers stay as sent.
+priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, fields: [http.Header], body: [U8]?, phases: ClientPhases, proxied: Bool, pool_key: String, decode: Bool) -[Net, Time.Wait, State.Replace]> ClientReply HTTPError! {
     target: if proxied && url.scheme == "http" { "{url.scheme}://{url.authority}{url.target}" } else { url.target.copy() }
     ^head: "{method} {target} HTTP/1.1\r\nHost: {url.authority}\r\n"
     ^has_length: false
@@ -2375,7 +3121,7 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         if lower == "accept-encoding" { has_encoding = true }
         head = "{head}{field.name}: {field.value}\r\n"
     }
-    if !has_encoding { head = "{head}Accept-Encoding: gzip\r\n" }
+    if !has_encoding && decode { head = "{head}Accept-Encoding: gzip\r\n" }
     if !has_connection {
         head = if pool_key != "" { "{head}Connection: keep-alive\r\n" } else { "{head}Connection: close\r\n" }
     }
@@ -2387,8 +3133,11 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         loop byte in bytes { request.push(byte) }
     }
     wire.idle_ns = phases.write_ns
+    write_at: rt.clock_mono_ns()
     _: build_send(^wire, request) !! return Err(client_wire_error(wire, err))
+    client_mark(^wire, 3, write_at)
     wire.idle_ns = phases.first_byte_ns
+    head_at: rt.clock_mono_ns()
     ^interim: 0
     ^reply: client_parse_head(client_head(^wire) !! return Err(err)) !! return Err(err)
     loop reply.status >= 100 && reply.status <= 199 {
@@ -2397,6 +3146,7 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         if interim > C_CLIENT_INTERIM { return Err(.InvalidFraming) }
         reply = client_parse_head(client_head(^wire) !! return Err(err)) !! return Err(err)
     }
+    client_mark(^wire, 4, head_at)
     wire.idle_ns = phases.read_ns
     raw_encoding: http.headers_get(reply.headers, "content-encoding")
     ^transfer: [String]{}
@@ -2424,7 +3174,7 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         if transfer.len() > 0 { return Err(.InvalidFraming) }
     }
     ^gzip: false
-    if raw_encoding == .Val(encoding) {
+    if decode && raw_encoding == .Val(encoding) {
         lower: ascii_lower(encoding)
         if lower == "gzip" { gzip = true } else if lower != "identity" {
             return Err(.UnsupportedEncoding)
@@ -2450,8 +3200,9 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         }
         live_pool_key: if keep_alive && framing != C_LIVE_EOF { pool_key } else { "" }
         live: LiveBody{tcp: [TCPStream]{}, tls: None, buffer: wire.buffer.copy(), at: wire.at, read_ns: read_bound, framing: framing, left: length ?? 0, total: 0, done: false, failure: None, kept: [U8]{}, streamed: false, pool_key: live_pool_key}
-        return Ok(ClientReply{status: reply.status, headers: reply.headers, body: [U8]{}, body_error: None, raw_encoding: raw_encoding, live: Val(live), keep_alive: keep_alive})
+        return Ok(ClientReply{status: reply.status, headers: reply.headers, body: [U8]{}, body_error: None, raw_encoding: raw_encoding, live: Val(live), keep_alive: keep_alive, protocol: reply.protocol})
     }
+    body_at: rt.clock_mono_ns()
     if !bodyless {
         if transfer.len() > 0 {
             if build_chunked_body(^wire, C_CLIENT_BODY_BYTES, C_CLIENT_BODY_BYTES + 1, ^payload) == .Err(error) {
@@ -2476,6 +3227,7 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
             }
         }
     }
+    client_mark(^wire, 5, body_at)
     ^fields_out: reply.headers
     if gzip {
         if failure == None && payload.len() > 0 {
@@ -2501,7 +3253,7 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
         fields_out = http.Headers{fields: kept}
     }
     reusable_here: keep_alive && (bodyless || transfer.len() > 0 || length != None)
-    Ok(ClientReply{status: reply.status, headers: fields_out, body: payload, body_error: failure, raw_encoding: raw_encoding, keep_alive: reusable_here})
+    Ok(ClientReply{status: reply.status, headers: fields_out, body: payload, body_error: failure, raw_encoding: raw_encoding, keep_alive: reusable_here, protocol: reply.protocol})
 }
 
 priv client_length: fn(text: String) -> Int? {
@@ -2576,7 +3328,7 @@ priv client_parse_head: fn(head: [U8]) -> ClientReply HTTPError! {
     loop field in parsed.headers {
         fields.push(http.Header{name: ascii_lower(field.name), value: field.value})
     }
-    Ok(ClientReply{status: status, headers: http.Headers{fields: fields}, body: [U8]{}, body_error: None, raw_encoding: None})
+    Ok(ClientReply{status: status, headers: http.Headers{fields: fields}, body: [U8]{}, body_error: None, raw_encoding: None, protocol: version.copy()})
 }
 
 // `str::parse::<i64>`: an optional sign and decimal digits.
