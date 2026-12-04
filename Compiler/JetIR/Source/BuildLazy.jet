@@ -2327,11 +2327,13 @@ ir_shared_guard_within: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
     result
 }
 
-// What a `SharedSnapshot<T, U>` is laid out as: a retained handle of the
-// cell it was captured from, the committed revision it saw, and the
-// captured value.
+// What a `SharedSnapshot<T, U>` is laid out as: a weak handle of the cell it
+// was captured from (a `Shared.Weak<T>`: it keeps the cell's allocation, so
+// try_replace's identity check never meets a reused address, but it is no
+// strong owner and keeps no value alive), the committed revision it saw, and
+// the captured value.
 ir_shared_snapshot_carrier: fn(m: ^IRModule, p: IRProgram, inner: TypeID, captured: TypeID) -> TypeID {
-    owner_ty: ir_type_make(^m, p, TypeView.Shared{inner: inner})
+    owner_ty: ir_type_make(^m, p, TypeView.Apply{name: "Shared.Weak", args: [TypeID]{inner}})
     ir_type_make(^m, p, TypeView.Tuple{
         fields: [TypeIDTupleField]{
             TypeIDTupleField{name: "owner", ty: owner_ty},
@@ -2403,7 +2405,7 @@ ir_shared_capture: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
     _: ir_runtime(^m, ^b, "jet_rt_native_shared_read_guard_drop", [Int]{permit}, -1)
     snapshot: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.StackAddress, snapshot, m.types[row].size, 8, -1, b.line)
-    handle: ir_runtime(^m, ^b, "jet_rt_native_shared_clone", [Int]{shared}, owner.ty)
+    handle: ir_runtime(^m, ^b, "jet_rt_native_shared_downgrade", [Int]{shared}, owner.ty)
     ir_store_at(^m, p, ^b, snapshot, owner.offset, handle)
     ir_emit(^b.f, IROp.Store, -1, snapshot, revision_member.offset, revision, b.line)
     if value >= 0 {

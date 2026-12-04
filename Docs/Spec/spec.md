@@ -2955,6 +2955,12 @@ not a construction word. A field read takes one read lock and a field write one
 write lock; a read-modify-write such as `config.hits += 1` holds one lock across
 both halves. Each statement is one atomic step. Cloning a `Shared<T>` clones the
 cheap handle, not the payload, so it can cross a task boundary without `^^`.
+`shared.capture()` (or `shared.capture(projection)`) takes a snapshot: its own
+copy of the value (or of the projection's result), read by `snapshot.value()`,
+and the revision it was read at, against which `shared.try_replace(snapshot,
+value)` publishes. A snapshot names its cell through a weak handle, so it is
+not a strong owner: it leaves `strong_count()` as it was and keeps no value
+alive.
 A type may declare strong `Shared` edges back to itself (a linked list, a tree);
 the cycle check runs at the write. A write into a shared cell, its edit guard's
 `.value`, or `try_replace`, whose place can hold a strong edge back to the cell's
