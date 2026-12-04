@@ -1,0 +1,51 @@
+// A `#Persist` module `Shared` holder keeps the existing Shared law: a
+// `#Transact` over its two fields commits both or neither, so eight
+// concurrent transfers conserve the total exactly; and a task cancelled
+// while it holds the cell's guard releases it, so the next edit proceeds.
+Ledger: struct {
+    from: Int,
+    to: Int,
+}
+
+#Persist LEDGER: Shared{Ledger{from: 1000, to: 0}}
+
+#Persist GATE: Shared{0}
+
+transfer: fn(amount: Int) {
+    #Transact {
+        LEDGER.from -= amount
+        LEDGER.to += amount
+    }
+}
+
+// Holds GATE's edit guard until the race cancels it.
+hold_until_cancelled: fn(changed: Condition) -> Int {
+    guard: GATE.guard_edit()
+    guard.wait(changed, fn(value) { value == 1 }) !! panic("wait failed")
+    1
+}
+
+finish: fn() -> Int { 7 }
+
+run: fn() {
+    <: t1..t8 :>: task transfer(100)
+    t1.join() !! panic("transfer failed")
+    t2.join() !! panic("transfer failed")
+    t3.join() !! panic("transfer failed")
+    t4.join() !! panic("transfer failed")
+    t5.join() !! panic("transfer failed")
+    t6.join() !! panic("transfer failed")
+    t7.join() !! panic("transfer failed")
+    t8.join() !! panic("transfer failed")
+    from_balance: LEDGER.from
+    to_balance: LEDGER.to
+    print("from={from_balance} to={to_balance} total={from_balance + to_balance}")
+    changed: Condition.new()
+    task.group racers {
+        winner: (task.race {hold_until_cancelled(changed), finish()}) !! panic("race failed")
+        print("race {winner}")
+    }
+    reacquired: GATE.guard_edit()
+    reacquired.value += 1
+    print("gate {reacquired.value}")
+}

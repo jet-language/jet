@@ -578,8 +578,8 @@ startup, and an assignment replaces it. Only a starting
 value that holds a runtime handle such as a `Shared` cell, which can't exist
 while building, is built once, on the global's first use, from the value
 computed while building. A
-`#Persist` global's initializer is a tier-stable scalar literal; any other
-initializer is E0622. No code runs before `run: fn`: an
+`#Persist ^name` global's initializer is a tier-stable scalar literal; any
+other initializer is E0622. No code runs before `run: fn`: an
 initializer that stops, reaches the outside world, reads the task context
 (`context.<field>`, itself or through any function it calls), or can't run
 while building is a build error (E0643), the same on every tier, and so are
@@ -587,7 +587,17 @@ initializers that read each other in a cycle, one that reads itself included
 (E0338). A context read would see the build's root context, not the reader's,
 so no such value is ever stored. A `name: Shared{value}`
 global holds one process-wide cell: the build computes `value`, which must be
-literal data, and every read shares the one cell; a mutable
+closed literal data (no call that stops, waits, fails, reaches the outside
+world, captures a task or world, or reads another holder), and every read
+shares the one cell. The first read on any tier builds the cell and
+publishes it once, even when tasks race to make that read: no reader ever
+sees a half-built cell, and every other racer gets the published one. The
+handle is a constant, always present: assigning, moving or lending it `^` is
+refused like any `:` binding, and its contents change only through the
+cell's ordinary statement lock, `#Transact` or expert guards. A
+`#Persist NAME: Shared{value}` holder is such a holder that `jet dev` reload
+keeps by its module and name; `#Persist ^name: Shared{value}`, whose handle
+an assignment could replace, is E0622. A mutable
 `^name: Shared{value}` global holds such a cell until an assignment replaces
 it. A declared point, a global whose whole value is `event.point<T>()`,
 `event.hook_point<T, R>(fallback)` or `event.decision_point<T, E>(policy)`,
@@ -1050,7 +1060,7 @@ case of those is copied into its use sites; any other value (a list, map, or
 larger record) is built once, every read borrows that one value in place, and
 a use that must own it copies only the part it takes. `#Persist ^name: value`
 additionally marks hot-reload state on a bare
-binding.
+binding, and `#Persist NAME: Shared{value}` on a module `Shared` holder.
 
 `embed_file("path") -> String` embeds UTF-8 text, `embed_bytes("path") -> [U8]` embeds raw
 bytes, and `find("glob") -> [String]` returns sorted relative paths. `find` accepts the

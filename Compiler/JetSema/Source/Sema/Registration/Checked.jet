@@ -9,7 +9,9 @@ use {
         ast_over_name_text,
         ast_name_text,
         NAME_CAP_SELF,
+        NAME_NEW,
         NAME_SELF,
+        NAME_SHARED,
         Name,
         name_empty,
         AccessConvention,
@@ -4643,7 +4645,11 @@ sema_checked_runtime_tvalue_supported: fn(type_table: Interner, type_delta: ^[In
 }
 
 sema_checked_constant_from_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, constant: SemaRegistrationConstant, value: SemaComptimeItemValue, diagnostics: ^[Diagnostic]) -> TConstantDef? {
-    if !sema_checked_runtime_tvalue_supported(graph.interner, ^type_delta, constant.declaration, value.value) {
+    // A `#Persist NAME: Shared{…}` holder lands its folded payload like any
+    // module `Shared` holder; only a `#Persist` storage cell keeps the
+    // portable scalar carriers.
+    pinned: value.shared_holder && sema_checked_persist_shared_holder(tables, constant.declaration)
+    if !pinned && !sema_checked_runtime_tvalue_supported(graph.interner, ^type_delta, constant.declaration, value.value) {
         diagnostics.push(sema_checked_module_value_error(tables, constant.declaration))
         return None
     }
@@ -4658,8 +4664,8 @@ sema_checked_constant_from_value: fn(type_delta: ^[InternerDelta], tables: ASTTa
     module_name: module_text(graph.module_table, module_row.module_identity)
     // A mutable `Shared{X}` binding is storage holding its cell, which the
     // program builds from the folded payload on first use; only an immutable
-    // one is a holder every read shares.
-    is_storage: !constant.declaration.is_comptime && (constant.declaration.is_persist || constant.declaration.mutable)
+    // one, `#Persist` included, is a holder every read shares.
+    is_storage: !constant.declaration.is_comptime && !pinned && (constant.declaration.is_persist || constant.declaration.mutable)
     _tid_4613: types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, ty))
     TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, constant.declaration.name)), name: sema_graph_name_text(graph, constant.declaration.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, constant.declaration.name)), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity, constant.declaration.definition_module, constant.declaration.site_names), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value, shared_holder: value.shared_holder && !is_storage}
 }
@@ -4691,14 +4697,41 @@ sema_checked_module_value_evaluates: fn(type_table: Interner, type_delta: ^[Inte
 
 // A module binding other than `#Persist` whose value is not literal data:
 // the build computes it, and refuses it (E0643) when its evaluation is
-// impure or fails. A `#Persist` cell still needs a literal.
+// impure or fails. A `#Persist` storage cell still needs a literal; a
+// `#Persist NAME: Shared{…}` holder is computed as any module `Shared` holder
+// is, so its payload must be closed literal data.
 sema_checked_module_value_computed: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, definition: ConstDef) -> Bool {
-    if definition.is_persist { return false }
+    if definition.is_persist { return sema_checked_persist_shared_holder(tables, definition) }
     !sema_checked_module_value_evaluates(type_table, ^type_delta, ast_names, tables, definition)
 }
 
+// A `#Persist NAME: Shared{…}` holder: an immutable module binding whose whole
+// value is one braced `Shared{…}` cell. Its handle is always present and never
+// a write place: registration keeps it out of the static and `#Persist`
+// storage roots, so assigning, moving or lending it `^` is refused as for any
+// constant, and its contents change only under the cell's own lock. Reload
+// identity is the binding's module key plus its name (TConstantDef.key).
+sema_checked_persist_shared_holder: fn(tables: ASTTables, definition: ConstDef) -> Bool {
+    if !definition.is_persist || definition.mutable || definition.is_comptime { return false }
+    sema_checked_shared_cell_value(tables, definition.value)
+}
+
+// `value` is a braced `Shared{…}` cell: the parser's `Shared.new` call over
+// its one moved operand (parser_shared_cell).
+sema_checked_shared_cell_value: fn(tables: ASTTables, value: ExprNode) -> Bool {
+    if ast_expr_kind(tables, value) != .MethodCall { return false }
+    method_call_view: ast_over_expr_method_call(tables, tables, value)
+    receiver: method_call_view.receiver
+    args: method_call_view.args
+    if method_call_view.method != NAME_NEW || args.len() != 1 || !args[0].flags.shared_operand { return false }
+    ast_expr_kind(tables, receiver) == .Ident && ast_over_expr_ident(tables, tables, receiver).name == NAME_SHARED
+}
+
 sema_checked_module_value_error: fn(tables: ASTTables, definition: ConstDef) -> Diagnostic {
-    sema_error("E0622", ast_expr_span(tables, definition.value), "a `#Persist` binding's value must be a literal", "a `#Persist` module global is hot-reload state, which every execution tier initializes from a scalar literal before `run: fn`", "use an integer, float, or bool literal, or drop `#Persist` so the build computes the global's starting value")
+    if definition.is_persist && definition.mutable && sema_checked_shared_cell_value(tables, definition.value) {
+        return sema_error("E0622", ast_expr_span(tables, definition.value), "a `#Persist` `Shared` holder's handle can't be changeable", "reload keeps a `#Persist` holder's one cell by its module and name, so the handle must always be present; a `^` binding could be replaced or emptied while tasks use the cell", "drop the `^` so the binding is `#Persist NAME: Shared{{…}}`, and change the cell's contents instead of the handle")
+    }
+    sema_error("E0622", ast_expr_span(tables, definition.value), "a `#Persist` binding's value must be a literal", "a `#Persist` module global is hot-reload state: a `^name` cell starts from a scalar literal every execution tier stores before `run: fn`, and structured state lives in an immutable `NAME: Shared{{…}}` holder", "use an integer, float, or bool literal, keep structured state in `#Persist NAME: Shared{{…}}`, or drop `#Persist` so the build computes the global's starting value")
 }
 
 // Literal data only: no calls, operators, or name reads. An uppercase
