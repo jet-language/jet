@@ -1108,8 +1108,45 @@ cli_parse_spec_float: fn(spec: CLISpec, argv: [String]) -> CLIParsed {
     cli_parse(spec, argv, fn(text: String) { is_float(text) })
 }
 
-// Whether the parse only lacks inputs (`CLIParsed.incomplete`).
-cli_incomplete: fn(parsed: CLIParsed) -> Bool { parsed.incomplete }
+// One guided parse that ran: the spec and argv it completed, and the argv
+// its answers made (`cli_guided`).
+priv CLIGuidedRun: struct {
+    spec: CLISpec,
+    argv: [String],
+    words: [String],
+}
+
+priv CLIGuidedRuns: struct {
+    runs: [CLIGuidedRun],
+}
+
+// The guided parses this process ran, one per spec and argv.
+priv CLI_GUIDED_RUNS: Shared{CLIGuidedRuns{runs: [CLIGuidedRun]{}}}
+
+priv cli_guided_keep: fn(shape: CLISpec, argv: [String], words: [String]) {
+    ^held: CLI_GUIDED_RUNS.guard_edit()
+    ^at: -1
+    loop (k, run) in held.value.runs {
+        if run.spec == shape && run.argv == argv { at = k }
+    }
+    if at >= 0 {
+        held.value.runs[at].words = words.copy()
+    } else {
+        held.value.runs.push(CLIGuidedRun{spec: shape.copy(), argv: argv.copy(), words: words.copy()})
+    }
+}
+
+// The argv a `#CLI` merge of `shape` reads: the argv a guided parse of
+// `argv` made from its answers, the one its `next time:` line prints, so an
+// input kept at its environment value or default stays out of the explicit
+// set; otherwise `argv` itself.
+cli_merge_argv: fn(shape: CLISpec, argv: [String]) -> [String] {
+    held: CLI_GUIDED_RUNS.guard_read()
+    loop run in held.value.runs {
+        if run.spec == shape && run.argv == argv { return run.words.copy() }
+    }
+    argv.copy()
+}
 
 // Parses argv like `cli_parse_spec` (`cli_parse_spec_float` when `float`).
 // When the parse only lacks inputs and a person can answer
@@ -1117,10 +1154,10 @@ cli_incomplete: fn(parsed: CLIParsed) -> Bool { parsed.incomplete }
 // same spec: the command when a command program ran bare, then the root's
 // inputs and the command's own that argv did not type, each starting at its
 // environment value or default. The answers become argv words for the same
-// parse, so a guided run accepts exactly what argv would. Nothing runs
-// before the caller dispatches the returned parse: a canceled run returns
-// status 130, input that ends returns the first parse, and a read that
-// fails returns status 1.
+// parse, so a guided run accepts exactly what argv would, and a parse that
+// runs keeps them for `cli_merge_argv`. Nothing runs before the caller
+// dispatches the returned parse: a canceled run returns status 130, input
+// that ends returns the first parse, and a read that fails returns status 1.
 cli_guided: fn(spec: CLISpec, argv: [String], float: Bool) -[IO, Time.Wait]> CLIParsed {
     float_ok: fn(text: String) { float && is_float(text) }
     parsed: cli_parse(spec, argv, float_ok)
@@ -1182,6 +1219,7 @@ priv cli_guide: fn(spec: CLISpec, argv: [String], parsed: CLIParsed, float: Bool
     words: cli_guide_argv(spec, argv, parsed, command, answers, false)
     result: cli_parse(spec, words, float_ok)
     if result.status < 0 {
+        cli_guided_keep(spec, argv, words)
         shown: cli_guide_argv(spec, argv, parsed, command, answers, true)
         ^line: "next time: {program}"
         loop (k, word) in shown {
@@ -1363,7 +1401,7 @@ cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
     assert_eq(spec.inputs[0].help, "where it deploys to")
     assert(spec.inputs[4].secret && !spec.inputs[4].multiline && !spec.inputs[0].secret)
     bare: cli_parse_spec(spec, [String]{"deploy"})
-    assert(cli_incomplete(bare))
+    assert(bare.incomplete)
     assert_eq(cli_status(bare), 2)
     assert(cli_message(bare).starts_with("missing required argument: name"))
     assert_eq(cli_guide_inputs(spec, bare, "", 1).len(), 5)
@@ -1383,7 +1421,7 @@ cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
     assert_eq(cli_guide_quote("--name=web"), "--name=web")
     // A typed input is never asked again, and its word stays as typed.
     partial: cli_parse_spec(spec, [String]{"deploy", "--", "web"})
-    assert(cli_incomplete(partial))
+    assert(partial.incomplete)
     assert_eq(cli_guide_inputs(spec, partial, "", 1).len(), 4)
     assert_eq(cli_guide_argv(spec, [String]{"deploy", "--", "web"}, partial, "", answers, false), [String]{"deploy", "--target=prod", "--force", "--token=s3cr3t", "--", "web"})
 }
@@ -1410,15 +1448,15 @@ cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
     spec: cli_spec(table, "", "", false, [String?]{})
     bare: cli_parse_spec(spec, [String]{"tool"})
     assert_eq(cli_status(bare), 0)
-    assert(cli_incomplete(bare))
+    assert(bare.incomplete)
     nested: cli_parse_spec(spec, [String]{"tool", "--dry-run", "deploy"})
     assert_eq(cli_status(nested), 2)
-    assert(cli_incomplete(nested))
+    assert(nested.incomplete)
     assert_eq(cli_command_name(nested), "deploy")
     assert(cli_typed(nested, "dry-run"))
     assert_eq(cli_guide_inputs(spec, nested, "deploy", 1).len(), 0)
     assert_eq(cli_guide_inputs(spec, nested, "deploy", 2).len(), 1)
-    assert(!cli_incomplete(cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu", "--nope"})))
+    assert(!cli_parse_spec(spec, [String]{"tool", "deploy", "--region", "eu", "--nope"}).incomplete)
     ^answers: CLIValues{names: [String]{}, values: [String]{}}
     cli_store(^answers, "region", "eu")
     words: cli_guide_argv(spec, [String]{"tool"}, bare, "deploy", answers, false)
@@ -1449,6 +1487,33 @@ cli_typed: fn(parsed: CLIParsed, name: String) -> Bool {
         assert_eq(cli_status(wrong), 2)
     }
     assert_eq(state.guard_read().value.asked, [String]{"choose:command: [deploy]", "confirm:dry-run: ", "ask:region: ", "ask:region: "})
+}
+
+#Test("a guided parse's merge argv is the argv its `next time:` line prints") {
+    // `target` a required text, `jobs` an Int with a default, `force` a flag.
+    table: "i0-r---6:target0:i1---d-4:jobs0:1:2i4f----5:force0:"
+    spec: cli_spec(table, "", "", false, [String?]{})
+    state: Shared{GuidedScriptState{answers: [String]{"prod", ""}, at: 0, asked: [String]{}}}
+    #Context(interaction: GuidedScript{state: state.copy()}) {
+        guided: cli_guided(spec, [String]{"merge"}, false)
+        assert_eq(cli_status(guided), -1)
+        assert_eq(cli_value(guided, "jobs") ?? "", "2")
+    }
+    assert_eq(state.guard_read().value.at, 2)
+    // The kept default and the unset flag give no word, as argv leaves them.
+    words: cli_merge_argv(spec, [String]{"merge"})
+    assert_eq(words, [String]{"merge", "--target=prod"})
+    merged: cli_parse_spec(spec, words)
+    typed: cli_parse_spec(spec, [String]{"merge", "--target=prod"})
+    loop name in [String]{"target", "jobs", "force"} {
+        assert_eq(cli_explicit(merged, name), cli_explicit(typed, name))
+        assert_eq(cli_value(merged, name), cli_value(typed, name))
+    }
+    assert(cli_explicit(merged, "target") && !cli_explicit(merged, "jobs") && !cli_explicit(merged, "force"))
+    // Argv no guided parse completed is read as given.
+    assert_eq(cli_merge_argv(spec, [String]{"merge", "--target=qa"}), [String]{"merge", "--target=qa"})
+    other: cli_spec("i0-r---6:target0:", "", "", false, [String?]{})
+    assert_eq(cli_merge_argv(other, [String]{"merge"}), [String]{"merge"})
 }
 
 priv GuidedScriptState: struct {

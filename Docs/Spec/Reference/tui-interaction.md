@@ -177,9 +177,11 @@ tasks by `#Context(interaction: provider) { ... }`.
   page, then the root inputs and the command's own that argv did not type,
   each starting at its environment value or default and labeled with its
   `#Doc` help. `#Arg(secret: true)` and `#Arg(multiline: true)` present a
-  `String` or `Path` field. The answers become argv words for the same parse,
-  so a guided run accepts exactly what argv would; `next time:` on standard
-  error shows the equivalent command with secrets masked. A canceled run
+  `String`, `Path`, `String?` or `Path?` field. The answers become argv words
+  for the same parse, so a guided run accepts exactly what argv would;
+  `next time:` on standard error shows the equivalent command with secrets
+  masked, and the generated `T.merge` reads that command line, so only the
+  inputs it gives override settings. A canceled run
   exits 130 before the entry runs; ended input or a closed mode keeps the
   parse's own exit-2 refusal. See
   [`Examples/Systems/Terminal/GuidedPrompt.jet`](../../../Examples/Systems/Terminal/GuidedPrompt.jet).

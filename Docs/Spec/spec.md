@@ -6947,10 +6947,12 @@ command's own that the command line left out, each starting at its
 environment value or default and labeled with its `#Doc`. The answers become
 command-line words for the same parse, so a guided run accepts exactly what
 the command line would, and no command runs before the entry dispatches.
-`#Arg(secret: true)` shows a `String` or `Path` field's text masked and
-`#Arg(multiline: true)` lets it take line breaks; either on another field is
-E1319. With no terminal, in CI, or with piped standard input nothing is
-asked, and the missing input is the ordinary refusal.
+The generated `T.merge(parsed, settings)` reads those words too, so only the
+inputs the printed `next time:` command line gives override `settings`.
+`#Arg(secret: true)` shows a `String`, `Path`, `String?` or `Path?` field's
+text masked and `#Arg(multiline: true)` lets it take line breaks; either on
+another field is E1319. With no terminal, in CI, or with piped standard input
+nothing is asked, and the missing input is the ordinary refusal.
 
 ### Program commands and Output
 
