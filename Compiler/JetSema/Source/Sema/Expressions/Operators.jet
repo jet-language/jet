@@ -1,6 +1,8 @@
 // Operator traits and hooks: the trait and method a binary operator calls,
 // its candidates, and its resolution.
-use jet_foundation.[
+use {
+    math: core.math
+    jet_foundation.[
     AccessConvention,
     BinOp,
     ModuleID,
@@ -50,6 +52,7 @@ use jet_foundation.[
     TYPE_ID_CHAR,
     ast_name_text,
 ]
+}
 
 // The owned operator trait a binary operator calls (`Equatable` for `!=`):
 // the trait that fills the operator's role.
@@ -525,6 +528,128 @@ sema_expr_binary_name: fn(op: BinOp) -> String {
     }
 }
 
+// L0502: `==` or `!=` between two floats is advice that only `jet lint`
+// lists. A comparison is deliberate, and so not reported, when either side
+// is an exact literal (`x == 0.0`, `x != -1.0`, `x == 0.5`) or both sides
+// name the same place (`x != x`, the NaN test).
+sema_expr_lint_float_comparison: fn(op: BinOp, lhs: TExpr, rhs: TExpr, span: Span, context: SemaCheckContext, diagnostics: ^[Diagnostic]) {
+    if op != BinOp.Eq && op != BinOp.Ne { return }
+    if lhs.ty != rhs.ty || (lhs.ty != TYPE_ID_FLOAT && lhs.ty != TYPE_ID_FLOAT32) { return }
+    // Whole numbers up to 2^24 (F32) or 2^53 (Float) are exact.
+    limit: if lhs.ty == TYPE_ID_FLOAT32 { 16777216.0 } else { 9007199254740992.0 }
+    if sema_expr_float_exact_literal(lhs, limit, context) || sema_expr_float_exact_literal(rhs, limit, context) { return }
+    if sema_expr_float_same_place(lhs, rhs, context) { return }
+    diagnostics.push(sema_lint("L0502", span, "Comparing floats with `{sema_expr_binary_name(op)}` is unreliable", "Floating-point arithmetic is inexact; two values computed differently may not be bit-identical even when mathematically equal", "Compare within a tolerance scaled to the values: `math.abs(a - b) <= 1e-9 * max(math.abs(a), math.abs(b))`; compare with an exact literal such as `0.0` when that is the intent"))
+}
+
+// Whether `value` is a literal a float holds exactly: a whole number within
+// `limit`, or a short binary fraction such as `0.5` or `0.25`.
+sema_expr_float_exact_literal: fn(value: TExpr, limit: Float, context: SemaCheckContext) -> Bool {
+    number: sema_expr_float_value(value, context) ?? return false
+    scaled: number * 1024.0
+    math.abs(number) <= limit && scaled - math.trunc(scaled) == 0.0
+}
+
+// The value of a number literal or its negation, read through arena rows. A
+// whole-number literal compared with a float (`x == 0`) arrives wrapped in its
+// int-to-float conversion.
+sema_expr_float_value: fn(value: TExpr, context: SemaCheckContext) -> Float? {
+    if value.kind == .IntLit(number, _) { return Val(approx(number)) }
+    if value.kind == .Flat(index) { return sema_expr_float_value_node(index, context) }
+    if value.kind == .CtLit(constant) {
+        if constant == .Float(number, _) { return Val(number) }
+        if constant == .Int(number) { return Val(approx(number)) }
+        return None
+    }
+    if value.kind == .NumericMethod(receiver, operation) {
+        if operation == .CheckedIntToFloat(_, _, _) { return sema_expr_float_value(receiver, context) }
+        return None
+    }
+    if value.kind == .Unary(op, operand) {
+        if op != TUnaryOp.Neg { return None }
+        inner: sema_expr_float_value(operand, context) ?? return None
+        return Val(-inner)
+    }
+    None
+}
+
+sema_expr_float_value_node: fn(index: Int, context: SemaCheckContext) -> Float? {
+    row: index - context.arena.tree.node_base
+    if row < 0 || row >= context.arena.tree.nodes.len() { return None }
+    kind: context.arena.tree.nodes[row].kind
+    if kind == .FloatLit(number) { return Val(number) }
+    if kind == .IntLit(number, _) { return Val(approx(number)) }
+    if kind == .CtLit(constant) {
+        if constant == .Float(number, _) { return Val(number) }
+        if constant == .Int(number) { return Val(approx(number)) }
+        return None
+    }
+    if kind == .NumericMethod(receiver, operation) {
+        if operation == .CheckedIntToFloat(_, _, _) { return sema_expr_float_value_node(receiver, context) }
+        return None
+    }
+    if kind == .Unary(op, operand) {
+        if op != TUnaryOp.Neg { return None }
+        inner: sema_expr_float_value_node(operand, context) ?? return None
+        return Val(-inner)
+    }
+    None
+}
+
+// Whether `left` and `right` name the same place, `x` or `p.x`, read through
+// arena rows. Names never shadow, so one spelling is one place.
+sema_expr_float_same_place: fn(left: TExpr, right: TExpr, context: SemaCheckContext) -> Bool {
+    if left.kind == .Flat(index) { return sema_expr_float_same_place_row(index, right, context) }
+    if right.kind == .Flat(index) { return sema_expr_float_same_place_row(index, left, context) }
+    if left.kind == .Local(left_local) {
+        if right.kind == .Local(right_local) { return left_local.name == right_local.name }
+        return false
+    }
+    if left.kind == .Field(left_receiver, left_field) {
+        if right.kind == .Field(right_receiver, right_field) {
+            return left_field.name == right_field.name && sema_expr_float_same_place(left_receiver, right_receiver, context)
+        }
+    }
+    false
+}
+
+// Whether arena row `index` and `value` name the same place.
+sema_expr_float_same_place_row: fn(index: Int, value: TExpr, context: SemaCheckContext) -> Bool {
+    if value.kind == .Flat(other) { return sema_expr_float_same_rows(index, other, context) }
+    row: index - context.arena.tree.node_base
+    if row < 0 || row >= context.arena.tree.nodes.len() { return false }
+    kind: context.arena.tree.nodes[row].kind
+    if kind == .Local(row_local) {
+        if value.kind == .Local(local) { return row_local.name == local.name }
+        return false
+    }
+    if kind == .Field(row_receiver, row_field) {
+        if value.kind == .Field(receiver, field) {
+            return row_field.name == field.name && sema_expr_float_same_place_row(row_receiver, receiver, context)
+        }
+    }
+    false
+}
+
+// Whether arena rows `left` and `right` name the same place.
+sema_expr_float_same_rows: fn(left: Int, right: Int, context: SemaCheckContext) -> Bool {
+    left_row: left - context.arena.tree.node_base
+    right_row: right - context.arena.tree.node_base
+    if left_row < 0 || left_row >= context.arena.tree.nodes.len() || right_row < 0 || right_row >= context.arena.tree.nodes.len() { return false }
+    left_kind: context.arena.tree.nodes[left_row].kind
+    right_kind: context.arena.tree.nodes[right_row].kind
+    if left_kind == .Local(left_local) {
+        if right_kind == .Local(right_local) { return left_local.name == right_local.name }
+        return false
+    }
+    if left_kind == .Field(left_receiver, left_field) {
+        if right_kind == .Field(right_receiver, right_field) {
+            return left_field.name == right_field.name && sema_expr_float_same_rows(left_receiver, right_receiver, context)
+        }
+    }
+    false
+}
+
 sema_expr_binary_type: fn(type_table: Interner, type_delta: ^[InternerDelta], op: BinOp, lhs: TypeID, rhs: TypeID, span: Span, diagnostics: ^[Diagnostic]) -> TypeID {
     if op == BinOp.And || op == BinOp.Or {
         if lhs == TYPE_ID_BOOL && rhs == TYPE_ID_BOOL { return TYPE_ID_BOOL }
@@ -536,10 +661,6 @@ sema_expr_binary_type: fn(type_table: Interner, type_delta: ^[InternerDelta], op
             if !type_is_none(sema_expr_numeric_join(type_table, type_delta, lhs, rhs)) { return TYPE_ID_BOOL }
             diagnostics.push(sema_error("E0109", span, "both sides of this comparison must have the same type", "equality compares values of one type", "convert one side or compare values with matching types"))
             return type_none()
-        }
-        // Eq/Ne: float `==` is almost always a bug (L0502).
-        if lhs == TYPE_ID_FLOAT || lhs == TYPE_ID_FLOAT32 {
-            diagnostics.push(sema_lint("L0502", span, "Comparing floats with `{sema_expr_binary_name(op)}` is unreliable", "Floating-point arithmetic is inexact; two values computed differently may not be bit-identical even when mathematically equal", "Compare within a tolerance: `(a - b).abs() < 1e-9`"))
         }
         if (lhs == TYPE_ID_INT || lhs == TYPE_ID_FLOAT || lhs == TYPE_ID_FLOAT32 || lhs == TYPE_ID_BOOL || lhs == TYPE_ID_STRING || lhs == TYPE_ID_CHAR) || sema_expr_is_integer(type_table, type_delta, lhs) || sema_expr_precise_name(type_table, type_delta, lhs) != None {
             return TYPE_ID_BOOL

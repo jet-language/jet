@@ -166,7 +166,8 @@ controls.
 While a module's check is incomplete no member is judged, since a body that
 failed to check records no uses. A library's
 public members are exempt; an application's members and a library's private
-ones are judged. The public-API lints L2401 (positional `Bool`) and L2421
+ones are judged. The public-API lints L2401 (positional `Bool`, a `.Report`
+that only `jet lint` lists) and L2421
 (inferred `Never`) judge only a library's public API: an entry file (a
 written `run: fn` or top-level statements) and a dedicated test file (`#Test`
 items in a test-named file) are exempt. `#Allow(Jet.Name, "why")` silences one lint, tidy error or

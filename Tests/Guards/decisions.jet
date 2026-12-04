@@ -101,3 +101,71 @@ decision_id_lines: fn(path: String, out: ^[String]) {
     print("decision-ID citation backlog: {found.len()} lines (baseline {DECISION_ID_BACKLOG})")
     assert(found.len() <= DECISION_ID_BACKLOG, "decision-ID citations grew past the backlog baseline {DECISION_ID_BACKLOG}:\n{found.join("\n")}")
 }
+
+// The compiler's own report text: every source file of a compiler package
+// and the Prelude, which holds the diagnostic rows.
+SHORT_DECISION_ID_ROOT: "Compiler"
+
+// The row rubric that refuses decision IDs (diagnostic_source_decision)
+// tests itself on a row that carries one.
+SHORT_DECISION_ID_RUBRIC: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
+
+// Whether `line` cites a short decision ID the way report text leaked them:
+// a space, then `(S` or `(U`, digits, and `)` or `,` (` (S8)`, ` (U28)`,
+// ` (S8, S9)`). A type argument such as `#Layout(U8)` has no space before its
+// parenthesis.
+short_decision_id_in_line: fn(line: String) -> Bool {
+    if !line.contains(" (S") && !line.contains(" (U") { return false }
+    bytes: line.bytes()
+    ^index: 0
+    loop index + 3 < bytes.len() {
+        letter: Int{bytes[index + 2]}
+        if Int{bytes[index]} == 32 && Int{bytes[index + 1]} == 40 && (letter == 83 || letter == 85) && s3_decision_is_digit(bytes[index + 3]) {
+            ^end: index + 4
+            loop end < bytes.len() && s3_decision_is_digit(bytes[end]) { end += 1 }
+            if end < bytes.len() && (Int{bytes[end]} == 41 || Int{bytes[end]} == 44) { return true }
+        }
+        index += 1
+    }
+    false
+}
+
+// Every code line (comments aside) of a `.jet` file under `path` that cites
+// a short decision ID, as `path:line`. An unsafe block's reason is safety
+// ledger text, not report text.
+short_decision_id_lines: fn(path: String, out: ^[String]) {
+    if decision_files.is_symlink(path) || path.ends_with(SHORT_DECISION_ID_RUBRIC) { return }
+    if decision_files.is_dir(path) {
+        loop child in (decision_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") { skip }
+            short_decision_id_lines(child.path, ^out)
+        }
+        return
+    }
+    if !path.ends_with(".jet") { return }
+    text: decision_files.read(path) !! return
+    loop (index, line) in text.lines() {
+        if line.trim().starts_with("//") || line.contains("#Unsafe(") { skip }
+        if short_decision_id_in_line(line) { out.push("{path}:{index + 1}") }
+    }
+}
+
+#Test("compiler_report_text_cites_no_short_decision_ids") {
+    guards_enter_root()
+    assert(decision_files.is_dir("Compiler/Prelude"), "the Prelude, which holds the diagnostic rows, must exist")
+    ^found: [String]{}
+    loop child in (decision_files.list_dir(SHORT_DECISION_ID_ROOT) !! panic("list {SHORT_DECISION_ID_ROOT}: {err}")) {
+        if child.name == "Prelude" { short_decision_id_lines(child.path, ^found) }
+        source: "{child.path}/Source"
+        if decision_files.is_dir(source) { short_decision_id_lines(source, ^found) }
+    }
+    assert_eq(found.join("\n"), "")
+    // The matcher sees an ID in report text, and not a type argument or a
+    // type named in prose without a closing parenthesis.
+    assert(short_decision_id_in_line("why: \"a rule (S8)\""))
+    assert(short_decision_id_in_line("fix: \"the layout (U28) holds\""))
+    assert(short_decision_id_in_line("why: \"two rules (S8, S9)\""))
+    assert(!short_decision_id_in_line("#Layout(U8) struct"))
+    assert(!short_decision_id_in_line("a byte (U8 or U16 values)"))
+    assert(!short_decision_id_in_line("(S8) at the start"))
+}

@@ -3880,8 +3880,8 @@ records the last effect set it named for each entry under
 `$XDG_STATE_HOME/jet/effects` (or `$HOME/.local/state/jet/effects`), keyed by
 the canonical entry path. A rerun with the same set prints nothing; a rerun
 whose set changed, from the program's own code or from a dependency, prints the
-notice again. When standard input is not a terminal (a pipe, CI) or the state
-store can't be written, the notice prints on every run. `jet run --json`
+notice again. A pipe, a shell loop or CI dedups the same way a terminal does;
+when the state store can't be written, the notice prints on every run. `jet run --json`
 carries the same effect list as structured detail: one `run.effects` status
 on stderr whose `effects` field lists the noticed rights, beside
 `required_effects`, on every run with an effect to name.
