@@ -2253,13 +2253,20 @@ sema_expression_lambda_bound_capture_escapes: fn(type_delta: ^[InternerDelta], t
             }
         }
     }
-    // A Cell guard is a loan handle, as a view is: a lambda only direct calls
-    // reach reads it in place, and each call is checked against the guard's
-    // own moves, so only a lambda that may outlive the guard is E0217.
+    // A guard (`SharedGuard<T>`, a Shared or a local Cell one) is read in
+    // place, as a view is: a lambda only direct calls reach borrows it, and
+    // each call is checked against the guard's own moves. Copying it in is
+    // refused, and moving it in would take it from its owner, so a capture
+    // that holds one keeps the lambda from escaping here. A lambda that may
+    // outlive the guard's scope escapes by its use (stored, returned, passed)
+    // and takes the guard with it; the guard holds its cell, so it never
+    // outlives the cell.
     loop used_index in used_indexes {
         guard_row: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, used_index)
         guard_ty: guard_row.symbol.ty ?? skip
-        if sema_cell_guard_contained(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, guard_ty)) {
+        guard_ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, guard_ty)
+        ^seen: [String]{}
+        if sema_stmt_contains_shared_guard(^type_delta, guard_ty_id, program, environment, check, ^seen) {
             return Val(false)
         }
     }

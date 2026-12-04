@@ -58,7 +58,6 @@ column matches `Docs/Research/2026-12-04-diagnostic-safety-audit.md`.
 | E0213 | WriteMarkerNotOnPlace | `make()[0..1].in_place()` | a window on a named place | `write_access` |
 | E0215 | InvalidGuardMap | guard mapped to a computed field | guard mapped to a stored field | `shared_cell` |
 | E0216 | InvalidGuardSplit | guard split onto one field twice | guard split onto two different fields | `shared_cell` |
-| E0217 | CellGuardEscapes | a lambda holding a guard is returned, bound or inline | a lambda reading a guard, called where it is written; a bound lambda only direct calls reach | `shared_cell`, `cell_guard_bound_lambda` |
 | E0218 | PinWithoutWriteWindow | `mem.pin` of a temporary | a pin of a named place | `pin` |
 | E0219 | PinnedPlaceMoved | the pinned place moves while the pin is used later | the move comes after the pin's last use | `pin` |
 | E0220 | ReadDuringWriteWindow | the owner is read beside its live window | reads and edits go through the window | `write_window` |
@@ -89,9 +88,17 @@ column matches `Docs/Research/2026-12-04-diagnostic-safety-audit.md`.
 | E1114 | FreezeNotSnapshotable | freezing a value that holds a lock-backed `Shared` | freezing plain data | `tasks` |
 | E2305 | ViewOutlivesOwner | a view into a local returned | a view into the caller's list returned | `views` |
 
-That is 49 codes, each with a refused probe in a case step. A dash in the
+That is 48 codes, each with a refused probe in a case step. A dash in the
 safe column means the code's near miss is the plain form of the same
 feature, which other probes in the same case already exercise.
+
+E0217 CellGuardEscapes was retired after this census was taken. `Cell<T>`
+became the thread-confined spelling of `Shared<T>`, and a Cell guard is now
+a `SharedGuard<T>`. A guard holds its cell, so a guard that is stored,
+returned or captured cannot outlive the cell. Its two former refused probes
+now pin the accepted form: `shared_cell` step `guard_returned` and
+`cell_guard_bound_lambda` step `returned`. Each returns a lambda that takes
+the guard with it.
 
 Out of scope, with the reason:
 
@@ -107,7 +114,7 @@ Out of scope, with the reason:
 
 | # | Program | Refused with | Verdict | Disposition |
 |---|---|---|---|---|
-| 1 | A lambda bound to a local that only direct calls reach reads a Cell guard (`read: fn() -> Int { guard.get() }; read() + read()`) | E0217 at the lambda | Over-strict. Only direct calls reach the lambda, so it ends inside the guard's scope. Each call is checked against the guard's own moves, as for any capture a bound lambda reads in place. A view capture in the same position is already accepted. | Fixed in sema: `sema_expression_lambda_bound_capture_escapes` treats a guard capture like a view capture, so the bound lambda does not escape. Probes: case `cell_guard_bound_lambda` (accepted, O0/O1/O2; returned form still E0217) and UI snapshots `LocalCellTiers/local_cell_guard_bound_lambda_called_reads` and `local_cell_guard_bound_lambda_returned_escapes`. |
+| 1 | A lambda bound to a local that only direct calls reach reads a Cell guard (`read: fn() -> Int { guard.value }; read() + read()`) | E0217 at the lambda | Over-strict. Only direct calls reach the lambda, so it ends inside the guard's scope. Each call is checked against the guard's own moves, as for any capture a bound lambda reads in place. A view capture in the same position is already accepted. | Fixed in sema: `sema_expression_lambda_bound_capture_escapes` treats a capture that holds a guard (`SharedGuard<T>`, Shared or Cell) like a view capture, so the bound lambda borrows the guard and does not escape, even beside a copyable capture. Probes: case `cell_guard_bound_lambda` (accepted, O0/O1/O2; the returned form takes the guard with it) and UI snapshots `LocalCellTiers/local_cell_guard_bound_lambda_called_reads` and `local_cell_guard_bound_lambda_returned_takes_guard`. |
 | 2 | A lambda called where it is written reads a Cell guard | E0217 | Over-strict | Fixed earlier (`local_cell_guard_immediately_called_lambda_reads`) |
 | 3 | A module static lent to a `^Int` write parameter (`bump(^count)`) | an earlier static-escape code | Over-strict | Already accepted on the current compiler. The old code is deleted. Pinned by `static_part` step `safe_borrow` |
 | 4 | A write receiver's resource field refilled through a call that can stop | E0211 / E0201 | Not over-strict: the refusal is correct. A stop inside the callee would close the value twice. | The safe spelling is `mem.replace`. Pinned by `Tests/Cases/Memory/stop_refill_closes_once` |
