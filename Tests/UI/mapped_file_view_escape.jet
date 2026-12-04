@@ -8,10 +8,10 @@
 // block, a loop body, a value-`if` arm or into an element of an outer local whose
 // owner ends with that block is refused too, whether it is assigned, pushed
 // (into the local or a field of it), handed to a `^self` method or a `^`
-// parameter, or written inside a collection literal. A local list of such views
-// carries them on: assigning it, moving it, spreading it, reading an element
-// of it or looping over it (or over `m.lines()`) into the outer local is refused
-// the same way, for a mapped file and for a `[U8]` owner.
+// parameter, or written inside a collection literal. A local list or map of
+// such views, built in a literal or stored into later, carries them on:
+// assigning, moving or spreading it, reading or looping over its elements (or
+// `m.lines()`) into the outer local is refused, for a mapped file and `[U8]`.
 use files: core.files
 
 escape_mapped: fn(path: String) -> View<U8> {
@@ -460,6 +460,69 @@ inner_outlived: fn(path: String) -> Int {
     Int{views[0][0]}
 }
 
+// A local list or map a store filled carries its views on as a literal-built
+// one does: assigning it, reading an element of it or looping over it into
+// the outer local is refused, for a mapped file and for a `[U8]` owner.
+pushed_inner_assigned_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [View<U8>]{}
+        inner.push(w)
+        views = inner
+    }
+    Int{views[0][0]}
+}
+
+pushed_inner_indexed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [View<U8>]{}
+        inner.push(w)
+        views.push(inner[0])
+    }
+    Int{views[0][0]}
+}
+
+pushed_inner_looped_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [View<U8>]{}
+        inner.push(w)
+        loop v in inner { views.push(v) }
+    }
+    Int{views[0][0]}
+}
+
+pushed_inner_range_assigned_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        ^buf: [U8]{1, 2, 3}
+        buf.push(4)
+        ^inner: [View<U8>]{}
+        inner.push(buf[0..<4])
+        views = inner
+    }
+    Int{views[0][0]}
+}
+
+keyed_inner_indexed_in_block: fn(path: String) -> Int {
+    ^views: [View<U8>]{}
+    if path.len() > 0 {
+        m: files.map(path) !! panic("map")
+        w: m.window_len(0, 4) !! panic("window")
+        ^inner: [String: View<U8>]{}
+        inner["k"] = w
+        views.push(inner["k"])
+    }
+    Int{views[0][0]}
+}
+
 run: fn() {
     a: escape_mapped("/dev/null")
     m: files.map("/dev/null")!
@@ -467,4 +530,39 @@ run: fn() {
     b: escape_guard(s)
     move_while_viewed("/dev/null")
     print("{a.len()} {b.len()}")
+}
+
+// An owned `.copy()` of a list or bytes read out of a place is new storage:
+// it keeps no view of that place, so the owner may change while the copy is
+// still read.
+Written: struct {
+    table: String,
+    rows: [String]?,
+}
+
+copied_rows_kept: fn(more: [String]) -> Int {
+    ^written: [Written]{Written{table: "t", rows: Val([String]{"a"})}}
+    if written[0].rows == .Val(held) {
+        ^joined: held.copy()
+        joined.extend(more.copy())
+        written[0].rows = Val(joined)
+    }
+    written.len()
+}
+
+Affinity: struct {
+    col_aff: [U8]?,
+}
+
+copied_bytes_kept: fn() -> Int {
+    ^tables: [Affinity]{Affinity{col_aff: Val([U8]{1, 2})}}
+    ^z: [U8]{}
+    if tables[0].col_aff == .Val(c) { z = c.copy() } else { tables[0].col_aff = Val(z.copy()) }
+    tables[0].col_aff = None
+    if tables[0].col_aff == .Val(z0) {
+        ^y: z0.copy()
+        y[0] = U8{9}
+        tables[0].col_aff = Val(y)
+    }
+    z.len()
 }
