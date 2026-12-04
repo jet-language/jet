@@ -111,21 +111,60 @@ SHORT_DECISION_ID_ROOT: "Compiler"
 SHORT_DECISION_ID_RUBRIC: "Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet"
 
 // Whether `line` cites a short decision ID the way report text leaked them:
-// a space, then `(S` or `(U`, digits, and `)` or `,` (` (S8)`, ` (U28)`,
-// ` (S8, S9)`). A type argument such as `#Layout(U8)` has no space before its
-// parenthesis.
+// `S` or `U` and digits, as a whole word, written as ` (S8)`, `(S61 labels)`,
+// ` (S8, S9)`, `(liftability law, U4)`, a citation leading a sentence
+// (`"U12: every …`) or one naming its kind (`the U20 recipes`). A width
+// type (`U8`, `U16`, `U32`, `U64`, `U128`) is never an ID, so `#Layout(U8)`
+// and `(U8 or U16 values)` are not hits.
 short_decision_id_in_line: fn(line: String) -> Bool {
-    if !line.contains(" (S") && !line.contains(" (U") { return false }
+    if !line.contains("S") && !line.contains("U") { return false }
     bytes: line.bytes()
     ^index: 0
-    loop index + 3 < bytes.len() {
-        letter: Int{bytes[index + 2]}
-        if Int{bytes[index]} == 32 && Int{bytes[index + 1]} == 40 && (letter == 83 || letter == 85) && s3_decision_is_digit(bytes[index + 3]) {
-            ^end: index + 4
-            loop end < bytes.len() && s3_decision_is_digit(bytes[end]) { end += 1 }
-            if end < bytes.len() && (Int{bytes[end]} == 41 || Int{bytes[end]} == 44) { return true }
+    loop index + 1 < bytes.len() {
+        letter: Int{bytes[index]}
+        before: if index == 0 { 32 } else { Int{bytes[index - 1]} }
+        if (letter == 83 || letter == 85) && s3_decision_is_digit(bytes[index + 1]) && !short_decision_word_byte(before) {
+            ^end: index + 1
+            ^value: 0
+            loop end < bytes.len() && s3_decision_is_digit(bytes[end]) {
+                if value < 1000 { value = value * 10 + (Int{bytes[end]} - 48) }
+                end += 1
+            }
+            after: if end < bytes.len() { Int{bytes[end]} } else { 0 }
+            width: letter == 85 && (value == 8 || value == 16 || value == 32 || value == 64 || value == 128)
+            if !width && !short_decision_word_byte(after) {
+                if before == 40 { return true }
+                if before == 32 && index >= 2 && Int{bytes[index - 2]} == 44 && after == 41 { return true }
+                if (before == 32 || before == 34 || before == 96) && after == 58 { return true }
+                if after == 32 && short_decision_kind_at(bytes, end + 1) { return true }
+            }
+            index = end
+            skip
         }
         index += 1
+    }
+    false
+}
+
+// A byte that continues a word: a letter, a digit or `_`.
+short_decision_word_byte: fn(byte: Int) -> Bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+// Whether the word at `at` names what a decision ID cites (`U20 recipes`,
+// `S8 rule`).
+short_decision_kind_at: fn(bytes: [U8], at: Int) -> Bool {
+    loop kind in [String]{"recipe", "rule", "law", "decision", "ruling"} {
+        word: kind.bytes()
+        if at + word.len() > bytes.len() { skip }
+        ^same: true
+        loop offset in 0..<word.len() {
+            if bytes[at + offset] != word[offset] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
     }
     false
 }
@@ -160,12 +199,20 @@ short_decision_id_lines: fn(path: String, out: ^[String]) {
         if decision_files.is_dir(source) { short_decision_id_lines(source, ^found) }
     }
     assert_eq(found.join("\n"), "")
-    // The matcher sees an ID in report text, and not a type argument or a
-    // type named in prose without a closing parenthesis.
+    // The matcher sees an ID in report text, and not a type argument, a
+    // width type in prose or a bit width.
     assert(short_decision_id_in_line("why: \"a rule (S8)\""))
     assert(short_decision_id_in_line("fix: \"the layout (U28) holds\""))
     assert(short_decision_id_in_line("why: \"two rules (S8, S9)\""))
+    assert(short_decision_id_in_line("(S8) at the start"))
+    assert(short_decision_id_in_line("why: \"the labels (S61 labels) stay\""))
+    assert(short_decision_id_in_line("meaning: \"its own `imports:` (liftability law, U4)\""))
+    assert(short_decision_id_in_line("\"U12: every `Service` is an open record\""))
+    assert(short_decision_id_in_line("\"one of the supported U20 recipes: `Recipe.copy()`\""))
     assert(!short_decision_id_in_line("#Layout(U8) struct"))
     assert(!short_decision_id_in_line("a byte (U8 or U16 values)"))
-    assert(!short_decision_id_in_line("(S8) at the start"))
+    assert(!short_decision_id_in_line("\"binary bit width is outside U1 through U64\""))
+    assert(!short_decision_id_in_line("\"add a reserved `{{_:U4}}`\""))
+    assert(!short_decision_id_in_line("\"write e.g. `U4`, `U8`, `U16be`, or `U32le`\""))
+    assert(!short_decision_id_in_line("let SUM: U64"))
 }
