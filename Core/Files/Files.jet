@@ -2658,14 +2658,15 @@ priv files_temp_name: fn(prefix: String) -[FS]> String {
     "{clean}_{pid}_{nanos}"
 }
 
-// The run's own temp folder: `jet-run-<pid>-<nanos>` under the host's temp
-// directory, made owner-only on the first `temp_dir` or `temp_file` of the
-// process. The exit-handler queue (Task.jet) removes it with everything in
-// it on every exit a Jet process takes: a return from `run`, an error `run`
-// returns, `process.exit`, a panic, and SIGINT. A process that goes on after
-// a SIGINT gets the folder made again at its next temp path. Only this
-// process's own temp paths live there; `mkdtemp` and `tmpdir` keep naming
-// the host's temp directory, since their caller owns the path past the run.
+// The run's own temp folder: `jet-run-<pid>-<nanos>` in `files_run_temp_base`,
+// made owner-only on the first `temp_dir`
+// or `temp_file` of the process. The exit-handler queue (Task.jet) removes it
+// with everything in it on every exit a Jet process takes: a return from
+// `run`, an error `run` returns, `process.exit`, a panic, and SIGINT. A
+// process that goes on after a SIGINT gets the folder made again at its next
+// temp path. Only this process's own temp paths live there; `mkdtemp` and
+// `tmpdir` keep naming the host's temp directory, since their caller owns the
+// path past the run.
 priv RunTempRoot: struct {
     path: String,
     pid: Int,
@@ -2683,7 +2684,7 @@ priv files_run_temp_root: fn() -[FS]> String IOError! {
     }
     clock: rt.temp_clock_raw()
     nanos: if clock.clock_available { clock.nanos } else { "0" }
-    root: rt.host_path_join(rt.temp_directory_raw(), "jet-run-{pid}-{nanos}")
+    root: rt.host_path_join(files_run_temp_base(), "jet-run-{pid}-{nanos}")
     files_run_temp_make(root)!
     removed: root.copy()
     // The exit queue owns the handler and its captured path for the
@@ -2697,6 +2698,16 @@ priv files_run_temp_root: fn() -[FS]> String IOError! {
     held.value.path = root.copy()
     held.value.pid = pid
     Ok(root)
+}
+
+// Where the run's temp folder goes: the owner-only folder `jet run` made
+// for a run whose reads it confines (JET_RUN_TEMP_DIR), which that
+// confinement lets the run read and remove, else the host's temp directory.
+priv files_run_temp_base: fn() -[FS]> String {
+    bytes: rt.run_temp_dir_env("JET_RUN_TEMP_DIR") ?? return rt.temp_directory_raw()
+    given: String.from_bytes(bytes) !! return rt.temp_directory_raw()
+    if given == "" || !(rt.metadata_directory(given) !! false) { return rt.temp_directory_raw() }
+    given
 }
 
 // Makes the run temp folder `root`, readable and writable by its owner only.

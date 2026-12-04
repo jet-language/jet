@@ -123,6 +123,7 @@ use {
         ENV_JET_READ_SCOPE,
         ENV_JET_RECORD,
         ENV_JET_RUN_JSON,
+        ENV_JET_RUN_TEMP_DIR,
         ENV_JET_TEST_BROWSERS,
         ENV_JET_TEST_BROWSER_TESTS,
         ENV_JET_TEST_BROWSER_UI,
@@ -3186,7 +3187,10 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
 // Run a linked executable in a child process and wait for its exit so post-run
 // persistence (such as `jet dev --no-watch` safe capture) always executes.
 jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, vars)
+    ^run_vars: vars
+    temp: jet_cli_run_temp_dir(scope, ^run_vars)
+    ^launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, run_vars)
+    if temp != "" { launch.scope.read.push(temp.copy()) }
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
     ^reason: loaded.failure
@@ -3196,6 +3200,7 @@ jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: S
         if spawned.failure == "" {
             jet_cli_perf_map(executable, spawned.pid)
             status: x64_process_wait_foreground(spawned.pid)
+            jet_cli_run_temp_dir_remove(temp)
             if status < 0 {
                 return jet_cli_launch_failed("couldn't wait for the program (errno {-status})", color)
             }
@@ -3239,7 +3244,10 @@ jet_cli_discovery_counters: fn(discovery: WorkspaceDeclarationCache) {
 // `binary` and runs from there; `--verbose` says why. Returns only when jet
 // must report or exit itself.
 jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, program_args: [String], options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, vars: [JetCLIEnvVar], verbose: Bool, color: Bool) -> JetDriverVerbOutput {
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, vars)
+    ^run_vars: vars
+    temp: jet_cli_run_temp_dir(scope, ^run_vars)
+    ^launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, run_vars)
+    if temp != "" { launch.scope.read.push(temp.copy()) }
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
     ^reason: loaded.failure
@@ -3260,20 +3268,24 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
             waited += 1
         }
         if {
-            threads == 1 -> {
+            // A run given a temp folder (jet_cli_run_temp_dir) runs in a
+            // child, so jet is left to remove the folder after it.
+            threads == 1 && temp == "" -> {
                 jet_cli_perf_map(executable, cli_process.current_pid())
                 reason = x64_image_exec(loaded, launch)
                 x64_image_unload(loaded)
             }
             else -> {
                 if verbose {
-                    cli_term.eprint("jet run: running the program in a child process: {jet_cli_threads_reason(joined, threads)}")
+                    why: if temp != "" { "its reads are confined, so jet removes its temp folder after it" } else { jet_cli_threads_reason(joined, threads) }
+                    cli_term.eprint("jet run: running the program in a child process: {why}")
                 }
                 spawned: x64_image_spawn(loaded, launch, [Int]{})
                 x64_image_unload(loaded)
                 if spawned.failure == "" {
                     jet_cli_perf_map(executable, spawned.pid)
                     status: x64_process_wait_foreground(spawned.pid)
+                    jet_cli_run_temp_dir_remove(temp)
                     if status < 0 {
                         return jet_cli_launch_failed("couldn't wait for the program (errno {-status})", color)
                     }
@@ -3304,7 +3316,9 @@ jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: 
     log: cli_files.join(scratch.path, "sync.log")
     ^recorded: vars.move()
     recorded.push(JetCLIEnvVar{name: ENV_JET_RECORD, value: cli_files.join(scratch.path, "sync.log")})
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, recorded)
+    temp: jet_cli_run_temp_dir(scope, ^recorded)
+    ^launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, recorded)
+    if temp != "" { launch.scope.read.push(temp.copy()) }
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
     ^failure: loaded.failure
@@ -3319,6 +3333,7 @@ jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: 
             if status < 0 { failure = "couldn't wait for the program (errno {-status})" }
         }
     }
+    jet_cli_run_temp_dir_remove(temp)
     sync: if failure == "" && cli_files.exists(log) { cli_files.read_bytes(log) !! [U8]{} } else { [U8]{} }
     if cli_files.remove_all(scratch.path) == {
         .Err(_) -> {}
@@ -3328,6 +3343,35 @@ jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: 
     path: jet_cli_replay_record_run(recording, status, sync, program_args) !! return jet_cli_prove_refused(err, color, false)
     cli_term.eprint("jet run: recorded replay `{path}`")
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: x64_process_mirror(status)}
+}
+
+// A run whose reads `scope` confines, and whose writes it doesn't, gets a
+// folder made here before the confinement, owner-only, that its own temp
+// folder goes in (JET_RUN_TEMP_DIR, Core/Files/Files.jet
+// files_run_temp_base): the caller adds it to the launch's read paths, so
+// the run reads back its temp files and removes its temp folder at exit, and
+// removes it once the program ends (jet_cli_run_temp_dir_remove), after a
+// kill too. A run whose writes are confined writes no temp folder. "" when
+// no folder was made.
+jet_cli_run_temp_dir: fn(scope: EffectScopePaths, vars: ^[JetCLIEnvVar]) -> String {
+    if scope.read.len() == 0 || scope.write.len() > 0 { return "" }
+    dir: cli_files.mkdtemp("jet-run") !! return ""
+    if cli_files.set_mode(dir, 448) == .Err(_) {
+        jet_cli_run_temp_dir_remove(dir)
+        return ""
+    }
+    vars.push(JetCLIEnvVar{name: ENV_JET_RUN_TEMP_DIR, value: dir.copy()})
+    dir
+}
+
+// Removes the folder jet_cli_run_temp_dir made ("" none), with any temp
+// folder a program that was killed left in it.
+jet_cli_run_temp_dir_remove: fn(dir: String) {
+    if dir == "" { return }
+    if cli_files.remove_all(dir) == {
+        .Err(_) -> {}
+        .Ok(_) -> {}
+    }
 }
 
 // Why jet is not single-threaded after tasks.quiesce returned `joined`
